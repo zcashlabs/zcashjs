@@ -14037,3 +14037,1013 @@ AUTHORS: (ordered alphabetically)
         Tom Gundersen <teg@jklm.no>
         Trevor Gross <tmgross@umich.edu>
 
+Zakura Common 5.4 dependency additions
+
+
+PACKAGE daggy 0.9.0
+SOURCE https://github.com/mitchmindtree/daggy.git
+ARCHIVE SHA256 804169db156b21258a2545757336922d93dfa229892c75911a0ad141aa0ff241
+DECLARED MIT/Apache-2.0
+SELECTED MIT
+AUTHORS mitchmindtree <mitchell.nordine@gmail.com>
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545
+
+PACKAGE proc-macro-crate 3.5.0
+SOURCE https://github.com/bkchr/proc-macro-crate
+ARCHIVE SHA256 e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Bastian Köcher <git@kchr.de>
+NOTICE LICENSE-APACHE SHA256 8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb
+NOTICE LICENSE-MIT SHA256 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
+
+PACKAGE schemerz-rusqlite 0.371.0
+SOURCE https://github.com/zcash/schemerz
+ARCHIVE SHA256 c29c257d3233449db8224f7f0fcf51373b59755aec356d8648dc694804132d60
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Jack Grigg <jack@electriccoin.co>, Kris Nuttycombe <kris@electriccoin.co>
+NOTICE https://raw.githubusercontent.com/zcash/schemerz/7b5846a14eb8b7659f72fa72ca11f912882196b9/LICENSE-MIT SHA256 74db69f6f403d70f9ad9f1fc0112636bc522b5fa1e7a0220314597900b626f18
+
+PACKAGE schemerz 0.3.0
+SOURCE https://github.com/zcash/schemerz
+ARCHIVE SHA256 85a66556ccb695e22d08620703a9526806e533de0094fe993896932592ba3a6c
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Jack Grigg <jack@electriccoin.co>, Kris Nuttycombe <kris@electriccoin.co>
+NOTICE https://raw.githubusercontent.com/zcash/schemerz/08a02d6f89b0e4d8eb1ff3fb978102dba7946130/LICENSE-MIT SHA256 74db69f6f403d70f9ad9f1fc0112636bc522b5fa1e7a0220314597900b626f18
+
+PACKAGE siphasher 1.0.4
+SOURCE https://github.com/jedisct1/rust-siphash
+ARCHIVE SHA256 33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Frank Denis <github@pureftpd.org>
+NOTICE COPYING SHA256 c962ee4d1d05ddc138b202b2540219ebc57893fcf97b364852094a9a94ce1365
+NOTICE LICENSE-APACHE SHA256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+NOTICE LICENSE-MIT SHA256 f9c4c77baa3828004ee54b8a4f2db2e88ed44a6237a493965bf551fac0fcb62d
+
+PACKAGE toml_datetime 1.1.3+spec-1.1.0
+SOURCE https://github.com/toml-rs/toml
+ARCHIVE SHA256 173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS 
+NOTICE LICENSE-APACHE SHA256 249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe
+NOTICE LICENSE-MIT SHA256 6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6
+
+PACKAGE toml_edit 0.25.21+spec-1.1.0
+SOURCE https://github.com/toml-rs/toml
+ARCHIVE SHA256 88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS 
+NOTICE LICENSE-APACHE SHA256 249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe
+NOTICE LICENSE-MIT SHA256 6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6
+
+PACKAGE toml_parser 1.1.7+spec-1.1.0
+SOURCE https://github.com/toml-rs/toml
+ARCHIVE SHA256 0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS 
+NOTICE LICENSE-APACHE SHA256 249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe
+NOTICE LICENSE-MIT SHA256 6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6
+
+PACKAGE winnow 1.0.5
+SOURCE https://github.com/winnow-rs/winnow
+ARCHIVE SHA256 8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef
+DECLARED MIT
+SELECTED MIT
+AUTHORS 
+NOTICE LICENSE-MIT SHA256 cb5aedb296c5246d1f22e9099f925a65146f9f0d6b4eebba97fd27a6cdbbab2d
+
+PACKAGE zakura-address 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 6cd74bf7037498e0d4239c742e5aca1ae8c65f95baab713ec8fae20dd3e6a96b
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 e205942aefc85685b201f7ef18a65e40926ad2f8df962b772cf1097a165a4cbe
+
+PACKAGE zakura-bellman 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 6d3d35ea6713ecca8657b002c0871f926af376907303c303233e16c1cddf799a
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 88425d0546bb5c83897bd6551573d6e452225f3f87b115d3424ba982f5be1413
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-bento-core 0.1.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 22674d025e6df7ef104c85d725b9f6ba492743dc26bc2b826fdb03afddc87e4e
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Sean Bowe <ewillbefull@gmail.com>
+NOTICE https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7 (recorded revision f816a03f4efc2ab57487730d0cd21768df8f63c5 is not published; same file at 084ce07f5488cebc580c995bdb7dbf21935f11ff)
+
+PACKAGE zakura-bento-macros 0.1.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 4ec31cdcdd72866e1aed6ff8a5d38fdb56e5038cdf86f44b0f45cf84ef4bf224
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Sean Bowe <ewillbefull@gmail.com>
+NOTICE https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7 (recorded revision f816a03f4efc2ab57487730d0cd21768df8f63c5 is not published; same file at 084ce07f5488cebc580c995bdb7dbf21935f11ff)
+
+PACKAGE zakura-bento 0.1.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 feb6bc45a1c5ec17d7721ddefec96edfbc0f15620e9aea845b482b3b67f61c97
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Sean Bowe <ewillbefull@gmail.com>
+NOTICE https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7 (recorded revision f816a03f4efc2ab57487730d0cd21768df8f63c5 is not published; same file at 084ce07f5488cebc580c995bdb7dbf21935f11ff)
+
+PACKAGE zakura-bls12-381 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 1d76c97370217044be579fe28b1d63d40d3253e516517614164bee1f4386c62f
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 ec0c9211057a8b5494218d10913a42c257f73420c4b53c119749098216838d40
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-client-backend 0.1.0-rc9.8
+SOURCE https://github.com/zakura-core/wallet-libraries
+ARCHIVE SHA256 3637bd6630757d332f9ef7af3ba3dc567f707f67bf8c64ce88711c7e156bbf6c
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Jack Grigg <jack@z.cash>, Kris Nuttycombe <kris@electriccoin.co>
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 5746c0bdf1827f3ae16352345242bd67da23fda8e2d7e504264bc1aaea21c678
+
+PACKAGE zakura-client-sqlite 0.1.0-rc9.8
+SOURCE https://github.com/zakura-core/wallet-libraries
+ARCHIVE SHA256 9c5f1f8f7a21c9d079c1eca268ce660f3b98e59435fc9ac45924e09e120896da
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Jack Grigg <jack@z.cash>, Kris Nuttycombe <kris@electriccoin.co>
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
+
+PACKAGE zakura-equihash 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 e43cca7a1758ef0075c5b810dd02acd536bb089e2d34f987026fdafa7aa1176f
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 a702b904725c6ca456fec4df542c719636750051460893e6c09be7f311f9d56c
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
+
+PACKAGE zakura-filters 0.0.1-rc1
+SOURCE https://github.com/zakura-core/wallet-libraries
+ARCHIVE SHA256 4385de1f53318a00287b9751035fc5cc4233512888a77cd027023b2b2b1baecf
+DECLARED CC0-1.0
+SELECTED CC0-1.0
+AUTHORS 
+NOTICE README.md SHA256 d28958ec241a483a1566751973b2ee07d127ee26bb688721d0f57651ec424892
+NOTICE hex-conservative 1.3.0/LICENSE (CC0-1.0 text) SHA256 7179683e8000e6bdc9bbc60d85edf0a4ac8e76f951857f54fcb775d5886f1309
+
+PACKAGE zakura-halo2-gadgets 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 ae8d818cae78a2fdb7278d5767feb4b4852239ccec480d10671973beeb80ef7c
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 70f6537da4aba768aaed5361139f5c36b324817f09c9258c4af19336eaa9a83c
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-halo2-poseidon 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 52c95a5aab3650e1ba86a5537a9fcd84c37dd6afbc2c3cb1e9479f8777b45b79
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 02b9c86d7cf4872417855f334ef0a0799e5133e406716bd5626ca13f197687df
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-halo2-proofs 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 375762a74564d581aa2ed28b22a859ad513c3f377a8d66db46af9a8db83e1171
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 b713142cd41ae978fa076a9bb13052610b34f02fba66b90ec0fcb950ba4b18a8
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-jubjub 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 9b18a32f42449312d927235966d44e7c91cc6dd41cb2e9bebc060ecc7c89adaa
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 1f251ca35cc9d4327375a0fd720ec345fe2e2577c1554264cb8cc7238c026c2b
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-keys 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 b9917505db95ff05dcc0b7043594ff5b88723176aa3aa851305c0f975187cc2a
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 df4acab04ebdbd33e0d89b4458b0f22602d1c6e5423c0240c14df7b920316505
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-note-encryption 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 4bb8b019053846c5ec0cf96fe516dcc6614e12bf27c33126600beda06f2bab0c
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Jack Grigg <jack@electriccoin.co>, Kris Nuttycombe <kris@electriccoin.co>
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 e205942aefc85685b201f7ef18a65e40926ad2f8df962b772cf1097a165a4cbe
+
+PACKAGE zakura-one-time-ivk 0.0.1-rc5
+SOURCE https://github.com/zakura-core/wallet-libraries
+ARCHIVE SHA256 5688e9cf55b0848ad764de0d9ffc2ee77aef8ccda3daaa76362828bc8851ae3c
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS 
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
+
+PACKAGE zakura-orchard-legacy 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 750954778663860db3fbd6af228869b8002489f80ef76706494c46cb7d48914f
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-orchard 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 c0e11d9f6ae45c1b38d6f549c4c261b724a4ed21f2ba3425d4606857fa04a5b0
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 7dda72e8ee366de6695920287b96b9dc2a3b464252346e49340fb7cfa885e8f3
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-pairing 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 ff27642fa1da0ed1cac35d05849d4d717d71123d1a41527d029511531b448373
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 ce06e146aaab2577becb18857b1ae0c4bb5c8c468b6424c7360ee92909173fbc
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-pasta-curves 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 c44217b06f4ef394c4812b714cf2d334d849187ff9bde959319202670c342e9d
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 a814a0f41b6e64d83868c7d2d4535e9e2888db06d1c3242e0cb2b1b30e05fd16
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-pczt 0.1.0-rc9.1
+SOURCE https://github.com/zakura-core/wallet-libraries
+ARCHIVE SHA256 b8aa73acece3fbaff76d1290974ef01e4e7cddd562664fadb04943c53eda2120
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Jack Grigg <jack@electriccoin.co>
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
+
+PACKAGE zakura-pir-protocol 0.0.1-rc7
+SOURCE https://github.com/zakura-core/wallet-libraries
+ARCHIVE SHA256 e897f0613fa8a1661dce823579352f9521dd385c1147a155e3f5dadd33d80405
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS 
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
+
+PACKAGE zakura-primitives 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 aac7cc2f8e126e02424a7acfde37080d9511cd7ae52bf5b2b5e2e379b9971304
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 66a37c64425c75c46078bc33a55484b48a1477c9b376080184dbac55fb066eb4
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-protocol 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 96b0bbe3829048669e0b724efafabdb3b6b2b6f98c823815e7bba60f6257589e
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 f3e4d7ec962e170da7bebee8b1b7c2d7fdb5141d665d89f8467f4770a4b9a7e0
+
+PACKAGE zakura-reddsa 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 d680be0c2b6fd1c5116bac7c43d66a88a9d5c34450df84462ff7fd95ac242cc7
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 e4696bf4ce0295699fe4321b2c32f79e48a3c22e826bc7edd9e1ec502034e9d9
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-redjubjub 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 3303a9709eec20ef34699f0ec7b0aa4a7ec0e0b52f6701407830af8af3d07592
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 9c9882a1812c9eabcfb42c4b1d682bf357c2639ddd29d15807b9926868c83a1c
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-sapling-crypto 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 053b821d21a09dfee2449e58d2e368b8114ccb2ca6476aa137df1bcd31d3f7a7
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 41cb7503965d634bd6b0609b31e7355c9aeb20e11a5e7c253565e23d21917d17
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-sensei-artifacts 0.2.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 707530ec1c9bc4c36517e5a625f5d38c02920e2f57f53189f2a1b192bced0467
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Sean Bowe <ewillbefull@gmail.com>
+NOTICE https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-sensei-macros 0.1.1
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 c668c69d28c9f35adbc3159c4f3527774daca9c80fd15ab812f445287ee532a7
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Sean Bowe <ewillbefull@gmail.com>
+NOTICE https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-sensei-shared 0.2.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 0b2aff3e13af2afdc80beda8e13b81f780dec46de0f2c746768f0409f3a95519
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Sean Bowe <ewillbefull@gmail.com>
+NOTICE https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-sensei 0.1.3
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 1c53a15f2f2674f3d64bfa3c4bb8589d018bafa83f9a2e9402913a089eb3b135
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Sean Bowe <ewillbefull@gmail.com>
+NOTICE https://raw.githubusercontent.com/zakura-core/common/a4551d88767de37fa139c71a343eaa1e027b5f5c/LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-sinsemilla 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 b8008e81969e83d129efffbfcb4aa707f338f2db519aad7637553f1aadd0ff27
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE COPYRIGHT SHA256 769ca0da7747094f993d5f66e1d89bc8014b4537102c681123c3279c4620cb56
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-transparent 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 b41ae3cfd2fcea7b6830f52ec9bcb912bdc54ffaa99296f6767413d537a6a5e9
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@gmail.com>
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 4e4148baf65ea0c815c65481c6add35545e32611edab6653d263a0e850135d2c
+
+PACKAGE zakura-udon 0.3.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 fbc0479dbf7fa7c6c7de8857238d3c3c2cbef2e9dd774ddd83e6bf2259a6fed3
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Sean Bowe <ewillbefull@gmail.com>
+NOTICE https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
+
+PACKAGE zakura-zcash-script 0.0.1
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 d6e8e9ee2f42d0925d6c95337746d698b0ecc9cf21c8e1e69587bda65cfc80f5
+DECLARED Apache-2.0
+SELECTED Apache-2.0
+AUTHORS Electric Coin Company <info@electriccoin.co>, Greg Pfeil <greg@technomadic.org>, Tamas Blummer <tamas.blummer@gmail.com>, Zcash Foundation <zebra@zfnd.org>
+NOTICE LICENSE-APACHE SHA256 c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
+
+PACKAGE zakura-zip321 5.4.0
+SOURCE https://github.com/zakura-core/common
+ARCHIVE SHA256 562f694173d67ffb412dcb1d52258f0b6458de29a626c81657b57bc0af870d9e
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Kris Nuttycombe <kris@electriccoin.co>
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 4e4148baf65ea0c815c65481c6add35545e32611edab6653d263a0e850135d2c
+
+PACKAGE zcash_encoding 0.5.1
+SOURCE https://github.com/zcash/librustzcash
+ARCHIVE SHA256 d5296e1755890ada7684e80cd75963b55f361aa895ebe1a0763eb534dc504bc9
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Jack Grigg <jack@electriccoin.co>, Kris Nuttycombe <kris@electriccoin.co>
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 e205942aefc85685b201f7ef18a65e40926ad2f8df962b772cf1097a165a4cbe
+
+
+===== NOTICE TEXT SHA256 249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe =====
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "{}"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright Individual contributors
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+
+
+===== NOTICE TEXT SHA256 6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6 =====
+Copyright (c) Individual contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+===== NOTICE TEXT SHA256 8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb =====
+                              Apache License
+                        Version 2.0, January 2004
+                     https://www.apache.org/licenses/LICENSE-2.0
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. Definitions.
+
+   "License" shall mean the terms and conditions for use, reproduction,
+   and distribution as defined by Sections 1 through 9 of this document.
+
+   "Licensor" shall mean the copyright owner or entity authorized by
+   the copyright owner that is granting the License.
+
+   "Legal Entity" shall mean the union of the acting entity and all
+   other entities that control, are controlled by, or are under common
+   control with that entity. For the purposes of this definition,
+   "control" means (i) the power, direct or indirect, to cause the
+   direction or management of such entity, whether by contract or
+   otherwise, or (ii) ownership of fifty percent (50%) or more of the
+   outstanding shares, or (iii) beneficial ownership of such entity.
+
+   "You" (or "Your") shall mean an individual or Legal Entity
+   exercising permissions granted by this License.
+
+   "Source" form shall mean the preferred form for making modifications,
+   including but not limited to software source code, documentation
+   source, and configuration files.
+
+   "Object" form shall mean any form resulting from mechanical
+   transformation or translation of a Source form, including but
+   not limited to compiled object code, generated documentation,
+   and conversions to other media types.
+
+   "Work" shall mean the work of authorship, whether in Source or
+   Object form, made available under the License, as indicated by a
+   copyright notice that is included in or attached to the work
+   (an example is provided in the Appendix below).
+
+   "Derivative Works" shall mean any work, whether in Source or Object
+   form, that is based on (or derived from) the Work and for which the
+   editorial revisions, annotations, elaborations, or other modifications
+   represent, as a whole, an original work of authorship. For the purposes
+   of this License, Derivative Works shall not include works that remain
+   separable from, or merely link (or bind by name) to the interfaces of,
+   the Work and Derivative Works thereof.
+
+   "Contribution" shall mean any work of authorship, including
+   the original version of the Work and any modifications or additions
+   to that Work or Derivative Works thereof, that is intentionally
+   submitted to Licensor for inclusion in the Work by the copyright owner
+   or by an individual or Legal Entity authorized to submit on behalf of
+   the copyright owner. For the purposes of this definition, "submitted"
+   means any form of electronic, verbal, or written communication sent
+   to the Licensor or its representatives, including but not limited to
+   communication on electronic mailing lists, source code control systems,
+   and issue tracking systems that are managed by, or on behalf of, the
+   Licensor for the purpose of discussing and improving the Work, but
+   excluding communication that is conspicuously marked or otherwise
+   designated in writing by the copyright owner as "Not a Contribution."
+
+   "Contributor" shall mean Licensor and any individual or Legal Entity
+   on behalf of whom a Contribution has been received by Licensor and
+   subsequently incorporated within the Work.
+
+2. Grant of Copyright License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   copyright license to reproduce, prepare Derivative Works of,
+   publicly display, publicly perform, sublicense, and distribute the
+   Work and such Derivative Works in Source or Object form.
+
+3. Grant of Patent License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   (except as stated in this section) patent license to make, have made,
+   use, offer to sell, sell, import, and otherwise transfer the Work,
+   where such license applies only to those patent claims licensable
+   by such Contributor that are necessarily infringed by their
+   Contribution(s) alone or by combination of their Contribution(s)
+   with the Work to which such Contribution(s) was submitted. If You
+   institute patent litigation against any entity (including a
+   cross-claim or counterclaim in a lawsuit) alleging that the Work
+   or a Contribution incorporated within the Work constitutes direct
+   or contributory patent infringement, then any patent licenses
+   granted to You under this License for that Work shall terminate
+   as of the date such litigation is filed.
+
+4. Redistribution. You may reproduce and distribute copies of the
+   Work or Derivative Works thereof in any medium, with or without
+   modifications, and in Source or Object form, provided that You
+   meet the following conditions:
+
+   (a) You must give any other recipients of the Work or
+       Derivative Works a copy of this License; and
+
+   (b) You must cause any modified files to carry prominent notices
+       stating that You changed the files; and
+
+   (c) You must retain, in the Source form of any Derivative Works
+       that You distribute, all copyright, patent, trademark, and
+       attribution notices from the Source form of the Work,
+       excluding those notices that do not pertain to any part of
+       the Derivative Works; and
+
+   (d) If the Work includes a "NOTICE" text file as part of its
+       distribution, then any Derivative Works that You distribute must
+       include a readable copy of the attribution notices contained
+       within such NOTICE file, excluding those notices that do not
+       pertain to any part of the Derivative Works, in at least one
+       of the following places: within a NOTICE text file distributed
+       as part of the Derivative Works; within the Source form or
+       documentation, if provided along with the Derivative Works; or,
+       within a display generated by the Derivative Works, if and
+       wherever such third-party notices normally appear. The contents
+       of the NOTICE file are for informational purposes only and
+       do not modify the License. You may add Your own attribution
+       notices within Derivative Works that You distribute, alongside
+       or as an addendum to the NOTICE text from the Work, provided
+       that such additional attribution notices cannot be construed
+       as modifying the License.
+
+   You may add Your own copyright statement to Your modifications and
+   may provide additional or different license terms and conditions
+   for use, reproduction, or distribution of Your modifications, or
+   for any such Derivative Works as a whole, provided Your use,
+   reproduction, and distribution of the Work otherwise complies with
+   the conditions stated in this License.
+
+5. Submission of Contributions. Unless You explicitly state otherwise,
+   any Contribution intentionally submitted for inclusion in the Work
+   by You to the Licensor shall be under the terms and conditions of
+   this License, without any additional terms or conditions.
+   Notwithstanding the above, nothing herein shall supersede or modify
+   the terms of any separate license agreement you may have executed
+   with Licensor regarding such Contributions.
+
+6. Trademarks. This License does not grant permission to use the trade
+   names, trademarks, service marks, or product names of the Licensor,
+   except as required for reasonable and customary use in describing the
+   origin of the Work and reproducing the content of the NOTICE file.
+
+7. Disclaimer of Warranty. Unless required by applicable law or
+   agreed to in writing, Licensor provides the Work (and each
+   Contributor provides its Contributions) on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+   implied, including, without limitation, any warranties or conditions
+   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+   PARTICULAR PURPOSE. You are solely responsible for determining the
+   appropriateness of using or redistributing the Work and assume any
+   risks associated with Your exercise of permissions under this License.
+
+8. Limitation of Liability. In no event and under no legal theory,
+   whether in tort (including negligence), contract, or otherwise,
+   unless required by applicable law (such as deliberate and grossly
+   negligent acts) or agreed to in writing, shall any Contributor be
+   liable to You for damages, including any direct, indirect, special,
+   incidental, or consequential damages of any character arising as a
+   result of this License or out of the use or inability to use the
+   Work (including but not limited to damages for loss of goodwill,
+   work stoppage, computer failure or malfunction, or any and all
+   other commercial damages or losses), even if such Contributor
+   has been advised of the possibility of such damages.
+
+9. Accepting Warranty or Additional Liability. While redistributing
+   the Work or Derivative Works thereof, You may choose to offer,
+   and charge a fee for, acceptance of support, warranty, indemnity,
+   or other liability obligations and/or rights consistent with this
+   License. However, in accepting such obligations, You may act only
+   on Your own behalf and on Your sole responsibility, not on behalf
+   of any other Contributor, and only if You agree to indemnify,
+   defend, and hold each Contributor harmless for any liability
+   incurred by, or claims asserted against, such Contributor by reason
+   of your accepting any such warranty or additional liability.
+
+END OF TERMS AND CONDITIONS
+
+APPENDIX: How to apply the Apache License to your work.
+
+   To apply the Apache License to your work, attach the following
+   boilerplate notice, with the fields enclosed by brackets "[]"
+   replaced with your own identifying information. (Don't include
+   the brackets!)  The text should be enclosed in the appropriate
+   comment syntax for the file format. We also recommend that a
+   file or class name and description of purpose be included on the
+   same "printed page" as the copyright notice for easier
+   identification within third-party archives.
+
+Copyright [yyyy] [name of copyright owner]
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+
+===== NOTICE TEXT SHA256 a702b904725c6ca456fec4df542c719636750051460893e6c09be7f311f9d56c =====
+Copyright (c) The Zakura Contributors
+
+Copyrights in the "zakura-equihash" library are retained by their contributors. No
+copyright assignment is required to contribute to the "zakura-equihash"
+library.
+
+The "zakura-equihash" library is licensed under either of
+
+ * Apache License, Version 2.0, (see ./LICENSE-APACHE or http://www.apache.org/licenses/LICENSE-2.0)
+ * MIT license (see ./LICENSE-MIT or http://opensource.org/licenses/MIT)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in the work by you, as defined in the Apache-2.0
+license, shall be dual licensed as above, without any additional terms or
+conditions.
+
+==============================================================================
+
+This library began as a fork of the "equihash" crate. The original copyright
+notices are preserved below:
+
+  Copyright (c) 2020-2022 The Zcash developers
+
+
+===== NOTICE TEXT SHA256 b713142cd41ae978fa076a9bb13052610b34f02fba66b90ec0fcb950ba4b18a8 =====
+Copyright (c) The Zakura Contributors
+
+Copyrights in the "zakura-halo2-proofs" library are retained by their contributors. No
+copyright assignment is required to contribute to the "zakura-halo2-proofs"
+library.
+
+The "zakura-halo2-proofs" library is licensed under either of
+
+ * Apache License, Version 2.0, (see ./LICENSE-APACHE or http://www.apache.org/licenses/LICENSE-2.0)
+ * MIT license (see ./LICENSE-MIT or http://opensource.org/licenses/MIT)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in the work by you, as defined in the Apache-2.0
+license, shall be dual licensed as above, without any additional terms or
+conditions.
+
+==============================================================================
+
+This library began as a fork of the "halo2_proofs" crate. The original copyright
+notices are preserved below:
+
+  Copyright (c) 2020-2022 The Electric Coin Company
+  Copyright (c) 2022 The Halo 2 developers
+
+==============================================================================
+
+The `circuit::floor_planner::v1::legacy_pdqsort` module was previously the
+"zakura-halo2-legacy-pdqsort" crate, which began as a fork of the
+"halo2_legacy_pdqsort" crate. That crate is a copy of the `core::slice::sort`
+module from the Rust 1.56.1 standard library (Copyright (c) The Rust Project
+Developers, licensed under Apache-2.0 or MIT). The original copyright notices
+are preserved below:
+
+  Copyright (c) 2023 The Electric Coin Company
+  Copyright (c) 2023 The Halo 2 developers
+
+
+===== NOTICE TEXT SHA256 c962ee4d1d05ddc138b202b2540219ebc57893fcf97b364852094a9a94ce1365 =====
+Copyright 2012-2016 The Rust Project Developers.
+Copyright 2016-2026 Frank Denis.
+
+Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+<LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+option.
+
+
+===== NOTICE TEXT SHA256 cb5aedb296c5246d1f22e9099f925a65146f9f0d6b4eebba97fd27a6cdbbab2d =====
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+===== NOTICE TEXT SHA256 d28958ec241a483a1566751973b2ee07d127ee26bb688721d0f57651ec424892 =====
+# zakura-filters
+
+The byte codec shared by transparent activity filters and receiver-directory filters.
+It contains a Golomb-coded set writer, a bit reader, and canonical CompactSize
+integer encoding/decoding. It does not interpret scripts, addresses, transactions,
+chain identities, or publication metadata.
+
+The writer and bit operations were extracted from rust-bitcoin **0.32.102**
+(`src/bip158.rs`, CC0-1.0), whose attribution to Tamas Blummer's murmel
+implementation is retained in the source. CompactSize follows that version's
+`src/consensus/encode.rs`. SipHash-2-4 is provided by `siphasher`; no hash
+implementation is maintained here. I/O uses the standard library traits and
+errors, retaining the previous codec's consumption and failure semantics.
+Dependency-graph verification
+uses the exactly pinned Bitcoin implementation as an independent oracle, together
+with the official BIP 158 vectors and the applications' profile comparisons:
+
+```sh
+python3 scripts/dev.py verify --only dependency-graph
+```
+
+Ordinary workspace tests retain the malformed-input and output-failure checks
+without compiling Bitcoin's transaction, key and secp256k1 code.
+
+Callers must validate the full filter: bound counts and allocations, check decoded
+ranges, padding and trailing bytes, and choose the correct application keys and
+parameters. The low-level reader alone makes no claim about a filter's validity
+or completeness. Filter profiles and their wire formats remain in the consumers.
+
+
+===== NOTICE TEXT SHA256 f9c4c77baa3828004ee54b8a4f2db2e88ed44a6237a493965bf551fac0fcb62d =====
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
