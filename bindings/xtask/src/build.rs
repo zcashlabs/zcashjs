@@ -22,15 +22,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
     validate_paths(&output, &cache)?;
     tools::archives(env::consts::OS, env::consts::ARCH)?;
     let mut run = Runner::new();
-    let git = |args: &[&str]| -> Result<String> {
-        Ok(Runner::new().capture(root, "git", args)?.trim().into())
-    };
-    if !git(&["diff", "HEAD", "--"])?.is_empty() {
-        return Err(
-            "commit tracked source changes first so the build receipt identifies the source".into(),
-        );
-    }
-    let revision = git(&["rev-parse", "HEAD"])?;
+    let Source { revision, commit } = source(root)?;
     let toolchain: toml::Value = fs::read_to_string(root.join("rust-toolchain.toml"))?.parse()?;
     let channel = toolchain["toolchain"]["channel"]
         .as_str()
@@ -183,7 +175,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
         )?;
         codecs[name] = sha(&output.join(name).join("receipt.json"))?.into();
     }
-    if !git(&["diff", "HEAD", "--"])?.is_empty() || git(&["rev-parse", "HEAD"])? != revision {
+    if source(root).map(|after| after.revision != revision).unwrap_or(true) {
         return Err("tracked sources changed during the build".into());
     }
     let (system, machine) = match (env::consts::OS, env::consts::ARCH) {
@@ -197,8 +189,9 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
             "format": "zcash-js-native-build/1",
             "complete": true,
             "revision": revision,
+            "commit": commit,
             "host": {"system": system, "machine": machine},
-            "tree": git(&["rev-parse", "HEAD^{tree}"])?,
+            "tree": revision,
             "lockSha256": sha(&root.join("Cargo.lock"))?,
             "nativePolicy": {}, // No upstream crate is patched (#46); kept for receipt readers.
             "packages": packages,

@@ -25,7 +25,8 @@ jobs:
           path: |
             .cache/native
             .cache/proving
-          key: sdk-native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/native-source.json', 'scripts/build-native-wallet.js', 'src/wallet/proving-assets.ts') }}
+          key: sdk-native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bindings/**', 'scripts/build-native-wallet.js', 'src/wallet/proving-assets.ts') }}
+          restore-keys: sdk-native-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
       - run: npm run check
       # The native build is Linux-only; the built SDK (portable WASM + JS glue) is

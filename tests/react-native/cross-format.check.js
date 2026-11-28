@@ -9,8 +9,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '../..');
-const pin = JSON.parse(readFileSync(join(root, 'scripts/native-source.json'), 'utf8'));
-const mobile = join(root, '.cache/native', pin.revision ?? pin.release, 'mobile-host');
+const { buildMobileHost } = await import('../../scripts/build-native-wallet.js');
+const mobile = buildMobileHost();
 
 test('an encrypted wallet written by Node opens natively and back', { timeout: 600000 }, async () => {
   const sdk = await import('../../dist/src/index.js');
@@ -32,7 +32,7 @@ test('an encrypted wallet written by Node opens natively and back', { timeout: 6
     const output = execFileSync(process.execPath, ['--import', './register.mjs', 'cross-native.mjs', path,
       Buffer.from(key).toString('hex'), accountId], {
       cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
-      env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zakura-native-bridge'),
+      env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zcashjs-native-bridge'),
         ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs') },
     });
     assert.match(output, /native ok/);

@@ -1,4 +1,4 @@
-// Generated for React Native builds from the zakura-bindings JS glue with the native
+// Generated for React Native builds from the bindings/ JS glue with the native
 // binding shim in place of wasm-bindgen output (scripts/build-react-native.js).
 import type { NativeTransport } from './platform.js';
 import type { InitializedViews, InitializedSigners } from '../wallet/session.js';
@@ -30,5 +30,5 @@ export function createStatelessBindings(transport: NativeTransport): {
 export function initializeNativeWalletRuntime(bindings: unknown): NativeWalletRuntime;
 export function viewsForStorage(storage: NativeOpenedStorage): InitializedViews;
 export function consensusContext(format: string, parameters: Uint8Array, height: number): unknown;
-/** Native revision this SDK build was produced against (scripts/native-source.json). */
+/** Native revision this SDK build was produced against (the git tree of bindings/). */
 export const expectedNativeRevision: string;

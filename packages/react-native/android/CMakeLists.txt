@@ -11,9 +11,9 @@ if(NOT ANDROID_ABI MATCHES "^(arm64-v8a|x86_64)$")
     "Set reactNativeArchitectures=arm64-v8a,x86_64 in android/gradle.properties, or use the Expo config plugin.")
 endif()
 
-add_library(zakura_bindings_native SHARED IMPORTED)
-set_target_properties(zakura_bindings_native PROPERTIES
-  IMPORTED_LOCATION ${CMAKE_CURRENT_LIST_DIR}/src/main/jniLibs/${ANDROID_ABI}/libzakura_bindings_native.so)
+add_library(zcashjs_bindings_native SHARED IMPORTED)
+set_target_properties(zcashjs_bindings_native PROPERTIES
+  IMPORTED_LOCATION ${CMAKE_CURRENT_LIST_DIR}/src/main/jniLibs/${ANDROID_ABI}/libzcashjs_bindings_native.so)
 
 add_library(react_codegen_zakura_native OBJECT
   ${ZAKURA_ROOT}/cpp/NativeZakura.cpp
@@ -21,4 +21,4 @@ add_library(react_codegen_zakura_native OBJECT
 target_include_directories(react_codegen_zakura_native PUBLIC ${ZAKURA_ROOT}/cpp ${ZAKURA_ROOT}/include)
 # React Native >= 0.76 merges its native libraries into libreactnative.so.
 target_link_libraries(react_codegen_zakura_native jsi reactnative react_codegen_ZakuraNativeSpec
-  zakura_bindings_native)
+  zcashjs_bindings_native)

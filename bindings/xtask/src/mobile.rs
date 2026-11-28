@@ -27,11 +27,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String]) -> Re
     if output.try_exists()? {
         return Err(format!("output already exists: {}", output.display()).into());
     }
-    let git = |args: &[&str]| -> Result<String> { Ok(Runner::new().capture(root, "git", args)?.trim().into()) };
-    if !git(&["diff", "HEAD", "--"])?.is_empty() {
-        return Err("commit tracked source changes first so the build receipt identifies the source".into());
-    }
-    let revision = git(&["rev-parse", "HEAD"])?;
+    let Source { revision, commit } = source(root)?;
     let toolchain: toml::Value = fs::read_to_string(root.join("rust-toolchain.toml"))?.parse()?;
     let channel = toolchain["toolchain"]["channel"].as_str().ok_or("missing Rust toolchain channel")?;
     let mut run = Runner::new();
@@ -149,7 +145,8 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String]) -> Re
     write_json(&output.join("native-build.json"), &json!({
         "format": "zakura-native-build/1",
         "revision": revision,
-        "tree": git(&["rev-parse", "HEAD^{tree}"])?,
+        "commit": commit,
+        "tree": revision,
         "lockSha256": sha(&root.join("Cargo.lock"))?,
         "dependencyGraphSha256": graph_sha,
         "abiVersion": 1,

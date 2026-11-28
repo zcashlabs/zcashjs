@@ -1,4 +1,4 @@
-// Assemble packages/react-native (@zcashlabs/zcash.js-native) from a zakura-bindings
+// Assemble packages/react-native (@zcashlabs/zcash.js-native) from a bindings/
 // `cargo xtask build-mobile` output: Android jniLibs, the iOS XCFramework, the C
 // header and the build receipt. The native revision must equal the SDK's pin so the
 // JS glue in dist/react-native and the native library come from one source.
@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { nativeSource } from './build-native-wallet.js';
 
 assert.equal(process.argv.length, 3, 'usage: node scripts/build-react-native-package.js MOBILE_BUILD_OUTPUT');
 const root = resolve(import.meta.dirname, '..');
@@ -15,10 +16,9 @@ const sha = path => createHash('sha256').update(readFileSync(path)).digest('hex'
 const receipt = JSON.parse(readFileSync(join(mobile, 'native-build.json'), 'utf8'));
 assert.equal(receipt.format, 'zakura-native-build/1');
 assert.equal(receipt.abiVersion, 1);
-const pin = JSON.parse(readFileSync(join(root, 'scripts/native-source.json'), 'utf8'));
 const sdk = JSON.parse(readFileSync(join(root, 'dist/react-native/build.json'), 'utf8'));
 assert.equal(receipt.revision, sdk.nativeRevision, 'native build and dist/react-native come from different revisions');
-if (pin.revision) assert.equal(receipt.revision, pin.revision, 'native build differs from scripts/native-source.json');
+assert.equal(receipt.revision, nativeSource({ requireClean: false }).revision, 'native build differs from the committed bindings/');
 for (const [name, hash] of Object.entries(receipt.artifacts)) assert.equal(sha(join(mobile, name)), hash, `artifact ${name}`);
 const files = dir => readdirSync(dir).flatMap(name => {
   const path = join(dir, name);
@@ -32,7 +32,7 @@ if (existsSync(android)) {
   rmSync(join(pkg, 'android/src/main/jniLibs'), { recursive: true, force: true });
   cpSync(android, join(pkg, 'android/src/main/jniLibs'), { recursive: true });
   for (const abi of ['arm64-v8a', 'x86_64']) {
-    assert.ok(existsSync(join(pkg, 'android/src/main/jniLibs', abi, 'libzakura_bindings_native.so')), `missing ${abi}`);
+    assert.ok(existsSync(join(pkg, 'android/src/main/jniLibs', abi, 'libzcashjs_bindings_native.so')), `missing ${abi}`);
   }
 }
 if (existsSync(ios)) {

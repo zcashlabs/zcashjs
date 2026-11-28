@@ -10,7 +10,7 @@ No Rust crate, WASM module, serializer, VFS or host transport is implemented by 
 
 ::: info Native front-end
 React Native runs the same host contract over the native library
-(`zakura-bindings-native`) instead of WebAssembly. One runtime is one Rust owner
+(`zcashjs-bindings-native`) instead of WebAssembly. One runtime is one Rust owner
 thread with its own wallet domain, like one WebAssembly instance per worker. The same
 JS glue drives it, with the same commands, error codes and handle rules; a
 native/WebAssembly parity suite checks this. Native code ships inside the signed app

@@ -28,7 +28,8 @@ jobs:
           path: |
             .cache/native
             .cache/proving
-          key: rn-native-${{ runner.os }}-${{ hashFiles('scripts/native-source.json', 'scripts/build-native-wallet.js', 'src/wallet/proving-assets.ts') }}
+          key: rn-native-${{ runner.os }}-${{ hashFiles('bindings/**', 'scripts/build-native-wallet.js', 'src/wallet/proving-assets.ts') }}
+          restore-keys: rn-native-${{ runner.os }}-
       - run: npm ci
       - run: npm run build
       - run: node --test tests/runtime/text-decoder.test.js tests/runtime/local-channel.test.js
@@ -59,13 +60,14 @@ jobs:
             .cache/native
             .cache/proving
             build/hermes-check
-          key: rn-hermes-${{ runner.os }}-${{ hashFiles('scripts/native-source.json', 'scripts/test-hermes.sh') }}
+          key: rn-hermes-${{ runner.os }}-${{ hashFiles('bindings/**', 'scripts/test-hermes.sh') }}
+          restore-keys: rn-hermes-${{ runner.os }}-
       - run: sudo apt-get update && sudo apt-get install -y cmake libicu-dev
       - run: npm ci
       - run: npm run build
       - run: npm run test:hermes
 
-  # Native libraries from the pinned zakura-bindings revision.
+  # Native libraries built from bindings/.
   mobile:
     name: Native ${{ matrix.target }}
     needs: simulate
@@ -86,18 +88,10 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci --ignore-scripts
-      - name: Pinned bindings source
-        id: source
-        run: |
-          node --input-type=module -e "
-            import { checkoutNativeSource, nativeSource } from './scripts/build-native-wallet.js';
-            const { source } = checkoutNativeSource(nativeSource, '.cache/native');
-            console.log('path=' + source);
-          " >> "$GITHUB_OUTPUT"
       - name: Build
         # The runner image provides ANDROID_NDK_LATEST_HOME as a shell variable.
         run: ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-}" cargo xtask build-mobile --targets ${{ matrix.target }} --output "$RUNNER_TEMP/native" --cache "$RUNNER_TEMP/cache"
-        working-directory: ${{ steps.source.outputs.path }}
+        working-directory: bindings
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.target }}

@@ -38,13 +38,8 @@ if [ ! -d "$work/babel/node_modules/@react-native/babel-preset" ]; then
     && npm install --ignore-scripts --no-audit --no-fund @babel/core@7 "@react-native/babel-preset@$RN_VERSION" >/dev/null)
 fi
 
-# The native library at the pinned revision (host build).
-revision="$(node -p "require('$root/scripts/native-source.json').revision")"
-native="$root/.cache/native/$revision/mobile-host"
-if [ ! -f "$native/native-build.json" ]; then
-  (cd "$root/.cache/native/$revision/source" && cargo xtask build-mobile --targets host --output "$native" \
-    --cache "$root/.cache/native/cache")
-fi
+# The native library built from bindings/ (host build, cached per bindings/ tree).
+native="$(cd "$root" && node --input-type=module -e "import { buildMobileHost } from './scripts/build-native-wallet.js'; console.log(buildMobileHost());")"
 
 HERMES_SRC="$work/hermes-src" HERMES_BUILD="$work/hermes-build" RN_ROOT="$rn" POLYFILLS="$work/polyfills/node_modules" \
   NATIVE="$native" BABEL="$work/babel/node_modules" node "$root/tests/react-native/hermes/run.mjs"
