@@ -1644,68 +1644,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zakura-bindings-core"
-version = "0.1.0"
-dependencies = [
- "bip39",
- "getrandom 0.4.3",
- "hex",
- "incrementalmerkletree",
- "postcard",
- "prost",
- "rand_core 0.10.1",
- "rayon",
- "rusqlite",
- "secp256k1",
- "secrecy",
- "serde_json",
- "sha2 0.10.9",
- "uuid",
- "zakura-address",
- "zakura-client-backend",
- "zakura-client-sqlite",
- "zakura-keys",
- "zakura-note-encryption",
- "zakura-orchard",
- "zakura-pczt",
- "zakura-primitives",
- "zakura-protocol",
- "zakura-sapling-crypto",
- "zakura-transparent",
- "zakura-zcash-script",
- "zip32",
-]
-
-[[package]]
-name = "zakura-bindings-native"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "getrandom 0.4.3",
- "hkdf",
- "hmac 0.12.1",
- "libc",
- "rusqlite",
- "serde_json",
- "sha2 0.10.9",
- "zakura-bindings-core",
- "zakura-lightwire",
-]
-
-[[package]]
-name = "zakura-bindings-wasm"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.4.3",
- "rayon",
- "rusqlite",
- "time",
- "uuid",
- "wasm-bindgen",
- "zakura-bindings-core",
-]
-
-[[package]]
 name = "zakura-bls12-381"
 version = "5.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2286,6 +2224,68 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ded3f58b93486aa79b85acba1001f5298f27a46489859934954d262533ee2915"
 dependencies = [
  "blake2b_simd",
+]
+
+[[package]]
+name = "zcashjs-bindings-core"
+version = "0.1.0"
+dependencies = [
+ "bip39",
+ "getrandom 0.4.3",
+ "hex",
+ "incrementalmerkletree",
+ "postcard",
+ "prost",
+ "rand_core 0.10.1",
+ "rayon",
+ "rusqlite",
+ "secp256k1",
+ "secrecy",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
+ "zakura-address",
+ "zakura-client-backend",
+ "zakura-client-sqlite",
+ "zakura-keys",
+ "zakura-note-encryption",
+ "zakura-orchard",
+ "zakura-pczt",
+ "zakura-primitives",
+ "zakura-protocol",
+ "zakura-sapling-crypto",
+ "zakura-transparent",
+ "zakura-zcash-script",
+ "zip32",
+]
+
+[[package]]
+name = "zcashjs-bindings-native"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "getrandom 0.4.3",
+ "hkdf",
+ "hmac 0.12.1",
+ "libc",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "zakura-lightwire",
+ "zcashjs-bindings-core",
+]
+
+[[package]]
+name = "zcashjs-bindings-wasm"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "rayon",
+ "rusqlite",
+ "time",
+ "uuid",
+ "wasm-bindgen",
+ "zcashjs-bindings-core",
 ]
 
 [[package]]

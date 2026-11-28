@@ -1,6 +1,6 @@
 [package]
-name = "zakura-bindings-wasm"
-description = "wasm-bindgen front-end for zakura-bindings-core"
+name = "zcashjs-bindings-wasm"
+description = "wasm-bindgen front-end for zcashjs-bindings-core"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -12,14 +12,14 @@ crate-type = ["rlib", "cdylib"]
 
 [features]
 default = ["viewing", "birthday", "standalone-pczt"]
-viewing = ["zakura-bindings-core/viewing"]
-birthday = ["zakura-bindings-core/birthday", "dep:getrandom"]
-standalone-pczt = ["zakura-bindings-core/standalone-pczt"]
-wallet-storage = ["zakura-bindings-core/wallet-storage", "standalone-pczt", "dep:rusqlite", "dep:getrandom", "dep:uuid", "dep:time"]
-wallet-threaded = ["wallet-storage", "zakura-bindings-core/wallet-threaded", "dep:rayon"]
+viewing = ["zcashjs-bindings-core/viewing"]
+birthday = ["zcashjs-bindings-core/birthday", "dep:getrandom"]
+standalone-pczt = ["zcashjs-bindings-core/standalone-pczt"]
+wallet-storage = ["zcashjs-bindings-core/wallet-storage", "standalone-pczt", "dep:rusqlite", "dep:getrandom", "dep:uuid", "dep:time"]
+wallet-threaded = ["wallet-storage", "zcashjs-bindings-core/wallet-threaded", "dep:rayon"]
 
 [dependencies]
-zakura-bindings-core = { path = "../core", default-features = false }
+zcashjs-bindings-core = { path = "../core", default-features = false }
 wasm-bindgen = "=0.2.128"
 rayon = { version = "=1.12.0", optional = true }
 rusqlite = { version = "=0.37.0", features = ["bundled", "array"], optional = true }

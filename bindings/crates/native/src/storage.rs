@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use zakura_bindings_core::{api, host::Host};
+use zcashjs_bindings_core::{api, host::Host};
 
 pub const KEY_MISMATCH: &str = "STORAGE_KEY_MISMATCH";
 
@@ -34,7 +34,7 @@ impl Host for NativeHost {
 static HOST: NativeHost = NativeHost;
 
 pub fn install_host() -> Result<(), String> {
-    zakura_bindings_core::host::install(&HOST).map_err(String::from)
+    zcashjs_bindings_core::host::install(&HOST).map_err(String::from)
 }
 
 /// Held ownership of one storage directory; dropping releases the lock.

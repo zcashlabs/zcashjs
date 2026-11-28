@@ -1,5 +1,5 @@
 [package]
-name = "zakura-bindings-core"
+name = "zcashjs-bindings-core"
 description = "Target-neutral Zakura wallet and codec logic shared by the WASM and native front-ends"
 version = "0.1.0"
 edition = "2024"

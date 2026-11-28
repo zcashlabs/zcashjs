@@ -81,9 +81,9 @@ cargo xtask generate --check
 
 | Path | Contents |
 | --- | --- |
-| `crates/core` | `zakura-bindings-core`: all wallet and codec logic, target-neutral. `api.rs` lists the exported surface; `host.rs` is what a front-end supplies (clock, SQLite open/policy, thread-pool readiness). |
-| `crates/wasm` | `zakura-bindings-wasm`: `#[wasm_bindgen]` wrappers with the generated `bindings.js` names, the SQLite VFS adapter (`wallet-host/adapter.c`) and the WASM thread pool. |
-| `crates/native` | `zakura-bindings-native`: a C ABI (`include/zakura_native.h`) for iOS, Android and host tests, with owner-thread runtimes, native storage (owner lock, `zakura-enc` encryption VFS) and natively verified proving parameters. `js/bindings.mjs` presents the `bindings.js` interface over it. |
+| `crates/core` | `zcashjs-bindings-core`: all wallet and codec logic, target-neutral. `api.rs` lists the exported surface; `host.rs` is what a front-end supplies (clock, SQLite open/policy, thread-pool readiness). |
+| `crates/wasm` | `zcashjs-bindings-wasm`: `#[wasm_bindgen]` wrappers with the generated `bindings.js` names, the SQLite VFS adapter (`wallet-host/adapter.c`) and the WASM thread pool. |
+| `crates/native` | `zcashjs-bindings-native`: a C ABI (`include/zakura_native.h`) for iOS, Android and host tests, with owner-thread runtimes, native storage (owner lock, `zakura-enc` encryption VFS) and natively verified proving parameters. `js/bindings.mjs` presents the `bindings.js` interface over it. |
 | `lightwire`, `transparent-address` | Separately locked codec crates for the WASM codec builds. |
 | `*.mjs`, `wallet-host/*.mjs` | JS glue shared by both front-ends. |
 
@@ -95,7 +95,7 @@ cargo xtask build-mobile --targets ios --output build/native-ios   # macOS with 
 cargo xtask build-mobile --targets host --output build/native-host # host library + test bridge
 ```
 
-Outputs: `android/jniLibs/<abi>/libzakura_bindings_native.so` (arm64-v8a, x86_64),
+Outputs: `android/jniLibs/<abi>/libzcashjs_bindings_native.so` (arm64-v8a, x86_64),
 `ios/ZakuraNative.xcframework`, `include/`, `js/` and `native-build.json`, which records
 artifact hashes, the source revision, the dependency-graph digest and toolchains.
 The libraries report the same revision and digest at runtime (`identity()`). zcash.js
@@ -104,11 +104,11 @@ packages them as `@zcashlabs/zcash.js-native`.
 Native checks:
 
 ```sh
-WALLET_TEST_ROOT=$(mktemp -d) cargo test --locked -p zakura-bindings-core --features wallet-storage
-cargo test --locked -p zakura-bindings-native
+WALLET_TEST_ROOT=$(mktemp -d) cargo test --locked -p zcashjs-bindings-core --features wallet-storage
+cargo test --locked -p zcashjs-bindings-native
 cargo xtask build --output build/sdk && cargo xtask build-mobile --targets host --output build/native-host
-node tests/native-parity.mjs build/sdk build/native-host/host/zakura-native-bridge
-cc crates/native/tests/abi.c -Icrates/native/include -Lbuild/native-host/host -lzakura_bindings_native -o abi \
+node tests/native-parity.mjs build/sdk build/native-host/host/zcashjs-native-bridge
+cc crates/native/tests/abi.c -Icrates/native/include -Lbuild/native-host/host -lzcashjs_bindings_native -o abi \
   && LD_LIBRARY_PATH=build/native-host/host ./abi
 ```
 

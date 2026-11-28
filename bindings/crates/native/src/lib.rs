@@ -1,4 +1,4 @@
-//! Native front-end for zakura-bindings-core.
+//! Native front-end for zcashjs-bindings-core.
 //!
 //! A small C ABI (see `include/zakura_native.h`) carries the same functions,
 //! argument orders and string error codes as the wasm-bindgen exports, so the

@@ -1,4 +1,4 @@
-//! `cargo xtask build-mobile`: zakura-bindings-native for React Native.
+//! `cargo xtask build-mobile`: zcashjs-bindings-native for React Native.
 //!
 //! - android: arm64-v8a and x86_64 shared libraries (jniLibs layout), via the NDK in
 //!   ANDROID_NDK_HOME (API level 24).
@@ -39,7 +39,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String]) -> Re
     run.set("CARGO_TARGET_DIR", cache.join("target/native"));
     run.set("ZAKURA_NATIVE_REVISION", &revision);
     // The graph digest covers exactly what the native library links.
-    let graph = run.capture(root, "cargo", &["tree", "--locked", "-p", "zakura-bindings-native", "-e", "normal,build",
+    let graph = run.capture(root, "cargo", &["tree", "--locked", "-p", "zcashjs-bindings-native", "-e", "normal,build",
         "--target", "all", "--prefix", "none", "-f", "{p}"])?;
     let mut lines: Vec<&str> = graph.lines().map(|l| l.trim_end_matches(" (*)")).collect();
     lines.sort_unstable();
@@ -53,7 +53,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String]) -> Re
         Ok(())
     }
     let cargo = |run: &Runner, target: Option<&str>, kind: &[&str]| -> Result<()> {
-        let mut args = vec!["build", "--locked", "--profile", "mobile", "-p", "zakura-bindings-native"];
+        let mut args = vec!["build", "--locked", "--profile", "mobile", "-p", "zcashjs-bindings-native"];
         args.extend_from_slice(kind);
         if let Some(target) = target { args.extend(["--target", target]); }
         run.run(root, "cargo", &args)
@@ -66,11 +66,11 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String]) -> Re
     for target in targets {
         match target.as_str() {
             "host" => {
-                cargo(&run, None, &["--lib", "--bin", "zakura-native-bridge"])?;
+                cargo(&run, None, &["--lib", "--bin", "zcashjs-native-bridge"])?;
                 let dir = output.join("host");
                 fs::create_dir_all(&dir)?;
-                let library = format!("{}zakura_bindings_native{}", env::consts::DLL_PREFIX, env::consts::DLL_SUFFIX);
-                for file in [library.as_str(), "zakura-native-bridge"] {
+                let library = format!("{}zcashjs_bindings_native{}", env::consts::DLL_PREFIX, env::consts::DLL_SUFFIX);
+                for file in [library.as_str(), "zcashjs-native-bridge"] {
                     fs::copy(built(None, file), dir.join(file))?;
                     record(&mut artifacts, format!("host/{file}"), &dir.join(file))?;
                 }
@@ -106,8 +106,8 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String]) -> Re
                     cargo(&android, Some(triple), &["--lib"])?;
                     let dir = output.join("android/jniLibs").join(abi);
                     fs::create_dir_all(&dir)?;
-                    fs::copy(built(Some(triple), "libzakura_bindings_native.so"), dir.join("libzakura_bindings_native.so"))?;
-                    record(&mut artifacts, format!("android/jniLibs/{abi}/libzakura_bindings_native.so"), &dir.join("libzakura_bindings_native.so"))?;
+                    fs::copy(built(Some(triple), "libzcashjs_bindings_native.so"), dir.join("libzcashjs_bindings_native.so"))?;
+                    record(&mut artifacts, format!("android/jniLibs/{abi}/libzcashjs_bindings_native.so"), &dir.join("libzcashjs_bindings_native.so"))?;
                 }
             }
             "ios" => {
@@ -116,12 +116,12 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String]) -> Re
                 for triple in std::iter::once(IOS_DEVICE).chain(IOS_SIMULATOR.iter().copied()) {
                     run.run(root, "rustup", &["target", "add", triple, "--toolchain", channel])?;
                     cargo(&run, Some(triple), &["--lib"])?;
-                    libraries.push((triple, built(Some(triple), "libzakura_bindings_native.a")));
+                    libraries.push((triple, built(Some(triple), "libzcashjs_bindings_native.a")));
                 }
                 // One fat simulator library (arm64 + x86_64), then the XCFramework.
                 let staging = output.join("ios-staging");
                 fs::create_dir_all(staging.join("simulator"))?;
-                let simulator = staging.join("simulator/libzakura_bindings_native.a");
+                let simulator = staging.join("simulator/libzcashjs_bindings_native.a");
                 let mut lipo = vec!["-create".to_string(), "-output".into(), text(&simulator).into()];
                 lipo.extend(libraries.iter().filter(|(t, _)| *t != IOS_DEVICE).map(|(_, p)| text(p).to_string()));
                 run.run(root, "lipo", &lipo.iter().map(String::as_str).collect::<Vec<_>>())?;

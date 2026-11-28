@@ -1,6 +1,6 @@
 /* C ABI smoke test: symbols, header, encoding and runtime lifecycle.
- *   cargo build --release -p zakura-bindings-native
- *   cc crates/native/tests/abi.c -Icrates/native/include -Ltarget/release -lzakura_bindings_native -o abi
+ *   cargo build --release -p zcashjs-bindings-native
+ *   cc crates/native/tests/abi.c -Icrates/native/include -Ltarget/release -lzcashjs_bindings_native -o abi
  *   LD_LIBRARY_PATH=target/release ./abi        (DYLD_LIBRARY_PATH on macOS) */
 #include <stdio.h>
 #include <string.h>

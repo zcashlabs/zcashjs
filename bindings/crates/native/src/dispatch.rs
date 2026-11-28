@@ -1,10 +1,10 @@
-//! Name-based dispatch onto `zakura_bindings_core::api`. Names and argument orders
+//! Name-based dispatch onto `zcashjs_bindings_core::api`. Names and argument orders
 //! match the wasm-bindgen exports, so the JS binding shim mirrors `bindings.js`.
 use crate::wire::{Args, Value};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use zakura_bindings_core::api;
+use zcashjs_bindings_core::api;
 
 type Outcome = Result<Value, String>;
 

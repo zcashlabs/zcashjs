@@ -2,8 +2,8 @@
 // the native C ABI (via its JS shim) must give identical results and identical thrown
 // values (string codes, Error messages). Run after `cargo xtask build`:
 //
-//   cargo build --release -p zakura-bindings-native --bin zakura-native-bridge
-//   node tests/native-parity.mjs build/sdk target/release/zakura-native-bridge
+//   cargo build --release -p zcashjs-bindings-native --bin zcashjs-native-bridge
+//   node tests/native-parity.mjs build/sdk target/release/zcashjs-native-bridge
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
