@@ -32,7 +32,7 @@ reopening are verified; these do not establish older-database compatibility.
 
 ## Build and test
 
-Use Node 22.23.4 (pinned in `.nvmrc`). Install the [build prerequisites](https://zcashlabs.github.io/zcashjs/api/building-locally.html), then:
+Use Node 22.23.4+, 24.22.1+ or 26.12.1+ (development pins 22.23.4 in `.nvmrc`). Install the [build prerequisites](https://zcashlabs.github.io/zcashjs/api/building-locally.html), then:
 
 ```sh
 npm ci
