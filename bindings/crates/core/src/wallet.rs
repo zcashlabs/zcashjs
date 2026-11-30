@@ -3,8 +3,9 @@ use std::{cell::RefCell, rc::Rc};
 use rusqlite::{Connection, OpenFlags};
 use zcash_client_sqlite::{WalletDb, util::Clock, wallet::init::WalletMigrator};
 
+#[doc(hidden)]
 #[derive(Clone)]
-struct HostClock;
+pub struct HostClock;
 impl Clock for HostClock {
     fn now(&self) -> std::time::SystemTime { crate::host::host().now() }
 }
@@ -13,7 +14,8 @@ impl Clock for HostClock {
 // real rusqlite close result on drop, retaining a failed connection until teardown.
 #[derive(Default)]
 struct CloseReceipt { failed: Option<Connection>, error: Option<String> }
-struct OwnedConnection { connection: Option<Connection>, receipt: Rc<RefCell<CloseReceipt>> }
+#[doc(hidden)]
+pub struct OwnedConnection { connection: Option<Connection>, receipt: Rc<RefCell<CloseReceipt>> }
 impl std::borrow::Borrow<Connection> for OwnedConnection {
     fn borrow(&self) -> &Connection { self.connection.as_ref().expect("owned connection") }
 }
@@ -32,6 +34,21 @@ impl Drop for OwnedConnection {
     }
 }
 type Wallet = WalletDb<OwnedConnection, super::Document, HostClock, rand_core::UnwrapErr<getrandom::SysRng>>;
+/// The open wallet's database, lent to the voting front-end by [`with_wallet`].
+#[cfg(feature = "voting")]
+pub type WalletDatabase = Wallet;
+/// Lends the open wallet `generation` to `f` on the owner thread, so the voting
+/// front-end runs `zcash_voting`'s wallet-side steps (note selection, snapshot
+/// witnesses, delegation preparation) on the database the engine already owns
+/// instead of opening it again. `f` must not call back into the wallet API.
+#[cfg(feature = "voting")]
+pub fn with_wallet<T>(generation: u32, f: impl FnOnce(&mut WalletDatabase) -> T) -> Result<T, String> {
+    DOMAIN.with(|domain| {
+        let mut domain = domain.borrow_mut();
+        let active = domain.active.iter_mut().find(|a| a.generation == generation).ok_or("STALE_HANDLE")?;
+        Ok(f(&mut active.wallet))
+    })
+}
 struct Active { transparent_checks: std::collections::BTreeSet<String>, scan_plan: Option<(String,serde_json::Value)>, wallet: Wallet, bytes: Vec<u8>, generation: u32, receipt: Rc<RefCell<CloseReceipt>> }
 #[derive(Default)]
 struct Domain { active: Vec<Active>, generation: u32, failed: Option<Rc<RefCell<CloseReceipt>>> }

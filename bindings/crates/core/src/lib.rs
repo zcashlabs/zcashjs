@@ -26,8 +26,10 @@ const UPGRADES: [NetworkUpgrade; 11] = [
 ];
 const KEYS: [&str; 11] = ["Overwinter", "Sapling", "Blossom", "Heartwood", "Canopy", "Nu5", "Nu6", "Nu6_1", "Nu6_2", "Nu6_3", "Nu7"];
 
+/// Network parameters document (public only so the voting front-end can name the open wallet).
+#[doc(hidden)]
 #[derive(Clone, Debug)]
-struct Document {
+pub struct Document {
     format: &'static str,
     encoding: NetworkType,
     heights: [Option<BlockHeight>; 11],
