@@ -1,15 +1,33 @@
-// Fetch and cache the pinned native SDK build. Rust owns native compilation.
+// Build and cache the native SDK from bindings/ (the zcashjs-bindings Rust workspace).
+// Rust owns native compilation; this script only runs it and verifies the receipt.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(import.meta.dirname, '..');
-export const nativeSource = JSON.parse(readFileSync(join(import.meta.dirname, 'native-source.json')));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
+/**
+ * The committed bindings/ source and its cache locations. The identity is the git tree
+ * of bindings/, so commits that touch only JavaScript reuse the cached native build.
+ * Uncommitted changes under bindings/ are refused: a receipt must name its source.
+ */
+export function nativeSource({ requireClean = true, root: base = root } = {}) {
+  const source = join(base, 'bindings');
+  const git = (...args) => execFileSync('git', ['-C', base, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  let revision;
+  try { revision = git('rev-parse', 'HEAD:bindings'); }
+  catch { throw new Error('bindings/ is not committed in this checkout'); }
+  if (requireClean && git('status', '--porcelain', '--untracked-files=no', '--', 'bindings') !== '') {
+    throw new Error('bindings/ has uncommitted changes; commit them first so the native build identifies its source');
+  }
+  const cache = join(base, '.cache/native');
+  return { source, revision, cache, cargoCache: join(cache, 'cache'), sdk: join(cache, revision, 'sdk'),
+    mobileHost: join(cache, revision, 'mobile-host') };
+}
 export function verifyNativeBuild(output, revision) {
   assert.match(revision, /^[a-f0-9]{40}$/);
   const receipt = JSON.parse(readFileSync(join(output, 'build.json')));
@@ -35,47 +53,39 @@ export function verifyNativeBuild(output, revision) {
   return receipt;
 }
 
-export function checkoutNativeSource(input, cache) {
-  const commit = Object.hasOwn(input, 'revision');
-  assert.notEqual(commit, Object.hasOwn(input, 'release'), 'native source requires exactly one pin');
-  const pin = commit ? input.revision : input.release;
-  assert.equal(typeof pin, 'string', 'invalid native source pin');
-  assert.match(pin, commit ? /^[a-f0-9]{40}$/ : /^v\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/, 'invalid native source pin');
-  const directory = join(cache, pin);
-  const ref = commit ? pin : `refs/tags/${pin}`;
-  const source = join(directory, 'source');
-  const git = (...args) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' }).trim();
-  if (!existsSync(source)) {
-    mkdirSync(source, { recursive: true });
-    git('init', '--quiet');
-    git('remote', 'add', 'origin', input.repository);
-    git('fetch', '--depth', '1', 'origin', commit ? ref : `${ref}:${ref}`);
-    git('checkout', '--detach', ref);
-  }
-  const revision = git('rev-parse', `${ref}^{commit}`);
-  assert.equal(git('rev-parse', 'HEAD'), revision, `remove stale native checkout: ${source}`);
-  assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', `modified native checkout: ${source}`);
-  return { source, revision };
-}
-
 export function buildNative() {
-  const cache = join(root, '.cache/native');
-  const { source, revision } = checkoutNativeSource(nativeSource, cache);
-  const git = (...args) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' }).trim();
-  const output = join(cache, revision, 'sdk');
+  const { source, revision, sdk: output, cargoCache } = nativeSource();
   if (!existsSync(join(output, 'build.json'))) {
     // This directory is owned by the build; an interrupted attempt has no receipt.
     rmSync(output, { recursive: true, force: true });
-    console.error('Building native components; the first build takes several minutes.');
-    execFileSync('cargo', ['xtask', 'build', '--output', output, '--cache', join(cache, 'cache')],
-      { cwd: source, stdio: ['inherit', 2, 2] });
+    console.error('Building native components from bindings/; the first build takes several minutes.');
+    try {
+      execFileSync('cargo', ['xtask', 'build', '--output', output, '--cache', cargoCache],
+        { cwd: source, stdio: ['inherit', 2, 2] });
+    } catch (error) {
+      if (error.code === 'ENOENT') throw new Error('cargo not found: install Rust (rustup), which reads bindings/rust-toolchain.toml');
+      throw error;
+    }
   } else {
     console.error('Verifying cached native build.');
   }
   const receipt = verifyNativeBuild(output, revision);
-  assert.equal(receipt.tree, git('rev-parse', 'HEAD^{tree}'), 'native source tree');
+  assert.equal(receipt.tree, revision, 'native source tree');
   assert.equal(receipt.lockSha256, sha(readFileSync(join(source, 'Cargo.lock'))), 'native dependency lock');
   return { source, output, revision };
+}
+
+/** The host build of the native front-end React Native links (tests and the Hermes run). */
+export function buildMobileHost() {
+  const { source, revision, mobileHost, cargoCache } = nativeSource();
+  if (!existsSync(join(mobileHost, 'native-build.json'))) {
+    rmSync(mobileHost, { recursive: true, force: true });
+    execFileSync('cargo', ['xtask', 'build-mobile', '--targets', 'host', '--output', mobileHost, '--cache', cargoCache],
+      { cwd: source, stdio: ['ignore', 2, 2] });
+  }
+  const receipt = JSON.parse(readFileSync(join(mobileHost, 'native-build.json'), 'utf8'));
+  assert.equal(receipt.revision, revision, 'stale native host build');
+  return mobileHost;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

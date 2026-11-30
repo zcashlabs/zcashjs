@@ -1,6 +1,6 @@
 //! Native storage through the public call path: ownership, encryption admission,
 //! tamper detection and reopen.
-use zakura_bindings_native::wire::{self, Value};
+use zcashjs_bindings_native::wire::{self, Value};
 
 const PARAMS: &str = r#"{"encoding":"regtest","Overwinter":10,"Sapling":20,"Blossom":30,"Heartwood":40,"Canopy":50,"Nu5":60,"Nu6":70,"Nu6_1":80,"Nu6_2":90,"Nu6_3":100}"#;
 
@@ -22,14 +22,14 @@ fn open(runtime: u64, dir: &std::path::Path, key: Option<[u8; 32]>) -> Result<u3
     let key = key.map_or(Value::None, |k| Value::Bytes(k.to_vec()));
     let request = args(&[Value::Str(dir.to_str().unwrap().into()), Value::Str("zcash-js-network/1".into()),
         Value::Bytes(PARAMS.as_bytes().to_vec()), Value::Bytes(vec![3; 32]), key]);
-    match outcome(zakura_bindings_native::call(runtime, "storage_initialize_native", &request)) {
+    match outcome(zcashjs_bindings_native::call(runtime, "storage_initialize_native", &request)) {
         Ok(Value::U32(generation)) => Ok(generation),
         Ok(other) => panic!("unexpected {other:?}"),
         Err((_, code)) => Err(code),
     }
 }
 fn close(runtime: u64, generation: u32) {
-    outcome(zakura_bindings_native::call(runtime, "storage_close", &args(&[Value::U32(generation)]))).expect("close");
+    outcome(zcashjs_bindings_native::call(runtime, "storage_close", &args(&[Value::U32(generation)]))).expect("close");
 }
 fn scratch(name: &str) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(format!("zakura-native-{name}-{}", std::process::id()));
@@ -38,16 +38,38 @@ fn scratch(name: &str) -> std::path::PathBuf {
     root
 }
 
+/// App data directories reach the wallet through symlinked ancestors on devices
+/// (Android `/data/user/0` -> `/data/data`, iOS `/var` -> `/private/var`). SQLite
+/// resolves them before opening, so the wallet must still be encrypted and reopen.
+#[test]
+fn encrypted_storage_under_symlinked_ancestor() {
+    let root = scratch("symlinked");
+    std::fs::create_dir_all(root.join("data")).unwrap();
+    std::os::unix::fs::symlink(root.join("data"), root.join("user")).unwrap();
+    let dir = root.join("user").join("wallet");
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
+    let key = [7u8; 32];
+    let first = open(runtime, &dir, Some(key)).unwrap();
+    close(runtime, first);
+    let header = std::fs::read(root.join("data/wallet/wallet.db")).unwrap();
+    assert_eq!(&header[..8], b"ZJSWENC1", "wallet under a symlinked ancestor was written unencrypted");
+    let again = open(runtime, &dir, Some(key)).unwrap();
+    close(runtime, again);
+    assert_eq!(open(runtime, &dir, Some([8u8; 32])), Err("STORAGE_KEY_MISMATCH".into()));
+    zcashjs_bindings_native::runtime_destroy(runtime);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn encrypted_storage_admission_ownership_and_reopen() {
     let root = scratch("admission");
     let dir = root.join("wallet");
-    let runtime = zakura_bindings_native::runtime_create().unwrap();
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
     let key = [7u8; 32];
     let first = open(runtime, &dir, Some(key)).unwrap();
     assert_eq!(open(runtime, &dir, Some(key)), Err("STORAGE_BUSY".into()));
     // A second runtime (another JS runtime or process) cannot take ownership either.
-    let other = zakura_bindings_native::runtime_create().unwrap();
+    let other = zcashjs_bindings_native::runtime_create().unwrap();
     assert_eq!(open(other, &dir, Some(key)), Err("STORAGE_BUSY".into()));
     close(runtime, first);
     assert_eq!(open(runtime, &dir, Some([8u8; 32])), Err("STORAGE_KEY_MISMATCH".into()));
@@ -62,8 +84,8 @@ fn encrypted_storage_admission_ownership_and_reopen() {
     let generation = open(runtime, &plain, None).unwrap();
     close(runtime, generation);
     assert_eq!(open(runtime, &plain, Some(key)), Err("STORAGE_KEY_MISMATCH".into()));
-    zakura_bindings_native::runtime_destroy(runtime);
-    zakura_bindings_native::runtime_destroy(other);
+    zcashjs_bindings_native::runtime_destroy(runtime);
+    zcashjs_bindings_native::runtime_destroy(other);
     std::fs::remove_dir_all(&root).unwrap();
 }
 
@@ -71,7 +93,7 @@ fn encrypted_storage_admission_ownership_and_reopen() {
 fn tampered_ciphertext_never_opens_as_data() {
     let root = scratch("tamper");
     let dir = root.join("wallet");
-    let runtime = zakura_bindings_native::runtime_create().unwrap();
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
     let key = [9u8; 32];
     let generation = open(runtime, &dir, Some(key)).unwrap();
     close(runtime, generation);
@@ -82,14 +104,14 @@ fn tampered_ciphertext_never_opens_as_data() {
     std::fs::write(&path, &bytes).unwrap();
     let reopened = open(runtime, &dir, Some(key));
     assert!(reopened.is_err(), "tampered database opened: {reopened:?}");
-    zakura_bindings_native::runtime_destroy(runtime);
+    zcashjs_bindings_native::runtime_destroy(runtime);
     std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
 fn directories_must_be_private_and_absolute() {
     let root = scratch("paths");
-    let runtime = zakura_bindings_native::runtime_create().unwrap();
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
     assert_eq!(open(runtime, std::path::Path::new("relative/wallet"), None), Err("INVALID_ARGUMENT".into()));
     #[cfg(unix)]
     {
@@ -99,6 +121,6 @@ fn directories_must_be_private_and_absolute() {
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(open(runtime, &shared, None), Err("STORAGE_ERROR".into()));
     }
-    zakura_bindings_native::runtime_destroy(runtime);
+    zcashjs_bindings_native::runtime_destroy(runtime);
     std::fs::remove_dir_all(&root).unwrap();
 }

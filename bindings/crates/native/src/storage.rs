@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use zakura_bindings_core::{api, host::Host};
+use zcashjs_bindings_core::{api, host::Host};
 
 pub const KEY_MISMATCH: &str = "STORAGE_KEY_MISMATCH";
 
@@ -34,7 +34,7 @@ impl Host for NativeHost {
 static HOST: NativeHost = NativeHost;
 
 pub fn install_host() -> Result<(), String> {
-    zakura_bindings_core::host::install(&HOST).map_err(String::from)
+    zcashjs_bindings_core::host::install(&HOST).map_err(String::from)
 }
 
 /// Held ownership of one storage directory; dropping releases the lock.
@@ -137,6 +137,12 @@ pub fn open(directory: &str, format: &str, parameters: &[u8], genesis: &[u8], ke
         }
     };
     prepare_directory(&directory)?;
+    // SQLite resolves symlinks before it opens a file, and app data directories reach
+    // the wallet through symlinked ancestors on devices (Android /data/user/0 ->
+    // /data/data, iOS /var -> /private/var). Use the resolved directory everywhere, so
+    // the encryption VFS finds the keys registered for the file SQLite actually opens.
+    let directory = std::fs::canonicalize(&directory).map_err(|e| io_code(&e))?;
+    let encrypted = keys.is_some();
     let lock = lock(&directory)?;
     admit(&directory, keys.as_ref())?;
     if let Some(keys) = keys { crate::vfs::register(&directory, keys)?; }
@@ -144,6 +150,11 @@ pub fn open(directory: &str, format: &str, parameters: &[u8], genesis: &[u8], ke
     let database = directory.join("wallet.db");
     let generation = api::storage_initialize_path(database.to_str().ok_or("INVALID_ARGUMENT")?, format, parameters, genesis)?;
     LEASES.with(|l| l.borrow_mut().insert(generation, lease));
+    // Fail closed: a wallet opened with a key must be encrypted on disk.
+    if encrypted && !header(&database)?.is_some_and(|bytes| bytes.starts_with(crate::vfs::MAGIC)) {
+        let _ = close(generation);
+        return Err("STORAGE_ERROR".into());
+    }
     Ok(generation)
 }
 

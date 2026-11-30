@@ -1,4 +1,4 @@
-# zakura-bindings: one Rust core, per-target front-ends.
+# zcashjs-bindings: one Rust core, per-target front-ends.
 #   crates/core    target-neutral wallet and codec logic (no wasm-bindgen)
 #   crates/wasm    wasm-bindgen exports, SQLite VFS adapter, wasm thread pool
 #   crates/native  C ABI for iOS/Android (React Native) and host tests

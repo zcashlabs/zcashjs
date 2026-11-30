@@ -1,5 +1,5 @@
 // Native binding shim: the generated wasm-bindgen `bindings.js` interface over the
-// zakura-bindings-native C ABI. Values and errors follow wasm-bindgen exactly:
+// zcashjs-bindings-native C ABI. Values and errors follow wasm-bindgen exactly:
 // Err(String) is thrown as a JS string, JsError as an Error, a trap/panic as a
 // non-string Error (which the glue treats as an invalid runtime).
 //

@@ -61,7 +61,7 @@ test('NU7 runtime migrates populated RC4 wallets without losing balances or hist
         if (reopened) assert.deepEqual(current, snapshot);
         else snapshot = current;
       } finally { await wallet.close(); }
-      assert.deepEqual(inspect(), { ...before, migrations: 87 });
+      assert.deepEqual(inspect(), { ...before, migrations: 91 });
     }
   }
 });

@@ -1,0 +1,35 @@
+name: Reproducible build
+
+# Two clean builds of the same commit must produce byte-identical WebAssembly (#78).
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: bindings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: First build
+        run: cargo xtask build --output "$RUNNER_TEMP/a" --cache "$RUNNER_TEMP/cache-a"
+      - name: Second build
+        run: cargo xtask build --output "$RUNNER_TEMP/b" --cache "$RUNNER_TEMP/cache-b"
+      - name: Compare WebAssembly
+        run: |
+          cd "$RUNNER_TEMP"
+          (cd a && find . -name '*.wasm' -type f | sort | xargs sha256sum) > a.sha256
+          (cd b && find . -name '*.wasm' -type f | sort | xargs sha256sum) > b.sha256
+          test -s a.sha256 || { echo "no WebAssembly built"; exit 1; }
+          cat a.sha256
+          diff a.sha256 b.sha256

@@ -1,4 +1,4 @@
-// Host (Node) test transport for the native shim: drives `zakura-native-bridge`
+// Host (Node) test transport for the native shim: drives `zcashjs-native-bridge`
 // over two FIFOs with blocking reads/writes, so `call` is synchronous like JSI and
 // `start` resolves asynchronously while the owner thread works.
 import { execFileSync, spawn } from 'node:child_process';

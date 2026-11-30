@@ -1,5 +1,6 @@
 mod build;
 mod codec;
+mod deps;
 mod generate;
 mod inputs;
 mod mobile;
@@ -62,11 +63,16 @@ fn run() -> Result<()> {
                 _ => Err("usage: cargo xtask generate [--check]".into()),
             }
         }
+        Some("deps") => match args.next() {
+            None => deps::check(&root),
+            Some(option) => Err(format!("unknown deps option: {option}").into()),
+        },
         None | Some("--help" | "-h") => {
             println!(
                 "cargo xtask build [--output PATH] [--cache PATH]\n\
                  cargo xtask build-mobile [--output PATH] [--cache PATH] [--targets android,ios,host]\n\
-                 cargo xtask generate [--check]"
+                 cargo xtask generate [--check]\n\
+                 cargo xtask deps"
             );
             Ok(())
         }

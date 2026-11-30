@@ -22,15 +22,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
     validate_paths(&output, &cache)?;
     tools::archives(env::consts::OS, env::consts::ARCH)?;
     let mut run = Runner::new();
-    let git = |args: &[&str]| -> Result<String> {
-        Ok(Runner::new().capture(root, "git", args)?.trim().into())
-    };
-    if !git(&["diff", "HEAD", "--"])?.is_empty() {
-        return Err(
-            "commit tracked source changes first so the build receipt identifies the source".into(),
-        );
-    }
-    let revision = git(&["rev-parse", "HEAD"])?;
+    let Source { revision, commit } = source(root)?;
     let toolchain: toml::Value = fs::read_to_string(root.join("rust-toolchain.toml"))?.parse()?;
     let channel = toolchain["toolchain"]["channel"]
         .as_str()
@@ -82,7 +74,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
             "--locked",
             "--offline",
             "--features",
-            "zakura-bindings-wasm/wallet-storage",
+            "zcashjs-bindings-wasm/wallet-storage",
             "--format-version",
             "1",
         ],
@@ -98,12 +90,12 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
             Some(format!("{name}@{version}"))
         }).collect())
     };
-    let wasm_closure = tree(&["-p", "zakura-bindings-wasm", "-p", "zakura-bindings-core", "--features", "zakura-bindings-wasm/wallet-storage"])?;
-    let native_only: std::collections::BTreeSet<String> = tree(&["-p", "zakura-bindings-native"])?
+    let wasm_closure = tree(&["-p", "zcashjs-bindings-wasm", "-p", "zcashjs-bindings-core", "--features", "zcashjs-bindings-wasm/wallet-storage"])?;
+    let native_only: std::collections::BTreeSet<String> = tree(&["-p", "zcashjs-bindings-native"])?
         .difference(&wasm_closure).cloned().collect();
     let packages = inputs::verify(root, &cargo, &metadata, &native_only)?;
     configure_wallet(&mut run, root, &cargo, &sdk, &metadata)?;
-    run.run(root, "cargo", &["test", "--locked", "--offline", "-p", "zakura-bindings-core", "--lib"])?;
+    run.run(root, "cargo", &["test", "--locked", "--offline", "-p", "zcashjs-bindings-core", "--lib"])?;
     for name in ["primitive", "bundle"] {
         let mut args = vec![
             "build",
@@ -113,7 +105,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
             "--target",
             "wasm32-unknown-unknown",
             "-p",
-            "zakura-bindings-wasm",
+            "zcashjs-bindings-wasm",
             "--lib",
         ];
         if name == "bundle" {
@@ -133,7 +125,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
                 "--out-name",
                 "bindings",
                 text(&cache.join(
-                    "target/wallet/wasm32-unknown-unknown/release/zakura_bindings_wasm.wasm",
+                    "target/wallet/wasm32-unknown-unknown/release/zcashjs_bindings_wasm.wasm",
                 )),
             ],
         )?;
@@ -183,7 +175,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
         )?;
         codecs[name] = sha(&output.join(name).join("receipt.json"))?.into();
     }
-    if !git(&["diff", "HEAD", "--"])?.is_empty() || git(&["rev-parse", "HEAD"])? != revision {
+    if source(root).map(|after| after.revision != revision).unwrap_or(true) {
         return Err("tracked sources changed during the build".into());
     }
     let (system, machine) = match (env::consts::OS, env::consts::ARCH) {
@@ -197,8 +189,9 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
             "format": "zcash-js-native-build/1",
             "complete": true,
             "revision": revision,
+            "commit": commit,
             "host": {"system": system, "machine": machine},
-            "tree": git(&["rev-parse", "HEAD^{tree}"])?,
+            "tree": revision,
             "lockSha256": sha(&root.join("Cargo.lock"))?,
             "nativePolicy": {}, // No upstream crate is patched (#46); kept for receipt readers.
             "packages": packages,

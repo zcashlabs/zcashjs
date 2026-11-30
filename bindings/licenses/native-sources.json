@@ -6811,6 +6811,1027 @@
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ]
+    },
+    {
+      "name": "daggy",
+      "version": "0.9.0",
+      "declaredLicense": "MIT/Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "mitchmindtree <mitchell.nordine@gmail.com>"
+      ],
+      "source": "https://github.com/mitchmindtree/daggy.git",
+      "archiveSha256": "804169db156b21258a2545757336922d93dfa229892c75911a0ad141aa0ff241",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545"
+        }
+      ]
+    },
+    {
+      "name": "proc-macro-crate",
+      "version": "3.5.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Bastian K\u00f6cher <git@kchr.de>"
+      ],
+      "source": "https://github.com/bkchr/proc-macro-crate",
+      "archiveSha256": "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "schemerz-rusqlite",
+      "version": "0.371.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Jack Grigg <jack@electriccoin.co>",
+        "Kris Nuttycombe <kris@electriccoin.co>"
+      ],
+      "source": "https://github.com/zcash/schemerz",
+      "archiveSha256": "c29c257d3233449db8224f7f0fcf51373b59755aec356d8648dc694804132d60",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/zcash/schemerz/7b5846a14eb8b7659f72fa72ca11f912882196b9/LICENSE-MIT",
+          "sha256": "74db69f6f403d70f9ad9f1fc0112636bc522b5fa1e7a0220314597900b626f18"
+        }
+      ]
+    },
+    {
+      "name": "schemerz",
+      "version": "0.3.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Jack Grigg <jack@electriccoin.co>",
+        "Kris Nuttycombe <kris@electriccoin.co>"
+      ],
+      "source": "https://github.com/zcash/schemerz",
+      "archiveSha256": "85a66556ccb695e22d08620703a9526806e533de0094fe993896932592ba3a6c",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/zcash/schemerz/08a02d6f89b0e4d8eb1ff3fb978102dba7946130/LICENSE-MIT",
+          "sha256": "74db69f6f403d70f9ad9f1fc0112636bc522b5fa1e7a0220314597900b626f18"
+        }
+      ]
+    },
+    {
+      "name": "siphasher",
+      "version": "1.0.4",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Frank Denis <github@pureftpd.org>"
+      ],
+      "source": "https://github.com/jedisct1/rust-siphash",
+      "archiveSha256": "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256",
+      "notices": [
+        {
+          "path": "COPYING",
+          "sha256": "c962ee4d1d05ddc138b202b2540219ebc57893fcf97b364852094a9a94ce1365"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "f9c4c77baa3828004ee54b8a4f2db2e88ed44a6237a493965bf551fac0fcb62d"
+        }
+      ]
+    },
+    {
+      "name": "toml_datetime",
+      "version": "1.1.3+spec-1.1.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [],
+      "source": "https://github.com/toml-rs/toml",
+      "archiveSha256": "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+        }
+      ]
+    },
+    {
+      "name": "toml_edit",
+      "version": "0.25.21+spec-1.1.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [],
+      "source": "https://github.com/toml-rs/toml",
+      "archiveSha256": "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+        }
+      ]
+    },
+    {
+      "name": "toml_parser",
+      "version": "1.1.7+spec-1.1.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [],
+      "source": "https://github.com/toml-rs/toml",
+      "archiveSha256": "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+        }
+      ]
+    },
+    {
+      "name": "winnow",
+      "version": "1.0.5",
+      "declaredLicense": "MIT",
+      "selectedLicense": "MIT",
+      "authors": [],
+      "source": "https://github.com/winnow-rs/winnow",
+      "archiveSha256": "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef",
+      "notices": [
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "cb5aedb296c5246d1f22e9099f925a65146f9f0d6b4eebba97fd27a6cdbbab2d"
+        }
+      ]
+    },
+    {
+      "name": "zakura-address",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "6cd74bf7037498e0d4239c742e5aca1ae8c65f95baab713ec8fae20dd3e6a96b",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "e205942aefc85685b201f7ef18a65e40926ad2f8df962b772cf1097a165a4cbe"
+        }
+      ]
+    },
+    {
+      "name": "zakura-bellman",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "6d3d35ea6713ecca8657b002c0871f926af376907303c303233e16c1cddf799a",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "88425d0546bb5c83897bd6551573d6e452225f3f87b115d3424ba982f5be1413"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-bento-core",
+      "version": "0.1.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "22674d025e6df7ef104c85d725b9f6ba492743dc26bc2b826fdb03afddc87e4e",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
+          "note": "recorded revision f816a03f4efc2ab57487730d0cd21768df8f63c5 is not published; same file at 084ce07f5488cebc580c995bdb7dbf21935f11ff"
+        }
+      ]
+    },
+    {
+      "name": "zakura-bento-macros",
+      "version": "0.1.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "4ec31cdcdd72866e1aed6ff8a5d38fdb56e5038cdf86f44b0f45cf84ef4bf224",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
+          "note": "recorded revision f816a03f4efc2ab57487730d0cd21768df8f63c5 is not published; same file at 084ce07f5488cebc580c995bdb7dbf21935f11ff"
+        }
+      ]
+    },
+    {
+      "name": "zakura-bento",
+      "version": "0.1.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "feb6bc45a1c5ec17d7721ddefec96edfbc0f15620e9aea845b482b3b67f61c97",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7",
+          "note": "recorded revision f816a03f4efc2ab57487730d0cd21768df8f63c5 is not published; same file at 084ce07f5488cebc580c995bdb7dbf21935f11ff"
+        }
+      ]
+    },
+    {
+      "name": "zakura-bls12-381",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "1d76c97370217044be579fe28b1d63d40d3253e516517614164bee1f4386c62f",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "ec0c9211057a8b5494218d10913a42c257f73420c4b53c119749098216838d40"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-client-backend",
+      "version": "0.1.0-rc9.8",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Jack Grigg <jack@z.cash>",
+        "Kris Nuttycombe <kris@electriccoin.co>"
+      ],
+      "source": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": "3637bd6630757d332f9ef7af3ba3dc567f707f67bf8c64ce88711c7e156bbf6c",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "5746c0bdf1827f3ae16352345242bd67da23fda8e2d7e504264bc1aaea21c678"
+        }
+      ]
+    },
+    {
+      "name": "zakura-client-sqlite",
+      "version": "0.1.0-rc9.8",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Jack Grigg <jack@z.cash>",
+        "Kris Nuttycombe <kris@electriccoin.co>"
+      ],
+      "source": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": "9c5f1f8f7a21c9d079c1eca268ce660f3b98e59435fc9ac45924e09e120896da",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
+        }
+      ]
+    },
+    {
+      "name": "zakura-equihash",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "e43cca7a1758ef0075c5b810dd02acd536bb089e2d34f987026fdafa7aa1176f",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "a702b904725c6ca456fec4df542c719636750051460893e6c09be7f311f9d56c"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
+        }
+      ]
+    },
+    {
+      "name": "zakura-filters",
+      "version": "0.0.1-rc1",
+      "declaredLicense": "CC0-1.0",
+      "selectedLicense": "CC0-1.0",
+      "authors": [],
+      "source": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": "4385de1f53318a00287b9751035fc5cc4233512888a77cd027023b2b2b1baecf",
+      "notices": [
+        {
+          "path": "README.md",
+          "sha256": "d28958ec241a483a1566751973b2ee07d127ee26bb688721d0f57651ec424892"
+        },
+        {
+          "source": "hex-conservative 1.3.0/LICENSE (CC0-1.0 text)",
+          "sha256": "7179683e8000e6bdc9bbc60d85edf0a4ac8e76f951857f54fcb775d5886f1309"
+        }
+      ]
+    },
+    {
+      "name": "zakura-halo2-gadgets",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "ae8d818cae78a2fdb7278d5767feb4b4852239ccec480d10671973beeb80ef7c",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "70f6537da4aba768aaed5361139f5c36b324817f09c9258c4af19336eaa9a83c"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-halo2-poseidon",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "52c95a5aab3650e1ba86a5537a9fcd84c37dd6afbc2c3cb1e9479f8777b45b79",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "02b9c86d7cf4872417855f334ef0a0799e5133e406716bd5626ca13f197687df"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-halo2-proofs",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "375762a74564d581aa2ed28b22a859ad513c3f377a8d66db46af9a8db83e1171",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "b713142cd41ae978fa076a9bb13052610b34f02fba66b90ec0fcb950ba4b18a8"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-jubjub",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "9b18a32f42449312d927235966d44e7c91cc6dd41cb2e9bebc060ecc7c89adaa",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "1f251ca35cc9d4327375a0fd720ec345fe2e2577c1554264cb8cc7238c026c2b"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-keys",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "b9917505db95ff05dcc0b7043594ff5b88723176aa3aa851305c0f975187cc2a",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "df4acab04ebdbd33e0d89b4458b0f22602d1c6e5423c0240c14df7b920316505"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-note-encryption",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Jack Grigg <jack@electriccoin.co>",
+        "Kris Nuttycombe <kris@electriccoin.co>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "4bb8b019053846c5ec0cf96fe516dcc6614e12bf27c33126600beda06f2bab0c",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "e205942aefc85685b201f7ef18a65e40926ad2f8df962b772cf1097a165a4cbe"
+        }
+      ]
+    },
+    {
+      "name": "zakura-one-time-ivk",
+      "version": "0.0.1-rc5",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [],
+      "source": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": "5688e9cf55b0848ad764de0d9ffc2ee77aef8ccda3daaa76362828bc8851ae3c",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
+        }
+      ]
+    },
+    {
+      "name": "zakura-orchard-legacy",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "750954778663860db3fbd6af228869b8002489f80ef76706494c46cb7d48914f",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-orchard",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "c0e11d9f6ae45c1b38d6f549c4c261b724a4ed21f2ba3425d4606857fa04a5b0",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "7dda72e8ee366de6695920287b96b9dc2a3b464252346e49340fb7cfa885e8f3"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pairing",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "ff27642fa1da0ed1cac35d05849d4d717d71123d1a41527d029511531b448373",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "ce06e146aaab2577becb18857b1ae0c4bb5c8c468b6424c7360ee92909173fbc"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pasta-curves",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "c44217b06f4ef394c4812b714cf2d334d849187ff9bde959319202670c342e9d",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "a814a0f41b6e64d83868c7d2d4535e9e2888db06d1c3242e0cb2b1b30e05fd16"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pczt",
+      "version": "0.1.0-rc9.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Jack Grigg <jack@electriccoin.co>"
+      ],
+      "source": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": "b8aa73acece3fbaff76d1290974ef01e4e7cddd562664fadb04943c53eda2120",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pir-protocol",
+      "version": "0.0.1-rc7",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [],
+      "source": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": "e897f0613fa8a1661dce823579352f9521dd385c1147a155e3f5dadd33d80405",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
+        }
+      ]
+    },
+    {
+      "name": "zakura-primitives",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "aac7cc2f8e126e02424a7acfde37080d9511cd7ae52bf5b2b5e2e379b9971304",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "66a37c64425c75c46078bc33a55484b48a1477c9b376080184dbac55fb066eb4"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-protocol",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "96b0bbe3829048669e0b724efafabdb3b6b2b6f98c823815e7bba60f6257589e",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "f3e4d7ec962e170da7bebee8b1b7c2d7fdb5141d665d89f8467f4770a4b9a7e0"
+        }
+      ]
+    },
+    {
+      "name": "zakura-reddsa",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "d680be0c2b6fd1c5116bac7c43d66a88a9d5c34450df84462ff7fd95ac242cc7",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "e4696bf4ce0295699fe4321b2c32f79e48a3c22e826bc7edd9e1ec502034e9d9"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-redjubjub",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "3303a9709eec20ef34699f0ec7b0aa4a7ec0e0b52f6701407830af8af3d07592",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "9c9882a1812c9eabcfb42c4b1d682bf357c2639ddd29d15807b9926868c83a1c"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-sapling-crypto",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "053b821d21a09dfee2449e58d2e368b8114ccb2ca6476aa137df1bcd31d3f7a7",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "41cb7503965d634bd6b0609b31e7355c9aeb20e11a5e7c253565e23d21917d17"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-sensei-artifacts",
+      "version": "0.2.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "707530ec1c9bc4c36517e5a625f5d38c02920e2f57f53189f2a1b192bced0467",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-sensei-macros",
+      "version": "0.1.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "c668c69d28c9f35adbc3159c4f3527774daca9c80fd15ab812f445287ee532a7",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-sensei-shared",
+      "version": "0.2.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "0b2aff3e13af2afdc80beda8e13b81f780dec46de0f2c746768f0409f3a95519",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-sensei",
+      "version": "0.1.3",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "1c53a15f2f2674f3d64bfa3c4bb8589d018bafa83f9a2e9402913a089eb3b135",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/zakura-core/common/a4551d88767de37fa139c71a343eaa1e027b5f5c/LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-sinsemilla",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "b8008e81969e83d129efffbfcb4aa707f338f2db519aad7637553f1aadd0ff27",
+      "notices": [
+        {
+          "path": "COPYRIGHT",
+          "sha256": "769ca0da7747094f993d5f66e1d89bc8014b4537102c681123c3279c4620cb56"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-transparent",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Dev Ojha <ValarDragon@users.noreply.github.com>",
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "b41ae3cfd2fcea7b6830f52ec9bcb912bdc54ffaa99296f6767413d537a6a5e9",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "4e4148baf65ea0c815c65481c6add35545e32611edab6653d263a0e850135d2c"
+        }
+      ]
+    },
+    {
+      "name": "zakura-udon",
+      "version": "0.3.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Sean Bowe <ewillbefull@gmail.com>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "fbc0479dbf7fa7c6c7de8857238d3c3c2cbef2e9dd774ddd83e6bf2259a6fed3",
+      "notices": [
+        {
+          "url": "https://raw.githubusercontent.com/zakura-core/common/084ce07f5488cebc580c995bdb7dbf21935f11ff/LICENSE-MIT",
+          "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
+        }
+      ]
+    },
+    {
+      "name": "zakura-zcash-script",
+      "version": "0.0.1",
+      "declaredLicense": "Apache-2.0",
+      "selectedLicense": "Apache-2.0",
+      "authors": [
+        "Electric Coin Company <info@electriccoin.co>",
+        "Greg Pfeil <greg@technomadic.org>",
+        "Tamas Blummer <tamas.blummer@gmail.com>",
+        "Zcash Foundation <zebra@zfnd.org>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "d6e8e9ee2f42d0925d6c95337746d698b0ecc9cf21c8e1e69587bda65cfc80f5",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      ]
+    },
+    {
+      "name": "zakura-zip321",
+      "version": "5.4.0",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Kris Nuttycombe <kris@electriccoin.co>"
+      ],
+      "source": "https://github.com/zakura-core/common",
+      "archiveSha256": "562f694173d67ffb412dcb1d52258f0b6458de29a626c81657b57bc0af870d9e",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "4e4148baf65ea0c815c65481c6add35545e32611edab6653d263a0e850135d2c"
+        }
+      ]
+    },
+    {
+      "name": "zcash_encoding",
+      "version": "0.5.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Jack Grigg <jack@electriccoin.co>",
+        "Kris Nuttycombe <kris@electriccoin.co>"
+      ],
+      "source": "https://github.com/zcash/librustzcash",
+      "archiveSha256": "d5296e1755890ada7684e80cd75963b55f361aa895ebe1a0763eb534dc504bc9",
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "e205942aefc85685b201f7ef18a65e40926ad2f8df962b772cf1097a165a4cbe"
+        }
+      ]
     }
   ]
 }

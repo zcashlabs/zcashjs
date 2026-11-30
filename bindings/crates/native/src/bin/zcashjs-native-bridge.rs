@@ -23,11 +23,11 @@ fn main() {
         let name = std::str::from_utf8(&frame[13..13 + name_len]).expect("name");
         let args = &frame[13 + name_len..];
         let reply: Vec<u8> = match op {
-            0 => zakura_bindings_native::call(id, name, args),
-            1 => zakura_bindings_native::start(id, name, args).to_le_bytes().to_vec(),
-            2 => zakura_bindings_native::poll(id),
-            3 => zakura_bindings_native::runtime_create().unwrap_or(0).to_le_bytes().to_vec(),
-            4 => { zakura_bindings_native::runtime_destroy(id); Vec::new() }
+            0 => zcashjs_bindings_native::call(id, name, args),
+            1 => zcashjs_bindings_native::start(id, name, args).to_le_bytes().to_vec(),
+            2 => zcashjs_bindings_native::poll(id),
+            3 => zcashjs_bindings_native::runtime_create().unwrap_or(0).to_le_bytes().to_vec(),
+            4 => { zcashjs_bindings_native::runtime_destroy(id); Vec::new() }
             _ => panic!("unknown op"),
         };
         output.write_all(&(reply.len() as u32).to_le_bytes()).and_then(|()| output.write_all(&reply)).expect("response");

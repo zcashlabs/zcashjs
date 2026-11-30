@@ -1,0 +1,110 @@
+//! `cargo xtask deps`: one version of every Zakura crate across the workspace.
+//!
+//! The bindings and any crate built beside them (Valar's voting crates, for example)
+//! must resolve onto the same `zakura-*` versions. A second version of any of them in
+//! a lockfile means two copies of the protocol code in one artifact, which is a build
+//! error here rather than a runtime mismatch.
+
+use crate::support::Result;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+/// Lockfiles the shipped artifacts are built from.
+const LOCKFILES: &[&str] = &["Cargo.lock", "lightwire/Cargo.lock", "transparent-address/Cargo.lock"];
+
+/// Crates that must resolve to a single version, besides every `zakura-*` crate.
+const SINGLE: &[&str] = &["orchard", "sapling-crypto", "halo2_proofs", "halo2_gadgets", "bellman"];
+
+fn single(name: &str) -> bool {
+    name.starts_with("zakura-") || name.starts_with("zakura_") || SINGLE.contains(&name)
+}
+
+pub fn check(root: &Path) -> Result<()> {
+    let mut locks = Vec::new();
+    for lockfile in LOCKFILES {
+        locks.push((*lockfile, fs::read_to_string(root.join(lockfile))?));
+    }
+    let crates = single_versions(&locks)?;
+    println!("deps: {crates} Zakura crates, one version each");
+    Ok(())
+}
+
+/// Counts the single-version crates across `(lockfile, contents)` pairs, or names every
+/// crate locked at more than one version and where.
+fn single_versions(locks: &[(&str, String)]) -> Result<usize> {
+    // name -> version -> lockfiles that contain it
+    let mut seen: BTreeMap<&str, BTreeMap<&str, BTreeSet<&str>>> = BTreeMap::new();
+    let parsed = locks
+        .iter()
+        .map(|(file, text)| Ok((*file, text.parse::<toml::Value>()?)))
+        .collect::<Result<Vec<_>>>()?;
+    for (lockfile, lock) in &parsed {
+        for package in lock.get("package").and_then(|p| p.as_array()).ok_or("lockfile has no packages")? {
+            let name = package.get("name").and_then(|v| v.as_str()).ok_or("package without name")?;
+            let version = package.get("version").and_then(|v| v.as_str()).ok_or("package without version")?;
+            if single(name) {
+                seen.entry(name).or_default().entry(version).or_default().insert(lockfile);
+            }
+        }
+    }
+    let duplicates: Vec<String> = seen
+        .iter()
+        .filter(|(_, versions)| versions.len() > 1)
+        .map(|(name, versions)| {
+            let list: Vec<String> = versions
+                .iter()
+                .map(|(version, files)| format!("{version} ({})", files.iter().copied().collect::<Vec<_>>().join(", ")))
+                .collect();
+            format!("  {name}: {}", list.join(", "))
+        })
+        .collect();
+    if !duplicates.is_empty() {
+        return Err(format!(
+            "more than one version of a Zakura crate is locked:\n{}\nresolve every crate onto the workspace's Zakura versions",
+            duplicates.join("\n")
+        )
+        .into());
+    }
+    Ok(seen.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{single, single_versions};
+
+    fn lock(packages: &[(&str, &str)]) -> String {
+        packages
+            .iter()
+            .map(|(name, version)| format!("[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n\n"))
+            .collect()
+    }
+
+    #[test]
+    fn selects_zakura_and_listed_crates() {
+        assert!(single("zakura-orchard"));
+        assert!(single("orchard"));
+        assert!(!single("sha2"));
+    }
+
+    #[test]
+    fn one_version_across_lockfiles_passes() {
+        let locks = [
+            ("Cargo.lock", lock(&[("zakura-orchard", "5.4.0"), ("sha2", "0.10.9")])),
+            ("lightwire/Cargo.lock", lock(&[("zakura-orchard", "5.4.0"), ("sha2", "0.9.9")])),
+        ];
+        assert_eq!(single_versions(&locks).unwrap(), 1);
+    }
+
+    #[test]
+    fn second_zakura_orchard_version_fails() {
+        let locks = [
+            ("Cargo.lock", lock(&[("zakura-orchard", "5.4.0")])),
+            ("transparent-address/Cargo.lock", lock(&[("zakura-orchard", "5.3.0")])),
+        ];
+        let error = single_versions(&locks).unwrap_err().to_string();
+        assert!(error.contains("zakura-orchard: 5.3.0 (transparent-address/Cargo.lock), 5.4.0 (Cargo.lock)"), "{error}");
+    }
+}

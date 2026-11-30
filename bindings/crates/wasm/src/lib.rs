@@ -1,7 +1,7 @@
-//! wasm-bindgen front-end. Every export forwards to `zakura_bindings_core::api` with
+//! wasm-bindgen front-end. Every export forwards to `zcashjs_bindings_core::api` with
 //! the same name and signature, so the generated `bindings.js` keeps its interface.
 use wasm_bindgen::prelude::*;
-use zakura_bindings_core::api;
+use zcashjs_bindings_core::api;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -13,7 +13,7 @@ mod wallet_threads;
 struct WasmHost;
 
 #[cfg(feature = "wallet-storage")]
-impl zakura_bindings_core::host::Host for WasmHost {
+impl zcashjs_bindings_core::host::Host for WasmHost {
     fn now(&self) -> std::time::SystemTime {
         #[cfg(target_arch = "wasm32")]
         {
@@ -48,7 +48,7 @@ impl zakura_bindings_core::host::Host for WasmHost {
 #[cfg(feature = "wallet-storage")]
 fn wallet_host_ready() -> Result<()> {
     static HOST: WasmHost = WasmHost;
-    zakura_bindings_core::host::install(&HOST).map_err(String::from)?;
+    zcashjs_bindings_core::host::install(&HOST).map_err(String::from)?;
     #[cfg(target_arch = "wasm32")]
     {
         unsafe extern "C" { fn wallet_ready() -> i32; }

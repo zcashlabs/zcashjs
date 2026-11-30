@@ -1,10 +1,10 @@
-// Build the three self-contained codecs from the pinned native build.
+// Build the three self-contained codecs from the native build of bindings/.
 import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { rolldown } from 'rolldown';
-import { nativeSource, verifyNativeBuild } from './build-native-wallet.js';
+import { verifyNativeBuild } from './build-native-wallet.js';
 
 assert.equal(process.argv.length, 4, 'usage: node scripts/primitive-capsule.js NATIVE_BUILD REVISION');
 const root = resolve(import.meta.dirname, '..');
@@ -74,7 +74,7 @@ export {consensusContext,decodeTransaction,openViewingAuthority,decodeViewingAdd
     await writeFile(join(output, `${profile.name}-capsule.json`), JSON.stringify({
       format: 'zcash-js-pure-codec-capsule/1', profile: profile.name,
       generatorSha256, lockSha256, nativeReceipt: sha(receiptBytes),
-      nativeRelease: nativeSource.release ?? null, nativeRevision: nativeReceipt.revision,
+      nativeRelease: null, nativeRevision: nativeReceipt.revision,
       inputs, modules, sha256: sha(code),
     }, null, 2) + '\n');
     await copyFile(join(root, `src/runtime/${profile.name}-capsule.d.mts`),

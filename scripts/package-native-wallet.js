@@ -17,8 +17,9 @@ const canonical = value => value && typeof value === 'object'
 const nativeBytes = readFileSync(join(native, 'build.json'));
 const receipt = JSON.parse(nativeBytes);
 assert.equal(receipt.format, 'zcash-js-native-build/1');
-assert.equal(execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), receipt.revision);
-assert.equal(execFileSync('git', ['-C', source, 'diff', 'HEAD', '--'], { encoding: 'utf8' }), '');
+// The receipt names the git tree of the bindings/ workspace (see build-native-wallet.js).
+assert.equal(execFileSync('git', ['-C', source, 'rev-parse', 'HEAD:./'], { encoding: 'utf8' }).trim(), receipt.revision);
+assert.equal(execFileSync('git', ['-C', source, 'diff', 'HEAD', '--', '.'], { encoding: 'utf8' }), '');
 assert.equal(receipt.inspection.pass, true);
 assert.equal(receipt.inspection.imports.some(item => item.kind === 'memory'), false);
 assert.ok(receipt.packages && Object.keys(receipt.packages).length, 'verified dependency inventory required');
