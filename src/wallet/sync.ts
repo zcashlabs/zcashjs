@@ -274,8 +274,7 @@ export class WalletSync {
         const point = target ?? await this.light.getTip({ signal: dependent });
         this.target = Object.freeze({ height: point.height, hash: point.hash });
         try {
-          await syncWallet(this.session, this.light, this.target, dependent, this.scanBatchSize, this.polled,
-            target === undefined);
+          await syncWallet(this.session, this.light, this.target, dependent, this.scanBatchSize, this.polled);
           break;
         } catch (error) {
           // Only our chain-view checks permit re-pinning; arbitrary protocol errors do not.
@@ -347,12 +346,11 @@ export async function syncWallet(
   signal?: AbortSignal,
   scanBatchSize = 16,
   polled?: PolledAddresses,
-  tip = false,
 ) {
   if (!Number.isSafeInteger(scanBatchSize) || scanBatchSize < 1) throw invalidArgument();
   for (let attempt = 0; ; attempt++) {
     try {
-      return await syncPass(session, light, target, signal, scanBatchSize, polled, tip);
+      return await syncPass(session, light, target, signal, scanBatchSize, polled);
     } catch (error) {
       // A rejected revision must be replanned, never reused. Bound contention per finite run.
       if (!isZcashError(error) || error.code !== 'CURSOR_STALE' || attempt === 2 || signal?.aborted
@@ -361,14 +359,8 @@ export async function syncWallet(
   }
 }
 
-/**
- * `tip`: `target` is the source's current tip, not a caller's historical target. Blocks
- * the wallet holds above the tip were rolled back on the source's chain (#29), so the
- * pass rewinds to the highest block both still share; a historical target leaves the
- * wallet's later blocks alone.
- */
 async function syncPass(session: Session, light: LightClient, target: ChainPoint,
-  signal: AbortSignal | undefined, scanBatchSize: number, polled: PolledAddresses | undefined, tip: boolean) {
+  signal: AbortSignal | undefined, scanBatchSize: number, polled: PolledAddresses | undefined) {
   const batchSize = Math.min(scanBatchSize, 16); // Native/control-message ceiling remains authoritative.
   const op = signal === undefined ? {} : { signal };
   const pin = async () => {
@@ -391,9 +383,7 @@ async function syncPass(session: Session, light: LightClient, target: ChainPoint
   await pin();
   const state = await session.scan.state(op);
   let height = Math.min(state.maxScannedHeight ?? 0, target.height);
-  // Scanned blocks or a known tip above the source's tip: the excess no longer exists.
-  let fork = tip && state.maxScannedHeight !== null
-    && Math.max(state.maxScannedHeight, state.tipHeight ?? 0) > target.height;
+  let fork = false;
   for (; height > 0; height--) {
     const local = await session.scan.block({ height, ...op });
     if (local.point === null) {
