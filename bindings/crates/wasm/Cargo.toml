@@ -21,7 +21,7 @@ wallet-threaded = ["wallet-storage", "zcashjs-bindings-core/wallet-threaded", "d
 [dependencies]
 # At-rest encryption primitives for browser wallets (src/storage_crypto.rs), the same
 # crates and versions as the native VFS.
-aes-gcm = { version = "0.10", optional = true }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"], optional = true }
 hkdf = { version = "0.12", optional = true }
 hmac = { version = "0.12", optional = true }
 sha2 = { version = "=0.10.9", optional = true }
