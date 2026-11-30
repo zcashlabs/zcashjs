@@ -7,6 +7,7 @@ license = "MIT OR Apache-2.0"
 description = "Shielded coin-holder voting for zcash.js, over Valar's zcash_voting with host-supplied transports"
 
 [dependencies]
+base64 = "0.22"
 hex = "0.4"
 prost = "0.14"
 serde = { version = "1", features = ["derive"] }
@@ -24,6 +25,7 @@ getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] 
 uuid = { version = "1", features = ["js"] }
 
 [dev-dependencies]
+base64 = "0.22"
 prost = "0.14"
 hex = "0.4"
 http = "1"
