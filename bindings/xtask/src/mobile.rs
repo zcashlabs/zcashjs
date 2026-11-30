@@ -133,7 +133,8 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String], varia
                     run.run(root, "rustup", &["target", "add", triple, "--toolchain", channel])?;
                     let mut android = Runner::new();
                     android.set("RUSTUP_TOOLCHAIN", channel);
-                    android.set("CARGO_TARGET_DIR", cache.join("target/native"));
+                    // The variant's own target directory, as built() reads it (#106).
+                    android.set("CARGO_TARGET_DIR", cache.join(variant.target_dir()));
                     android.set("ZAKURA_NATIVE_REVISION", &revision);
                     android.set("ZAKURA_NATIVE_GRAPH_SHA256", &graph_sha);
                     let cc = bin.join(format!("{clang}{ANDROID_API}-clang"));
