@@ -76,9 +76,12 @@ test('broadcast acknowledges only the matching txid in plain or JSON-quoted resp
     state.send = async () => text(2, message);
     assert.equal((await client.broadcastTransaction({ bytes: raw })).outcome, outcome, message);
   }
-  state.send = async () => concat(scalar(1, 1), text(2, vector.display));
+  // A refusal (-22) is rejected; an unrecognised nonzero code stays unknown (#114).
+  state.send = async () => concat(scalar(1, BigInt.asUintN(64, -22n)), text(2, vector.display));
   assert.equal((await client.broadcastTransaction({ bytes: raw })).outcome, 'rejected');
-  assert.equal(state.calls.filter(v => v === 'SendTransaction').length, 8);
+  state.send = async () => concat(scalar(1, 1), text(2, vector.display));
+  assert.equal((await client.broadcastTransaction({ bytes: raw })).outcome, 'unknown');
+  assert.equal(state.calls.filter(v => v === 'SendTransaction').length, 9);
 });
 
 test('public broadcast preserves unknown outcome after dispatched cancellation', async () => {
