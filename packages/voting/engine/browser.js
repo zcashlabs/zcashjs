@@ -1,0 +1,104 @@
+// The voting engine in a browser: the zcashjs native engine (voting build) compiled for
+// wasm32-wasip1-threads, run entirely in workers, with its files in OPFS.
+//
+// - browser-host.js runs the engine's main thread: calls and wallet owners.
+// - browser-thread.js runs each engine thread; the page starts them, since it never blocks.
+// - browser-fs.js owns every OPFS handle and serves all threads' file calls.
+//
+// Needs cross-origin isolation (COOP: same-origin, COEP: require-corp or credentialless)
+// for shared memory. Pass the engine as `runtime.engine` to createWalletClient (storage
+// `native-filesystem`, paths inside the engine's directory) and as `engine` to createVoting.
+const worker = name => new Worker(new URL(name, import.meta.url), { type: 'module' });
+const once = (target, label) => new Promise((resolve, reject) => {
+  target.onmessage = ({ data }) => {
+    if (data.type === 'ready') resolve();
+    else if (data.type === 'failed') reject(new Error(`${label}: ${data.message}`));
+  };
+  target.onerror = event => reject(new Error(`${label}: ${event.message ?? 'failed'}`));
+});
+
+/**
+ * Starts the engine. `wasm`: the engine module (URL, Response or bytes); `directory`:
+ * the OPFS directory the engine sees as `/`.
+ */
+export async function createEngine({ wasm, directory = 'zcash-voting', maximumPages = 16384 }) {
+  if (!globalThis.crossOriginIsolated) {
+    throw new Error('The voting engine needs cross-origin isolation (COOP and COEP headers) for shared memory.');
+  }
+  const module = wasm instanceof WebAssembly.Module ? wasm
+    : wasm instanceof Uint8Array || wasm instanceof ArrayBuffer ? await WebAssembly.compile(wasm)
+      : await WebAssembly.compileStreaming(wasm instanceof Response ? wasm : fetch(wasm));
+  const memory = new WebAssembly.Memory({ initial: 80, maximum: maximumPages, shared: true });
+  const threads = new SharedArrayBuffer(4);
+  const workers = new Set();
+  const files = worker('./browser-fs.js');
+  workers.add(files);
+  const filesReady = once(files, 'voting engine file system');
+  files.postMessage({ type: 'init', memory, directory });
+  await filesReady;
+  // A port and wake-up cell to the file-system worker, for one engine thread.
+  const fileChannel = () => {
+    const { port1, port2 } = new MessageChannel();
+    const cell = new SharedArrayBuffer(8);
+    files.postMessage({ type: 'connect', port: port1, cell }, [port1]);
+    return { port: port2, cell };
+  };
+  let failure;
+  const spawner = target => {
+    target.onerror = event => { failure ??= new Error(`voting engine thread failed: ${event.message ?? ''}`); };
+    return ({ data }) => {
+      if (data?.type !== 'spawn') return;
+      const thread = worker('./browser-thread.js');
+      workers.add(thread);
+      thread.onmessage = spawner(thread);
+      const { port, cell } = fileChannel();
+      thread.postMessage({ module, memory, threads, port, cell, tid: data.tid, arg: data.arg }, [port]);
+    };
+  };
+
+  const host = worker('./browser-host.js');
+  workers.add(host);
+  const hostReady = once(host, 'voting engine');
+  const { port, cell } = fileChannel();
+  host.postMessage({ type: 'init', module, memory, threads, port, cell }, [port]);
+  await hostReady;
+  const pending = new Map();
+  let nextId = 0, closed = false;
+  const spawn = spawner(host);
+  host.onmessage = event => {
+    const { data } = event;
+    if (data?.type === 'result') {
+      const call = pending.get(data.id);
+      pending.delete(data.id);
+      if (data.error) call?.reject(new Error(data.error)); else call?.resolve(data.bytes);
+    } else spawn(event);
+  };
+  const open = () => {
+    if (closed) throw new Error('voting engine closed');
+    if (failure) throw failure;
+  };
+  return Object.freeze({
+    /** Calls the engine: runtime 0 for stateless calls. Resolves with the encoded result. */
+    start(runtime, name, args) {
+      open();
+      const id = ++nextId;
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        host.postMessage({ type: 'start', id, runtime, name, args });
+      });
+    },
+    /** For the SDK (runtime.engine): serves a wallet owner over `port` in the engine. */
+    connect(walletPort) {
+      open();
+      host.postMessage({ type: 'wallet', port: walletPort }, [walletPort]);
+    },
+    /** Stops every engine worker. Close wallets and voting first. */
+    close() {
+      closed = true;
+      for (const target of workers) target.terminate();
+      workers.clear();
+      for (const call of pending.values()) call.reject(new Error('voting engine closed'));
+      pending.clear();
+    },
+  });
+}

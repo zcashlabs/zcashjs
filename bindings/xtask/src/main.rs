@@ -72,7 +72,7 @@ fn run() -> Result<()> {
         None | Some("--help" | "-h") => {
             println!(
                 "cargo xtask build [--output PATH] [--cache PATH]\n\
-                 cargo xtask build-mobile [--output PATH] [--cache PATH] [--targets android,ios,host] [--variant wallet|voting]\n\
+                 cargo xtask build-mobile [--output PATH] [--cache PATH] [--targets android,ios,host,wasi] [--variant wallet|voting]\n\
                  cargo xtask generate [--check]\n\
                  cargo xtask deps"
             );

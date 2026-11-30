@@ -1,7 +1,7 @@
 {
   "name": "@zcashlabs/zcash.js-voting",
   "version": "0.1.4",
-  "description": "Shielded coin-holder voting for @zcashlabs/zcash.js, over Valar Group's zcash_voting (React Native).",
+  "description": "Shielded coin-holder voting for @zcashlabs/zcash.js, over Valar Group's zcash_voting (React Native, Node and browsers).",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/zcashlabs/zcashjs.git",
@@ -12,9 +12,47 @@
   "main": "index.js",
   "types": "index.d.ts",
   "react-native": "index.js",
-  "files": ["index.js", "index.d.ts", "README.md"],
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md",
+    "engine/abi.js",
+    "engine/wasi.js",
+    "engine/node.js",
+    "engine/thread.js",
+    "engine/node.d.ts",
+    "engine/browser.js",
+    "engine/browser.d.ts",
+    "engine/browser-common.js",
+    "engine/browser-wasi.js",
+    "engine/browser-fs.js",
+    "engine/browser-host.js",
+    "engine/browser-thread.js"
+  ],
   "peerDependencies": {
     "@zcashlabs/zcash.js": "0.1.4",
     "@zcashlabs/zcash.js-native": "0.1.4"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "react-native": "./index.js",
+      "default": "./index.js"
+    },
+    "./engine": {
+      "node": {
+        "types": "./engine/node.d.ts",
+        "default": "./engine/node.js"
+      },
+      "default": {
+        "types": "./engine/browser.d.ts",
+        "default": "./engine/browser.js"
+      }
+    }
+  },
+  "peerDependenciesMeta": {
+    "@zcashlabs/zcash.js-native": {
+      "optional": true
+    }
   }
 }

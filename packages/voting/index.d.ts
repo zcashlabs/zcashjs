@@ -1,3 +1,4 @@
+import type { EngineTransport } from '@zcashlabs/zcash.js';
 import type { WalletClient } from '@zcashlabs/zcash.js';
 
 export interface VotingOptions {
@@ -10,6 +11,8 @@ export interface VotingOptions {
   walletId: string;
   fetch?: typeof fetch;
   signal?: AbortSignal;
+  /** The engine the wallet runs on, on Node and browsers (`createEngine` from `@zcashlabs/zcash.js-voting/engine`). */
+  engine?: Pick<EngineTransport, 'start'>;
 }
 
 export interface Proposal { id: number; title: string; options: readonly unknown[] }
@@ -28,7 +31,7 @@ export interface RoundReport { quiescence: { kind: string; [key: string]: unknow
 export interface Voting {
   rounds(): readonly { roundId: string; eaPk: string }[];
   round(roundId: string): Promise<Round>;
-  generateHotkey(): { secret: Uint8Array; address: Uint8Array };
+  generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
   ballot(roundId: string, choices: readonly Choice[]): Promise<void>;
   eligibility(roundId: string, input: { accountId: string; treeState: Uint8Array }): Promise<{
     distinctNotes: number; eligibleWeightZatoshi: number; eligible: boolean;

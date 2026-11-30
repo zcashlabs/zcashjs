@@ -8,7 +8,7 @@ import { LocalPort } from './local-channel.js';
 import type { NativeTransport } from './platform.js';
 import {
   consensusContext, createRuntimeBindings, createStatelessBindings, expectedNativeRevision,
-  initializeNativeWalletRuntime, viewsForStorage,
+  initializeNativeWalletRuntime, useNativeTransport, viewsForStorage,
 } from './native-glue.mjs';
 import type { NativeWalletRuntime } from './native-glue.mjs';
 import { walletProfile } from './wallet-profile.js';
@@ -30,7 +30,8 @@ export function nativeRuntimeIdentity(transport: NativeTransport) {
 }
 
 /** Start a native owner behind `control`; returns its teardown. */
-export function startNativeWorker(control: LocalPort, transport: NativeTransport): () => void {
+export function startNativeWorker(control: LocalPort | MessagePort, transport: NativeTransport): () => void {
+  useNativeTransport(transport);
   let phase: 'new' | 'ready' | 'failed' = 'new';
   let runtimeId = 0;
   let runtime: NativeWalletRuntime | undefined;
@@ -40,7 +41,9 @@ export function startNativeWorker(control: LocalPort, transport: NativeTransport
     if (fatal) phase = 'failed';
     post({ type: 'failure', code, id, fatal });
   };
-  const isPort = (value: unknown): value is MessagePort => value instanceof LocalPort;
+  // In-process ports, or real ones when the engine lives in a worker (browsers).
+  const isPort = (value: unknown): value is MessagePort => value instanceof LocalPort
+    || (typeof MessagePort === 'function' && value instanceof MessagePort);
 
   function initialize(data: Record<string, unknown>) {
     if (phase !== 'new') return fail(data.id, 'PROTOCOL_MISMATCH', true);
@@ -93,7 +96,7 @@ export function startNativeWorker(control: LocalPort, transport: NativeTransport
   }
 
   let queue = Promise.resolve();
-  control.onmessage = ({ data: raw }) => {
+  control.onmessage = ({ data: raw }: { data: unknown }) => {
     queue = queue.then(() => {
       const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
       try {

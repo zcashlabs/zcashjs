@@ -16,8 +16,9 @@ import { acquireArtifacts, artifactEndpoint } from './artifacts.js';
 import { bundledArtifact } from './bundled-assets.mjs';
 import { sameRecord, walletProfile } from './wallet-profile.js';
 import type { WalletRuntimeIdentity } from './wallet-profile.js';
-import { nativeTransport, reactNative } from './platform.js';
-import { LocalChannel } from './local-channel.js';
+import { nativeTransport, reactNative, type NativeTransport } from './platform.js';
+import type { EngineHost } from '../types.js';
+import { LocalChannel, LocalPort } from './local-channel.js';
 
 const unavailable = () => failure('RUNTIME_UNAVAILABLE', 'runtime', 'configure', 'Wallet runtime unavailable.');
 const mismatch = () => failure('PROTOCOL_MISMATCH', 'runtime', 'configure', 'Wallet runtime profile mismatch.');
@@ -98,6 +99,7 @@ export function runtimeOptions(value: unknown): RuntimeOptions {
       'scanBatchSize',
       'maxPcztBytes',
       'onDiagnostic',
+      'engine',
     ],
   );
   const fields = {
@@ -109,6 +111,7 @@ export function runtimeOptions(value: unknown): RuntimeOptions {
     scanBatchSize: 16,
     maxPcztBytes: 4 * 1024 * 1024,
     onDiagnostic: undefined,
+    engine: undefined as unknown,
     ...supplied,
   };
   const raw = record(fields.threading, ['mode', 'artifact', 'workers', 'startupTimeoutMs']);
@@ -125,6 +128,7 @@ export function runtimeOptions(value: unknown): RuntimeOptions {
   } else throw invalidArgument();
   const diagnostic = fields.onDiagnostic;
   if (diagnostic !== undefined && typeof diagnostic !== 'function') throw invalidArgument();
+  const engine = fields.engine === undefined ? undefined : engineTransport(fields.engine);
   return {
     baseline: fields.baseline === bundledArtifact ? bundledArtifact : artifact(fields.baseline),
     threading,
@@ -134,11 +138,41 @@ export function runtimeOptions(value: unknown): RuntimeOptions {
     scanBatchSize: positive(fields.scanBatchSize),
     maxPcztBytes: positive(fields.maxPcztBytes),
     ...(diagnostic === undefined ? {} : { onDiagnostic: event => Reflect.apply(diagnostic, fields, [event]) }),
+    ...(engine === undefined ? {} : { engine }),
   };
 }
-export function walletStorage(value: unknown): WalletStorage {
+
+/** An application-supplied native engine (e.g. the voting engine on Node or browsers). */
+function engineTransport(value: unknown): NativeTransport | EngineHost {
+  const source = value as Partial<NativeTransport & EngineHost> | null;
+  if (typeof source !== 'object' || source === null) throw invalidArgument();
+  // A browser engine lives in a worker: the wallet owner is served there, over a port.
+  if (typeof source.connect === 'function') {
+    const connect = source.connect;
+    return Object.freeze({
+      connect: (port: MessagePort) => {
+        Reflect.apply(connect, source, [port]);
+      },
+    });
+  }
+  const { call, start, createRuntime, destroyRuntime } = source;
+  if (typeof call !== 'function' || typeof start !== 'function' || typeof createRuntime !== 'function'
+    || typeof destroyRuntime !== 'function') throw invalidArgument();
+  return Object.freeze({
+    call: (runtime: number, name: string, args: Uint8Array) =>
+      Reflect.apply(call, source, [runtime, name, args]) as Uint8Array,
+    start: (runtime: number, name: string, args: Uint8Array) =>
+      Reflect.apply(start, source, [runtime, name, args]) as Promise<Uint8Array>,
+    createRuntime: () => Reflect.apply(createRuntime, source, []) as number,
+    destroyRuntime: (runtime: number) => {
+      Reflect.apply(destroyRuntime, source, [runtime]);
+    },
+  });
+}
+/** `native`: the wallet runs on a native engine (React Native, or `runtime.engine`). */
+export function walletStorage(value: unknown, native = reactNative): WalletStorage {
   const storage = record(value, ['kind', 'path', 'name', 'encryptionKey']);
-  if (reactNative && storage.kind !== 'memory') {
+  if (native && storage.kind !== 'memory') {
     if (storage.kind !== 'native-filesystem') throw unavailable();
     const { path, encryptionKey: key } = storage;
     if (key !== undefined && (!(key instanceof Uint8Array) || key.length !== 32)) throw invalidArgument();
@@ -193,7 +227,7 @@ export async function openWalletRuntime(
     + (threaded && threading.mode === 'prefer-threaded' ? threading.workers * policy.maxAssetBytes : 0)
     + 8192 * 1024; // Native lifetime signer ceiling: one retained token/cleanup control each.
   if (!Number.isSafeInteger(reserved) || runtime.maxMemoryBytes < reserved) throw resource();
-  const storage = walletStorage(input.storage);
+  const storage = walletStorage(input.storage, reactNative || runtime.engine !== undefined);
   const network = bindNetworkDefinition(
     record(input.network, ['identity', 'genesisHash', 'parameters', 'parametersFormat']),
   );
@@ -644,14 +678,25 @@ async function createOwner(
 
   // React Native: an in-process owner over the native library (no artifacts, workers or WASM).
   async function bootstrapNative() {
-    const transport = nativeTransport();
-    const control = new LocalChannel();
-    const { startNativeWorker } = await import('./native-worker.js');
-    const teardown = startNativeWorker(control.port2, transport);
+    const engine = runtime.engine ?? nativeTransport();
+    const hosted = 'connect' in engine;
+    let control: { port1: LocalPort | MessagePort; port2: LocalPort | MessagePort };
+    let teardown = () => { };
+    if (hosted) {
+      // The engine's worker serves the wallet owner; ports cross threads for real.
+      control = new MessageChannel();
+      engine.connect(control.port2 as MessagePort);
+    } else {
+      control = new LocalChannel();
+      const { startNativeWorker } = await import('./native-worker.js');
+      teardown = startNativeWorker(control.port2 as LocalPort, engine);
+    }
     const events = { message };
-    control.port1.onmessage = ({ data }) => events.message(data);
+    control.port1.onmessage = ({ data }: { data: unknown }) => events.message(data);
     worker = {
-      postMessage: (value: unknown) => control.port1.postMessage(value),
+      postMessage: (value: unknown, transfer: Transferable[] = []) => hosted
+        ? (control.port1 as MessagePort).postMessage(value, transfer)
+        : (control.port1 as LocalPort).postMessage(value),
       terminate: async () => {
         control.port1.close();
         teardown();
@@ -679,13 +724,15 @@ async function createOwner(
       memory: { initialPages: 0, maximumPages: 0, shared: false },
     } as unknown as WalletRuntimeIdentity;
     startup.phase = 'ready';
-    const channels = () => new LocalChannel() as unknown as { port1: MessagePort; port2: MessagePort };
+    const channels = () => (hosted ? new MessageChannel() : new LocalChannel()) as unknown as {
+      port1: MessagePort; port2: MessagePort;
+    };
     return await admit(validatedIdentity, channels, () => undefined);
   }
 
   try {
     check();
-    if (reactNative) return await bootstrapNative();
+    if (reactNative || runtime.engine) return await bootstrapNative();
     const verified = await acquireArtifacts(
       baseline,
       { ...policy, mode: threaded ? 'threaded' : 'baseline', maxFiles: threaded ? 6 : 5 },

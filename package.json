@@ -35,7 +35,7 @@
     "check": "npm run lint && npm test",
     "test:react-native": "node --test tests/react-native/simulated.check.js && node --test tests/react-native/cross-format.check.js",
     "test:hermes": "scripts/test-hermes.sh",
-    "test:voting": "node --test tests/react-native/voting.check.js"
+    "test:voting": "node --test tests/react-native/voting.check.js tests/voting/node.check.js tests/voting/browser.check.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -75,6 +75,10 @@
         "types": "./dist/src/testing.d.ts",
         "import": "./dist/src/testing.js"
       }
+    },
+    "./engine-host": {
+      "types": "./dist/src/engine-host.d.ts",
+      "import": "./dist/src/engine-host.js"
     }
   },
   "types": "./dist/src/index.d.ts",

@@ -94,6 +94,21 @@ export function buildMobileHost({ voting = false } = {}) {
   return mobileHost;
 }
 
+/** Builds (or reuses) the voting engine for browsers and Node (wasm32-wasip1-threads). */
+export function buildVotingEngine() {
+  const { source, revision, mobileHost, cargoCache } = nativeSource();
+  const output = `${mobileHost}-voting-wasi`;
+  if (!existsSync(join(output, 'native-build.json'))) {
+    rmSync(output, { recursive: true, force: true });
+    execFileSync('cargo', ['xtask', 'build-mobile', '--targets', 'wasi', '--variant', 'voting', '--output', output,
+      '--cache', cargoCache], { cwd: source, stdio: ['ignore', 2, 2] });
+  }
+  const receipt = JSON.parse(readFileSync(join(output, 'native-build.json'), 'utf8'));
+  assert.equal(receipt.revision, revision, 'stale voting engine build');
+  assert.equal(receipt.variant, 'voting', 'voting engine build variant');
+  return join(output, 'wasi/engine.wasm');
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try { buildNative(); }
   catch (error) {

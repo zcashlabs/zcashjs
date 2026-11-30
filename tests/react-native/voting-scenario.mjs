@@ -37,7 +37,7 @@ try {
       check(voting.rounds().some(r => r.roundId === ROUND_ID), 'signed round listed');
       const round = await voting.round(ROUND_ID);
       check(round.proposals.length > 0 && round.roundParams.vote_round_id === ROUND_ID, 'round metadata');
-      check(voting.generateHotkey().secret.length === 64, 'hotkey secret');
+      check((await voting.generateHotkey()).secret.length === 64, 'hotkey secret');
       let refused = false;
       try { await voting.ballot(ROUND_ID, [{ proposalId: 99, option: 0 }]); } catch (error) { refused = /99/.test(error.message); }
       check(refused, 'unknown proposal refused');

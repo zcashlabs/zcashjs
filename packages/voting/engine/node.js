@@ -1,0 +1,57 @@
+// The voting engine on Node: the zcashjs native engine (voting build) compiled for
+// wasm32-wasip1-threads, with WASI over node:fs and engine threads as worker_threads.
+// Pass the returned transport as `runtime.engine` to createWalletClient and as
+// `engine` to createVoting.
+import { readFileSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
+import { wasiImports, createShared } from './wasi.js';
+import { bindAbi, initialize } from './abi.js';
+
+const thread = new URL('./thread.js', import.meta.url);
+
+/** Instantiates one thread's copy of the engine over the shared memory. */
+export function instantiate({ module, memory, root, shared, threads, workers }) {
+  return new WebAssembly.Instance(module, {
+    env: { memory },
+    wasi_snapshot_preview1: wasiImports(memory, root, shared),
+    wasi: {
+      'thread-spawn': arg => {
+        const tid = Atomics.add(new Int32Array(threads), 0, 1) + 1;
+        const worker = new Worker(thread, { workerData: { module, memory, root, shared, threads, tid, arg } });
+        worker.unref();
+        // An engine thread that fails leaves its callers waiting; report it.
+        worker.on('error', error => { console.error(`voting engine thread ${tid} failed:`, error); });
+        workers?.add(worker);
+        return tid;
+      },
+    },
+  });
+}
+
+/**
+ * Starts the engine. `wasm`: the engine module (path, URL or bytes); `root`: the
+ * directory the engine sees as `/`, holding its wallets and voting databases.
+ */
+export function createEngine({ wasm, root, maximumPages = 16384 }) {
+  const module = new WebAssembly.Module(wasm instanceof Uint8Array ? wasm : readFileSync(wasm));
+  const memory = new WebAssembly.Memory({ initial: 80, maximum: maximumPages, shared: true });
+  const workers = new Set();
+  const context = { module, memory, root, shared: createShared(), threads: new SharedArrayBuffer(4), workers };
+  const x = instantiate(context).exports;
+  initialize(x);
+  const abi = bindAbi(x, memory);
+  let closed = false;
+  const open = () => { if (closed) throw new Error('voting engine closed'); };
+  return Object.freeze({
+    call(runtime, name, args) { open(); return abi.call(runtime, name, args); },
+    start(runtime, name, args) { open(); return abi.start(runtime, name, args); },
+    createRuntime() { open(); return abi.createRuntime(); },
+    destroyRuntime(runtime) { if (!closed) abi.destroyRuntime(runtime); },
+    /** Stops every engine thread. Close wallets and voting first. */
+    async close() {
+      closed = true;
+      await Promise.all([...workers].map(worker => worker.terminate()));
+      workers.clear();
+    },
+  });
+}

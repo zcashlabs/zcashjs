@@ -15,6 +15,7 @@ import type {
   SyncStatus,
 } from './types.js';
 import { openWalletRuntime, runtimeOptions, walletStorage } from './runtime/wallet.js';
+import { reactNative } from './runtime/platform.js';
 import { networkBinding } from './network.js';
 import { createLightClient, lightClientBinding } from './light.js';
 import { publicClientBinding } from './public.js';
@@ -175,7 +176,7 @@ export async function createWalletClient(
     pending.check();
     const bound = networkBinding(input.network);
     const runtime = runtimeOptions(input.runtime);
-    const storage = walletStorage(input.storage);
+    const storage = walletStorage(input.storage, reactNative || runtime.engine !== undefined);
     const confirmations = confirmationsPolicy(input.confirmations);
     const policy = input.transactionPolicy === undefined ? undefined : policyCopy(input.transactionPolicy);
     if (policy
@@ -415,8 +416,8 @@ async function walletFromEndpoint(endpoint: string, options: WalletEndpointOptio
   admitSignal(input.signal);
   if (input.signal?.aborted) throw failure('ABORTED', 'runtime', 'none', 'Wallet startup aborted.');
   // Own nested configuration before awaiting network initialization.
-  const storage = walletStorage(input.storage);
   const runtime = runtimeOptions(input.runtime);
+  const storage = walletStorage(input.storage, reactNative || runtime.engine !== undefined);
   const policy = input.transactionPolicy === undefined ? undefined : policyCopy(input.transactionPolicy);
   const confirmations = confirmationsPolicy(input.confirmations === undefined
     ? policy?.confirmations ?? { trusted: 3, untrusted: 3, allowZeroConfirmationShielding: false }

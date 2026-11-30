@@ -49,3 +49,25 @@ pub fn start(runtime: u64, name: &str, args: &[u8]) -> u64 {
     }
 }
 pub use runtime::{create as runtime_create, destroy as runtime_destroy, poll};
+
+/// WASI reactor initialization (wasm32-wasip1-threads), as wasi-libc's crt1-reactor
+/// `_initialize` does it: set up the main thread's pthread record, then run the
+/// module's constructors (wasi-libc's preopens and environment among them), once.
+/// The host calls it before anything else; rustc links no reactor startup into a
+/// cdylib on this target, and without the thread record pthread_create never returns.
+#[cfg(target_os = "wasi")]
+#[unsafe(no_mangle)]
+pub extern "C" fn _initialize() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DONE: AtomicBool = AtomicBool::new(false);
+    unsafe extern "C" {
+        fn __wasi_init_tp();
+        fn __wasm_call_ctors();
+    }
+    if !DONE.swap(true, Ordering::AcqRel) {
+        unsafe {
+            __wasi_init_tp();
+            __wasm_call_ctors();
+        }
+    }
+}

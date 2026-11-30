@@ -27,7 +27,7 @@ const voting = await createVoting(wallet, {
 
 const [{ roundId }] = voting.rounds();          // rounds the signed config authenticates
 const round = await voting.round(roundId);       // proposals and timing, bound to the signed config
-const hotkey = voting.generateHotkey();          // keep hotkey.secret in secure storage
+const hotkey = await voting.generateHotkey();    // keep hotkey.secret in secure storage
 
 await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
 let report = await voting.advance(roundId, { hotkeySecret: hotkey.secret });

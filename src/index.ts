@@ -22,6 +22,8 @@ export type {
   ZcashClient,
   WalletStorage,
   RuntimeOptions,
+  EngineTransport,
+  EngineHost,
   WasmArtifact,
   LocalProvingOptions,
   AssetRequirement,
