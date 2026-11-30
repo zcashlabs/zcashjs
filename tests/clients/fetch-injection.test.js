@@ -68,3 +68,13 @@ test('public gRPC options accept fetch and select gRPC-Web even on Node', async 
   assert.match(calls[0].url, /GetLatestBlock$/);
   assert.throws(() => grpc.grpc('https://light.invalid', rpcOptions({ fetch: 1 })), { code: 'INVALID_ARGUMENT' });
 });
+
+test('the light endpoint shorthand accepts and uses transportOptions.fetch (#104)', async () => {
+  const { createLightClient } = await import('../../dist/src/index.js');
+  const calls = [];
+  const fetcher = async url => { calls.push(String(url)); throw new TypeError('offline fixture'); };
+  const light = await createLightClient('https://lightwallet.invalid:443', { network: 'testnet',
+    transportOptions: { fetch: fetcher } });
+  await assert.rejects(light.getTip());
+  assert.ok(calls.length > 0 && calls.every(url => url.startsWith('https://lightwallet.invalid')), 'requests go through the injected fetch');
+});

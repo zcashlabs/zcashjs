@@ -266,7 +266,7 @@ async function lightFromEndpoint(endpoint: string, options: LightClientOptions =
   const overrides = input.transportOptions === undefined
     ? {}
     : snapshot(input.transportOptions,
-        ['sourceId', 'timeoutMs', 'readRetry', 'maxResponseBytes', 'headers']);
+        ['sourceId', 'timeoutMs', 'readRetry', 'maxResponseBytes', 'headers', 'fetch']);
   // grpc owns/validates nested options before the first asynchronous boundary.
   const transport = grpc(endpoint, {
     sourceId: 'lightwallet',
