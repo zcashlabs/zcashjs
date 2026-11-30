@@ -34,6 +34,7 @@ let report = await voting.advance(roundId, { hotkeySecret: hotkey.secret });
 // report.quiescence.kind says what the round needs next, e.g. 'needs_bundle_setup'.
 
 const signerToken = await voting.signer(accountId, mnemonic);
+await voting.setupBundles(roundId, { accountId, treeState });  // the account's notes at the snapshot, in bundles
 report = await voting.advance(roundId, {
   hotkeySecret: hotkey.secret,
   delegation: { accountId, signerToken, treeState },   // treeState: TreeState protobuf at the round's snapshot height
