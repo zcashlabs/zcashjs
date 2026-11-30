@@ -26,7 +26,7 @@ fn json(value: Value) -> serde_json::Value {
 }
 
 #[test]
-fn a_round_is_resolved_registered_and_balloted_through_the_native_runtime() {
+fn a_round_is_resolved_registered_balloted_and_driven_through_the_native_runtime() {
     let runtime = zcashjs_bindings_native::runtime_create().unwrap();
     let config = json(call(runtime, "voting_config_resolve", &[s(SOURCE), b(STATIC), b(DYNAMIC), Value::None]).unwrap());
     assert!(config["authenticated_rounds"].as_array().unwrap().iter().any(|r| r["round_id"] == ROUND_ID));
@@ -46,6 +46,25 @@ fn a_round_is_resolved_registered_and_balloted_through_the_native_runtime() {
     call(runtime, "voting_round_ensure", &round_args(s("staging round"))).unwrap();
     let choices: Vec<serde_json::Value> = proposals.iter().map(|id| serde_json::json!({"proposalId": id, "option": 0})).collect();
     call(runtime, "voting_ballot", &round_args(s(&serde_json::to_string(&choices).unwrap()))).unwrap();
+    // The driver runs on the owner thread; meanwhile "JavaScript" polls for
+    // host requests on runtime 0, which must answer without waiting for it.
+    let polling = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let poller = {
+        let polling = std::sync::Arc::clone(&polling);
+        std::thread::spawn(move || {
+            let mut polls = 0u32;
+            while polling.load(std::sync::atomic::Ordering::SeqCst) {
+                assert!(matches!(call(0, "voting_host_next", &[]).unwrap(), Value::None), "a fresh round requests nothing");
+                polls += 1;
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            polls
+        })
+    };
+    let report = json(call(runtime, "voting_advance", &round_args(s(""))).unwrap());
+    polling.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(poller.join().unwrap() > 0);
+    assert_eq!(report["quiescence"]["kind"], "needs_bundle_setup", "{report}");
     let error = call(runtime, "voting_ballot", &round_args(s(r#"[{"proposalId":99,"option":0}]"#))).unwrap_err();
     assert!(error.contains("99"), "{error}");
     assert_eq!(call(runtime, "voting_open", &[s(root.join("other.db").to_str().unwrap()), s("")]).unwrap_err(), "INVALID_ARGUMENT");
@@ -54,4 +73,12 @@ fn a_round_is_resolved_registered_and_balloted_through_the_native_runtime() {
     assert_eq!(call(runtime, "voting_close", &[Value::U32(database)]).unwrap_err(), "STALE_HANDLE");
     zcashjs_bindings_native::runtime_destroy(runtime);
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn host_replies_are_validated() {
+    assert_eq!(call(0, "voting_host_reply", &[s("x"), s("{}")]).unwrap_err(), "INVALID_ARGUMENT");
+    assert_eq!(call(0, "voting_host_reply", &[s("1"), s(r#"{"status":200,"failure":"after"}"#)]).unwrap_err(), "INVALID_ARGUMENT");
+    // Nothing waits for request 999999.
+    assert!(matches!(call(0, "voting_host_reply", &[s("999999"), s(r#"{"status":200,"body":""}"#)]).unwrap(), Value::Bool(false)));
 }

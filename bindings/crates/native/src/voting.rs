@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::wire::{Args, Value};
 use zcashjs_bindings_voting::{config, drive, round, route, session};
+use zcashjs_bindings_voting::zcash_voting::{self, prelude::{ChainSubmissionControl, HelperHealth, RoundDrivePolicy, RoundHostContext}, wire::RoundRunReportView, RouteResponse};
 
 type Outcome = Result<Value, String>;
 
@@ -67,6 +68,114 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
             let mut summary: serde_json::Value = serde_json::from_str(&summary).map_err(|e| e.to_string())?;
             summary["bundle"] = bundle.into();
             Ok(Value::Str(summary.to_string()))
+        }),
+        // (database, network, source, staticConfig, dynamicConfig, roundId, roundResponse, contextJson)
+        "voting_advance" => a.check(8).and_then(|()| advance(a)),
+        _ => return None,
+    };
+    Some(r)
+}
+
+/// Optional per-run inputs from the host.
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Context {
+    #[serde(default)]
+    now_seconds: Option<u64>,
+    /// The app's hotkey secret (hex), once votes may be cast.
+    #[serde(default)]
+    hotkey_secret: Option<String>,
+    #[serde(default)]
+    delegation: Option<Delegation>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Delegation {
+    generation: u32,
+    account_uuid: String,
+    signer_token: u32,
+    round_name: String,
+    /// The `TreeState` protobuf at the snapshot height, hex.
+    anchor_tree_state: String,
+}
+
+/// Runs the round driver on this owner thread over the polled host route;
+/// JavaScript serves its requests through `voting_host_next` / `voting_host_reply`
+/// meanwhile. Returns the driver's report as JSON.
+fn advance(a: &Args) -> Outcome {
+    let network_name = a.str(1)?;
+    let network = session::network(network_name)?;
+    let (source, static_bytes, dynamic_bytes) = (a.str(2)?, a.bytes(3)?, a.bytes(4)?);
+    let trusted = round::trusted_round(source, static_bytes, dynamic_bytes, a.str(5)?, a.bytes(6)?)?;
+    let context: Context = match a.str(7)? { "" => Context::default(), json => serde_json::from_str(json).map_err(|_| "INVALID_ARGUMENT")? };
+    let config: zcash_voting::config::ResolvedVotingConfig =
+        serde_json::from_str(&config::resolve_dynamic(source, static_bytes, dynamic_bytes, None)?).map_err(|e| e.to_string())?;
+    let servers: Vec<String> = config.vote_servers.iter().map(|s| s.url.clone()).collect();
+    let route = Arc::new(route::HostRoute::new(route::Queue));
+    let hotkey = context.hotkey_secret.as_deref().map(hex::decode).transpose().map_err(|_| "INVALID_ARGUMENT")?;
+    let delegation = match &context.delegation {
+        Some(d) => Some(session::delegation_step_inputs(
+            d.generation, a.u32(0)?, network_name, trusted.params.clone(), &d.round_name, &d.anchor_tree_state,
+            &d.account_uuid, d.signer_token, hotkey.as_deref(), &config, Arc::clone(&route),
+        )?),
+        None => None,
+    };
+    let (ceremony, vote_end) = (trusted.ceremony_phase_start, trusted.vote_end_time);
+    let now = context.now_seconds;
+    let helpers = servers.clone();
+    let host = move || RoundHostContext {
+        configured_helper_urls: helpers.clone(),
+        now_seconds: now.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)),
+        ceremony_start_seconds: (ceremony > 0).then_some(ceremony),
+        vote_end_time_seconds: (vote_end > 0).then_some(vote_end),
+        vote_tree_node_urls: helpers.clone(),
+        delegation: delegation.clone(),
+        chain_policy: Default::default(),
+        max_proof_concurrency: 1,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().map_err(|e| e.to_string())?;
+    let report = runtime.block_on(drive::advance_round(
+        session::database(a.u32(0)?)?,
+        network,
+        servers,
+        route,
+        HelperHealth::default(),
+        round::binding(&trusted, network, hotkey),
+        host,
+        RoundDrivePolicy::default(),
+        &ChainSubmissionControl::new(1),
+    ))?;
+    let view = RoundRunReportView::try_from(report).map_err(|e| format!("{e:?}"))?;
+    serde_json::to_string(&view).map(Value::Str).map_err(|e| e.to_string())
+}
+
+/// Calls JavaScript makes on its own thread while the driver runs.
+pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
+    let r = match name {
+        // -> JSON {id, method, url, headers, body (hex), timeoutMs, maxResponseBytes} or none
+        "voting_host_next" => a.check(0).map(|()| match route::next_request() {
+            Some((id, request)) => Value::Str(serde_json::json!({
+                "id": id, "method": request.method, "url": request.url, "headers": request.headers,
+                "body": hex::encode(&request.body), "timeoutMs": request.timeout_ms, "maxResponseBytes": request.max_response_bytes,
+            }).to_string()),
+            None => Value::None,
+        }),
+        // (id, replyJson): {status, headers, body (hex)} or {failure: "before"|"after"|"read", message}
+        "voting_host_reply" => a.check(2).and_then(|()| {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Reply { status: Option<u16>, #[serde(default)] headers: Vec<(String, String)>, #[serde(default)] body: String, failure: Option<String>, #[serde(default)] message: String }
+            let id: u64 = a.str(0)?.parse().map_err(|_| "INVALID_ARGUMENT")?;
+            let reply: Reply = serde_json::from_str(a.str(1)?).map_err(|_| "INVALID_ARGUMENT")?;
+            let outcome = match (reply.failure.as_deref(), reply.status) {
+                (None, Some(status)) => Ok(RouteResponse { status, headers: reply.headers, body: hex::decode(&reply.body).map_err(|_| "INVALID_ARGUMENT")? }),
+                (Some("before"), None) => Err(route::HostFailure::BeforeDispatch(reply.message)),
+                (Some("after"), None) => Err(route::HostFailure::AfterDispatch(reply.message)),
+                (Some("read"), None) => Err(route::HostFailure::ResponseRead(reply.message)),
+                _ => return Err("INVALID_ARGUMENT".into()),
+            };
+            Ok(Value::Bool(route::reply(id, outcome)))
         }),
         _ => return None,
     };

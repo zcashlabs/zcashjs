@@ -42,6 +42,10 @@ fn panic_message(_payload: &(dyn std::any::Any + Send)) -> String { "RUNTIME_PAN
 
 /// Run a stateless function on the calling thread.
 pub fn run_stateless(name: &str, args: &Args) -> Vec<u8> {
+    #[cfg(feature = "voting")]
+    if let Ok(Some(outcome)) = catch_unwind(AssertUnwindSafe(|| crate::voting::stateless(name, args))) {
+        return match outcome { Ok(value) => wire::ok(value), Err(code) => wire::error(code) };
+    }
     match catch_unwind(AssertUnwindSafe(|| crate::dispatch::stateless(name, args))) {
         Ok(Some(Ok(Ok(value)))) => wire::ok(value),
         Ok(Some(Ok(Err(code)))) => wire::error(code),

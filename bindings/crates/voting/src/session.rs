@@ -247,3 +247,34 @@ pub fn setup_bundles(generation: u32, database: u32, request: &str) -> Result<St
 pub fn database(handle: u32) -> Result<Arc<VotingDb>, String> {
     DOMAIN.with(|d| d.borrow().databases.get(&handle).cloned()).ok_or_else(|| "STALE_HANDLE".to_string())
 }
+
+/// The round driver's delegation inputs: a pipeline over the open wallet
+/// `generation` and voting database `database`, the signer bound to the
+/// account, and the PIR fleet over `route`.
+#[allow(clippy::too_many_arguments)]
+pub fn delegation_step_inputs<R: zcash_voting::RouteHttp>(
+    generation: u32,
+    database: u32,
+    network_name: &str,
+    round_params: VotingRoundParams,
+    round_name: &str,
+    anchor_tree_state: &str,
+    account_uuid: &str,
+    signer_token: u32,
+    hotkey_secret: Option<&[u8]>,
+    config: &zcash_voting::config::ResolvedVotingConfig,
+    route: Arc<R>,
+) -> Result<zcash_voting::vote_work::DelegationStepInputs, String> {
+    let network = network(network_name)?;
+    let tree_state = <zcash_voting::backend::zcash_client_backend::proto::service::TreeState as prost::Message>::decode(
+        hex::decode(anchor_tree_state).map_err(|_| "INVALID_ARGUMENT")?.as_slice(),
+    )
+    .map_err(|_| "INVALID_ARGUMENT")?;
+    let lwd = DelegationLwdInputs::from_anchor_tree_state(network, round_params, round_name, &tree_state).map_err(|e| e.to_string())?;
+    let hotkey = hotkey_secret.map(|s| VotingHotkey::from_stored_secret(s, network)).transpose().map_err(|e| e.to_string())?;
+    Ok(zcash_voting::vote_work::DelegationStepInputs {
+        driver: Arc::new(delegation_pipeline(generation, database, lwd, account_uuid, hotkey, None)?),
+        signer: crate::signer::delegation_signer(signer_token, generation, account_uuid, network_name)?,
+        pir: Arc::new(crate::route::pir_fleet(config, route).map_err(|e| e.to_string())?),
+    })
+}
