@@ -305,12 +305,44 @@ impl PageFile {
             return Err(IOERR);
         }
         file.key = Some(file.keys.admit(file.kind, &header).map_err(|_| IOERR)?);
-        let body = physical - HEADER as u64;
-        let (blocks, tail) = (body / FRAME, body % FRAME);
-        // A tail without room for any ciphertext is an interrupted append; ignore it.
-        let overhead = (NONCE + TAG) as u64;
-        file.length = blocks * BLOCK + tail.saturating_sub(overhead);
+        file.length = Self::logical(physical);
         Ok(file)
+    }
+    /// The plaintext length a physical size encodes (header, then whole frames and a
+    /// last partial frame). A tail without room for any ciphertext is an interrupted
+    /// append; ignore it.
+    fn logical(physical: u64) -> u64 {
+        let body = physical.saturating_sub(HEADER as u64);
+        let (blocks, tail) = (body / FRAME, body % FRAME);
+        blocks * BLOCK + tail.saturating_sub((NONCE + TAG) as u64)
+    }
+    /// Re-reads the length (and, for a file another connection created, its key) from
+    /// disk. Writes go through to the file at once, so the physical size always encodes
+    /// the length; a handle that only tracked its own writes would miss growth and
+    /// truncation by other connections to the same database (#99).
+    fn refresh(&mut self, real: &Real) -> Result<(), c_int> {
+        let physical = real.size()?;
+        if physical == 0 {
+            // Truncated to nothing: the next write starts a new header.
+            if let Some(key) = self.key.as_mut() {
+                *key = [0; 32];
+            }
+            self.key = None;
+            self.length = 0;
+            return Ok(());
+        }
+        if physical < HEADER as u64 {
+            return Err(IOERR);
+        }
+        if self.key.is_none() {
+            let mut header = [0u8; HEADER];
+            if real.read(&mut header, 0)? != HEADER {
+                return Err(IOERR);
+            }
+            self.key = Some(self.keys.admit(self.kind, &header).map_err(|_| IOERR)?);
+        }
+        self.length = Self::logical(physical);
+        Ok(())
     }
     fn block_length(&self, index: u64) -> usize {
         BLOCK.min(self.length.saturating_sub(index * BLOCK)) as usize
@@ -690,9 +722,12 @@ unsafe extern "C" fn x_file_size(
     file: *mut ffi::sqlite3_file,
     size: *mut ffi::sqlite3_int64,
 ) -> c_int {
-    let (state, _) = unsafe { parts(file) };
-    let logical = match &state.file {
-        Encrypted::Page(p) => p.length,
+    let (state, real) = unsafe { parts(file) };
+    let logical = match &mut state.file {
+        Encrypted::Page(p) => match p.refresh(&real) {
+            Ok(()) => p.length,
+            Err(code) => return code,
+        },
         Encrypted::Log(l) => l.length as u64,
     };
     unsafe {
@@ -701,8 +736,17 @@ unsafe extern "C" fn x_file_size(
     ffi::SQLITE_OK
 }
 unsafe extern "C" fn x_lock(file: *mut ffi::sqlite3_file, level: c_int) -> c_int {
-    let (_, real) = unsafe { parts(file) };
-    unsafe { (real.methods().xLock.unwrap())(real.0, level) }
+    let (state, real) = unsafe { parts(file) };
+    let rc = unsafe { (real.methods().xLock.unwrap())(real.0, level) };
+    // Another connection may have changed the database while this one held no lock.
+    if rc == ffi::SQLITE_OK
+        && level == ffi::SQLITE_LOCK_SHARED
+        && let Encrypted::Page(page) = &mut state.file
+        && let Err(code) = page.refresh(&real)
+    {
+        return code;
+    }
+    rc
 }
 unsafe extern "C" fn x_unlock(file: *mut ffi::sqlite3_file, level: c_int) -> c_int {
     let (_, real) = unsafe { parts(file) };
