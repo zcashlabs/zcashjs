@@ -70,11 +70,15 @@ baseline build. Historical qualification scripts remain for their recorded runs;
 Python is not required by this build. The independent protobuf test oracle and
 historical qualification scripts still use Python.
 
-Checks for build failure handling and committed codec generation:
+Checks for build failure handling, committed codec generation, and one locked
+version of every `zakura-*` crate (plus `orchard`, `sapling-crypto`, `halo2_proofs`,
+`halo2_gadgets` and `bellman`) across `Cargo.lock`, `lightwire/Cargo.lock` and
+`transparent-address/Cargo.lock`:
 
 ```sh
 cargo test --locked --manifest-path xtask/Cargo.toml
 cargo xtask generate --check
+cargo xtask deps
 ```
 
 ## Repository layout
