@@ -13,12 +13,18 @@ fn source() -> String {
 
 #[test]
 fn static_config_is_pinned_and_names_its_mirrors() {
-    let resolved: Value = serde_json::from_str(&resolve_static(&source(), STATIC).unwrap()).unwrap();
+    let resolved: Value =
+        serde_json::from_str(&resolve_static(&source(), STATIC).unwrap()).unwrap();
     let mirrors = resolved["dynamic_config_urls"].as_array().unwrap();
     assert!(!mirrors.is_empty());
-    assert!(mirrors.iter().all(|url| url.as_str().unwrap().starts_with("https://")));
+    assert!(mirrors
+        .iter()
+        .all(|url| url.as_str().unwrap().starts_with("https://")));
     let wrong = source().replace(STATIC_SHA256, &"0".repeat(64));
-    assert!(resolve_static(&wrong, STATIC).is_err(), "a checksum mismatch must fail");
+    assert!(
+        resolve_static(&wrong, STATIC).is_err(),
+        "a checksum mismatch must fail"
+    );
 }
 
 #[test]
@@ -29,7 +35,9 @@ fn dynamic_config_authenticates_signed_rounds() {
     assert!(!resolved["pir_endpoints"].as_array().unwrap().is_empty());
     let rounds = resolved["authenticated_rounds"].as_array().unwrap();
     assert!(!rounds.is_empty());
-    assert!(rounds.iter().all(|round| round["ea_pk"].as_str().is_some_and(|key| !key.is_empty())));
+    assert!(rounds
+        .iter()
+        .all(|round| round["ea_pk"].as_str().is_some_and(|key| !key.is_empty())));
 }
 
 #[test]
@@ -45,14 +53,27 @@ fn a_round_with_a_swapped_election_key_is_not_authenticated() {
     rounds.get_mut(&round_id).unwrap()["ea_pk"] = other_key;
     let tampered = serde_json::to_vec(&document).unwrap();
     let resolved: Value =
-        serde_json::from_str(&resolve_dynamic(&source(), STATIC, &tampered, None).unwrap()).unwrap();
+        serde_json::from_str(&resolve_dynamic(&source(), STATIC, &tampered, None).unwrap())
+            .unwrap();
     let authenticated = resolved["authenticated_rounds"].as_array().unwrap();
-    assert!(authenticated.iter().all(|round| round["round_id"] != round_id.as_str()), "tampered round authenticated");
-    assert!(resolved["skipped_round_ids"].as_array().unwrap().iter().any(|id| id == round_id.as_str()));
+    assert!(
+        authenticated
+            .iter()
+            .all(|round| round["round_id"] != round_id.as_str()),
+        "tampered round authenticated"
+    );
+    assert!(resolved["skipped_round_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|id| id == round_id.as_str()));
     // Every other round still authenticates.
     let untampered: Value =
         serde_json::from_str(&resolve_dynamic(&source(), STATIC, DYNAMIC, None).unwrap()).unwrap();
-    assert_eq!(authenticated.len() + 1, untampered["authenticated_rounds"].as_array().unwrap().len());
+    assert_eq!(
+        authenticated.len() + 1,
+        untampered["authenticated_rounds"].as_array().unwrap().len()
+    );
 }
 
 #[test]

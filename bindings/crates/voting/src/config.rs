@@ -29,7 +29,8 @@ pub fn resolve_dynamic(
     dynamic_bytes: &[u8],
     options: Option<&str>,
 ) -> Result<String, String> {
-    let resolved_static = resolve_static_voting_config(source, static_bytes).map_err(|e| e.to_string())?;
+    let resolved_static =
+        resolve_static_voting_config(source, static_bytes).map_err(|e| e.to_string())?;
     let options: ResolveVotingConfigOptions = match options {
         Some(json) => serde_json::from_str(json).map_err(|e| format!("invalid options: {e}"))?,
         None => ResolveVotingConfigOptions::default(),

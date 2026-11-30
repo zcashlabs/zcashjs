@@ -6,12 +6,15 @@
 //! Batches carry that exact target/revision; successful batches advance revision.
 //! Reopen or unrelated mutations require replanning. Hashes use protocol byte order;
 //! TreeState uses its upstream protobuf/display-order representation unchanged.
-use super::accounts::{birthday, fields, height, string, Failure, Result};
+use super::accounts::{Failure, Result, birthday, fields, height, string};
 use prost::Message;
-use serde_json::{json, Value};
-use zcash_client_backend::{data_api::{WalletRead, WalletWrite}, proto::compact_formats::CompactBlock};
+use serde_json::{Value, json};
 #[cfg(not(feature = "wallet-threaded"))]
-use zcash_client_backend::scanning::{scan_block, Nullifiers, ScanningKeys};
+use zcash_client_backend::scanning::{Nullifiers, ScanningKeys, scan_block};
+use zcash_client_backend::{
+    data_api::{WalletRead, WalletWrite},
+    proto::compact_formats::CompactBlock,
+};
 
 // Hex JSON is private transport, not an additional compact-block encoding.
 const MAX_BLOCK_BYTES: usize = 2 * 1024 * 1024;
@@ -115,10 +118,18 @@ fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
     })
 }
 
-pub fn scan_call(generation:u32, operation:&str, input:&str)->std::result::Result<String,String> {
-    if input.len()>MAX_INPUT_BYTES {return Err("RESOURCE_LIMIT".into());}
-    let value=serde_json::from_str(input).map_err(|_|"INVALID_ARGUMENT".to_string())?;
-    execute(generation,operation,&value).map(|v|v.to_string()).map_err(|e|e.0)
+pub fn scan_call(
+    generation: u32,
+    operation: &str,
+    input: &str,
+) -> std::result::Result<String, String> {
+    if input.len() > MAX_INPUT_BYTES {
+        return Err("RESOURCE_LIMIT".into());
+    }
+    let value = serde_json::from_str(input).map_err(|_| "INVALID_ARGUMENT".to_string())?;
+    execute(generation, operation, &value)
+        .map(|v| v.to_string())
+        .map_err(|e| e.0)
 }
 
 #[cfg(feature = "wallet-threaded")]
@@ -126,10 +137,28 @@ struct ThreadedBlocks<'a>(&'a [CompactBlock]);
 #[cfg(feature = "wallet-threaded")]
 impl zcash_client_backend::data_api::chain::BlockSource for ThreadedBlocks<'_> {
     type Error = std::convert::Infallible;
-    fn with_blocks<F,E>(&self, from:Option<zcash_protocol::consensus::BlockHeight>, limit:Option<usize>, mut visit:F)
-        -> std::result::Result<(),zcash_client_backend::data_api::chain::error::Error<E,Self::Error>>
-        where F:FnMut(CompactBlock)->std::result::Result<(),zcash_client_backend::data_api::chain::error::Error<E,Self::Error>> {
-        for block in self.0.iter().filter(|b|from.is_none_or(|h|b.height>=u64::from(u32::from(h)))).take(limit.unwrap_or(self.0.len())) { visit(block.clone())?; }
+    fn with_blocks<F, E>(
+        &self,
+        from: Option<zcash_protocol::consensus::BlockHeight>,
+        limit: Option<usize>,
+        mut visit: F,
+    ) -> std::result::Result<(), zcash_client_backend::data_api::chain::error::Error<E, Self::Error>>
+    where
+        F: FnMut(
+            CompactBlock,
+        ) -> std::result::Result<
+            (),
+            zcash_client_backend::data_api::chain::error::Error<E, Self::Error>,
+        >,
+    {
+        for block in self
+            .0
+            .iter()
+            .filter(|b| from.is_none_or(|h| b.height >= u64::from(u32::from(h))))
+            .take(limit.unwrap_or(self.0.len()))
+        {
+            visit(block.clone())?;
+        }
         Ok(())
     }
 }

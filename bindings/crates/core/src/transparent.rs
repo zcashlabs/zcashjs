@@ -6,10 +6,16 @@ use zcash_protocol::consensus::NetworkType;
 struct Receiver(&'static str, [u8; 20]);
 impl TryFromAddress for Receiver {
     type Error = &'static str;
-    fn try_from_transparent_p2pkh(_: NetworkType, data: [u8; 20]) -> Result<Self, ConversionError<Self::Error>> {
+    fn try_from_transparent_p2pkh(
+        _: NetworkType,
+        data: [u8; 20],
+    ) -> Result<Self, ConversionError<Self::Error>> {
         Ok(Self("p2pkh", data))
     }
-    fn try_from_transparent_p2sh(_: NetworkType, data: [u8; 20]) -> Result<Self, ConversionError<Self::Error>> {
+    fn try_from_transparent_p2sh(
+        _: NetworkType,
+        data: [u8; 20],
+    ) -> Result<Self, ConversionError<Self::Error>> {
         Ok(Self("p2sh", data))
     }
 }
@@ -29,7 +35,9 @@ pub fn transparent_address_decode(token: &str, family: &str) -> Result<Vec<u8>, 
     }
     let address = ZcashAddress::try_from_encoded(token).map_err(|_| "invalid address encoding")?;
     let canonical = address.encode();
-    let Receiver(kind, payload) = address.convert_if_network(family).map_err(|_| "unsupported address or encoding family mismatch")?;
+    let Receiver(kind, payload) = address
+        .convert_if_network(family)
+        .map_err(|_| "unsupported address or encoding family mismatch")?;
     let mut bytes = Vec::with_capacity(21 + canonical.len());
     bytes.push(u8::from(kind == "p2sh"));
     bytes.extend_from_slice(&payload);

@@ -9,12 +9,20 @@ use std::io::{Read, Write};
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let (requests, responses) = (args.next().expect("request fifo"), args.next().expect("response fifo"));
+    let (requests, responses) = (
+        args.next().expect("request fifo"),
+        args.next().expect("response fifo"),
+    );
     let mut input = std::fs::File::open(requests).expect("open requests");
-    let mut output = std::fs::OpenOptions::new().write(true).open(responses).expect("open responses");
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .open(responses)
+        .expect("open responses");
     loop {
         let mut length = [0u8; 4];
-        if input.read_exact(&mut length).is_err() { return; }
+        if input.read_exact(&mut length).is_err() {
+            return;
+        }
         let mut frame = vec![0u8; u32::from_le_bytes(length) as usize];
         input.read_exact(&mut frame).expect("request frame");
         let op = frame[0];
@@ -24,12 +32,23 @@ fn main() {
         let args = &frame[13 + name_len..];
         let reply: Vec<u8> = match op {
             0 => zcashjs_bindings_native::call(id, name, args),
-            1 => zcashjs_bindings_native::start(id, name, args).to_le_bytes().to_vec(),
+            1 => zcashjs_bindings_native::start(id, name, args)
+                .to_le_bytes()
+                .to_vec(),
             2 => zcashjs_bindings_native::poll(id),
-            3 => zcashjs_bindings_native::runtime_create().unwrap_or(0).to_le_bytes().to_vec(),
-            4 => { zcashjs_bindings_native::runtime_destroy(id); Vec::new() }
+            3 => zcashjs_bindings_native::runtime_create()
+                .unwrap_or(0)
+                .to_le_bytes()
+                .to_vec(),
+            4 => {
+                zcashjs_bindings_native::runtime_destroy(id);
+                Vec::new()
+            }
             _ => panic!("unknown op"),
         };
-        output.write_all(&(reply.len() as u32).to_le_bytes()).and_then(|()| output.write_all(&reply)).expect("response");
+        output
+            .write_all(&(reply.len() as u32).to_le_bytes())
+            .and_then(|()| output.write_all(&reply))
+            .expect("response");
     }
 }

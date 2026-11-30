@@ -7,7 +7,9 @@
 
 use serde::Deserialize;
 use zcash_voting::{
-    config::{resolve_dynamic_voting_config, resolve_static_voting_config, ResolveVotingConfigOptions},
+    config::{
+        resolve_dynamic_voting_config, resolve_static_voting_config, ResolveVotingConfigOptions,
+    },
     ProposalRosterEntry, RoundBinding,
 };
 
@@ -50,9 +52,13 @@ struct Proposal {
 
 mod base64_bytes {
     use base64::Engine as _;
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u8>, D::Error> {
         let text = <String as serde::Deserialize>::deserialize(deserializer)?;
-        base64::engine::general_purpose::STANDARD.decode(text).map_err(serde::de::Error::custom)
+        base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -76,10 +82,17 @@ pub fn trusted_round(
     round_id: &str,
     round_json: &[u8],
 ) -> Result<TrustedRound, String> {
-    let resolved_static = resolve_static_voting_config(source, static_bytes).map_err(|e| e.to_string())?;
-    let config = resolve_dynamic_voting_config(resolved_static, dynamic_bytes, ResolveVotingConfigOptions::default())
-        .map_err(|e| e.to_string())?;
-    let round = serde_json::from_slice::<Response>(round_json).map_err(|e| format!("invalid round response: {e}"))?.round;
+    let resolved_static =
+        resolve_static_voting_config(source, static_bytes).map_err(|e| e.to_string())?;
+    let config = resolve_dynamic_voting_config(
+        resolved_static,
+        dynamic_bytes,
+        ResolveVotingConfigOptions::default(),
+    )
+    .map_err(|e| e.to_string())?;
+    let round = serde_json::from_slice::<Response>(round_json)
+        .map_err(|e| format!("invalid round response: {e}"))?
+        .round;
     if hex::encode(&round.vote_round_id) != round_id {
         return Err("round response is for another round".into());
     }
@@ -92,12 +105,20 @@ pub fn trusted_round(
         return Err("vote server advertises an election key the config did not sign".into());
     }
     let params = config
-        .trusted_voting_round_params(round_id.to_string(), round.snapshot_height, round.nc_root, round.nullifier_imt_root)
+        .trusted_voting_round_params(
+            round_id.to_string(),
+            round.snapshot_height,
+            round.nc_root,
+            round.nullifier_imt_root,
+        )
         .map_err(|e| e.to_string())?;
     let roster = round
         .proposals
         .iter()
-        .map(|p| ProposalRosterEntry { proposal_id: p.id, num_options: p.options.len() as u32 })
+        .map(|p| ProposalRosterEntry {
+            proposal_id: p.id,
+            num_options: p.options.len() as u32,
+        })
         .collect();
     Ok(TrustedRound {
         params,
@@ -121,7 +142,9 @@ pub fn trusted_round_json(
     let proposals: serde_json::Value = serde_json::from_slice::<Response>(round_json)
         .map(|r| serde_json::to_value(&r.round.proposals).unwrap_or_default())
         .unwrap_or_default();
-    let title = serde_json::from_slice::<Response>(round_json).map(|r| r.round.title).unwrap_or_default();
+    let title = serde_json::from_slice::<Response>(round_json)
+        .map(|r| r.round.title)
+        .unwrap_or_default();
     Ok(serde_json::json!({
         "roundParams": trusted.params,
         "title": title,
@@ -135,7 +158,11 @@ pub fn trusted_round_json(
 
 /// The round driver's binding: the authenticated roster and, when votes may
 /// be cast, the app's hotkey secret.
-pub fn binding(trusted: &TrustedRound, network: zcash_voting::Network, hotkey_secret: Option<Vec<u8>>) -> RoundBinding {
+pub fn binding(
+    trusted: &TrustedRound,
+    network: zcash_voting::Network,
+    hotkey_secret: Option<Vec<u8>>,
+) -> RoundBinding {
     RoundBinding {
         round_id: trusted.params.vote_round_id.clone(),
         network,
@@ -153,7 +180,13 @@ pub fn ensure(
     trusted: &TrustedRound,
     round_name: &str,
 ) -> Result<(), String> {
-    zcash_voting::delegate::ensure_round_context(voting_db, network, &trusted.params, round_name, None)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    zcash_voting::delegate::ensure_round_context(
+        voting_db,
+        network,
+        &trusted.params,
+        round_name,
+        None,
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }

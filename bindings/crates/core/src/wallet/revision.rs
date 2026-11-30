@@ -9,8 +9,11 @@ pub(super) fn validate(conn: &Connection) -> rusqlite::Result<()> {
     let mut rows = conn.prepare("SELECT id,epoch,sequence FROM ext_wallet_revision LIMIT 2")?;
     let mut rows = rows.query([])?;
     let row = rows.next()?.ok_or(rusqlite::Error::InvalidQuery)?;
-    if row.get::<_, i64>(0)? != 1 || row.get::<_, Vec<u8>>(1)?.len() != 16
-        || row.get::<_, i64>(2)? < 0 || rows.next()?.is_some() {
+    if row.get::<_, i64>(0)? != 1
+        || row.get::<_, Vec<u8>>(1)?.len() != 16
+        || row.get::<_, i64>(2)? < 0
+        || rows.next()?.is_some()
+    {
         return Err(rusqlite::Error::InvalidQuery);
     }
     Ok(())
@@ -29,12 +32,18 @@ pub(super) fn initialize(conn: &mut Connection, epoch: &[u8; 16]) -> Result<(), 
 }
 
 pub(super) fn read(ext: &ExtensionTransaction<'_>) -> rusqlite::Result<String> {
-    ext.query_row("SELECT epoch,sequence FROM ext_wallet_revision WHERE id=1", [], |r| {
-        let epoch: Vec<u8> = r.get(0)?;
-        let sequence: i64 = r.get(1)?;
-        if epoch.len() != 16 || sequence < 0 { return Err(rusqlite::Error::InvalidQuery); }
-        Ok(format!("{}:{sequence}", hex::encode(epoch)))
-    })
+    ext.query_row(
+        "SELECT epoch,sequence FROM ext_wallet_revision WHERE id=1",
+        [],
+        |r| {
+            let epoch: Vec<u8> = r.get(0)?;
+            let sequence: i64 = r.get(1)?;
+            if epoch.len() != 16 || sequence < 0 {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            Ok(format!("{}:{sequence}", hex::encode(epoch)))
+        },
+    )
 }
 
 pub(super) fn advance(ext: &ExtensionTransaction<'_>) -> rusqlite::Result<()> {

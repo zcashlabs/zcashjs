@@ -6,7 +6,9 @@ const PARAMS: &str = r#"{"encoding":"regtest","Overwinter":10,"Sapling":20,"Blos
 
 fn args(values: &[Value]) -> Vec<u8> {
     let mut out = Vec::new();
-    for value in values { wire::encode_value(&mut out, value); }
+    for value in values {
+        wire::encode_value(&mut out, value);
+    }
     out
 }
 fn outcome(bytes: Vec<u8>) -> Result<Value, (u8, String)> {
@@ -20,16 +22,30 @@ fn outcome(bytes: Vec<u8>) -> Result<Value, (u8, String)> {
 }
 fn open(runtime: u64, dir: &std::path::Path, key: Option<[u8; 32]>) -> Result<u32, String> {
     let key = key.map_or(Value::None, |k| Value::Bytes(k.to_vec()));
-    let request = args(&[Value::Str(dir.to_str().unwrap().into()), Value::Str("zcash-js-network/1".into()),
-        Value::Bytes(PARAMS.as_bytes().to_vec()), Value::Bytes(vec![3; 32]), key]);
-    match outcome(zcashjs_bindings_native::call(runtime, "storage_initialize_native", &request)) {
+    let request = args(&[
+        Value::Str(dir.to_str().unwrap().into()),
+        Value::Str("zcash-js-network/1".into()),
+        Value::Bytes(PARAMS.as_bytes().to_vec()),
+        Value::Bytes(vec![3; 32]),
+        key,
+    ]);
+    match outcome(zcashjs_bindings_native::call(
+        runtime,
+        "storage_initialize_native",
+        &request,
+    )) {
         Ok(Value::U32(generation)) => Ok(generation),
         Ok(other) => panic!("unexpected {other:?}"),
         Err((_, code)) => Err(code),
     }
 }
 fn close(runtime: u64, generation: u32) {
-    outcome(zcashjs_bindings_native::call(runtime, "storage_close", &args(&[Value::U32(generation)]))).expect("close");
+    outcome(zcashjs_bindings_native::call(
+        runtime,
+        "storage_close",
+        &args(&[Value::U32(generation)]),
+    ))
+    .expect("close");
 }
 fn scratch(name: &str) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(format!("zakura-native-{name}-{}", std::process::id()));
@@ -52,10 +68,17 @@ fn encrypted_storage_under_symlinked_ancestor() {
     let first = open(runtime, &dir, Some(key)).unwrap();
     close(runtime, first);
     let header = std::fs::read(root.join("data/wallet/wallet.db")).unwrap();
-    assert_eq!(&header[..8], b"ZJSWENC1", "wallet under a symlinked ancestor was written unencrypted");
+    assert_eq!(
+        &header[..8],
+        b"ZJSWENC1",
+        "wallet under a symlinked ancestor was written unencrypted"
+    );
     let again = open(runtime, &dir, Some(key)).unwrap();
     close(runtime, again);
-    assert_eq!(open(runtime, &dir, Some([8u8; 32])), Err("STORAGE_KEY_MISMATCH".into()));
+    assert_eq!(
+        open(runtime, &dir, Some([8u8; 32])),
+        Err("STORAGE_KEY_MISMATCH".into())
+    );
     zcashjs_bindings_native::runtime_destroy(runtime);
     std::fs::remove_dir_all(&root).unwrap();
 }
@@ -72,18 +95,30 @@ fn encrypted_storage_admission_ownership_and_reopen() {
     let other = zcashjs_bindings_native::runtime_create().unwrap();
     assert_eq!(open(other, &dir, Some(key)), Err("STORAGE_BUSY".into()));
     close(runtime, first);
-    assert_eq!(open(runtime, &dir, Some([8u8; 32])), Err("STORAGE_KEY_MISMATCH".into()));
-    assert_eq!(open(runtime, &dir, None), Err("STORAGE_KEY_MISMATCH".into()));
+    assert_eq!(
+        open(runtime, &dir, Some([8u8; 32])),
+        Err("STORAGE_KEY_MISMATCH".into())
+    );
+    assert_eq!(
+        open(runtime, &dir, None),
+        Err("STORAGE_KEY_MISMATCH".into())
+    );
     let header = std::fs::read(dir.join("wallet.db")).unwrap();
     assert_eq!(&header[..8], b"ZJSWENC1");
-    assert!(!header.windows(16).any(|w| w == b"SQLite format 3\0"), "plaintext SQLite header on disk");
+    assert!(
+        !header.windows(16).any(|w| w == b"SQLite format 3\0"),
+        "plaintext SQLite header on disk"
+    );
     let again = open(other, &dir, Some(key)).unwrap();
     close(other, again);
     // A plaintext wallet refuses a key.
     let plain = root.join("plain");
     let generation = open(runtime, &plain, None).unwrap();
     close(runtime, generation);
-    assert_eq!(open(runtime, &plain, Some(key)), Err("STORAGE_KEY_MISMATCH".into()));
+    assert_eq!(
+        open(runtime, &plain, Some(key)),
+        Err("STORAGE_KEY_MISMATCH".into())
+    );
     zcashjs_bindings_native::runtime_destroy(runtime);
     zcashjs_bindings_native::runtime_destroy(other);
     std::fs::remove_dir_all(&root).unwrap();
@@ -112,7 +147,10 @@ fn tampered_ciphertext_never_opens_as_data() {
 fn directories_must_be_private_and_absolute() {
     let root = scratch("paths");
     let runtime = zcashjs_bindings_native::runtime_create().unwrap();
-    assert_eq!(open(runtime, std::path::Path::new("relative/wallet"), None), Err("INVALID_ARGUMENT".into()));
+    assert_eq!(
+        open(runtime, std::path::Path::new("relative/wallet"), None),
+        Err("INVALID_ARGUMENT".into())
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

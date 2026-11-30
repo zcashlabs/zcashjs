@@ -1,16 +1,26 @@
 //! Native account correspondence and deletion; no signer authority is inferred from IDs.
-use super::accounts::{fields, string, Failure, Result};
-use serde_json::{json, Value};
+use super::accounts::{Failure, Result, fields, string};
+use serde_json::{Value, json};
 use zcash_client_backend::data_api::{Account, AccountPurpose, WalletRead, WalletWrite};
 use zcash_client_sqlite::AccountUuid;
 use zcash_keys::keys::UnifiedFullViewingKey;
 
-fn execute(generation:u32,operation:&str,input:&Value)->Result<Value> {
-    fields(input,match operation {"account_viewing_key"=>&["accountId"][..],"account_check_key"=>&["accountId","viewingKey"][..],"account_remove"=>&["accountId","acknowledge"],_=>return Err("INVALID_ARGUMENT".into())})?;
-    let text=string(input,"accountId")?;
-    let uuid=uuid::Uuid::parse_str(text).map_err(|_|Failure::from("INVALID_ARGUMENT"))?;
-    if uuid.to_string()!=text {return Err("INVALID_ARGUMENT".into());}
-    let id=AccountUuid::from_uuid(uuid);
+fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
+    fields(
+        input,
+        match operation {
+            "account_viewing_key" => &["accountId"][..],
+            "account_check_key" => &["accountId", "viewingKey"][..],
+            "account_remove" => &["accountId", "acknowledge"],
+            _ => return Err("INVALID_ARGUMENT".into()),
+        },
+    )?;
+    let text = string(input, "accountId")?;
+    let uuid = uuid::Uuid::parse_str(text).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
+    if uuid.to_string() != text {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    let id = AccountUuid::from_uuid(uuid);
     super::DOMAIN.with(|domain| {
         let mut domain=domain.try_borrow_mut().map_err(|_|Failure::from("STORAGE_BUSY"))?;
         if domain.failed.is_some(){return Err("DOMAIN_INVALID".into());}
@@ -44,8 +54,16 @@ fn execute(generation:u32,operation:&str,input:&Value)->Result<Value> {
         })
     })
 }
-pub fn account_lifecycle_call(generation:u32,operation:&str,input:&str)->std::result::Result<String,String> {
-    if input.len()>160000{return Err("INVALID_ARGUMENT".into());}
-    let value=serde_json::from_str(input).map_err(|_|"INVALID_ARGUMENT".to_string())?;
-    execute(generation,operation,&value).map(|v|v.to_string()).map_err(|e|e.0)
+pub fn account_lifecycle_call(
+    generation: u32,
+    operation: &str,
+    input: &str,
+) -> std::result::Result<String, String> {
+    if input.len() > 160000 {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    let value = serde_json::from_str(input).map_err(|_| "INVALID_ARGUMENT".to_string())?;
+    execute(generation, operation, &value)
+        .map(|v| v.to_string())
+        .map_err(|e| e.0)
 }

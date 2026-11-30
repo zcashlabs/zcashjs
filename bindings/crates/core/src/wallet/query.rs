@@ -1,17 +1,17 @@
 //! Local read projections over the upstream documented views; never input selection.
-use super::accounts::{fields,string,Failure,Result};
-use serde_json::{json,Value};
-use rusqlite::{params,OptionalExtension};
-use zcash_client_backend::data_api::{WalletRead,wallet::ConfirmationsPolicy};
+use super::accounts::{Failure, Result, fields, string};
+use rusqlite::{OptionalExtension, params};
+use serde_json::{Value, json};
+use zcash_client_backend::data_api::{WalletRead, wallet::ConfirmationsPolicy};
 use zcash_client_sqlite::ExtensionTransaction;
 
 // Includes spent pools even when the transaction has no change back to that pool.
-const POOLS:&str="WITH account_pools AS (
+const POOLS: &str = "WITH account_pools AS (
  SELECT transaction_id,account_id,pool FROM v_received_outputs
  UNION SELECT transaction_id,from_account_id,output_pool FROM sent_notes
  UNION SELECT transaction_id,account_id,pool FROM v_received_output_spends
 ) ";
-const MAX_DETAIL:usize=6*1024*1024;
+const MAX_DETAIL: usize = 6 * 1024 * 1024;
 const HISTORY:&str="SELECT json_object(
  'accountId',lower(hex(v.account_uuid)),'txid',lower(hex(v.txid)),
  'balanceDelta',CAST(v.account_balance_delta AS TEXT),'totalReceived',CAST(v.total_received AS TEXT),
@@ -23,60 +23,121 @@ const HISTORY:&str="SELECT json_object(
  JOIN accounts a ON a.id=ap.account_id JOIN transactions t ON t.id_tx=ap.transaction_id
  WHERE a.uuid=v.account_uuid AND t.txid=v.txid ORDER BY ap.pool)),
  '_height',COALESCE(v.mined_height,4294967295),'_index',COALESCE(v.tx_index,-1)) AS item FROM v_transactions v ";
-fn rows(ext:&ExtensionTransaction<'_>,sql:&str,args:impl rusqlite::Params)->Result<Vec<Value>> {
-    let text:String=ext.query_row(sql,args,|r|r.get(0))?;
-    serde_json::from_str(&text).map_err(|_|Failure::from("STORAGE_ERROR"))
+fn rows(
+    ext: &ExtensionTransaction<'_>,
+    sql: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<Value>> {
+    let text: String = ext.query_row(sql, args, |r| r.get(0))?;
+    serde_json::from_str(&text).map_err(|_| Failure::from("STORAGE_ERROR"))
 }
-fn uuid(hex:&str)->Result<String> {
-    uuid::Uuid::parse_str(hex).map(|u|u.to_string()).map_err(|_|Failure::from("STORAGE_ERROR"))
+fn uuid(hex: &str) -> Result<String> {
+    uuid::Uuid::parse_str(hex)
+        .map(|u| u.to_string())
+        .map_err(|_| Failure::from("STORAGE_ERROR"))
 }
-fn txid(hex:&str)->Result<String> {
-    let mut bytes=hex::decode(hex).map_err(|_|Failure::from("STORAGE_ERROR"))?;
-    if bytes.len()!=32{return Err("STORAGE_ERROR".into());} bytes.reverse();Ok(hex::encode(bytes))
-}
-fn input_txid(value:&Value)->Result<Vec<u8>> {
-    let text=string(value,"txid")?;
-    let mut raw=hex::decode(text).map_err(|_|Failure::from("INVALID_ARGUMENT"))?;
-    if raw.len()!=32||hex::encode(&raw)!=text{return Err("INVALID_ARGUMENT".into());}raw.reverse();Ok(raw)
-}
-fn pool(code:i64)->Result<&'static str> {
-    match code {0=>Ok("transparent"),2=>Ok("sapling"),3=>Ok("legacyOrchard"),4=>Ok("ironwood"),_=>Err("UNSUPPORTED_POOL".into())}
-}
-fn amount(value:&Value,signed:bool)->Result<()> {
-    let n=value.as_str().and_then(|s|s.parse::<i64>().ok()).ok_or(Failure::from("STORAGE_ERROR"))?;
-    let valid=if signed {zcash_protocol::value::ZatBalance::from_i64(n).is_ok()}
-        else {zcash_protocol::value::Zatoshis::from_nonnegative_i64(n).is_ok()};
-    if !valid{return Err("STORAGE_ERROR".into());}Ok(())
-}
-fn history(mut value:Value)->Result<Value> {
-    for key in ["balanceDelta","totalReceived","totalSpent","fee"] {if !value[key].is_null(){amount(&value[key],key=="balanceDelta")?;}}
-    value["accountId"]=json!(uuid(string(&value,"accountId")?)?);
-    value["txid"]=json!(txid(string(&value,"txid")?)?);
-    for key in ["expiredAtMaxScannedHeight","isShielding","poolCrossing"] {
-        if !value[key].is_null(){value[key]=json!(value[key].as_i64().ok_or(Failure::from("STORAGE_ERROR"))?!=0);}
+fn txid(hex: &str) -> Result<String> {
+    let mut bytes = hex::decode(hex).map_err(|_| Failure::from("STORAGE_ERROR"))?;
+    if bytes.len() != 32 {
+        return Err("STORAGE_ERROR".into());
     }
-    let mut pools=vec![];let mut legacy=false;
-    for code in value["pools"].as_array().ok_or(Failure::from("STORAGE_ERROR"))? {
-        let name=pool(code.as_i64().ok_or(Failure::from("STORAGE_ERROR"))?)?;
-        if name=="legacyOrchard"{legacy=true;}else{pools.push(name);}
+    bytes.reverse();
+    Ok(hex::encode(bytes))
+}
+fn input_txid(value: &Value) -> Result<Vec<u8>> {
+    let text = string(value, "txid")?;
+    let mut raw = hex::decode(text).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
+    if raw.len() != 32 || hex::encode(&raw) != text {
+        return Err("INVALID_ARGUMENT".into());
     }
-    value["pools"]=json!(pools);value["unsupportedLegacy"]=if legacy{json!("legacyOrchard")}else{Value::Null};
-    value.as_object_mut().unwrap().remove("_height");value.as_object_mut().unwrap().remove("_index");
+    raw.reverse();
+    Ok(raw)
+}
+fn pool(code: i64) -> Result<&'static str> {
+    match code {
+        0 => Ok("transparent"),
+        2 => Ok("sapling"),
+        3 => Ok("legacyOrchard"),
+        4 => Ok("ironwood"),
+        _ => Err("UNSUPPORTED_POOL".into()),
+    }
+}
+fn amount(value: &Value, signed: bool) -> Result<()> {
+    let n = value
+        .as_str()
+        .and_then(|s| s.parse::<i64>().ok())
+        .ok_or(Failure::from("STORAGE_ERROR"))?;
+    let valid = if signed {
+        zcash_protocol::value::ZatBalance::from_i64(n).is_ok()
+    } else {
+        zcash_protocol::value::Zatoshis::from_nonnegative_i64(n).is_ok()
+    };
+    if !valid {
+        return Err("STORAGE_ERROR".into());
+    }
+    Ok(())
+}
+fn history(mut value: Value) -> Result<Value> {
+    for key in ["balanceDelta", "totalReceived", "totalSpent", "fee"] {
+        if !value[key].is_null() {
+            amount(&value[key], key == "balanceDelta")?;
+        }
+    }
+    value["accountId"] = json!(uuid(string(&value, "accountId")?)?);
+    value["txid"] = json!(txid(string(&value, "txid")?)?);
+    for key in ["expiredAtMaxScannedHeight", "isShielding", "poolCrossing"] {
+        if !value[key].is_null() {
+            value[key] = json!(value[key].as_i64().ok_or(Failure::from("STORAGE_ERROR"))? != 0);
+        }
+    }
+    let mut pools = vec![];
+    let mut legacy = false;
+    for code in value["pools"]
+        .as_array()
+        .ok_or(Failure::from("STORAGE_ERROR"))?
+    {
+        let name = pool(code.as_i64().ok_or(Failure::from("STORAGE_ERROR"))?)?;
+        if name == "legacyOrchard" {
+            legacy = true;
+        } else {
+            pools.push(name);
+        }
+    }
+    value["pools"] = json!(pools);
+    value["unsupportedLegacy"] = if legacy {
+        json!("legacyOrchard")
+    } else {
+        Value::Null
+    };
+    value.as_object_mut().unwrap().remove("_height");
+    value.as_object_mut().unwrap().remove("_index");
     Ok(value)
 }
-fn memo(value:&Value)->Result<Value> {
-    use zcash_protocol::memo::{Memo,MemoBytes};
-    if value.is_null(){return Ok(json!({"kind":"unknown"}));}
-    let raw=hex::decode(value.as_str().ok_or(Failure::from("STORAGE_ERROR"))?).map_err(|_|Failure::from("STORAGE_ERROR"))?;
-    let bytes=MemoBytes::from_bytes(&raw).map_err(|_|Failure::from("STORAGE_ERROR"))?;
+fn memo(value: &Value) -> Result<Value> {
+    use zcash_protocol::memo::{Memo, MemoBytes};
+    if value.is_null() {
+        return Ok(json!({"kind":"unknown"}));
+    }
+    let raw = hex::decode(value.as_str().ok_or(Failure::from("STORAGE_ERROR"))?)
+        .map_err(|_| Failure::from("STORAGE_ERROR"))?;
+    let bytes = MemoBytes::from_bytes(&raw).map_err(|_| Failure::from("STORAGE_ERROR"))?;
     Ok(match Memo::try_from(&bytes) {
-        Ok(Memo::Empty)=>json!({"kind":"empty"}),
-        Ok(Memo::Text(text))=>json!({"kind":"text","text":text.to_string()}),
-        _=>json!({"kind":"binary","bytes":hex::encode(bytes.as_array())}),
+        Ok(Memo::Empty) => json!({"kind":"empty"}),
+        Ok(Memo::Text(text)) => json!({"kind":"text","text":text.to_string()}),
+        _ => json!({"kind":"binary","bytes":hex::encode(bytes.as_array())}),
     })
 }
-fn execute(generation:u32,operation:&str,input:&Value)->Result<Value> {
-    if !matches!(operation,"wallet_notes"|"wallet_utxos") { fields(input,match operation {"wallet_history"=>&["accountId","cursor","limit"],"wallet_transaction"=>&["txid"],_=>return Err("INVALID_ARGUMENT".into())})?; }
+fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
+    if !matches!(operation, "wallet_notes" | "wallet_utxos") {
+        fields(
+            input,
+            match operation {
+                "wallet_history" => &["accountId", "cursor", "limit"],
+                "wallet_transaction" => &["txid"],
+                _ => return Err("INVALID_ARGUMENT".into()),
+            },
+        )?;
+    }
     super::DOMAIN.with(|domain| {
         let mut domain=domain.try_borrow_mut().map_err(|_|Failure::from("STORAGE_BUSY"))?;
         if domain.failed.is_some() { return Err("DOMAIN_INVALID".into()); }
@@ -162,8 +223,23 @@ fn execute(generation:u32,operation:&str,input:&Value)->Result<Value> {
         })
     })
 }
-pub fn query_call(generation:u32,operation:&str,input:&str)->std::result::Result<String,String> {
-    if input.len()>4096{return Err("RESOURCE_LIMIT".into());}
-    let value=serde_json::from_str(input).map_err(|_|"INVALID_ARGUMENT".to_string())?;
-    execute(generation,operation,&value).and_then(|v|{let text=v.to_string();if text.len()>MAX_DETAIL{Err("RESOURCE_LIMIT".into())}else{Ok(text)}}).map_err(|e|e.0)
+pub fn query_call(
+    generation: u32,
+    operation: &str,
+    input: &str,
+) -> std::result::Result<String, String> {
+    if input.len() > 4096 {
+        return Err("RESOURCE_LIMIT".into());
+    }
+    let value = serde_json::from_str(input).map_err(|_| "INVALID_ARGUMENT".to_string())?;
+    execute(generation, operation, &value)
+        .and_then(|v| {
+            let text = v.to_string();
+            if text.len() > MAX_DETAIL {
+                Err("RESOURCE_LIMIT".into())
+            } else {
+                Ok(text)
+            }
+        })
+        .map_err(|e| e.0)
 }

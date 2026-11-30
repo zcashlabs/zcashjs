@@ -1,14 +1,18 @@
 //! Native transaction-data requests and atomic replies; no host-owned completion ledger.
-use super::accounts::{fields,height,string,Failure,Result};
-use serde_json::{json,Value};
-use zcash_client_backend::data_api::{WalletRead,WalletWrite,TransactionDataRequest,TransactionStatus,
-    TransactionStatusFilter,OutputStatusFilter,wallet::decrypt_and_store_transaction};
+use super::accounts::{Failure, Result, fields, height, string};
+use serde_json::{Value, json};
+use zcash_client_backend::data_api::{
+    OutputStatusFilter, TransactionDataRequest, TransactionStatus, TransactionStatusFilter,
+    WalletRead, WalletWrite, wallet::decrypt_and_store_transaction,
+};
+use zcash_client_backend::data_api::{
+    TransactionsInvolvingAddress,
+    enhance_pir::{EnhancePirRead, TransactionEnhancementWork},
+    status::{TransactionStatusRead, TransactionStatusWork},
+};
 use zcash_keys::encoding::AddressCodec;
 use zcash_primitives::transaction::Transaction;
 use zcash_protocol::consensus::BranchId;
-use zcash_client_backend::data_api::{TransactionsInvolvingAddress,
-    enhance_pir::{EnhancePirRead,TransactionEnhancementWork},
-    status::{TransactionStatusRead,TransactionStatusWork}};
 
 // Preserve the host wire requests while the backend routes payload and status separately.
 enum Request {
@@ -17,37 +21,63 @@ enum Request {
     TransactionsInvolvingAddress(TransactionsInvolvingAddress),
 }
 
-fn project(request:&Request,p:&crate::Document)->Result<Value> {
+fn project(request: &Request, p: &crate::Document) -> Result<Value> {
     Ok(match request {
-        Request::Enhancement(id)=>json!({"kind":"enhancement","txid":id.to_string()}),
-        Request::GetStatus(id)=>json!({"kind":"status","txid":id.to_string()}),
-        Request::TransactionsInvolvingAddress(r)=>json!({"kind":"address","address":r.address().encode(p),
+        Request::Enhancement(id) => json!({"kind":"enhancement","txid":id.to_string()}),
+        Request::GetStatus(id) => json!({"kind":"status","txid":id.to_string()}),
+        Request::TransactionsInvolvingAddress(r) => {
+            json!({"kind":"address","address":r.address().encode(p),
             "start":u32::from(r.block_range_start()),"endExclusive":r.block_range_end().map(u32::from),
             "requestAt":r.request_at().map(|t|t.duration_since(std::time::UNIX_EPOCH).ok().and_then(|d|u64::try_from(d.as_millis()).ok()).filter(|ms|*ms<=9_007_199_254_740_991).ok_or(())).transpose().map_err(|_|Failure::from("BACKEND_ERROR"))?,
             "txStatus":match r.tx_status_filter(){TransactionStatusFilter::Mined=>"mined",TransactionStatusFilter::Mempool=>"mempool",TransactionStatusFilter::All=>"all"},
-            "outputStatus":match r.output_status_filter(){OutputStatusFilter::Unspent=>"unspent",OutputStatusFilter::All=>"all"}}),
+            "outputStatus":match r.output_status_filter(){OutputStatusFilter::Unspent=>"unspent",OutputStatusFilter::All=>"all"}})
+        }
     })
 }
-fn transaction(value:&Value,p:&crate::Document)->Result<(Transaction,Option<zcash_protocol::consensus::BlockHeight>)> {
-    fields(value,&["bytes","minedHeight"])?;
-    let encoded=string(value,"bytes")?;
-    if encoded.is_empty()||encoded.len()>4*1024*1024{return Err("RESOURCE_LIMIT".into());}
-    let raw=hex::decode(encoded).map_err(|_|Failure::from("INVALID_ARGUMENT"))?;
-    if hex::encode(&raw)!=encoded{return Err("INVALID_ARGUMENT".into());}
-    let mined=match value.get("minedHeight") {Some(Value::Null)=>None,Some(_)=>Some(height(value,"minedHeight")?.into()),None=>return Err("INVALID_ARGUMENT".into())};
-    let branches=if let Some(h)=mined {vec![BranchId::for_height(p,h)]}else{
-        std::iter::once(0.into()).chain(p.heights.iter().flatten().copied()).map(|h|BranchId::for_height(p,h)).collect()
+fn transaction(
+    value: &Value,
+    p: &crate::Document,
+) -> Result<(Transaction, Option<zcash_protocol::consensus::BlockHeight>)> {
+    fields(value, &["bytes", "minedHeight"])?;
+    let encoded = string(value, "bytes")?;
+    if encoded.is_empty() || encoded.len() > 4 * 1024 * 1024 {
+        return Err("RESOURCE_LIMIT".into());
+    }
+    let raw = hex::decode(encoded).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
+    if hex::encode(&raw) != encoded {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    let mined = match value.get("minedHeight") {
+        Some(Value::Null) => None,
+        Some(_) => Some(height(value, "minedHeight")?.into()),
+        None => return Err("INVALID_ARGUMENT".into()),
+    };
+    let branches = if let Some(h) = mined {
+        vec![BranchId::for_height(p, h)]
+    } else {
+        std::iter::once(0.into())
+            .chain(p.heights.iter().flatten().copied())
+            .map(|h| BranchId::for_height(p, h))
+            .collect()
     };
     for branch in branches {
-        if crate::transaction_id(&raw,u32::from(branch)).is_ok() {
-            let tx=Transaction::read(&raw[..],branch).map_err(|_|Failure::from("INVALID_ARGUMENT"))?;
-            return Ok((tx,mined));
+        if crate::transaction_id(&raw, u32::from(branch)).is_ok() {
+            let tx = Transaction::read(&raw[..], branch)
+                .map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
+            return Ok((tx, mined));
         }
     }
     Err("INVALID_ARGUMENT".into())
 }
-fn execute(generation:u32,operation:&str,input:&Value)->Result<Value> {
-    fields(input,if operation=="enhancement_requests" {&[]}else{&["revision","request","result"]})?;
+fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
+    fields(
+        input,
+        if operation == "enhancement_requests" {
+            &[]
+        } else {
+            &["revision", "request", "result"]
+        },
+    )?;
     super::DOMAIN.with(|domain|{
         let mut domain=domain.try_borrow_mut().map_err(|_|Failure::from("STORAGE_BUSY"))?;
         if domain.failed.is_some() { return Err("DOMAIN_INVALID".into()); }
@@ -209,9 +239,19 @@ fn execute(generation:u32,operation:&str,input:&Value)->Result<Value> {
         Ok(result)
     })
 }
-pub fn enhancement_call(generation:u32,operation:&str,input:&str)->std::result::Result<String,String> {
-    if !matches!(operation,"enhancement_requests"|"enhancement_apply"){return Err("INVALID_ARGUMENT".into());}
-    if input.len()>4*1024*1024+262144{return Err("RESOURCE_LIMIT".into());}
-    let value=serde_json::from_str(input).map_err(|_|"INVALID_ARGUMENT".to_string())?;
-    execute(generation,operation,&value).map(|v|v.to_string()).map_err(|e|e.0)
+pub fn enhancement_call(
+    generation: u32,
+    operation: &str,
+    input: &str,
+) -> std::result::Result<String, String> {
+    if !matches!(operation, "enhancement_requests" | "enhancement_apply") {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    if input.len() > 4 * 1024 * 1024 + 262144 {
+        return Err("RESOURCE_LIMIT".into());
+    }
+    let value = serde_json::from_str(input).map_err(|_| "INVALID_ARGUMENT".to_string())?;
+    execute(generation, operation, &value)
+        .map(|v| v.to_string())
+        .map_err(|e| e.0)
 }

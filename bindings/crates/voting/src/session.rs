@@ -11,15 +11,14 @@ use zcashjs_bindings_core::wallet::{
 };
 
 use zcash_voting::{
+    backend::zcash_client_sqlite::WalletDb,
+    delegate::DelegationLwdInputs,
+    delegation_pipeline::{DelegationPipeline, WalletDbOpener},
     prelude::{
         prepare_delegation_bundle, recoverable_bundle_policy_v1, PrepareDelegationBundleParams,
         PreparedDelegationBundle, VotingDb,
     },
-    backend::zcash_client_sqlite::WalletDb,
-    delegation_pipeline::{DelegationPipeline, WalletDbOpener},
-    VotingError,
-    delegate::DelegationLwdInputs,
-    Network, VotingHotkey, VotingRoundParams,
+    Network, VotingError, VotingHotkey, VotingRoundParams,
 };
 
 #[derive(Default)]
@@ -80,7 +79,10 @@ pub fn close(handle: u32) -> Result<(), String> {
 pub fn generate_hotkey(network_name: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
     let hotkey = zcash_voting::hotkey::generate_random_voting_hotkey(network(network_name)?)
         .map_err(|e| e.to_string())?;
-    Ok((hotkey.stored_secret().to_vec(), hotkey.raw_orchard_address().to_vec()))
+    Ok((
+        hotkey.stored_secret().to_vec(),
+        hotkey.raw_orchard_address().to_vec(),
+    ))
 }
 
 /// What the host supplies to prepare one delegation bundle.
@@ -104,22 +106,37 @@ pub struct PrepareRequest {
 /// Prepares one delegation bundle on the open wallet `generation` and the
 /// voting database `database`, keeping the bundle (and its delegation keys)
 /// in the engine. Returns the bundle's handle and a JSON summary.
-pub fn prepare_delegation(generation: u32, database: u32, request: &str) -> Result<(u32, String), String> {
+pub fn prepare_delegation(
+    generation: u32,
+    database: u32,
+    request: &str,
+) -> Result<(u32, String), String> {
     let request: PrepareRequest = serde_json::from_str(request).map_err(|_| "INVALID_ARGUMENT")?;
     let network = network(&request.network)?;
-    let tree_state_bytes = hex::decode(&request.anchor_tree_state).map_err(|_| "INVALID_ARGUMENT")?;
+    let tree_state_bytes =
+        hex::decode(&request.anchor_tree_state).map_err(|_| "INVALID_ARGUMENT")?;
     let anchor_tree_state =
         <zcash_voting::backend::zcash_client_backend::proto::service::TreeState as prost::Message>::decode(
             tree_state_bytes.as_slice(),
         )
         .map_err(|_| "INVALID_ARGUMENT")?;
-    let secret = zeroize::Zeroizing::new(hex::decode(&request.hotkey_secret).map_err(|_| "INVALID_ARGUMENT")?);
+    let secret = zeroize::Zeroizing::new(
+        hex::decode(&request.hotkey_secret).map_err(|_| "INVALID_ARGUMENT")?,
+    );
     let hotkey = VotingHotkey::from_stored_secret(&secret, network).map_err(|e| e.to_string())?;
-    let lwd = DelegationLwdInputs::from_anchor_tree_state(network, request.round_params, &request.round_name, &anchor_tree_state)
-        .map_err(|e| e.to_string())?;
+    let lwd = DelegationLwdInputs::from_anchor_tree_state(
+        network,
+        request.round_params,
+        &request.round_name,
+        &anchor_tree_state,
+    )
+    .map_err(|e| e.to_string())?;
     let prepared = DOMAIN.with(|d| {
         let d = d.borrow();
-        let voting_db = d.databases.get(&database).ok_or_else(|| "STALE_HANDLE".to_string())?;
+        let voting_db = d
+            .databases
+            .get(&database)
+            .ok_or_else(|| "STALE_HANDLE".to_string())?;
         zcashjs_bindings_core::wallet::with_wallet(generation, |wallet| {
             prepare_delegation_bundle(
                 voting_db,
@@ -161,8 +178,12 @@ impl WalletDbOpener for CoreWallet {
     type Clock = ReaderClock;
     type Rng = ReaderRng;
 
-    fn open_for_read(&self) -> Result<WalletDb<ReaderConnection, ReaderParams, ReaderClock, ReaderRng>, VotingError> {
-        self.0.open().map_err(|message| VotingError::Internal { message })
+    fn open_for_read(
+        &self,
+    ) -> Result<WalletDb<ReaderConnection, ReaderParams, ReaderClock, ReaderRng>, VotingError> {
+        self.0
+            .open()
+            .map_err(|message| VotingError::Internal { message })
     }
 }
 
@@ -181,9 +202,19 @@ pub fn delegation_pipeline(
     hotkey: Option<VotingHotkey>,
     session: Option<&str>,
 ) -> Result<DelegationPipeline<CoreWallet>, String> {
-    let voting_db = DOMAIN.with(|d| d.borrow().databases.get(&database).cloned()).ok_or("STALE_HANDLE")?;
-    DelegationPipeline::new(voting_db, core_wallet(generation)?, lwd, account_uuid, hotkey, recoverable_bundle_policy_v1(), session)
-        .map_err(|e| e.to_string())
+    let voting_db = DOMAIN
+        .with(|d| d.borrow().databases.get(&database).cloned())
+        .ok_or("STALE_HANDLE")?;
+    DelegationPipeline::new(
+        voting_db,
+        core_wallet(generation)?,
+        lwd,
+        account_uuid,
+        hotkey,
+        recoverable_bundle_policy_v1(),
+        session,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// What the host supplies to bind the delegation pipeline to a round.
@@ -201,10 +232,15 @@ pub struct PipelineRequest {
     pub hotkey_secret: Option<String>,
 }
 
-fn pipeline(generation: u32, database: u32, request: &str) -> Result<DelegationPipeline<CoreWallet>, String> {
+fn pipeline(
+    generation: u32,
+    database: u32,
+    request: &str,
+) -> Result<DelegationPipeline<CoreWallet>, String> {
     let request: PipelineRequest = serde_json::from_str(request).map_err(|_| "INVALID_ARGUMENT")?;
     let network = network(&request.network)?;
-    let tree_state_bytes = hex::decode(&request.anchor_tree_state).map_err(|_| "INVALID_ARGUMENT")?;
+    let tree_state_bytes =
+        hex::decode(&request.anchor_tree_state).map_err(|_| "INVALID_ARGUMENT")?;
     let anchor_tree_state =
         <zcash_voting::backend::zcash_client_backend::proto::service::TreeState as prost::Message>::decode(
             tree_state_bytes.as_slice(),
@@ -212,19 +248,34 @@ fn pipeline(generation: u32, database: u32, request: &str) -> Result<DelegationP
         .map_err(|_| "INVALID_ARGUMENT")?;
     let hotkey = match &request.hotkey_secret {
         Some(secret) => {
-            let secret = zeroize::Zeroizing::new(hex::decode(secret).map_err(|_| "INVALID_ARGUMENT")?);
+            let secret =
+                zeroize::Zeroizing::new(hex::decode(secret).map_err(|_| "INVALID_ARGUMENT")?);
             Some(VotingHotkey::from_stored_secret(&secret, network).map_err(|e| e.to_string())?)
         }
         None => None,
     };
-    let lwd = DelegationLwdInputs::from_anchor_tree_state(network, request.round_params, &request.round_name, &anchor_tree_state)
-        .map_err(|e| e.to_string())?;
-    delegation_pipeline(generation, database, lwd, &request.account_uuid, hotkey, None)
+    let lwd = DelegationLwdInputs::from_anchor_tree_state(
+        network,
+        request.round_params,
+        &request.round_name,
+        &anchor_tree_state,
+    )
+    .map_err(|e| e.to_string())?;
+    delegation_pipeline(
+        generation,
+        database,
+        lwd,
+        &request.account_uuid,
+        hotkey,
+        None,
+    )
 }
 
 /// Whether the account can vote in the round, without persisting anything.
 pub fn eligibility(generation: u32, database: u32, request: &str) -> Result<String, String> {
-    let report = pipeline(generation, database, request)?.eligibility().map_err(|e| e.to_string())?;
+    let report = pipeline(generation, database, request)?
+        .eligibility()
+        .map_err(|e| e.to_string())?;
     Ok(serde_json::json!({
         "distinctNotes": report.eligibility.distinct_note_count,
         "eligibleWeightZatoshi": report.eligibility.eligible_weight,
@@ -239,13 +290,17 @@ pub fn eligibility(generation: u32, database: u32, request: &str) -> Result<Stri
 /// Creates or validates the round's delegation bundles from the account's
 /// eligible notes at the snapshot (the driver's `needs_bundle_setup`).
 pub fn setup_bundles(generation: u32, database: u32, request: &str) -> Result<String, String> {
-    let layout = pipeline(generation, database, request)?.setup_bundles().map_err(|e| e.to_string())?;
+    let layout = pipeline(generation, database, request)?
+        .setup_bundles()
+        .map_err(|e| e.to_string())?;
     serde_json::to_string(&layout).map_err(|e| e.to_string())
 }
 
 /// The voting database behind `handle`, shared with the round driver.
 pub fn database(handle: u32) -> Result<Arc<VotingDb>, String> {
-    DOMAIN.with(|d| d.borrow().databases.get(&handle).cloned()).ok_or_else(|| "STALE_HANDLE".to_string())
+    DOMAIN
+        .with(|d| d.borrow().databases.get(&handle).cloned())
+        .ok_or_else(|| "STALE_HANDLE".to_string())
 }
 
 /// The round driver's delegation inputs: a pipeline over the open wallet
@@ -270,11 +325,28 @@ pub fn delegation_step_inputs<R: zcash_voting::RouteHttp>(
         hex::decode(anchor_tree_state).map_err(|_| "INVALID_ARGUMENT")?.as_slice(),
     )
     .map_err(|_| "INVALID_ARGUMENT")?;
-    let lwd = DelegationLwdInputs::from_anchor_tree_state(network, round_params, round_name, &tree_state).map_err(|e| e.to_string())?;
-    let hotkey = hotkey_secret.map(|s| VotingHotkey::from_stored_secret(s, network)).transpose().map_err(|e| e.to_string())?;
+    let lwd =
+        DelegationLwdInputs::from_anchor_tree_state(network, round_params, round_name, &tree_state)
+            .map_err(|e| e.to_string())?;
+    let hotkey = hotkey_secret
+        .map(|s| VotingHotkey::from_stored_secret(s, network))
+        .transpose()
+        .map_err(|e| e.to_string())?;
     Ok(zcash_voting::vote_work::DelegationStepInputs {
-        driver: Arc::new(delegation_pipeline(generation, database, lwd, account_uuid, hotkey, None)?),
-        signer: crate::signer::delegation_signer(signer_token, generation, account_uuid, network_name)?,
+        driver: Arc::new(delegation_pipeline(
+            generation,
+            database,
+            lwd,
+            account_uuid,
+            hotkey,
+            None,
+        )?),
+        signer: crate::signer::delegation_signer(
+            signer_token,
+            generation,
+            account_uuid,
+            network_name,
+        )?,
         pir: Arc::new(crate::route::pir_fleet(config, route).map_err(|e| e.to_string())?),
     })
 }
