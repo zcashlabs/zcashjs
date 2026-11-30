@@ -149,7 +149,26 @@ mod revision;
 mod schema;
 
 fn validate_schema(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Result<bool, String> {
-    schema::validate(conn, bytes, genesis)
+    match schema::validate(conn, bytes, genesis) {
+        // A damaged file also fails validation, but migrating cannot help it: report it as
+        // storage damage so the app restores or rebuilds instead (#97). Only failures pay
+        // for the integrity check.
+        Err(code) if code == "SCHEMA_MISMATCH" && damaged(conn) => Err("STORAGE_ERROR".into()),
+        result => result,
+    }
+}
+
+/// Whether SQLite cannot read the file as an intact database: not a database at all, or
+/// a failed `quick_check` (truncated or corrupt pages).
+fn damaged(conn: &Connection) -> bool {
+    let Ok(mut statement) = conn.prepare("PRAGMA quick_check") else {
+        return true;
+    };
+    let Ok(rows) = statement.query_map([], |r| r.get::<_, String>(0)) else {
+        return true;
+    };
+    let rows: Result<Vec<String>, _> = rows.collect();
+    !matches!(rows.as_deref(), Ok([ok]) if ok == "ok")
 }
 
 fn bind_network(conn: &mut Connection, bytes: &[u8], genesis: &[u8]) -> Result<(), String> {

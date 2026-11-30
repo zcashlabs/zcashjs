@@ -54,6 +54,10 @@ and `RESOURCE_LIMIT` for server cancellation, deadline and resource exhaustion.
 
 `STORAGE_QUOTA` identifies capacity failures recognized during storage acquisition;
 later native database writes may report `STORAGE_ERROR` instead.
+Opening a damaged wallet file (truncated, overwritten, or not a database) fails
+closed with `STORAGE_ERROR`: the file is left unchanged, and the fix is to restore it
+from a backup or rebuild the wallet from its seed. `MIGRATION_REQUIRED` means only that
+an intact wallet was written by a newer schema.
 `ACCOUNT_BUSY`, `INVALID_AUTHORIZATION` and `REVIEW_MISMATCH` remain reserved for
 compatibility and are not currently emitted by the bundled runtime.
 

@@ -245,13 +245,13 @@ fn damaged_wallet_files_fail_closed_and_recover() {
             .unwrap_or_else(|e| panic!("{kind}: reopen after repair: {e}"));
         close(runtime, generation);
     }
-    // Corruption is not distinguished from a schema mismatch today: all three report
-    // SCHEMA_MISMATCH, which the SDK surfaces as MIGRATION_REQUIRED (follow-up #97).
+    // Damage reports STORAGE_ERROR (restore or rebuild); only a newer schema reports
+    // SCHEMA_MISMATCH, which the SDK surfaces as MIGRATION_REQUIRED (#97).
     assert_eq!(
         codes,
         [
-            ("truncated", "SCHEMA_MISMATCH".to_string()),
-            ("garbage", "SCHEMA_MISMATCH".to_string()),
+            ("truncated", "STORAGE_ERROR".to_string()),
+            ("garbage", "STORAGE_ERROR".to_string()),
             ("future-migration", "SCHEMA_MISMATCH".to_string())
         ]
     );

@@ -253,8 +253,10 @@ async function acquireStorage(storage: PersistentRequest): Promise<StorageBacken
 
 const isDomException = (error: unknown, name: string) =>
   typeof DOMException === 'function' && error instanceof DOMException && error.name === name;
+// STORAGE_ERROR from the native open is a damaged file (#97): it failed closed and released
+// its storage, so like a schema mismatch it leaves the worker usable.
 const knownFailures = new Set([KEY_MISMATCH, 'INVALID_ARGUMENT', 'PROTOCOL_MISMATCH', 'RESOURCE_LIMIT',
-  'NETWORK_MISMATCH', 'SCHEMA_MISMATCH', 'VIEWING_SCHEMA_REQUIRED', 'MIGRATION_REQUIRED']);
+  'NETWORK_MISMATCH', 'SCHEMA_MISMATCH', 'VIEWING_SCHEMA_REQUIRED', 'MIGRATION_REQUIRED', 'STORAGE_ERROR']);
 function failureInfo(error: unknown, fallback: string) {
   const tag = errorTag(error);
   let code = fallback;
