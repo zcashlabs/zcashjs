@@ -44,13 +44,17 @@ imported.delete('initSync');
 const ownerBound = [...imported].filter(name => !statelessNames.includes(name)).sort();
 const virtual = {
   '\0native-bindings': `import { createStatelessBindings } from ${JSON.stringify(nativeShim)};
-let bindings;
+let bindings, selected;
 const transport = () => {
-  const native = globalThis.__zakuraNative;
+  const native = selected ?? globalThis.__zakuraNative;
   if (!native) throw new Error('RUNTIME_UNAVAILABLE');
   return native;
 };
 const get = () => bindings ??= createStatelessBindings(transport());
+/** The engine for stateless calls when it is not the JSI module (runtime.engine). */
+export function useNativeTransport(native) {
+  if (selected !== native) { selected = native; bindings = undefined; }
+}
 export function initSync() {}
 ${statelessNames.map(name => `export function ${name}(...args) { return get().${name}(...args); }`).join('\n')}
 ${ownerBound.map(name => `export function ${name}() { throw new Error('RUNTIME_UNAVAILABLE'); }`).join('\n')}
@@ -75,6 +79,7 @@ export function initialize() { return codec ??= createTransparentAddressCodec(ne
 export { viewsForStorage } from ${JSON.stringify(glue('views.mjs'))};
 export { consensusContext } from ${JSON.stringify(glue('network.mjs'))};
 export { createRuntimeBindings, createStatelessBindings } from ${JSON.stringify(nativeShim)};
+export { useNativeTransport } from '\0native-bindings';
 export const expectedNativeRevision = ${JSON.stringify(revision)};
 `,
   // React Native ships no WASM/worker/proving assets inside the JS bundle.
@@ -125,20 +130,7 @@ const bundle = await rolldown({
   treeshake: { moduleSideEffects: id => /[\\/]runtime[\\/]react-native-(globals|setup)\.js$/.test(id) },
   plugins: [{
     name: 'react-native',
-    resolveId(id, importer) {
-      if (Object.hasOwn(virtual, id)) return id;
-      if (/(^|\/)bindings\.js$/.test(id) || /wasm\/zakura_(lightwire|transparent_address)\.js$/.test(id)) {
-        return '\0native-bindings';
-      }
-      if (importer && !importer.startsWith('\0') && id.startsWith('.')) {
-        const path = resolve(importer, '..', id);
-        if (path.startsWith(dist + sep)) {
-          const relative = path.slice(dist.length + 1).split(sep).join('/');
-          if (Object.hasOwn(replaced, relative)) return replaced[relative];
-        }
-      }
-      return undefined;
-    },
+    resolveId: resolveNative,
     load(id) {
       if (Object.hasOwn(virtual, id)) return virtual[id];
       return undefined;
@@ -165,6 +157,20 @@ const bundle = await rolldown({
     throw Error(`${level}: ${log.code} ${log.message}`);
   },
 });
+function resolveNative(id, importer) {
+  if (Object.hasOwn(virtual, id)) return id;
+  if (/(^|\/)bindings\.js$/.test(id) || /wasm\/zakura_(lightwire|transparent_address)\.js$/.test(id)) {
+    return '\0native-bindings';
+  }
+  if (importer && !importer.startsWith('\0') && id.startsWith('.')) {
+    const path = resolve(importer, '..', id);
+    if (path.startsWith(dist + sep)) {
+      const relative = path.slice(dist.length + 1).split(sep).join('/');
+      if (Object.hasOwn(replaced, relative)) return replaced[relative];
+    }
+  }
+  return undefined;
+}
 try {
   const result = await bundle.generate({
     format: 'es',
@@ -208,4 +214,29 @@ try {
   console.error(`React Native bundle: dist/react-native/index.js (${(code.length / 1024).toFixed(0)} KiB)`);
 } finally {
   await bundle.close();
+}
+
+// The same glue for Node and browser builds, where a wallet runs on a native engine
+// only when the application supplies one (runtime.engine, e.g. the voting engine).
+// It replaces the stub scripts/build.js writes; the engine reaches the glue's
+// stateless calls through useNativeTransport.
+const glueBundle = await rolldown({
+  input: '\0native-glue',
+  platform: 'neutral',
+  plugins: [{ name: 'native-glue', resolveId: resolveNative, load: id => Object.hasOwn(virtual, id) ? virtual[id] : undefined }],
+  onLog(level, log) {
+    if (log.code === 'CIRCULAR_DEPENDENCY') return;
+    throw Error(`${level}: ${log.code} ${log.message}`);
+  },
+});
+try {
+  const result = await glueBundle.generate({ format: 'es', comments: false, inlineDynamicImports: true });
+  assert.equal(result.output.length, 1);
+  const [chunk] = result.output;
+  assert.deepEqual(chunk.imports, [], `native glue imports ${chunk.imports}`);
+  writeFileSync(join(dist, 'runtime/native-glue.mjs'),
+    `// Native engine glue (scripts/build-react-native.js), for wallets given runtime.engine.\n${chunk.code}`);
+  console.error(`Native engine glue: dist/src/runtime/native-glue.mjs (${(chunk.code.length / 1024).toFixed(0)} KiB)`);
+} finally {
+  await glueBundle.close();
 }

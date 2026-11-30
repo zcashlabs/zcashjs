@@ -1,4 +1,4 @@
-// Generated for React Native builds from the bindings/ JS glue with the native
+// Generated (React Native, and Node/browser for runtime.engine) from the bindings/ JS glue with the native
 // binding shim in place of wasm-bindgen output (scripts/build-react-native.js).
 import type { NativeTransport } from './platform.js';
 import type { InitializedViews, InitializedSigners } from '../wallet/session.js';
@@ -30,5 +30,7 @@ export function createStatelessBindings(transport: NativeTransport): {
 export function initializeNativeWalletRuntime(bindings: unknown): NativeWalletRuntime;
 export function viewsForStorage(storage: NativeOpenedStorage): InitializedViews;
 export function consensusContext(format: string, parameters: Uint8Array, height: number): unknown;
+/** The engine for the glue's stateless calls when it is not the JSI module (runtime.engine). */
+export function useNativeTransport(transport: NativeTransport): void;
 /** Native revision this SDK build was produced against (the git tree of bindings/). */
 export const expectedNativeRevision: string;

@@ -19,6 +19,8 @@ export function instantiate({ module, memory, root, shared, threads, workers }) 
         const tid = Atomics.add(new Int32Array(threads), 0, 1) + 1;
         const worker = new Worker(thread, { workerData: { module, memory, root, shared, threads, tid, arg } });
         worker.unref();
+        // An engine thread that fails leaves its callers waiting; report it.
+        worker.on('error', error => { console.error(`voting engine thread ${tid} failed:`, error); });
         workers?.add(worker);
         return tid;
       },

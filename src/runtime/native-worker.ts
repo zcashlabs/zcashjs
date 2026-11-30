@@ -8,7 +8,7 @@ import { LocalPort } from './local-channel.js';
 import type { NativeTransport } from './platform.js';
 import {
   consensusContext, createRuntimeBindings, createStatelessBindings, expectedNativeRevision,
-  initializeNativeWalletRuntime, viewsForStorage,
+  initializeNativeWalletRuntime, useNativeTransport, viewsForStorage,
 } from './native-glue.mjs';
 import type { NativeWalletRuntime } from './native-glue.mjs';
 import { walletProfile } from './wallet-profile.js';
@@ -31,6 +31,7 @@ export function nativeRuntimeIdentity(transport: NativeTransport) {
 
 /** Start a native owner behind `control`; returns its teardown. */
 export function startNativeWorker(control: LocalPort, transport: NativeTransport): () => void {
+  useNativeTransport(transport);
   let phase: 'new' | 'ready' | 'failed' = 'new';
   let runtimeId = 0;
   let runtime: NativeWalletRuntime | undefined;
