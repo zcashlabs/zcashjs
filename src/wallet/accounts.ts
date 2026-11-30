@@ -107,7 +107,7 @@ export function walletAccounts(wallet: Wallet, network: Network) {
       if (wallet.supportsMnemonicRestoration === false) {
         throw failure(
           'METHOD_NOT_SUPPORTED', 'account', 'configure',
-          'Mnemonic signer restoration requires the bundled baseline runtime.',
+          'Mnemonic signer restoration requires the bundled baseline runtime or a native engine.',
         );
       }
       return (await mnemonic('restore', args)).signer;

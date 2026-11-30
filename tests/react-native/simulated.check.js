@@ -22,5 +22,6 @@ test('the React Native build runs the shared checks and native wallets without W
   assert.deepEqual(results.viewing, { operations: 7, independentAuthorities: 3, cancelled: 2, unknownReceivers: true });
   assert.ok(results.birthday && results.pczt && results.signer);
   assert.deepEqual(results.durable, { reopenedAccounts: 1 });
+  assert.equal(results.restoreSigner, true, 'mnemonic signer restoration on the native engine (#110)');
   assert.equal(results.example, 4);
 });

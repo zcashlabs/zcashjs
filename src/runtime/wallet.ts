@@ -367,9 +367,12 @@ export async function openWalletRuntime(
     pending.check();
     return Object.freeze({
       identity: owner.identity,
-      // Previously reviewed external runtimes predate the restore command.
-      supportsMnemonicRestoration: owner.identity.mode === 'baseline'
-        && baseline.manifestSha256 === bundledArtifact.manifestSha256,
+      // Previously reviewed external WASM runtimes predate the restore command. A native
+      // engine's glue and library come from the same bindings revision, checked at
+      // startup, so it always has it (#110).
+      // The native path reports mode 'native' outside the declared WASM identity type.
+      supportsMnemonicRestoration: (owner.identity.mode as string) === 'native'
+        || (owner.identity.mode === 'baseline' && baseline.manifestSha256 === bundledArtifact.manifestSha256),
       session: opened.session,
       close: opened.close,
       engine: opened.engine,

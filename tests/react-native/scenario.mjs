@@ -66,6 +66,28 @@ try {
     } finally { await reopened.close(); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 
+  // Mnemonic signer restoration on the native engine (#110), as on the bundled WASM runtime.
+  const restoreRoot = mkdtempSync(join(tmpdir(), 'zcash-rn-restore-'));
+  try {
+    const restoreOptions = { network: regtest, storage: { kind: 'native-filesystem', path: join(restoreRoot, 'wallet') } };
+    // Public BIP39 test vector, never funded.
+    const mnemonic = new TextEncoder().encode('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about');
+    const passphrase = new TextEncoder().encode('test passphrase');
+    let wallet = await sdk.createWalletClient('http://127.0.0.1:1', restoreOptions), accountId;
+    try {
+      const created = await wallet.accounts.import({ mnemonic, passphrase, accountIndex: 7, birthday: 'fullScan' });
+      accountId = created.account.id;
+      await created.signer.dispose();
+    } finally { await wallet.close(); }
+    wallet = await sdk.createWalletClient('http://127.0.0.1:1', restoreOptions);
+    try {
+      await reject(wallet.accounts.restoreSigner({ accountId, mnemonic }), 'ACCOUNT_KEY_MISMATCH');
+      const restored = await wallet.accounts.restoreSigner({ accountId, mnemonic, passphrase });
+      results.restoreSigner = typeof restored?.dispose === 'function';
+      await restored.dispose();
+    } finally { await wallet.close(); }
+  } finally { rmSync(restoreRoot, { recursive: true, force: true }); }
+
   // Proving parameters: missing files are reported without touching JS bytes.
   const empty = mkdtempSync(join(tmpdir(), 'zcash-rn-params-'));
   try {
