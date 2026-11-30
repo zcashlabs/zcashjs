@@ -4,13 +4,20 @@
 //!
 //! Handles are per owner thread, like the core wallet's generations.
 
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
+
+use zcashjs_bindings_core::wallet::{
+    reader_source, ReaderClock, ReaderConnection, ReaderParams, ReaderRng, ReaderSource,
+};
 
 use zcash_voting::{
     prelude::{
         prepare_delegation_bundle, recoverable_bundle_policy_v1, PrepareDelegationBundleParams,
         PreparedDelegationBundle, VotingDb,
     },
+    backend::zcash_client_sqlite::WalletDb,
+    delegation_pipeline::{DelegationPipeline, WalletDbOpener},
+    VotingError,
     delegate::DelegationLwdInputs,
     Network, VotingHotkey, VotingRoundParams,
 };
@@ -18,7 +25,7 @@ use zcash_voting::{
 #[derive(Default)]
 struct Domain {
     next: u32,
-    databases: BTreeMap<u32, VotingDb>,
+    databases: BTreeMap<u32, Arc<VotingDb>>,
     bundles: BTreeMap<u32, (u32, PreparedDelegationBundle)>,
 }
 
@@ -52,7 +59,7 @@ pub fn open(path: &str, wallet_id: &str) -> Result<u32, String> {
     DOMAIN.with(|d| {
         let mut d = d.borrow_mut();
         let handle = issue(&mut d);
-        d.databases.insert(handle, database);
+        d.databases.insert(handle, Arc::new(database));
         Ok(handle)
     })
 }
@@ -141,4 +148,40 @@ pub fn prepare_delegation(generation: u32, database: u32, request: &str) -> Resu
         d.bundles.insert(handle, (database, prepared));
         Ok((handle, summary))
     })
+}
+
+/// `zcash_voting`'s delegation pipeline reads the wallet through owned,
+/// thread-safe handles on its proving thread: read-only connections to the
+/// open wallet's file, opened through the core host.
+pub struct CoreWallet(ReaderSource);
+
+impl WalletDbOpener for CoreWallet {
+    type Conn = ReaderConnection;
+    type Params = ReaderParams;
+    type Clock = ReaderClock;
+    type Rng = ReaderRng;
+
+    fn open_for_read(&self) -> Result<WalletDb<ReaderConnection, ReaderParams, ReaderClock, ReaderRng>, VotingError> {
+        self.0.open().map_err(|message| VotingError::Internal { message })
+    }
+}
+
+/// The opener for the open wallet `generation`, captured on the owner thread.
+pub fn core_wallet(generation: u32) -> Result<CoreWallet, String> {
+    reader_source(generation).map(CoreWallet)
+}
+
+/// A delegation pipeline over the open wallet `generation` and the voting
+/// database `database`, for the round driver.
+pub fn delegation_pipeline(
+    generation: u32,
+    database: u32,
+    lwd: DelegationLwdInputs,
+    account_uuid: &str,
+    hotkey: Option<VotingHotkey>,
+    session: Option<&str>,
+) -> Result<DelegationPipeline<CoreWallet>, String> {
+    let voting_db = DOMAIN.with(|d| d.borrow().databases.get(&database).cloned()).ok_or("STALE_HANDLE")?;
+    DelegationPipeline::new(voting_db, core_wallet(generation)?, lwd, account_uuid, hotkey, recoverable_bundle_policy_v1(), session)
+        .map_err(|e| e.to_string())
 }

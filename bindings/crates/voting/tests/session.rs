@@ -70,3 +70,48 @@ fn delegation_preparation_runs_on_the_open_wallet() {
     zcashjs_bindings_core::api::storage_close(generation).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+fn open_wallet(root: &std::path::Path) -> u32 {
+    zcashjs_bindings_core::host::install(&zcashjs_bindings_core::host::StdHost).unwrap();
+    zcashjs_bindings_core::api::storage_initialize_path(root.join("wallet.db").to_str().unwrap(), "zcash-js-network/1", PARAMS.as_bytes(), &[3u8; 32]).unwrap()
+}
+
+#[test]
+fn the_pipeline_reads_the_open_wallet_from_another_thread() {
+    use zcash_voting::backend::zcash_client_backend::data_api::WalletRead;
+    use zcash_voting::delegation_pipeline::WalletDbOpener;
+    let root = scratch("reader");
+    let generation = open_wallet(&root);
+    let opener = session::core_wallet(generation).unwrap();
+    // zcash_voting opens wallet readers on its proving thread, where the
+    // owner's domain is not visible: the opener must carry everything it needs.
+    let accounts = std::thread::spawn(move || opener.open_for_read().unwrap().get_account_ids().unwrap().len())
+        .join()
+        .unwrap();
+    assert_eq!(accounts, 0);
+    zcashjs_bindings_core::api::storage_close(generation).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn memory_wallets_have_no_file_for_the_pipeline_to_read() {
+    zcashjs_bindings_core::host::install(&zcashjs_bindings_core::host::StdHost).unwrap();
+    let generation = zcashjs_bindings_core::api::storage_initialize_path(":memory:", "zcash-js-network/1", PARAMS.as_bytes(), &[3u8; 32]).unwrap();
+    assert_eq!(session::core_wallet(generation).err().unwrap(), "METHOD_NOT_SUPPORTED");
+    assert_eq!(session::core_wallet(generation + 1000).err().unwrap(), "STALE_HANDLE");
+    zcashjs_bindings_core::api::storage_close(generation).unwrap();
+}
+
+#[test]
+fn the_delegation_pipeline_binds_to_the_open_wallet() {
+    let root = scratch("pipeline");
+    let generation = open_wallet(&root);
+    let database = session::open(root.join("voting.db").to_str().unwrap(), "wallet-1").unwrap();
+    let tree_state = zcash_voting::backend::zcash_client_backend::proto::service::TreeState { network: "regtest".into(), height: 100, ..Default::default() };
+    let params = zcash_voting::VotingRoundParams { vote_round_id: ROUND_ID.into(), snapshot_height: 100, ea_pk: vec![1; 32], nc_root: vec![0; 32], nullifier_imt_root: vec![0; 32] };
+    let lwd = zcash_voting::delegate::DelegationLwdInputs::from_anchor_tree_state(zcash_voting::Network::Regtest, params, "test", &tree_state).unwrap();
+    session::delegation_pipeline(generation, database, lwd, "00000000-0000-0000-0000-000000000000", None, None).unwrap();
+    session::close(database).unwrap();
+    zcashjs_bindings_core::api::storage_close(generation).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}
