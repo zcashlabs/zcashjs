@@ -236,13 +236,14 @@ export interface LightClient {
 /** Bundled SQLite in wallet WASM; never an injected native SQLite connection.
  * Node filesystem and OPFS are intended durable modes, pending F3 qualification.
  * Memory is explicitly ephemeral; no silent fallback or secret vault.
- * `encryptionKey` (32 bytes, Node filesystem only) enables authenticated at-rest
- * encryption of the database and journal. The application owns key derivation and
+ * `encryptionKey` (32 bytes; Node filesystem, browser OPFS and native storage) enables
+ * authenticated at-rest encryption of the database and journal, in one format for all
+ * three. The application owns key derivation and
  * custody; the SDK copies the key and clears its copy after admission.
  */
 export type WalletStorage
   = | { readonly kind: 'node-filesystem'; readonly path: string; readonly encryptionKey?: Uint8Array }
-    | { readonly kind: 'browser-opfs'; readonly name: string }
+    | { readonly kind: 'browser-opfs'; readonly name: string; readonly encryptionKey?: Uint8Array }
     /** React Native, or a native `runtime.engine`: an absolute directory path in the engine's storage. */
     | { readonly kind: 'native-filesystem'; readonly path: string; readonly encryptionKey?: Uint8Array }
     | { readonly kind: 'memory' };
@@ -976,6 +977,15 @@ export interface WalletClient {
   watchSync(args?: Op): AsyncIterable<SyncStatus>; // shared continuous runner; plain status records
 
   getSyncStatus(args?: Op): Promise<SyncStatus>; // local read only
+
+  /**
+   * Discards the wallet's blocks above `height`, after a chain rollback you know of (for
+   * example a test harness's `rollback`). Syncs rewind on their own when a block hash
+   * changes, but cannot tell a rolled-back tip from a lagging source. Fails with a
+   * retryable STORAGE_BUSY while a sync runs, and RECOVERY_REQUIRED when the wallet holds
+   * no block at `height`. The next sync rescans from there.
+   */
+  rewind(args: { height: number } & Op): Promise<SyncStatus>;
 
   close(): Promise<void>; // idempotent; flush, detach, invalidate; injected resources remain caller-owned
 

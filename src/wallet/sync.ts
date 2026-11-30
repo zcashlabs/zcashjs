@@ -149,7 +149,9 @@ export class WalletSync {
           } else if (!await this.settled(controller.signal)) await this.sync({ signal: controller.signal });
         } catch (error) {
           if (controller.signal.aborted) break;
-          if (!isZcashError(error) || !error.retryable || !['TRANSPORT_ERROR', 'TIMEOUT'].includes(error.code)) {
+          // Retryable failures (a moving tip, a busy wallet, a reorg mid-ingest) are retried
+          // at the next poll; only terminal ones end the observers (#112).
+          if (!isZcashError(error) || !error.retryable) {
             for (const subscriber of this.subscribers) subscriber.finish(error);
           }
         }
@@ -182,6 +184,38 @@ export class WalletSync {
     }
   }
 
+  /**
+   * Discards the wallet's blocks above `height`, after a rollback the caller knows of
+   * (#29). A source whose tip is merely lower may only be lagging, so syncs never infer
+   * a rollback from that; they rewind on a block-hash mismatch, which the next block on
+   * the rolled-back chain produces. The rewind point is the wallet's own block at
+   * `height`, never the source's.
+   */
+  async rewind(args: { height: number } & Op): Promise<SyncStatus> {
+    const input = args as { height?: unknown; signal?: AbortSignal } | undefined;
+    if (!input || typeof input !== 'object' || !Number.isInteger(input.height)
+      || (input.height as number) < 0 || (input.height as number) >= 0xffffffff) throw invalidArgument();
+    if (this.running) {
+      throw failure('STORAGE_BUSY', 'sync', 'sync', 'Wallet sync is running; rewind after it finishes.', true);
+    }
+    const op = input.signal === undefined ? {} : { signal: input.signal };
+    const work = (async () => {
+      const local = await this.session.scan.block({ height: input.height as number, ...op });
+      if (local.point === null) {
+        throw failure('RECOVERY_REQUIRED', 'sync', 'sync', 'The wallet holds no block at that height.');
+      }
+      await this.session.scan.rewind({ revision: local.revision, requestedPoint: local.point, ...op });
+      // The previous target no longer describes the wallet.
+      this.reached = false;
+      this.settledRevision = undefined;
+      return this.getSyncStatus(op);
+    })();
+    this.running = work.finally(() => {
+      this.running = undefined;
+    });
+    return this.running;
+  }
+
   async getSyncStatus(args: Op = {}): Promise<SyncStatus> {
     // Both reads are local. Equal revisions bind their projections to one database state.
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -205,7 +239,6 @@ export class WalletSync {
   }
 
   sync(args: { target?: ChainPoint } & Op = {}): Promise<SyncStatus> {
-    if (this.running) return Promise.reject(failure('STORAGE_BUSY', 'sync', 'none', 'Wallet sync is already running.'));
     let target: ChainPoint | undefined,
       signal: AbortSignal | undefined;
     try {
@@ -232,6 +265,16 @@ export class WalletSync {
       }
     } catch {
       return Promise.reject(invalidArgument());
+    }
+    if (this.running) {
+      // A tip sync joins the running pass (a watcher's, say) instead of failing (#111);
+      // the caller's signal detaches only the caller. An explicit target cannot share a
+      // tip pass: retry once it finishes.
+      if (target !== undefined) {
+        return Promise.reject(failure('STORAGE_BUSY', 'sync', 'sync', 'Wallet sync is already running.', true));
+      }
+      const pending = operation(signal);
+      return pending.wait(this.running).finally(() => pending.close());
     }
     this.controller = new AbortController();
     this.running = this.run(target, signal).finally(() => {

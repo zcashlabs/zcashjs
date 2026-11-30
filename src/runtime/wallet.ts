@@ -142,6 +142,17 @@ export function runtimeOptions(value: unknown): RuntimeOptions {
   };
 }
 
+// A stable identity per application engine, shared by the wrappers options validation
+// creates around it, so owners are never shared across engines (#103).
+const engineIds = new WeakMap<object, number>();
+let nextEngineId = 0;
+function identify<T extends object>(source: object, wrapper: T): T {
+  let id = engineIds.get(source);
+  if (id === undefined) engineIds.set(source, id = ++nextEngineId);
+  engineIds.set(wrapper, id);
+  return wrapper;
+}
+
 /** An application-supplied native engine (e.g. the voting engine on Node or browsers). */
 function engineTransport(value: unknown): NativeTransport | EngineHost {
   const source = value as Partial<NativeTransport & EngineHost> | null;
@@ -149,16 +160,16 @@ function engineTransport(value: unknown): NativeTransport | EngineHost {
   // A browser engine lives in a worker: the wallet owner is served there, over a port.
   if (typeof source.connect === 'function') {
     const connect = source.connect;
-    return Object.freeze({
+    return identify(source, Object.freeze({
       connect: (port: MessagePort) => {
         Reflect.apply(connect, source, [port]);
       },
-    });
+    }));
   }
   const { call, start, createRuntime, destroyRuntime } = source;
   if (typeof call !== 'function' || typeof start !== 'function' || typeof createRuntime !== 'function'
     || typeof destroyRuntime !== 'function') throw invalidArgument();
-  return Object.freeze({
+  return identify(source, Object.freeze({
     call: (runtime: number, name: string, args: Uint8Array) =>
       Reflect.apply(call, source, [runtime, name, args]) as Uint8Array,
     start: (runtime: number, name: string, args: Uint8Array) =>
@@ -167,7 +178,7 @@ function engineTransport(value: unknown): NativeTransport | EngineHost {
     destroyRuntime: (runtime: number) => {
       Reflect.apply(destroyRuntime, source, [runtime]);
     },
-  });
+  }));
 }
 /** `native`: the wallet runs on a native engine (React Native, or `runtime.engine`). */
 export function walletStorage(value: unknown, native = reactNative): WalletStorage {
@@ -189,12 +200,15 @@ export function walletStorage(value: unknown, native = reactNative): WalletStora
   }
   const name = storage[node ? 'path' : 'name'];
   const key = storage.encryptionKey;
-  if (key !== undefined && !node) throw unavailable();
   if (key !== undefined && (!(key instanceof Uint8Array) || key.length !== 32)) throw invalidArgument();
   if (Object.keys(storage).length !== (key === undefined ? 2 : 3) || typeof name !== 'string' || !name.length
     || name.includes('\0') || (!node && !/^[a-zA-Z0-9_-]{1,128}$/.test(name))) throw invalidArgument();
-  if (!node) return { kind: 'browser-opfs', name };
   // Defensive copy: the caller may clear its key after the factory returns.
+  if (!node) {
+    return key === undefined
+      ? { kind: 'browser-opfs', name }
+      : { kind: 'browser-opfs', name, encryptionKey: Uint8Array.from(key) };
+  }
   return key === undefined
     ? { kind: 'node-filesystem', path: name }
     : { kind: 'node-filesystem', path: name, encryptionKey: Uint8Array.from(key) };
@@ -261,6 +275,7 @@ export async function openWalletRuntime(
       runtime.maxQueuedBytes,
       runtime.maxQueuedJobs,
       runtime.maxPcztBytes,
+      runtime.engine === undefined ? null : engineIds.get(runtime.engine) ?? null,
     ],
   );
   let entry = owners.get(key);
@@ -355,9 +370,12 @@ export async function openWalletRuntime(
     pending.check();
     return Object.freeze({
       identity: owner.identity,
-      // Previously reviewed external runtimes predate the restore command.
-      supportsMnemonicRestoration: owner.identity.mode === 'baseline'
-        && baseline.manifestSha256 === bundledArtifact.manifestSha256,
+      // Previously reviewed external WASM runtimes predate the restore command. A native
+      // engine's glue and library come from the same bindings revision, checked at
+      // startup, so it always has it (#110).
+      // The native path reports mode 'native' outside the declared WASM identity type.
+      supportsMnemonicRestoration: (owner.identity.mode as string) === 'native'
+        || (owner.identity.mode === 'baseline' && baseline.manifestSha256 === bundledArtifact.manifestSha256),
       session: opened.session,
       close: opened.close,
       engine: opened.engine,

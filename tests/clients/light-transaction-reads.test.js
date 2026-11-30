@@ -102,7 +102,9 @@ test('real abort interrupts stalled custom pull and return; synthetic abort does
 });
 test('broadcast owns bytes before await and attempts once; ambiguity never becomes rejection', async () => {
   const { source, state } = fixture();
-  for (const [code, outcome] of [[0, 'acknowledged'], [-26, 'rejected']]) {
+  // One classification for both clients (#114): -22/-25 refused, -27 already in a block,
+  // and policy refusals (-26) stay unknown rather than inviting a replacement.
+  for (const [code, outcome] of [[0, 'acknowledged'], [-22, 'rejected'], [-27, 'acknowledged'], [-26, 'unknown']]) {
     state.response = { error_code: code, error_message: code === 0 ? JSON.stringify(id) : 'SECRET' };
     const input = new Uint8Array(raw), pending = methods.broadcastTransaction(source, { bytes: input }); input.fill(0);
     const result = await pending;

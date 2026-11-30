@@ -27,4 +27,5 @@ test('voting runs on Node in the voting engine with JavaScript serving its netwo
   assert.ok(results.walletFiles.includes('voting.db') && !results.walletFiles.some(name => /-(wal|shm)$/.test(name)), results.walletFiles.join());
   assert.equal(results.votingHeader, 'ZJSWENC1\x03', 'voting.db encrypted with the wallet key');
   assert.equal(results.encryptedElsewhere, 'INVALID_ARGUMENT');
+  assert.deepEqual(results.secondEngine, { inOwnRoot: true, inFirstRoot: false });
 });

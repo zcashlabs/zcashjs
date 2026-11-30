@@ -397,15 +397,22 @@ test('watch subscribers share one run; return and caller abort release only thei
   await c.return(); assert.equal(f.aborted(), 2);
 });
 
-test('watch never cancels independently started finite sync and active watch retains busy admission', async () => {
+test('watch never cancels independently started finite sync; a tip sync joins a running watch pass (#111)', async () => {
   const f = observing();
   const finite = f.owner.sync(); await until(() => f.calls() === 1);
   const iterator = f.owner.watchSync(); await iterator.next(); await iterator.return();
   assert.equal(f.aborted(), 0);
   await f.owner.stop(); assert.equal((await finite).activity, 'stopped');
   const next = f.owner.watchSync(); await next.next(); await until(() => f.calls() === 2);
-  await assert.rejects(f.owner.sync(), error => error.code === 'STORAGE_BUSY');
+  // An explicit target cannot share the running tip pass: busy, but retryable.
+  await assert.rejects(f.owner.sync({ target: { height: 1, hash: '00'.repeat(32) } }),
+    error => error.code === 'STORAGE_BUSY' && error.retryable === true);
+  // A tip sync joins the watch pass and settles with it, without a second pass.
+  const joined = f.owner.sync();
   await next.return();
+  await f.owner.stop();
+  assert.ok(await joined);
+  assert.equal(f.calls(), 2);
 });
 
 test('submission refresh joins finite sync without taking cancellation ownership', async () => {
@@ -450,6 +457,23 @@ test('watch retries only transient network failures and closes all subscribers o
   // After the reached pass, the settled probe's tip read fails too; it falls through to a
   // full pass, which surfaces the terminal error.
   assert.equal(attempts, 4);
+  await f.owner.stop();
+});
+
+test('watch retries retryable failures beyond transport errors (#112)', async () => {
+  let attempts = 0;
+  const f = observing({ getTip: async (_signal, point) => {
+    attempts++;
+    if (attempts === 1) throw failure('SYNC_REQUIRED', 'sync', 'sync', 'Source moved.', true);
+    return point;
+  } });
+  const iterator = f.owner.watchSync(), statuses = [];
+  for await (const status of iterator) {
+    statuses.push(status);
+    if (status.targetReached) break;
+  }
+  assert(statuses.some(status => status.activity === 'failed' && status.lastError.code === 'SYNC_REQUIRED'));
+  assert(statuses.some(status => status.targetReached), 'the observer outlived a retryable failure');
   await f.owner.stop();
 });
 
@@ -602,4 +626,38 @@ test('a pass batches all due standing polls into one inventory and answers each 
   await syncWallet(session, light, { height: 50, hash }, undefined, 16, polled);
   assert.equal(inventories, 1);
   assert.equal(applied, 4);
+});
+
+// #29: an explicit rewind after a rollback the caller knows of.
+function rewindFixture({ scanned = 100 } = {}) {
+  const hash = '01'.repeat(32), state = { scanned, revision: 0, rewinds: [] };
+  const session = { scan: {
+    async state() { return { revision: String(state.revision), tipHeight: state.scanned, maxScannedHeight: state.scanned,
+      fullyScannedHeight: state.scanned, scanComplete: true }; },
+    async block({ height }) { return { revision: String(state.revision), point: height <= state.scanned ? { height, hash } : null }; },
+    async rewind({ revision, requestedPoint }) {
+      assert.equal(revision, String(state.revision));
+      state.rewinds.push(requestedPoint.height); state.scanned = requestedPoint.height; state.revision++;
+      return { revision: String(state.revision), point: requestedPoint };
+    },
+  }, enhancement: { async requests() { return { revision: String(state.revision), requests: [] }; } } };
+  return { state, owner: new WalletSync(session, {}, { pollIntervalMs: 5, maxBufferedUpdates: 8 }) };
+}
+
+test('rewind discards the blocks above a height the wallet holds (#29)', async () => {
+  const { state, owner } = rewindFixture();
+  const status = await owner.rewind({ height: 99 });
+  assert.deepEqual(state.rewinds, [99]);
+  assert.equal(status.scan.tipHeight, 99);
+  assert.equal(status.targetReached, false);
+});
+
+test('rewind refuses missing blocks, bad heights and a running sync (#29)', async () => {
+  const { state, owner } = rewindFixture({ scanned: 50 });
+  await assert.rejects(owner.rewind({ height: 60 }), error => error.code === 'RECOVERY_REQUIRED');
+  for (const height of [-1, 1.5, 2 ** 32, '10']) await assert.rejects(owner.rewind({ height }), error => error.code === 'INVALID_ARGUMENT');
+  const first = owner.rewind({ height: 40 });
+  await assert.rejects(owner.rewind({ height: 30 }), error => error.code === 'STORAGE_BUSY' && error.retryable);
+  await first;
+  assert.deepEqual(state.rewinds, [40]);
 });

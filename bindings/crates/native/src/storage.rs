@@ -157,6 +157,16 @@ fn header(path: &Path) -> Result<Option<Vec<u8>>, String> {
 
 /// Admission before SQLite opens anything (mirrors encryptStorage / checkUnencryptedStorage).
 fn admit(directory: &Path, keys: Option<&crate::vfs::Keys>) -> Result<(), String> {
+    // The wallet never uses WAL (journal_mode=TRUNCATE). A WAL or shared-memory file
+    // beside it was planted, and SQLite before 3.54 can return uninitialized memory
+    // for a crafted one (RUSTSEC-2026-0459, zcashlabs/zcashjs#90): refuse it.
+    for name in ["wallet.db-wal", "wallet.db-shm"] {
+        match std::fs::symlink_metadata(directory.join(name)) {
+            Ok(_) => return Err("STORAGE_ERROR".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_code(&e).into()),
+        }
+    }
     for (name, kind) in [("wallet.db", 1u8), ("wallet.db-journal", 2u8)] {
         let Some(bytes) = header(&directory.join(name))? else {
             continue;
@@ -245,6 +255,8 @@ pub fn open(
 
 /// Close a wallet opened by `open` (or memory storage) and release its directory.
 pub fn close(generation: u32) -> Result<(), String> {
+    #[cfg(feature = "voting")]
+    crate::voting::close_for_wallet(generation);
     let result = api::storage_close(generation);
     // A failed close leaves the database invalid; the lease is still released so the
     // directory can be reopened after the runtime is destroyed.
@@ -297,6 +309,11 @@ pub fn voting_database(generation: Option<u32>, path: &str) -> Result<VotingData
         .is_some_and(crate::vfs::encrypted_directory);
     let encrypted = crate::vfs::encrypted(&file);
     if encrypted_wallet && !encrypted {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    // An encrypted voting database must belong to an open wallet, so that it closes with
+    // the wallet before its keys are forgotten (#102).
+    if encrypted && wallet.as_deref() != file.parent() {
         return Err("INVALID_ARGUMENT".into());
     }
     let journal = PathBuf::from(format!(

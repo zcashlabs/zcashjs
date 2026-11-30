@@ -162,3 +162,139 @@ fn directories_must_be_private_and_absolute() {
     zcashjs_bindings_native::runtime_destroy(runtime);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// The wallet never uses WAL; a planted `-wal` or `-shm` file is refused before SQLite
+/// can read it (RUSTSEC-2026-0459, zcashlabs/zcashjs#90), plaintext or encrypted.
+#[test]
+fn planted_wal_files_are_refused() {
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
+    for (key, name) in [
+        (None, "wallet.db-wal"),
+        (None, "wallet.db-shm"),
+        (Some([4u8; 32]), "wallet.db-wal"),
+    ] {
+        let root = scratch(&format!(
+            "planted-{}-{}",
+            name.replace('.', "-"),
+            key.is_some()
+        ));
+        let dir = root.join("wallet");
+        let generation = open(runtime, &dir, key).expect("fresh wallet opens");
+        close(runtime, generation);
+        std::fs::write(dir.join(name), b"planted").unwrap();
+        assert_eq!(
+            open(runtime, &dir, key),
+            Err("STORAGE_ERROR".into()),
+            "{name}"
+        );
+        std::fs::remove_file(dir.join(name)).unwrap();
+        let generation = open(runtime, &dir, key).expect("reopens once removed");
+        close(runtime, generation);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    zcashjs_bindings_native::runtime_destroy(runtime);
+}
+
+/// #11: real damaged storage, not injected failures. Each open fails with a public
+/// storage code and leaves the files as they were, and the wallet opens again once the
+/// damage is undone; the owner lock is released after every failure.
+#[test]
+fn damaged_wallet_files_fail_closed_and_recover() {
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
+    let root = scratch("damaged");
+    let dir = root.join("wallet");
+    let generation = open(runtime, &dir, None).expect("fresh wallet opens");
+    close(runtime, generation);
+    let original = std::fs::read(dir.join("wallet.db")).unwrap();
+    let mut codes = Vec::new();
+    type Damage = Box<dyn Fn(&std::path::Path)>;
+    let damage: [(&str, Damage); 3] = [
+        (
+            "truncated",
+            Box::new(|db| std::fs::write(db, &std::fs::read(db).unwrap()[..1000]).unwrap()),
+        ),
+        (
+            "garbage",
+            Box::new(|db| std::fs::write(db, vec![0x5au8; 8192]).unwrap()),
+        ),
+        (
+            "future-migration",
+            Box::new(|db| {
+                let conn = rusqlite::Connection::open(db).unwrap();
+                conn.execute(
+                    "INSERT INTO schemer_migrations(id) VALUES (?1)",
+                    [[0xffu8; 16].as_slice()],
+                )
+                .unwrap();
+            }),
+        ),
+    ];
+    for (kind, apply) in &damage {
+        apply(&dir.join("wallet.db"));
+        let damaged = std::fs::read(dir.join("wallet.db")).unwrap();
+        let code = open(runtime, &dir, None).expect_err(kind);
+        assert_eq!(
+            std::fs::read(dir.join("wallet.db")).unwrap(),
+            damaged,
+            "{kind}: a failed open must not rewrite the file"
+        );
+        codes.push((*kind, code));
+        std::fs::write(dir.join("wallet.db"), &original).unwrap();
+        let _ = std::fs::remove_file(dir.join("wallet.db-journal"));
+        let generation = open(runtime, &dir, None)
+            .unwrap_or_else(|e| panic!("{kind}: reopen after repair: {e}"));
+        close(runtime, generation);
+    }
+    // Corruption is not distinguished from a schema mismatch today: all three report
+    // SCHEMA_MISMATCH, which the SDK surfaces as MIGRATION_REQUIRED (follow-up #97).
+    assert_eq!(
+        codes,
+        [
+            ("truncated", "SCHEMA_MISMATCH".to_string()),
+            ("garbage", "SCHEMA_MISMATCH".to_string()),
+            ("future-migration", "SCHEMA_MISMATCH".to_string())
+        ]
+    );
+    zcashjs_bindings_native::runtime_destroy(runtime);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// #99: every connection to an encrypted database sees its current size. A second
+/// connection opened before the file grew must read what the first one wrote, not
+/// stop at the size it saw when it opened.
+#[test]
+fn encrypted_connections_see_each_others_growth() {
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
+    let root = scratch("growth");
+    let dir = root.join("wallet");
+    let generation = open(runtime, &dir, Some([9u8; 32])).expect("encrypted wallet opens");
+    let db = std::fs::canonicalize(&dir).unwrap().join("wallet.db");
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let writer = rusqlite::Connection::open_with_flags_and_vfs(&db, flags, "zakura-enc").unwrap();
+    let reader = rusqlite::Connection::open_with_flags_and_vfs(&db, flags, "zakura-enc").unwrap();
+    writer
+        .execute_batch("CREATE TABLE growth(id INTEGER PRIMARY KEY, body BLOB)")
+        .unwrap();
+    let count = |c: &rusqlite::Connection| {
+        c.query_row("SELECT count(*) FROM growth", [], |r| r.get::<_, i64>(0))
+    };
+    assert_eq!(count(&reader).unwrap(), 0);
+    for i in 0..200 {
+        writer
+            .execute(
+                "INSERT INTO growth(body) VALUES (?1)",
+                [vec![i as u8; 3000]],
+            )
+            .unwrap();
+    }
+    assert_eq!(count(&reader).expect("reader sees the grown file"), 200);
+    let total: i64 = reader
+        .query_row("SELECT sum(length(body)) FROM growth", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(total, 200 * 3000);
+    drop((writer, reader));
+    close(runtime, generation);
+    zcashjs_bindings_native::runtime_destroy(runtime);
+    std::fs::remove_dir_all(&root).unwrap();
+}

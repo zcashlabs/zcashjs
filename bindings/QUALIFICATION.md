@@ -2,7 +2,9 @@
 
 This is the qualification record kept from `jp4g/zakura-bindings`. It describes how
 earlier revisions were built and accepted, not the current workflow. Current build
-instructions are in [BUILDING.md](BUILDING.md).
+instructions are in [BUILDING.md](BUILDING.md). The Python build scripts it mentions
+(`build.py`, `build-wallet.py`, `build-views.py`, `lightwire/prepare-cache.py` and their
+guard tests) were replaced by `cargo xtask` and removed (#126); they remain in git history.
 
 Rust bindings for the pinned Zakura wallet stack, consumed by zcash.js: one shared core
 (`crates/core`) with a WebAssembly front-end (`crates/wasm`, Node and browsers) and a

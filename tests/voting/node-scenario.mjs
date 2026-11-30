@@ -65,6 +65,19 @@ try {
     results.outsideRoot = escaped;
     results.outsideFiles = readdirSync(outside);
   } finally { await wallet.close(); }
+  // A second engine is a second owner: its wallet opens in its own root (#103).
+  const root2 = mkdtempSync(join(tmpdir(), 'zcash-node-voting-2-'));
+  const engine2 = createEngine({ wasm: process.env.ZAKURA_VOTING_WASM, root: root2 });
+  try {
+    const other = await sdk.createWalletClient('http://127.0.0.1:1', {
+      network: 'testnet', runtime: { engine: engine2 }, storage: { kind: 'native-filesystem', path: '/second' },
+    });
+    await other.close();
+    results.secondEngine = { inOwnRoot: readdirSync(root2).includes('second'), inFirstRoot: readdirSync(root).includes('second') };
+  } finally {
+    await engine2.close();
+    rmSync(root2, { recursive: true, force: true });
+  }
 } finally {
   await engine.close();
   results.files = readdirSync(root).sort();

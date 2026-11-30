@@ -7,6 +7,7 @@ import { txId, blockHash } from '../primitives.js';
 import { ownBytes } from './owned-plumbing.js';
 import { admit, operation } from './light-chain-reads.js';
 import { isGrpcNotFound } from './grpc-status.js';
+import { broadcastOutcome } from './broadcast-outcome.js';
 
 export interface LightTransactionSource {
   readonly wire: {
@@ -359,7 +360,7 @@ export async function broadcastTransaction(
       // A successful status alone cannot acknowledge different or unidentified bytes.
       if (dto.error_code === 0 && (typeof dto.error_message !== 'string'
         || (dto.error_message !== result.txid && JSON.parse(dto.error_message) !== result.txid))) throw protocol();
-      outcome = dto.error_code === 0 ? 'acknowledged' : 'rejected';
+      outcome = broadcastOutcome(dto.error_code);
       diagnosticCode = dto.error_code === 0 ? null : `grpc-send:${dto.error_code}`;
     } catch { /* No retry, and no raw provider message or exception escapes into the report. */ }
     return { txid: result.txid, sourceId, observedAt: new Date().toISOString(), outcome, diagnosticCode };

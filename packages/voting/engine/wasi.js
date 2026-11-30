@@ -21,17 +21,22 @@ const errno = error => CODES[error?.code] ?? E.IO;
 
 /** Shared state for every thread of one engine. */
 export function createShared() {
-  return { positions: new SharedArrayBuffer(8 * FDS), locks: new SharedArrayBuffer(8 * LOCKS), lockSlot: new SharedArrayBuffer(4 * FDS) };
+  return { positions: new SharedArrayBuffer(8 * FDS), locks: new SharedArrayBuffer(8 * LOCKS), lockSlot: new SharedArrayBuffer(4 * FDS),
+    // 1 for each OS fd the engine opened: only those are reachable as engine fds (#100).
+    owned: new SharedArrayBuffer(FDS) };
 }
 
 export function wasiImports(memory, root, shared) {
   const positions = new BigInt64Array(shared.positions), locks = new BigInt64Array(shared.locks), lockSlot = new Int32Array(shared.lockSlot);
+  const owned = new Uint8Array(shared.owned);
   const realRoot = fs.realpathSync(root);
   const u8 = () => new Uint8Array(memory.buffer), view = () => new DataView(memory.buffer);
   const text = (ptr, len) => Buffer.from(u8().slice(ptr, ptr + len)).toString('utf8');
+  // An engine fd is an OS fd the engine opened itself; any other fd of the process (the
+  // app's files and sockets) is out of reach, and a closed one is EBADF until reopened.
   const os = fd => {
     const f = fd - FD_OFFSET;
-    if (f < 0 || f >= FDS) throw Object.assign(new Error('bad fd'), { code: 'EBADF' });
+    if (f < 0 || f >= FDS || Atomics.load(owned, f) !== 1) throw Object.assign(new Error('bad fd'), { code: 'EBADF' });
     return f;
   };
   // Engine paths resolve inside root; a path through a symlink leading out is refused.
@@ -103,6 +108,7 @@ export function wasiImports(memory, root, shared) {
     fd_close: guarded(fd => {
       if (fd <= PREOPEN) return 0;
       const f = os(fd);
+      if (Atomics.compareExchange(owned, f, 1, 0) !== 1) return E.BADF;
       release(f);
       fs.closeSync(f);
       return 0;
@@ -166,6 +172,7 @@ export function wasiImports(memory, root, shared) {
         return E.BUSY;
       }
       positions[f] = 0n;
+      Atomics.store(owned, f, 1);
       view().setUint32(out, f + FD_OFFSET, true);
       return 0;
     }),

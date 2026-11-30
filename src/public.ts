@@ -1,4 +1,4 @@
-import { delay } from './abort.js';
+import { delay, unsupportedSignalProxy } from './abort.js';
 import { addressInput, broadcastInput } from './clients/request-inputs.js';
 import { observationOptions } from './options.js';
 import { ObserverBuffer } from './observer-buffer.js';
@@ -23,6 +23,7 @@ import { operation } from './clients/light-chain-reads.js';
 import * as chain from './clients/public-chain-reads.js';
 import * as blocks from './clients/public-block-reads.js';
 import * as transactions from './clients/public-transaction-reads.js';
+import { broadcastOutcome } from './clients/broadcast-outcome.js';
 import { blockHash, txId } from './primitives.js';
 import { JsonNumber, protocolError } from './json.js';
 import { failure, invalidArgument } from './errors.js';
@@ -337,8 +338,8 @@ export function createPublicClient(
       if ('result' in reply && reply.result === id) outcome = 'acknowledged';
       if ('error' in reply) {
         const code = rpcErrorCode(reply.error);
-        if (code === -22 || code === -25) {
-          outcome = 'rejected';
+        if (code !== undefined) {
+          outcome = broadcastOutcome(code);
           diagnosticCode = `rpc-send:${code}`;
         }
       }
@@ -487,12 +488,8 @@ const observationAborted = () => failure('ABORTED', 'query', 'none', 'Observatio
 function checkSignal(signal?: AbortSignal): void {
   if (signal === undefined) return;
   try {
-    const host = globalThis as typeof globalThis
-      & {
-        process?: { getBuiltinModule(name: string): { types: { isProxy(value: unknown): boolean } } };
-      };
-    if (host.process?.getBuiltinModule('util').types.isProxy(signal)
-
+    // The shared check guards Node-only APIs: React Native defines `process` without them (#105).
+    if (unsupportedSignalProxy(signal)
       || Object.getPrototypeOf(signal) !== AbortSignal.prototype
       || Object.hasOwn(signal, 'aborted')
       || Object.hasOwn(signal, 'reason')) throw 0;

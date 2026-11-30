@@ -35,8 +35,73 @@ export interface StorageBackend {
   access(path: string, flags: number): boolean;
   release(): void;
 }
-type Crypto = Pick<typeof NodeCrypto, 'createCipheriv' | 'createDecipheriv' | 'randomFillSync'
-  | 'hkdfSync' | 'createHmac' | 'timingSafeEqual'>;
+/**
+ * The synchronous primitives the format needs. Node provides them through node:crypto
+ * (nodePrimitives); browsers through the wallet WASM's RustCrypto exports (#33), because
+ * SQLite's VFS calls are synchronous and WebCrypto is not. Both produce identical bytes.
+ */
+export interface StoragePrimitives {
+  /** Fills `out` with cryptographically secure random bytes. */
+  random(out: Uint8Array): void;
+  hmacSha256(key: Uint8Array, data: Uint8Array): Uint8Array;
+  hkdfSha256(master: Uint8Array, salt: Uint8Array, info: Uint8Array, length: number): Uint8Array;
+  /** AES-256-GCM: `ciphertext || 16-byte tag`. */
+  aesGcmSeal(key: Uint8Array, nonce: Uint8Array, plain: Uint8Array, aad: Uint8Array): Uint8Array;
+  /** Plaintext of `ciphertext || tag`, or undefined when it does not authenticate. */
+  aesGcmOpen(key: Uint8Array, nonce: Uint8Array, sealed: Uint8Array, aad: Uint8Array): Uint8Array | undefined;
+}
+type NodeCryptoSubset = Pick<typeof NodeCrypto, 'createCipheriv' | 'createDecipheriv' | 'randomFillSync'
+  | 'hkdfSync' | 'createHmac'>;
+
+/** StoragePrimitives over node:crypto. */
+export function nodePrimitives(crypto: NodeCryptoSubset): StoragePrimitives {
+  return {
+    random: (out) => {
+      crypto.randomFillSync(out);
+    },
+    hmacSha256: (key, data) => new Uint8Array(crypto.createHmac('sha256', key).update(data).digest()),
+    hkdfSha256: (master, salt, info, length) => new Uint8Array(crypto.hkdfSync('sha256', master, salt, info, length)),
+    aesGcmSeal(key, nonce, plain, aad) {
+      const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce, { authTagLength: TAG });
+      cipher.setAAD(aad);
+      const body = cipher.update(plain),
+        final = cipher.final(),
+        tag = cipher.getAuthTag();
+      const out = new Uint8Array(body.length + final.length + TAG);
+      out.set(body, 0);
+      out.set(final, body.length);
+      out.set(tag, body.length + final.length);
+      body.fill(0);
+      return out;
+    },
+    aesGcmOpen(key, nonce, sealed, aad) {
+      const length = sealed.length - TAG;
+      if (length < 0) return undefined;
+      try {
+        const decipher = crypto.createDecipheriv('aes-256-gcm', key, nonce, { authTagLength: TAG });
+        decipher.setAAD(aad);
+        decipher.setAuthTag(sealed.subarray(length));
+        const body = decipher.update(sealed.subarray(0, length)),
+          final = decipher.final();
+        const plain = new Uint8Array(length);
+        plain.set(body, 0);
+        plain.set(final, body.length);
+        body.fill(0);
+        return plain;
+      } catch {
+        return undefined;
+      }
+    },
+  };
+}
+
+/** Constant-time comparison of equal-length byte strings. */
+function constantTimeEqual(a: Uint8Array, b: Uint8Array) {
+  if (a.length !== b.length) return false;
+  let difference = 0;
+  for (let i = 0; i < a.length; i++) difference |= a[i]! ^ b[i]!;
+  return difference === 0;
+}
 
 export const ENCRYPTION_KEY_BYTES = 32;
 const MAGIC = new TextEncoder().encode('ZJSWENC1');
@@ -87,19 +152,21 @@ const le64 = (value: number) => {
 };
 const equal = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 
+const CHECK_LABEL = new TextEncoder().encode('zcash.js wallet storage check v1');
+
 class Keys {
-  constructor(private readonly crypto: Crypto, private readonly master: Uint8Array) {}
+  constructor(private readonly crypto: StoragePrimitives, private readonly master: Uint8Array) {}
   check(kind: number, salt: Uint8Array) {
-    const mac = this.crypto.createHmac('sha256', this.master);
-    mac.update(new TextEncoder().encode('zcash.js wallet storage check v1'));
-    mac.update(Uint8Array.of(kind));
-    mac.update(salt);
-    return new Uint8Array(mac.digest().subarray(0, CHECK));
+    const data = new Uint8Array(CHECK_LABEL.length + 1 + salt.length);
+    data.set(CHECK_LABEL, 0);
+    data[CHECK_LABEL.length] = kind;
+    data.set(salt, CHECK_LABEL.length + 1);
+    return this.crypto.hmacSha256(this.master, data).slice(0, CHECK);
   }
 
   fileKey(kind: number, salt: Uint8Array) {
-    return new Uint8Array(this.crypto.hkdfSync('sha256', this.master, salt,
-      new TextEncoder().encode(`zcash.js wallet storage v1/${kind}`), 32));
+    const info = new TextEncoder().encode(`zcash.js wallet storage v1/${kind}`);
+    return this.crypto.hkdfSha256(this.master, salt, info, 32);
   }
 
   header(kind: number) {
@@ -107,7 +174,7 @@ class Keys {
     header.set(MAGIC, 0);
     header[8] = kind;
     const salt = header.subarray(SALT_AT, SALT_AT + 32);
-    this.crypto.randomFillSync(salt);
+    this.crypto.random(salt);
     header.set(this.check(kind, salt), CHECK_AT);
     return { header, key: this.fileKey(kind, salt) };
   }
@@ -118,42 +185,22 @@ class Keys {
     if (header[8] !== kind || header.subarray(9, SALT_AT).some(byte => byte !== 0)) throw ioError('header');
     const salt = header.subarray(SALT_AT, SALT_AT + 32);
     const check = header.subarray(CHECK_AT, CHECK_AT + CHECK);
-    if (!this.crypto.timingSafeEqual(check, this.check(kind, salt))) throw mismatch();
+    if (!constantTimeEqual(check, this.check(kind, salt))) throw mismatch();
     return this.fileKey(kind, salt);
   }
 
   seal(key: Uint8Array, plain: Uint8Array, aad: Uint8Array, out: Uint8Array) {
     const nonce = out.subarray(0, NONCE);
-    this.crypto.randomFillSync(nonce);
-    const cipher = this.crypto.createCipheriv('aes-256-gcm', key, nonce, { authTagLength: TAG });
-    cipher.setAAD(aad);
-    const body = cipher.update(plain);
-    const final = cipher.final();
-    out.set(body, NONCE);
-    out.set(final, NONCE + body.length);
-    out.set(cipher.getAuthTag(), NONCE + plain.length);
-    body.fill(0);
+    this.crypto.random(nonce);
+    const sealed = this.crypto.aesGcmSeal(key, nonce, plain, aad);
+    out.set(sealed, NONCE);
+    sealed.fill(0);
   }
 
   /** Returns plaintext, or undefined when the sealed bytes do not authenticate. */
   open(key: Uint8Array, sealed: Uint8Array, aad: Uint8Array): Uint8Array | undefined {
-    const length = sealed.length - NONCE - TAG;
-    if (length < 0) return undefined;
-    try {
-      const nonce = sealed.subarray(0, NONCE);
-      const decipher = this.crypto.createDecipheriv('aes-256-gcm', key, nonce, { authTagLength: TAG });
-      decipher.setAAD(aad);
-      decipher.setAuthTag(sealed.subarray(NONCE + length));
-      const body = decipher.update(sealed.subarray(NONCE, NONCE + length));
-      const final = decipher.final();
-      const plain = new Uint8Array(length);
-      plain.set(body, 0);
-      plain.set(final, body.length);
-      body.fill(0);
-      return plain;
-    } catch {
-      return undefined;
-    }
+    if (sealed.length < NONCE + TAG) return undefined;
+    return this.crypto.aesGcmOpen(key, sealed.subarray(0, NONCE), sealed.subarray(NONCE), aad);
   }
 }
 
@@ -442,7 +489,7 @@ export function checkUnencryptedStorage(backend: StorageBackend) {
 }
 
 /** Wraps an owned filesystem backend. The caller's key copy is not retained. */
-export function encryptStorage(backend: StorageBackend, crypto: Crypto, master: Uint8Array): StorageBackend {
+export function encryptStorage(backend: StorageBackend, crypto: StoragePrimitives, master: Uint8Array): StorageBackend {
   if (!(master instanceof Uint8Array) || master.length !== ENCRYPTION_KEY_BYTES) throw Error('INVALID_ARGUMENT');
   const keys = new Keys(crypto, Uint8Array.from(master));
   // Admission: wrong keys and plaintext databases fail before SQLite reads anything.

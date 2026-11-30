@@ -218,3 +218,20 @@ export function initializeNativeWalletRuntime(api) {
     },
   });
 }
+
+/**
+ * Synchronous at-rest encryption primitives for browser wallets (zcashlabs/zcashjs#33):
+ * the wallet WASM's RustCrypto AES-256-GCM, HMAC-SHA256 and HKDF-SHA256, the same
+ * implementations as the native VFS. Call after initializeWalletRuntime.
+ */
+export function storagePrimitives() {
+  return Object.freeze({
+    random(out) {
+      for (let at = 0; at < out.length; at += 65536) globalThis.crypto.getRandomValues(out.subarray(at, Math.min(out.length, at + 65536)));
+    },
+    hmacSha256: (key, data) => binding.storage_hmac(key, data),
+    hkdfSha256: (master, salt, info, length) => binding.storage_hkdf(master, salt, info, length),
+    aesGcmSeal: (key, nonce, plain, aad) => binding.storage_seal(key, nonce, plain, aad),
+    aesGcmOpen: (key, nonce, sealed, aad) => binding.storage_open(key, nonce, sealed, aad) ?? undefined,
+  });
+}

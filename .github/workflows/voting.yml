@@ -37,5 +37,9 @@ jobs:
       - name: Native voting
         working-directory: bindings
         run: cargo test --locked -p zcashjs-bindings-native --features voting --test voting
+      # The circuits we prove with are the ones Valar's deployment verifies (#82).
+      - name: Verifying-key fingerprints
+        working-directory: bindings
+        run: cargo test --locked --release -p zcashjs-bindings-voting --test vk_fingerprints
       # Firefox and geckodriver come with the runner image.
       - run: npm run test:voting
