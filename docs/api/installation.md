@@ -2,7 +2,7 @@
 
 ## Install from npm
 
-Use Node **22.23.4**, matching the package engine and repository pin, for Node applications.
+Use Node **22.23.4 or a later 22.x release** (the package engine is `^22.23.4`; 22.23.4 carries the Brotli security fix). The repository pins exactly 22.23.4 in `.nvmrc` for development.
 
 ```sh
 npm install @zcashlabs/zcash.js@0.1.4
