@@ -1,0 +1,41 @@
+name: Voting
+
+# @zcashlabs/zcash.js-voting end to end on every platform's engine: the React Native
+# build against the voting host library, Node against the WASI voting engine, and
+# headless Firefox against the same engine in workers with OPFS.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**']
+  pull_request:
+    branches: [main]
+    paths-ignore: ['docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  voting:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .cache/native
+            .cache/proving
+          key: voting-native-${{ runner.os }}-${{ hashFiles('bindings/**', 'scripts/build-native-wallet.js', 'src/wallet/proving-assets.ts') }}
+          restore-keys: voting-native-${{ runner.os }}-
+      - run: npm ci
+      - run: npm run build
+      - name: Native voting
+        working-directory: bindings
+        run: cargo test --locked -p zcashjs-bindings-native --features voting --test voting
+      # Firefox and geckodriver come with the runner image.
+      - run: npm run test:voting
