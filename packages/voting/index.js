@@ -187,7 +187,10 @@ export async function createVoting(wallet, options) {
         } } : {}),
       });
       let done = false;
-      const run = owned('voting_advance', await roundArgs(roundId, context)).finally(() => { done = true; });
+      const run = owned('voting_advance', await roundArgs(roundId, context));
+      // Handled at once: a driver failure while the loop below sleeps or fetches must
+      // reject advance(), not surface as an unhandled rejection that ends the process (#101).
+      run.then(() => { done = true; }, () => { done = true; });
       while (!done) {
         const next = await call('voting_host_next', []);
         if (next === undefined) { await new Promise(resolve => setTimeout(resolve, 10)); continue; }
