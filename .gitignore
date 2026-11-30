@@ -76,3 +76,5 @@ docs/.vitepress/dist/
 /src/runtime/*-capsule.mjs
 /src/runtime/*-capsule.json
 /src/runtime/bundled-assets.mjs
+__pycache__/
+*.pyc
