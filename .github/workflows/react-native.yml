@@ -1,16 +1,40 @@
 name: React Native
 
+# Documentation-only changes are checked by docs.yml and skip this workflow.
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**']
   pull_request:
     branches: [main]
+    paths-ignore: ['docs/**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  # Native and device jobs run only for changes that can reach the app on a device;
+  # pushes and manual runs always run them.
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      device: ${{ steps.filter.outputs.device }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: filter
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -z "$BASE" ] || git diff --name-only "$BASE" HEAD | grep -qE \
+            '^(bindings/crates/|bindings/xtask/|bindings/Cargo\.lock$|packages/react-native/|src/runtime/|examples/react-native/|scripts/build-react-native|\.github/workflows/react-native\.yml$)'; then
+            echo device=true >> "$GITHUB_OUTPUT"
+          else
+            echo device=false >> "$GITHUB_OUTPUT"
+          fi
+
   # dist/react-native under a Hermes-like environment (no WebAssembly, workers,
   # WebCrypto, structuredClone, TextDecoder or AbortSignal.any) against the actual
   # native library on the host: shared codec checks and encrypted native wallets.
@@ -70,7 +94,8 @@ jobs:
   # Native libraries built from bindings/.
   mobile:
     name: Native ${{ matrix.target }}
-    needs: simulate
+    needs: [simulate, changes]
+    if: needs.changes.outputs.device == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -92,6 +117,16 @@ jobs:
         # The runner image provides ANDROID_NDK_LATEST_HOME as a shell variable.
         run: ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-}" cargo xtask build-mobile --targets ${{ matrix.target }} --output "$RUNNER_TEMP/native" --cache "$RUNNER_TEMP/cache"
         working-directory: bindings
+      - name: Size report
+        run: |
+          python3 - "$RUNNER_TEMP/native/native-build.json" <<'PY'
+          import json, os, sys
+          receipt = json.load(open(sys.argv[1]))
+          root = os.path.dirname(sys.argv[1])
+          for name in sorted(receipt['artifacts']):
+              size = os.path.getsize(os.path.join(root, name))
+              print(f"{size / 1048576:8.1f} MiB  {name}")
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.target }}

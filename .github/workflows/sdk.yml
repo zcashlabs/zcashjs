@@ -1,10 +1,13 @@
 name: SDK regression
 
+# Documentation-only changes are checked by docs.yml and skip this workflow.
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**']
   pull_request:
     branches: [main]
+    paths-ignore: ['docs/**']
   workflow_dispatch:
 
 permissions:
@@ -28,9 +31,6 @@ jobs:
           key: sdk-native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bindings/**', 'scripts/build-native-wallet.js', 'src/wallet/proving-assets.ts') }}
           restore-keys: sdk-native-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
-      # One version of every Zakura crate across the bindings lockfiles (#78).
-      - run: cargo xtask deps
-        working-directory: bindings
       - run: npm run check
       # The native build is Linux-only; the built SDK (portable WASM + JS glue) is
       # what other platforms consume, so share it with the storage job below.

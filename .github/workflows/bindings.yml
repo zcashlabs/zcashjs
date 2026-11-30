@@ -1,0 +1,87 @@
+name: Bindings
+
+# The Rust workspace in bindings/ (formerly jp4g/zakura-bindings' native.yml and
+# wallet-host.yml). JS-only changes do not run it; the SDK and React Native workflows
+# consume the same bindings/ tree through the native build cache.
+on:
+  push:
+    branches: [main]
+    paths: ['bindings/**', '.github/workflows/bindings.yml']
+  pull_request:
+    branches: [main]
+    paths: ['bindings/**', '.github/workflows/bindings.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Core logic, native ABI and native/WASM parity on the host.
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: bindings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            bindings -> target
+            bindings/xtask -> target
+      - uses: actions/cache@v4
+        with:
+          path: bindings/.cache/sdk
+          key: bindings-sdk-${{ hashFiles('bindings/Cargo.lock', 'bindings/rust-toolchain.toml', 'bindings/xtask/Cargo.lock') }}
+      - name: xtask tests
+        run: cargo test --locked --manifest-path xtask/Cargo.toml
+      - name: Committed codec generation
+        run: cargo xtask generate --check
+      # One version of every Zakura crate across the lockfiles (#78).
+      - name: One Zakura version
+        run: cargo xtask deps
+      - name: Core tests (wallet storage)
+        run: |
+          mkdir -p "$RUNNER_TEMP/wallets"
+          WALLET_TEST_ROOT="$RUNNER_TEMP/wallets" cargo test --locked -p zcashjs-bindings-core --features wallet-storage
+      - name: Native unit tests
+        run: cargo test --locked -p zcashjs-bindings-native
+      - name: WASM build
+        run: cargo xtask build --output "$RUNNER_TEMP/sdk" --cache .cache/sdk
+      - name: Native host build
+        run: cargo xtask build-mobile --targets host --output "$RUNNER_TEMP/native" --cache .cache/sdk
+      - name: C ABI
+        run: |
+          cc crates/native/tests/abi.c -Icrates/native/include -L"$RUNNER_TEMP/native/host" -lzcashjs_bindings_native -o "$RUNNER_TEMP/abi"
+          LD_LIBRARY_PATH="$RUNNER_TEMP/native/host" "$RUNNER_TEMP/abi"
+      - name: Native/WASM parity
+        run: node tests/native-parity.mjs "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/native/host/zcashjs-native-bridge"
+
+  # The Node filesystem host's single-owner lease and durable syncs, per platform.
+  owner-lease:
+    name: Owner lease (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: bindings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Owner lease (Node)
+        run: node tests/node-fs-lock.mjs
+      - name: Owner lease (Bun)
+        run: bun tests/node-fs-lock.mjs
