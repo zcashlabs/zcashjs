@@ -1,4 +1,4 @@
-import { delay } from './abort.js';
+import { delay, unsupportedSignalProxy } from './abort.js';
 import { addressInput, broadcastInput } from './clients/request-inputs.js';
 import { observationOptions } from './options.js';
 import { ObserverBuffer } from './observer-buffer.js';
@@ -487,12 +487,8 @@ const observationAborted = () => failure('ABORTED', 'query', 'none', 'Observatio
 function checkSignal(signal?: AbortSignal): void {
   if (signal === undefined) return;
   try {
-    const host = globalThis as typeof globalThis
-      & {
-        process?: { getBuiltinModule(name: string): { types: { isProxy(value: unknown): boolean } } };
-      };
-    if (host.process?.getBuiltinModule('util').types.isProxy(signal)
-
+    // The shared check guards Node-only APIs: React Native defines `process` without them (#105).
+    if (unsupportedSignalProxy(signal)
       || Object.getPrototypeOf(signal) !== AbortSignal.prototype
       || Object.hasOwn(signal, 'aborted')
       || Object.hasOwn(signal, 'reason')) throw 0;
