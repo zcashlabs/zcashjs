@@ -397,15 +397,22 @@ test('watch subscribers share one run; return and caller abort release only thei
   await c.return(); assert.equal(f.aborted(), 2);
 });
 
-test('watch never cancels independently started finite sync and active watch retains busy admission', async () => {
+test('watch never cancels independently started finite sync; a tip sync joins a running watch pass (#111)', async () => {
   const f = observing();
   const finite = f.owner.sync(); await until(() => f.calls() === 1);
   const iterator = f.owner.watchSync(); await iterator.next(); await iterator.return();
   assert.equal(f.aborted(), 0);
   await f.owner.stop(); assert.equal((await finite).activity, 'stopped');
   const next = f.owner.watchSync(); await next.next(); await until(() => f.calls() === 2);
-  await assert.rejects(f.owner.sync(), error => error.code === 'STORAGE_BUSY');
+  // An explicit target cannot share the running tip pass: busy, but retryable.
+  await assert.rejects(f.owner.sync({ target: { height: 1, hash: '00'.repeat(32) } }),
+    error => error.code === 'STORAGE_BUSY' && error.retryable === true);
+  // A tip sync joins the watch pass and settles with it, without a second pass.
+  const joined = f.owner.sync();
   await next.return();
+  await f.owner.stop();
+  assert.ok(await joined);
+  assert.equal(f.calls(), 2);
 });
 
 test('submission refresh joins finite sync without taking cancellation ownership', async () => {
@@ -450,6 +457,23 @@ test('watch retries only transient network failures and closes all subscribers o
   // After the reached pass, the settled probe's tip read fails too; it falls through to a
   // full pass, which surfaces the terminal error.
   assert.equal(attempts, 4);
+  await f.owner.stop();
+});
+
+test('watch retries retryable failures beyond transport errors (#112)', async () => {
+  let attempts = 0;
+  const f = observing({ getTip: async (_signal, point) => {
+    attempts++;
+    if (attempts === 1) throw failure('SYNC_REQUIRED', 'sync', 'sync', 'Source moved.', true);
+    return point;
+  } });
+  const iterator = f.owner.watchSync(), statuses = [];
+  for await (const status of iterator) {
+    statuses.push(status);
+    if (status.targetReached) break;
+  }
+  assert(statuses.some(status => status.activity === 'failed' && status.lastError.code === 'SYNC_REQUIRED'));
+  assert(statuses.some(status => status.targetReached), 'the observer outlived a retryable failure');
   await f.owner.stop();
 });
 

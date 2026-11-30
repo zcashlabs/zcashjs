@@ -149,7 +149,9 @@ export class WalletSync {
           } else if (!await this.settled(controller.signal)) await this.sync({ signal: controller.signal });
         } catch (error) {
           if (controller.signal.aborted) break;
-          if (!isZcashError(error) || !error.retryable || !['TRANSPORT_ERROR', 'TIMEOUT'].includes(error.code)) {
+          // Retryable failures (a moving tip, a busy wallet, a reorg mid-ingest) are retried
+          // at the next poll; only terminal ones end the observers (#112).
+          if (!isZcashError(error) || !error.retryable) {
             for (const subscriber of this.subscribers) subscriber.finish(error);
           }
         }
@@ -205,7 +207,6 @@ export class WalletSync {
   }
 
   sync(args: { target?: ChainPoint } & Op = {}): Promise<SyncStatus> {
-    if (this.running) return Promise.reject(failure('STORAGE_BUSY', 'sync', 'none', 'Wallet sync is already running.'));
     let target: ChainPoint | undefined,
       signal: AbortSignal | undefined;
     try {
@@ -232,6 +233,16 @@ export class WalletSync {
       }
     } catch {
       return Promise.reject(invalidArgument());
+    }
+    if (this.running) {
+      // A tip sync joins the running pass (a watcher's, say) instead of failing (#111);
+      // the caller's signal detaches only the caller. An explicit target cannot share a
+      // tip pass: retry once it finishes.
+      if (target !== undefined) {
+        return Promise.reject(failure('STORAGE_BUSY', 'sync', 'sync', 'Wallet sync is already running.', true));
+      }
+      const pending = operation(signal);
+      return pending.wait(this.running).finally(() => pending.close());
     }
     this.controller = new AbortController();
     this.running = this.run(target, signal).finally(() => {
