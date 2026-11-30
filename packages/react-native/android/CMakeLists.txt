@@ -11,13 +11,13 @@ if(NOT ANDROID_ABI MATCHES "^(arm64-v8a|x86_64)$")
     "Set reactNativeArchitectures=arm64-v8a,x86_64 in android/gradle.properties, or use the Expo config plugin.")
 endif()
 
-add_library(zakura_bindings_native SHARED IMPORTED)
+add_library(zcashjs_bindings_native SHARED IMPORTED)
 # The Rust library has no SONAME. Linked by its path, libappmodules.so would record this
 # build machine's absolute path as a dependency, fail to load on the device, and take
 # React Native's own modules with it ('PlatformConstants' could not be found). Link by
-# name so the app records plain libzakura_bindings_native.so, packaged beside it.
-set_target_properties(zakura_bindings_native PROPERTIES
-  IMPORTED_LOCATION ${CMAKE_CURRENT_LIST_DIR}/src/main/jniLibs/${ANDROID_ABI}/libzakura_bindings_native.so
+# name so the app records plain libzcashjs_bindings_native.so, packaged beside it.
+set_target_properties(zcashjs_bindings_native PROPERTIES
+  IMPORTED_LOCATION ${CMAKE_CURRENT_LIST_DIR}/src/main/jniLibs/${ANDROID_ABI}/libzcashjs_bindings_native.so
   IMPORTED_NO_SONAME TRUE)
 
 add_library(react_codegen_zakura_native OBJECT
@@ -26,4 +26,4 @@ add_library(react_codegen_zakura_native OBJECT
 target_include_directories(react_codegen_zakura_native PUBLIC ${ZAKURA_ROOT}/cpp ${ZAKURA_ROOT}/include)
 # React Native >= 0.76 merges its native libraries into libreactnative.so.
 target_link_libraries(react_codegen_zakura_native jsi reactnative react_codegen_ZakuraNativeSpec
-  zakura_bindings_native)
+  zcashjs_bindings_native)

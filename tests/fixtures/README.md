@@ -23,8 +23,9 @@ never resolve those paths and do not require their original workspaces. Runtime
 fixture verification checks the committed artifact bytes; it does not rebuild
 Rust or independently re-establish the historical source-to-binary build proof.
 
-To update a codec, build the intended pinned revision in the source repository
-identified in the manifest using its build instructions. Replace the complete
+The manifests name the repository that produced each fixture; those producers now
+live in this repository's `bindings/` workspace. To update a codec, build it from
+`bindings/` (see `bindings/BUILDING.md`). Replace the complete
 artifact set and receipt together, verify their hashes, and update the manifest
 and golden vectors deliberately. Do not substitute a mock codec or silently
 refresh a binary from the network. The source repositories retain their build

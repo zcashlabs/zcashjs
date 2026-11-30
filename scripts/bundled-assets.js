@@ -39,12 +39,15 @@ if (process.argv[2] === '--generate') {
   for (const entry of readdirSync(join(runtime, 'licenses'), { recursive: true, withFileTypes: true })) {
     if (entry.isFile()) {
       const name = join(entry.parentPath, entry.name).slice(join(runtime, 'licenses').length + 1);
-      // The SDK has its own distribution README; preserve actual notices byte-for-byte.
-      if (name !== 'README.md') files[`licenses/${name}`] = readFileSync(join(runtime, 'licenses', name));
+      // The SDK has its own distribution README, and the notice generator (update.py and its
+      // bytecode cache) is tooling, not a notice; preserve actual notices byte-for-byte.
+      if (name !== 'README.md' && name !== 'update.py' && !name.startsWith('__pycache__/')) files[`licenses/${name}`] = readFileSync(join(runtime, 'licenses', name));
     }
   }
   for (const [name, bytes] of Object.entries(files)) {
-    if (isNotice(name)) assert.deepEqual(readFileSync(assetPath(name)), bytes, `update root notice: ${name}`);
+    // Buffer.equals, not assert.deepEqual: on a mismatch deepEqual diffs the inspected
+    // bytes, which for a notice of a few hundred KB exhausts memory instead of failing.
+    if (isNotice(name)) assert.ok(readFileSync(assetPath(name)).equals(bytes), `update root notice: ${name}`);
   }
   rmSync(source, { recursive: true, force: true });
   mkdirSync(source, { recursive: true });

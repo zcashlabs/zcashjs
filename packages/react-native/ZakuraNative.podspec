@@ -14,7 +14,7 @@ Pod::Spec.new do |s|
 
   s.source_files = "cpp/**/*.{h,cpp}", "ios/**/*.{h,mm}", "include/*.h"
   s.public_header_files = "ios/ZakuraModuleProvider.h"
-  # Built by `cargo xtask build-mobile` in zakura-bindings (device + simulator).
+  # Built by `cargo xtask build-mobile` in bindings/ (device + simulator).
   s.vendored_frameworks = "ios/ZakuraNative.xcframework"
   s.pod_target_xcconfig = {
     "CLANG_CXX_LANGUAGE_STANDARD" => "c++20",

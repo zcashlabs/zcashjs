@@ -1,5 +1,5 @@
 // Installs globalThis.__zakuraNative: the transport @zcashlabs/zcash.js uses on
-// React Native to reach the Zakura core (zakura-bindings-native C ABI).
+// React Native to reach the Zakura core (zcashjs-bindings-native C ABI).
 #pragma once
 #include <jsi/jsi.h>
 #include <ReactCommon/CallInvoker.h>

@@ -1,5 +1,5 @@
 // Build dist/react-native: the SDK for React Native (Hermes), where the Zakura core is
-// the native library from zakura-bindings-native instead of WebAssembly.
+// the native library from zcashjs-bindings-native instead of WebAssembly.
 //
 // One closed bundle from dist/src/react-native.js:
 // - codec capsules are rebuilt from the pinned bindings JS glue, with every generated

@@ -20,7 +20,7 @@ android {
   }
   packagingOptions {
     // The app's own native build links against the same library.
-    pickFirst "**/libzakura_bindings_native.so"
+    pickFirst "**/libzcashjs_bindings_native.so"
   }
 }
 

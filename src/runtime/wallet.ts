@@ -33,6 +33,19 @@ const layout = {
 } as const;
 // Reviewed private producer + actual SDK bootstrap, not arbitrary same-profile JavaScript.
 // Updating this immutable executable closure requires reviewing the corresponding package.
+// Runtime memory: the 256 MiB ceiling (4096 pages) and the sharing mode are pinned. The initial
+// size is only bounded: it moves with every dependency upgrade (Zakura Common 5.4 grew the
+// baseline from 321 to 322 pages), and the package bytes that declare it are hash-pinned already.
+const maximumPages = 4096;
+function runtimeMemory(value: unknown, shared: boolean): WalletRuntimeIdentity['memory'] | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const memory = value as Record<string, unknown>;
+  const { initialPages } = memory;
+  if (Object.keys(memory).length !== 3 || memory.maximumPages !== maximumPages || memory.shared !== shared
+    || typeof initialPages !== 'number' || !Number.isSafeInteger(initialPages)
+    || initialPages < 1 || initialPages > maximumPages) return undefined;
+  return { initialPages, maximumPages, shared };
+}
 const reviewedAssets: Record<keyof typeof layout, string> = {
   'wallet.mjs': 'ac9be94513f2b97d4d264e7f1db061935e73f9929f21d08addf02b4433587a9f',
   'worker.mjs': '3e30e1eed005181582fcc3b287f4dd6494433390fb24c7df6d4f2e5033a2cdc6',
@@ -743,6 +756,7 @@ async function createOwner(
       const rawIdentity = ready.identity;
       if (!rawIdentity || typeof rawIdentity !== 'object') throw mismatch();
       const identity = rawIdentity as Record<string, unknown>;
+      const memory = runtimeMemory(identity.memory, threaded);
       if (ready?.type !== 'ready' || !identity || !sameRecord(expected, {
         contractRevision: identity.contractRevision,
         abiVersion: identity.abiVersion,
@@ -751,14 +765,8 @@ async function createOwner(
         dependencyGraphSha256: identity.dependencyGraphSha256,
         mode: identity.mode,
       })
-      || !sameRecord(
-        identity.memory,
-        { initialPages: threaded ? 322 : 321, maximumPages: 4096, shared: threaded },
-      )) throw mismatch();
-      const validatedIdentity: WalletRuntimeIdentity = {
-        ...expected,
-        memory: { initialPages: threaded ? 322 : 321, maximumPages: 4096, shared: threaded },
-      };
+      || !memory) throw mismatch();
+      const validatedIdentity: WalletRuntimeIdentity = { ...expected, memory };
       startup.phase = 'ready';
       return await admit(validatedIdentity, channels, kind => urls[kind]);
     } finally {

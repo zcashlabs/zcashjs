@@ -1,5 +1,5 @@
 // Test stand-in for @zcashlabs/zcash.js-native: installs the same transport shape the
-// JSI module installs, backed by the native library through zakura-native-bridge.
+// JSI module installs, backed by the native library through zcashjs-native-bridge.
 const { createFifoTransport } = await import(process.env.ZAKURA_FIFO_TRANSPORT);
 // The stand-in transport is not part of the React Native bundle; lend it Node's encoder.
 const missing = typeof globalThis.TextEncoder !== 'function';

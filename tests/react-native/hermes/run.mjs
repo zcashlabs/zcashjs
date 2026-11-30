@@ -71,7 +71,7 @@ execFileSync('g++', ['-std=c++20', '-O1', join(here, 'host.cpp'), join(root, 'pa
   '-I', join(rnRoot, 'ReactCommon/callinvoker'), '-I', join(root, 'packages/react-native/cpp'),
   '-I', join(root, 'packages/react-native/include'),
   '-L', join(hermesBuild, 'API/hermes'), '-lhermes', '-L', join(hermesBuild, 'jsi'), '-ljsi',
-  '-L', join(native, 'host'), '-lzakura_bindings_native',
+  '-L', join(native, 'host'), '-lzcashjs_bindings_native',
   `-Wl,-rpath,${join(hermesBuild, 'API/hermes')}:${join(hermesBuild, 'jsi')}:${join(native, 'host')}`, '-pthread', '-o', host], { stdio: 'inherit' });
 
 // 3. Run.

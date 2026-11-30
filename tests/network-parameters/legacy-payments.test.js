@@ -49,7 +49,7 @@ test('RC4 prepared and finalized payments retain exact bytes, identity and retry
         assert.equal(inventory.items.length, 1);
         assert.equal(inventory.items[0].operationId, operationId);
       } finally { await wallet.close(); }
-      assert.deepEqual(inspect(), { ...before, migrations: 87 }, `retained rows after reopen=${reopened}`);
+      assert.deepEqual(inspect(), { ...before, migrations: 91 }, `retained rows after reopen=${reopened}`);
     }
     // Exercise the real bundled worker's idempotency and exact-byte recovery APIs.
     const runtime = await openWalletRuntime({ network: definition, storage, runtime: runtimeOptions() });
@@ -82,6 +82,6 @@ test('RC4 prepared and finalized payments retain exact bytes, identity and retry
           policy: { maxAttempts: 100, minIntervalMs: 100 } }), null, 'upgrade cannot replenish the exhausted retry budget');
       }
     } finally { await runtime.close(); }
-    assert.deepEqual(inspect(), { ...before, migrations: 87 });
+    assert.deepEqual(inspect(), { ...before, migrations: 91 });
   }
 });

@@ -16,6 +16,28 @@ npm run docs:build
 
 Run checks relevant to the change. [tests/README.md](https://github.com/zcashlabs/zcashjs/blob/main/tests/README.md) explains native fixtures, actual browser runners, and optional runtime/proving workloads. Keep experiments and logs in ignored scratch directories. Do not use real funds or live private wallet data as test fixtures.
 
+## Rust and JavaScript together
+
+The Rust core lives in `bindings/` and builds with the SDK, so a binding change and the
+JavaScript that uses it land in one pull request. Commit `bindings/` changes before
+building: the native build names its exact source tree. See
+[Work on the Rust workspace](docs/api/building-locally.md#work-on-the-rust-workspace).
+
+CI runs by path:
+
+| Workflow | Runs for | Checks |
+| --- | --- | --- |
+| `sdk.yml` | everything except `docs/**` | lint, build, Node tests; Node storage on macOS and Windows |
+| `bindings.yml` | `bindings/**` | xtask tests, codec generation, one Zakura version, cargo-deny (licenses, advisories, sources), core and native tests, C ABI, native/WebAssembly parity, owner lease on Linux, macOS and Windows |
+| `react-native.yml` | everything except `docs/**` | Hermes-like simulation and the real Hermes run; native builds and example apps only for changes that can reach a device (`bindings/` crates, xtask or lockfile, `packages/react-native`, `src/runtime`, the example app, React Native build scripts) |
+| `reproducible.yml` | weekly and on demand | two clean builds produce byte-identical WebAssembly |
+| `docs.yml` | every pull request | guide typecheck, build and link validation |
+
+Run the React Native checks locally with `npm run test:react-native` (Hermes-like, against
+the native host library) and `npm run test:hermes` (the Hermes engine through the JSI
+module). Parity and the C ABI test run from `bindings/`, as described in
+[`bindings/BUILDING.md`](https://github.com/zcashlabs/zcashjs/blob/main/bindings/BUILDING.md).
+
 ## API and documentation
 
 `src/index.ts` owns package exports; `src/types.ts` owns shared contracts. The developer guide lives in `docs/api` and uses `SUMMARY.md` for VitePress sidebar navigation. Update usage examples alongside API changes. Displayed TypeScript fences are checked against the actual package entry by `npm run docs:typecheck`.

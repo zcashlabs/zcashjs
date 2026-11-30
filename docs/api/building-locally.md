@@ -32,17 +32,46 @@ for browser and optional integration tests.
 
 ## Source inputs
 
-This repo builds the TypeScript SDK, worker and npm package. The Rust crates
-(`zakura-bindings-core` with its WebAssembly and native front-ends) and native codecs
-live in [zakura-bindings](https://github.com/jp4g/zakura-bindings), built via
-`cargo xtask build` (WebAssembly) and `cargo xtask build-mobile` (React Native).
-[native-source.json](https://github.com/zcashlabs/zcashjs/blob/main/scripts/native-source.json)
-selects either a release tag (`release`) or an exact 40-character Git commit
-(`revision`), never both. Branch names and abbreviated commits are rejected.
-The SDK pins an exact commit of `jp4g/zakura-bindings` (formerly
-`zakura-wasm-bindings`; releases up to v0.1.4 were published under that name).
-Build receipts retain the resolved commit; the toolchain,
+This repository holds both the TypeScript SDK and its Rust core. The Rust workspace in
+[`bindings/`](https://github.com/zcashlabs/zcashjs/tree/main/bindings) has three crates:
+- `zcashjs-bindings-core`: the shared logic;
+- `zcashjs-bindings-wasm`: the WebAssembly front-end;
+- `zcashjs-bindings-native`: the native front-end, a C ABI for React Native.
+
+It also holds the native codecs. `npm run build` runs `cargo xtask build` there (Rust from
+`bindings/rust-toolchain.toml` via rustup), so one commit builds and tests Rust and
+JavaScript together.
+
+The native build is identified by the git tree of `bindings/`. Commits that change only
+JavaScript reuse the cached native build. Uncommitted changes under `bindings/` are
+refused: commit them first, so the build receipt names its exact source. The toolchain,
 lockfiles and tool hashes pin the build inputs.
+
+## Work on the Rust workspace
+
+`bindings/` is a Cargo workspace. Rustup installs the toolchain pinned in
+`bindings/rust-toolchain.toml` on first use; `cargo xtask` is a repository-local alias,
+so run these from `bindings/`:
+
+```sh
+cd bindings
+cargo test --locked --manifest-path xtask/Cargo.toml   # build tooling
+cargo xtask generate --check                           # committed codec generation
+cargo xtask deps                                       # one version of every Zakura crate
+cargo deny check                                       # licenses, advisories, sources (deny.toml)
+WALLET_TEST_ROOT=$(mktemp -d) cargo test --locked -p zcashjs-bindings-core --features wallet-storage
+cargo test --locked -p zcashjs-bindings-native
+```
+
+The native/WebAssembly parity suite, the C ABI test and the native library outputs are
+described in [`bindings/BUILDING.md`](https://github.com/zcashlabs/zcashjs/blob/main/bindings/BUILDING.md).
+Android builds need `ANDROID_NDK_HOME` (NDK r26+); iOS builds need macOS with Xcode.
+
+A change to `bindings/` and the JavaScript that depends on it land in the same pull
+request: the SDK build always uses the committed `bindings/` tree of its own commit.
+
+Releases up to v0.1.4 were built from the separate `jp4g/zakura-wasm-bindings` repository
+(later `jp4g/zakura-bindings`), which was imported into `bindings/` with its history.
 
 Sapling parameters come from `https://download.z.cash/downloads/`, checked against
 the sizes and hashes in [proving-assets.ts](https://github.com/zcashlabs/zcashjs/blob/main/src/wallet/proving-assets.ts).
@@ -54,8 +83,9 @@ Run one build at a time per checkout. Remove the relevant cache and retry:
 
 | Problem | Remove |
 | --- | --- |
-| Rebuild native output | `.cache/native/<revision>/sdk/` |
-| Interrupted source fetch | `.cache/native/<release-or-revision>/source/` |
+| Rebuild native output | `.cache/native/<bindings tree>/sdk/` |
+| Rebuild the native host library (React Native tests) | `.cache/native/<bindings tree>/mobile-host/` |
+| Rust build cache | `.cache/native/cache/` |
 | Checksum mismatch | The cached file named in the error |
 | Reset all SDK build caches | `.cache/native/`, `.cache/proving/`, `dist/` |
 
@@ -80,10 +110,10 @@ Use the filename printed by `npm pack` for the current version.
 ## React Native
 
 `npm run build` also writes `dist/react-native/`, the WebAssembly-free bundle Metro
-loads. The native libraries come from the pinned bindings source:
+loads. The native libraries are built from `bindings/`:
 
 ```sh
-cd .cache/native/<pinned revision>/source
+cd bindings
 cargo xtask build-mobile --targets android --output /tmp/native   # needs ANDROID_NDK_HOME
 cargo xtask build-mobile --targets ios --output /tmp/native-ios   # macOS with Xcode
 cd -

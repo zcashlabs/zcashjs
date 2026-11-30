@@ -1,4 +1,4 @@
-/* zakura-bindings-native C ABI (version 1). See crates/native/src/wire.rs for the
+/* zcashjs-bindings-native C ABI (version 1). See crates/native/src/wire.rs for the
  * argument/result encoding. Every ZbBuffer returned must be passed to zb_buffer_free. */
 #ifndef ZAKURA_NATIVE_H
 #define ZAKURA_NATIVE_H

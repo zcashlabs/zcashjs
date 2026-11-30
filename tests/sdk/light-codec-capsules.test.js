@@ -6,6 +6,7 @@ import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import { nativeSource } from '../../scripts/build-native-wallet.js';
 
 test('packed light codecs are lazy, native, owned and bound to their capsule receipts',async()=>{
   const root=resolve(import.meta.dirname,'../..'), scratch=await mkdtemp(join(tmpdir(),'packed-light-codecs-'));
@@ -14,11 +15,10 @@ test('packed light codecs are lazy, native, owned and bound to their capsule rec
   execFileSync('tar',['-xzf',join(scratch,packed.filename),'-C',join(scratch,'unpacked')]);
   const runtime=join(scratch,'unpacked/package/dist/src/runtime');
   const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
-  const {release,revision:commit}=JSON.parse(await readFile(join(root,'scripts/native-source.json')));
-  const revision=execFileSync('git',['-C',join(root,'.cache/native',commit??release,'source'),'rev-parse',`${commit??`refs/tags/${release}`}^{commit}`],{encoding:'utf8'}).trim();
+  const {revision}=nativeSource({requireClean:false});
   for(const name of ['primitive','lightwire','transparent-address']) {
     const receipt=JSON.parse(await readFile(join(runtime,`${name}-capsule.json`),'utf8'));
-    assert.equal(receipt.nativeRelease,release??null);
+    assert.equal(receipt.nativeRelease,null);
     assert.equal(receipt.nativeRevision,revision);
     assert.equal(sha(await readFile(join(runtime,`${name}-capsule.mjs`))),receipt.sha256);
     assert.equal(sha(await readFile(join(root,'scripts/primitive-capsule.js'))),receipt.generatorSha256);

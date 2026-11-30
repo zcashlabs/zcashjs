@@ -7,7 +7,7 @@ an encrypted durable wallet that is reopened, using synthetic regtest data.
 ```sh
 # From the repository root: build the SDK and the native package for your platform.
 npm ci && npm run build
-(cd .cache/native/<pinned revision>/source && cargo xtask build-mobile --targets android --output /tmp/native)
+(cd bindings && cargo xtask build-mobile --targets android --output /tmp/native)
 node scripts/build-react-native-package.js /tmp/native
 
 cd examples/react-native
