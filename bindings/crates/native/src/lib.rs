@@ -3,17 +3,17 @@
 //! A small C ABI (see `include/zakura_native.h`) carries the same functions,
 //! argument orders and string error codes as the wasm-bindgen exports, so the
 //! zcash.js glue runs unchanged on React Native (JSI) and in host tests (FFI).
-pub mod wire;
-#[cfg(feature = "voting")]
-mod voting;
 mod dispatch;
-mod runtime;
+pub mod ffi;
 mod proving;
+mod runtime;
 #[cfg(feature = "wallet")]
 mod storage;
 #[cfg(feature = "wallet")]
 mod vfs;
-pub mod ffi;
+#[cfg(feature = "voting")]
+mod voting;
+pub mod wire;
 
 /// Version of the C ABI and argument encoding. Bump on incompatible change.
 pub const ABI_VERSION: u32 = 1;
@@ -31,7 +31,8 @@ pub fn identity() -> String {
         "target": format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
         "wallet": cfg!(feature = "wallet"),
         "voting": cfg!(feature = "voting"),
-    }).to_string()
+    })
+    .to_string()
 }
 
 /// Rust-level entry used by tests and embedders: run one call to completion.
@@ -45,7 +46,11 @@ pub fn call(runtime: u64, name: &str, args: &[u8]) -> Vec<u8> {
 pub fn start(runtime: u64, name: &str, args: &[u8]) -> u64 {
     match wire::decode_args(args) {
         Ok(values) => runtime::start(runtime, name.to_owned(), wire::Args(values)),
-        Err(code) => runtime::start(0, "__invalid".into(), wire::Args(vec![wire::Value::Str(code.into())])),
+        Err(code) => runtime::start(
+            0,
+            "__invalid".into(),
+            wire::Args(vec![wire::Value::Str(code.into())]),
+        ),
     }
 }
 pub use runtime::{create as runtime_create, destroy as runtime_destroy, poll};

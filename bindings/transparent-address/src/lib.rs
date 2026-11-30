@@ -11,10 +11,16 @@ pub struct Decoded {
 struct Receiver(&'static str, [u8; 20]);
 impl TryFromAddress for Receiver {
     type Error = &'static str;
-    fn try_from_transparent_p2pkh(_: NetworkType, data: [u8; 20]) -> Result<Self, ConversionError<Self::Error>> {
+    fn try_from_transparent_p2pkh(
+        _: NetworkType,
+        data: [u8; 20],
+    ) -> Result<Self, ConversionError<Self::Error>> {
         Ok(Self("p2pkh", data))
     }
-    fn try_from_transparent_p2sh(_: NetworkType, data: [u8; 20]) -> Result<Self, ConversionError<Self::Error>> {
+    fn try_from_transparent_p2sh(
+        _: NetworkType,
+        data: [u8; 20],
+    ) -> Result<Self, ConversionError<Self::Error>> {
         Ok(Self("p2sh", data))
     }
 }
@@ -32,8 +38,14 @@ pub fn decode(token: &str, family: &str) -> Result<Decoded, &'static str> {
     }
     let address = ZcashAddress::try_from_encoded(token).map_err(|_| "invalid address encoding")?;
     let canonical = address.encode();
-    let Receiver(kind, payload) = address.convert_if_network(family).map_err(|_| "unsupported address or encoding family mismatch")?;
-    Ok(Decoded { canonical, kind, payload })
+    let Receiver(kind, payload) = address
+        .convert_if_network(family)
+        .map_err(|_| "unsupported address or encoding family mismatch")?;
+    Ok(Decoded {
+        canonical,
+        kind,
+        payload,
+    })
 }
 
 /// Private ABI v1: kind byte (0=P2PKH, 1=P2SH), 20 receiver bytes, native ASCII encoding.

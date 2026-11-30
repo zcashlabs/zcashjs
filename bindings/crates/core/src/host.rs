@@ -11,13 +11,21 @@ pub trait Host: Send + Sync + 'static {
 
     /// Open the SQLite connection for a wallet database (`":memory:"` for memory storage).
     #[cfg(feature = "wallet-storage")]
-    fn open(&self, path: &str, flags: rusqlite::OpenFlags) -> rusqlite::Result<rusqlite::Connection> {
+    fn open(
+        &self,
+        path: &str,
+        flags: rusqlite::OpenFlags,
+    ) -> rusqlite::Result<rusqlite::Connection> {
         rusqlite::Connection::open_with_flags(path, flags)
     }
 
-    /// Host storage policy applied after the core's own pragma checks.
+    /// Host storage policy applied after the core's own pragma checks. The error
+    /// carries no detail: callers map any failure to STORAGE_POLICY_FAILED.
     #[cfg(feature = "wallet-storage")]
-    fn configure(&self, _conn: &rusqlite::Connection, _memory: bool) -> Result<(), ()> { Ok(()) }
+    #[allow(clippy::result_unit_err)]
+    fn configure(&self, _conn: &rusqlite::Connection, _memory: bool) -> Result<(), ()> {
+        Ok(())
+    }
 
     /// Called on the owner before threaded work. Hosts with a managed pool assert readiness.
     fn threads_ready(&self) {}
@@ -26,7 +34,9 @@ pub trait Host: Send + Sync + 'static {
 /// Standard-library host: system clock and the default SQLite VFS.
 pub struct StdHost;
 impl Host for StdHost {
-    fn now(&self) -> std::time::SystemTime { std::time::SystemTime::now() }
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::now()
+    }
 }
 
 static HOST: OnceLock<&'static dyn Host> = OnceLock::new();
@@ -35,7 +45,11 @@ static HOST: OnceLock<&'static dyn Host> = OnceLock::new();
 /// same host are no-ops and a different host is rejected.
 pub fn install(host: &'static dyn Host) -> Result<(), &'static str> {
     let installed = *HOST.get_or_init(|| host);
-    if std::ptr::addr_eq(installed as *const dyn Host, host as *const dyn Host) { Ok(()) } else { Err("HOST_CONFLICT") }
+    if std::ptr::addr_eq(installed as *const dyn Host, host as *const dyn Host) {
+        Ok(())
+    } else {
+        Err("HOST_CONFLICT")
+    }
 }
 
 #[cfg_attr(not(feature = "wallet-storage"), allow(dead_code))]

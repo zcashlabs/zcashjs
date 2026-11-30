@@ -80,12 +80,18 @@ impl<F: HostFetch> RouteHttp for HostRoute<F> {
             // safe to repeat.
             on_dispatch();
             match self.0.fetch(host_request).await {
-                Ok(response) if response.body.len() > max_response_bytes => Err(RouteError::response_read(
-                    format!("response body exceeds {max_response_bytes} bytes"),
-                )),
+                Ok(response) if response.body.len() > max_response_bytes => {
+                    Err(RouteError::response_read(format!(
+                        "response body exceeds {max_response_bytes} bytes"
+                    )))
+                }
                 Ok(response) => Ok(response),
-                Err(HostFailure::BeforeDispatch(message)) => Err(RouteError::before_dispatch(message)),
-                Err(HostFailure::AfterDispatch(message)) => Err(RouteError::after_dispatch(message)),
+                Err(HostFailure::BeforeDispatch(message)) => {
+                    Err(RouteError::before_dispatch(message))
+                }
+                Err(HostFailure::AfterDispatch(message)) => {
+                    Err(RouteError::after_dispatch(message))
+                }
                 Err(HostFailure::ResponseRead(message)) => Err(RouteError::response_read(message)),
             }
         })
@@ -93,9 +99,17 @@ impl<F: HostFetch> RouteHttp for HostRoute<F> {
 }
 
 /// The PIR fleet for `config`, sending every PIR request over `route`.
-pub fn pir_fleet<R: RouteHttp>(config: &ResolvedVotingConfig, route: Arc<R>) -> Result<PirFleet, VotingError> {
-    let endpoints: Vec<String> = config.pir_endpoints.iter().map(|endpoint| endpoint.url.clone()).collect();
-    let transport: Arc<dyn zcash_voting::pir::Transport> = Arc::new(HyperTransport::with_shared_route(route));
+pub fn pir_fleet<R: RouteHttp>(
+    config: &ResolvedVotingConfig,
+    route: Arc<R>,
+) -> Result<PirFleet, VotingError> {
+    let endpoints: Vec<String> = config
+        .pir_endpoints
+        .iter()
+        .map(|endpoint| endpoint.url.clone())
+        .collect();
+    let transport: Arc<dyn zcash_voting::pir::Transport> =
+        Arc::new(HyperTransport::with_shared_route(route));
     PirFleet::new(&endpoints, config.pir_layout, transport)
 }
 
@@ -106,7 +120,11 @@ pub struct Offline;
 
 impl HostFetch for Offline {
     fn fetch(&self, _request: HostRequest) -> HostFuture {
-        Box::pin(async { Err(HostFailure::BeforeDispatch("no network for this operation".into())) })
+        Box::pin(async {
+            Err(HostFailure::BeforeDispatch(
+                "no network for this operation".into(),
+            ))
+        })
     }
 }
 
@@ -142,21 +160,32 @@ impl HostFetch for Queue {
             pending.replies.insert(id, sender);
         }
         Box::pin(async move {
-            receiver
-                .await
-                .unwrap_or_else(|_| Err(HostFailure::AfterDispatch("host dropped the request".into())))
+            receiver.await.unwrap_or_else(|_| {
+                Err(HostFailure::AfterDispatch(
+                    "host dropped the request".into(),
+                ))
+            })
         })
     }
 }
 
 /// The next request for the host to perform, with the id to answer it by.
 pub fn next_request() -> Option<(u64, HostRequest)> {
-    PENDING.lock().unwrap_or_else(|p| p.into_inner()).as_mut()?.waiting.pop_front()
+    PENDING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_mut()?
+        .waiting
+        .pop_front()
 }
 
 /// The host's answer to request `id`. Returns `false` when nothing is waiting
 /// for it any more (its deadline passed).
 pub fn reply(id: u64, outcome: Result<RouteResponse, HostFailure>) -> bool {
-    let sender = PENDING.lock().unwrap_or_else(|p| p.into_inner()).as_mut().and_then(|p| p.replies.remove(&id));
+    let sender = PENDING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_mut()
+        .and_then(|p| p.replies.remove(&id));
     sender.is_some_and(|sender| sender.send(outcome).is_ok())
 }

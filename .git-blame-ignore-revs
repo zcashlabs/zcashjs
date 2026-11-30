@@ -1,0 +1,4 @@
+# Mechanical formatting; skip in git blame (GitHub reads this file; locally:
+# git config blame.ignoreRevsFile .git-blame-ignore-revs).
+# style(bindings): rustfmt the workspace and both codec crates
+8e43309e268c918f31dd5d5b1dd9d7c168f47f11

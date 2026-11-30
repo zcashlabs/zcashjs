@@ -1,15 +1,43 @@
 //! Execute an exact retained plan with worker-owned authority; never select or retry a spend.
-use super::accounts::{Failure,Result};
+use super::accounts::{Failure, Result};
 use prost::Message;
 use rusqlite::OptionalExtension;
-use serde_json::{json,Value};
-use sha2::{Digest,Sha256};
-use zcash_client_backend::{data_api::{Account,WalletRead,wallet::{create_proposed_transactions,SpendingKeys}},proto::proposal as wire,wallet::OvkPolicy};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use zcash_client_backend::{
+    data_api::{
+        Account, WalletRead,
+        wallet::{SpendingKeys, create_proposed_transactions},
+    },
+    proto::proposal as wire,
+    wallet::OvkPolicy,
+};
 
-pub fn fused_send_call(generation:u32,operation_id:&str,proposal_id:&str,review_commitment:&str,token:u32,spend:&[u8],output:&[u8],maximum:u32)->std::result::Result<String,String>{
-    for id in [operation_id,proposal_id,review_commitment] {if id.len()!=64||!id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("INVALID_ARGUMENT".into());}}
-    if maximum==0||maximum>4194304{return Err("RESOURCE_LIMIT".into());}
-    let operation=hex::decode(operation_id).map_err(|_|"INVALID_ARGUMENT")?;
+// One argument per field of the fused-send wire call.
+#[allow(clippy::too_many_arguments)]
+pub fn fused_send_call(
+    generation: u32,
+    operation_id: &str,
+    proposal_id: &str,
+    review_commitment: &str,
+    token: u32,
+    spend: &[u8],
+    output: &[u8],
+    maximum: u32,
+) -> std::result::Result<String, String> {
+    for id in [operation_id, proposal_id, review_commitment] {
+        if id.len() != 64
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("INVALID_ARGUMENT".into());
+        }
+    }
+    if maximum == 0 || maximum > 4194304 {
+        return Err("RESOURCE_LIMIT".into());
+    }
+    let operation = hex::decode(operation_id).map_err(|_| "INVALID_ARGUMENT")?;
     super::DOMAIN.with(|domain|->Result<Value>{
         let mut domain=domain.try_borrow_mut().map_err(|_|Failure::from("STORAGE_BUSY"))?;
         if domain.failed.is_some(){return Err("DOMAIN_INVALID".into());}

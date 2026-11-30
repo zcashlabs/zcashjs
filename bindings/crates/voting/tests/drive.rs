@@ -1,9 +1,14 @@
 //! zcash_voting's round driver over HostRoute, from durable state.
 use std::sync::{Arc, Mutex};
 
-use zcash_voting::prelude::{ChainSubmissionControl, HelperHealth, RoundDrivePolicy, RoundHostContext, VotingDb};
+use zcash_voting::prelude::{
+    ChainSubmissionControl, HelperHealth, RoundDrivePolicy, RoundHostContext, VotingDb,
+};
 use zcash_voting::{wire::RoundRunReportView, Network, RouteResponse};
-use zcashjs_bindings_voting::{drive, round, route::{HostFailure, HostFetch, HostFuture, HostRequest, HostRoute}};
+use zcashjs_bindings_voting::{
+    drive, round,
+    route::{HostFailure, HostFetch, HostFuture, HostRequest, HostRoute},
+};
 
 const STATIC: &[u8] = include_bytes!("fixtures/stage-static-voting-config.json");
 const DYNAMIC: &[u8] = include_bytes!("fixtures/stage-dynamic-voting-config.json");
@@ -15,7 +20,10 @@ const ROUND_ID: &str = "feb05137d34830ee7af826965b187bab1ee427f1db7af99df9bfade6
 struct Unreachable(Arc<Mutex<Vec<String>>>);
 impl HostFetch for Unreachable {
     fn fetch(&self, request: HostRequest) -> HostFuture {
-        self.0.lock().unwrap().push(format!("{} {}", request.method, request.url));
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", request.method, request.url));
         Box::pin(async { Err::<RouteResponse, _>(HostFailure::BeforeDispatch("offline".into())) })
     }
 }
@@ -60,14 +68,26 @@ async fn a_fresh_round_waits_for_the_ballot_without_touching_the_network() {
     // no network to find that out.
     assert_eq!(view["quiescence"]["kind"], "needs_ballot", "{view}");
     let roster: Vec<u64> = trusted_roster();
-    assert_eq!(view["quiescence"]["open_proposals"], serde_json::json!(roster));
+    assert_eq!(
+        view["quiescence"]["open_proposals"],
+        serde_json::json!(roster)
+    );
     assert!(view["failures"].as_array().unwrap().is_empty());
-    assert!(host.0.lock().unwrap().is_empty(), "requests: {:?}", host.0.lock().unwrap());
+    assert!(
+        host.0.lock().unwrap().is_empty(),
+        "requests: {:?}",
+        host.0.lock().unwrap()
+    );
     std::fs::remove_dir_all(&root).unwrap();
 }
 
 fn trusted_roster() -> Vec<u64> {
-    round::trusted_round(SOURCE, STATIC, DYNAMIC, ROUND_ID, ROUND).unwrap().roster.iter().map(|p| p.proposal_id as u64).collect()
+    round::trusted_round(SOURCE, STATIC, DYNAMIC, ROUND_ID, ROUND)
+        .unwrap()
+        .roster
+        .iter()
+        .map(|p| p.proposal_id as u64)
+        .collect()
 }
 
 fn fresh_db(name: &str) -> (std::path::PathBuf, Arc<VotingDb>) {
@@ -83,25 +103,41 @@ async fn quiescence(db: &Arc<VotingDb>) -> serde_json::Value {
     let trusted = round::trusted_round(SOURCE, STATIC, DYNAMIC, ROUND_ID, ROUND).unwrap();
     let vote_end = trusted.vote_end_time;
     let report = drive::advance_round(
-        Arc::clone(db), Network::Testnet, vec!["https://vote-node.example".into()],
-        Arc::new(HostRoute::new(Unreachable::default())), HelperHealth::default(),
+        Arc::clone(db),
+        Network::Testnet,
+        vec!["https://vote-node.example".into()],
+        Arc::new(HostRoute::new(Unreachable::default())),
+        HelperHealth::default(),
         round::binding(&trusted, Network::Testnet, None),
         move || RoundHostContext {
-            configured_helper_urls: vec!["https://helper.example".into()], now_seconds: vote_end.saturating_sub(86_400),
-            ceremony_start_seconds: None, vote_end_time_seconds: Some(vote_end), vote_tree_node_urls: vec!["https://vote-node.example".into()],
-            delegation: None, chain_policy: Default::default(), max_proof_concurrency: 1,
+            configured_helper_urls: vec!["https://helper.example".into()],
+            now_seconds: vote_end.saturating_sub(86_400),
+            ceremony_start_seconds: None,
+            vote_end_time_seconds: Some(vote_end),
+            vote_tree_node_urls: vec!["https://vote-node.example".into()],
+            delegation: None,
+            chain_policy: Default::default(),
+            max_proof_concurrency: 1,
         },
-        RoundDrivePolicy::default(), &ChainSubmissionControl::new(1),
+        RoundDrivePolicy::default(),
+        &ChainSubmissionControl::new(1),
     )
     .await
     .unwrap();
-    serde_json::to_value(RoundRunReportView::try_from(report).unwrap()).unwrap()["quiescence"].clone()
+    serde_json::to_value(RoundRunReportView::try_from(report).unwrap()).unwrap()["quiescence"]
+        .clone()
 }
 
 fn ballot(db: &Arc<VotingDb>, choices: &str) -> Result<String, String> {
     let trusted = round::trusted_round(SOURCE, STATIC, DYNAMIC, ROUND_ID, ROUND).unwrap();
-    drive::set_ballot(Arc::clone(db), Network::Testnet, vec!["https://vote-node.example".into()],
-        Arc::new(HostRoute::new(Unreachable::default())), round::binding(&trusted, Network::Testnet, None), choices)
+    drive::set_ballot(
+        Arc::clone(db),
+        Network::Testnet,
+        vec!["https://vote-node.example".into()],
+        Arc::new(HostRoute::new(Unreachable::default())),
+        round::binding(&trusted, Network::Testnet, None),
+        choices,
+    )
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -110,21 +146,39 @@ async fn a_complete_ballot_moves_the_round_past_needs_ballot() {
     let trusted = round::trusted_round(SOURCE, STATIC, DYNAMIC, ROUND_ID, ROUND).unwrap();
     round::ensure(&db, Network::Testnet, &trusted, "staging round").unwrap();
     round::ensure(&db, Network::Testnet, &trusted, "staging round").unwrap(); // idempotent
-    let choices: Vec<serde_json::Value> = trusted_roster().iter().map(|id| serde_json::json!({"proposalId": id, "option": 0})).collect();
+    let choices: Vec<serde_json::Value> = trusted_roster()
+        .iter()
+        .map(|id| serde_json::json!({"proposalId": id, "option": 0}))
+        .collect();
     ballot(&db, &serde_json::to_string(&choices).unwrap()).unwrap();
     let after = quiescence(&db).await;
     // Next the wallet sets up its delegation bundles.
     assert_eq!(after["kind"], "needs_bundle_setup", "{after}");
-    assert!(after["open_proposals"].as_array().is_none_or(|open| open.is_empty()), "{after}");
+    assert!(
+        after["open_proposals"]
+            .as_array()
+            .is_none_or(|open| open.is_empty()),
+        "{after}"
+    );
     std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_ballot_naming_an_unknown_proposal_writes_nothing() {
     let (root, db) = fresh_db("bad-ballot");
-    round::ensure(&db, Network::Testnet, &round::trusted_round(SOURCE, STATIC, DYNAMIC, ROUND_ID, ROUND).unwrap(), "staging round").unwrap();
+    round::ensure(
+        &db,
+        Network::Testnet,
+        &round::trusted_round(SOURCE, STATIC, DYNAMIC, ROUND_ID, ROUND).unwrap(),
+        "staging round",
+    )
+    .unwrap();
     let first = trusted_roster()[0];
-    let error = ballot(&db, &format!(r#"[{{"proposalId":{first},"option":0}},{{"proposalId":99,"option":0}}]"#)).unwrap_err();
+    let error = ballot(
+        &db,
+        &format!(r#"[{{"proposalId":{first},"option":0}},{{"proposalId":99,"option":0}}]"#),
+    )
+    .unwrap_err();
     assert!(error.contains("99"), "{error}");
     assert_eq!(ballot(&db, "not json").unwrap_err(), "INVALID_ARGUMENT");
     // The valid first decision was not written either.

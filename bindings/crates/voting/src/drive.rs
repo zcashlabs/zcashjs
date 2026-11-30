@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 use zcash_voting::{
     prelude::{
-        ChainSubmissionClientConfig, ChainSubmissionControl, HelperClient, HelperHealth, NoopRoundDriveReporter,
-        RoundBinding, RoundDrivePolicy, RoundDriver, RoundExecutor, RoundHostContext, RoundHostSourceBridge,
-        RoundRunReport, VotingDb,
+        ChainSubmissionClientConfig, ChainSubmissionControl, HelperClient, HelperHealth,
+        NoopRoundDriveReporter, RoundBinding, RoundDrivePolicy, RoundDriver, RoundExecutor,
+        RoundHostContext, RoundHostSourceBridge, RoundRunReport, VotingDb,
     },
     session::Decision,
     vote_work::BallotIntent,
@@ -61,10 +61,21 @@ pub async fn advance_round<R: RouteHttp>(
     policy: RoundDrivePolicy,
     control: &ChainSubmissionControl,
 ) -> Result<RoundRunReport, String> {
-    let executor = executor(voting_db, network, chain_endpoints, route, helper_health, binding)?;
+    let executor = executor(
+        voting_db,
+        network,
+        chain_endpoints,
+        route,
+        helper_health,
+        binding,
+    )?;
     Ok(RoundDriver::new(&executor)
         .with_policy(policy)
-        .run(&RoundHostSourceBridge::new(host), control, &NoopRoundDriveReporter {})
+        .run(
+            &RoundHostSourceBridge::new(host),
+            control,
+            &NoopRoundDriveReporter {},
+        )
         .await)
 }
 
@@ -96,7 +107,16 @@ pub fn set_ballot<R: RouteHttp>(
             decision: c.option.map_or(Decision::Skipped, Decision::Choice),
         })
         .collect();
-    let executor = executor(voting_db, network, chain_endpoints, route, HelperHealth::default(), binding)?;
-    let plan = executor.set_ballot_intents(&intents).map_err(|e| e.to_string())?;
+    let executor = executor(
+        voting_db,
+        network,
+        chain_endpoints,
+        route,
+        HelperHealth::default(),
+        binding,
+    )?;
+    let plan = executor
+        .set_ballot_intents(&intents)
+        .map_err(|e| e.to_string())?;
     Ok(format!("{plan:?}"))
 }

@@ -1,39 +1,52 @@
 //! Private storage lifecycle only; not H1 wallet_open or operation recovery.
-use std::{cell::RefCell, rc::Rc};
 use rusqlite::{Connection, OpenFlags};
+use std::{cell::RefCell, rc::Rc};
 use zcash_client_sqlite::{WalletDb, util::Clock, wallet::init::WalletMigrator};
 
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct HostClock;
 impl Clock for HostClock {
-    fn now(&self) -> std::time::SystemTime { crate::host::host().now() }
+    fn now(&self) -> std::time::SystemTime {
+        crate::host::host().now()
+    }
 }
 
 // WalletDb has no consuming close API. Its owned connection wrapper reports the
 // real rusqlite close result on drop, retaining a failed connection until teardown.
 #[derive(Default)]
-struct CloseReceipt { failed: Option<Connection>, error: Option<String> }
+struct CloseReceipt {
+    failed: Option<Connection>,
+    error: Option<String>,
+}
 #[doc(hidden)]
-pub struct OwnedConnection { connection: Option<Connection>, receipt: Rc<RefCell<CloseReceipt>> }
+pub struct OwnedConnection {
+    connection: Option<Connection>,
+    receipt: Rc<RefCell<CloseReceipt>>,
+}
 impl std::borrow::Borrow<Connection> for OwnedConnection {
-    fn borrow(&self) -> &Connection { self.connection.as_ref().expect("owned connection") }
+    fn borrow(&self) -> &Connection {
+        self.connection.as_ref().expect("owned connection")
+    }
 }
 impl std::borrow::BorrowMut<Connection> for OwnedConnection {
-    fn borrow_mut(&mut self) -> &mut Connection { self.connection.as_mut().expect("owned connection") }
+    fn borrow_mut(&mut self) -> &mut Connection {
+        self.connection.as_mut().expect("owned connection")
+    }
 }
 impl Drop for OwnedConnection {
     fn drop(&mut self) {
-        if let Some(conn) = self.connection.take() {
-            if let Err((conn, _)) = conn.close() {
-                let mut receipt = self.receipt.borrow_mut();
-                receipt.error = Some("STORAGE_CLOSE_FAILED".into());
-                receipt.failed = Some(conn);
-            }
+        if let Some(conn) = self.connection.take()
+            && let Err((conn, _)) = conn.close()
+        {
+            let mut receipt = self.receipt.borrow_mut();
+            receipt.error = Some("STORAGE_CLOSE_FAILED".into());
+            receipt.failed = Some(conn);
         }
     }
 }
-type Wallet = WalletDb<OwnedConnection, super::Document, HostClock, rand_core::UnwrapErr<getrandom::SysRng>>;
+type Wallet =
+    WalletDb<OwnedConnection, super::Document, HostClock, rand_core::UnwrapErr<getrandom::SysRng>>;
 /// The open wallet's database, lent to the voting front-end by [`with_wallet`].
 #[cfg(feature = "voting")]
 pub type WalletDatabase = Wallet;
@@ -42,10 +55,17 @@ pub type WalletDatabase = Wallet;
 /// witnesses, delegation preparation) on the database the engine already owns
 /// instead of opening it again. `f` must not call back into the wallet API.
 #[cfg(feature = "voting")]
-pub fn with_wallet<T>(generation: u32, f: impl FnOnce(&mut WalletDatabase) -> T) -> Result<T, String> {
+pub fn with_wallet<T>(
+    generation: u32,
+    f: impl FnOnce(&mut WalletDatabase) -> T,
+) -> Result<T, String> {
     DOMAIN.with(|domain| {
         let mut domain = domain.borrow_mut();
-        let active = domain.active.iter_mut().find(|a| a.generation == generation).ok_or("STALE_HANDLE")?;
+        let active = domain
+            .active
+            .iter_mut()
+            .find(|a| a.generation == generation)
+            .ok_or("STALE_HANDLE")?;
         Ok(f(&mut active.wallet))
     })
 }
@@ -67,13 +87,23 @@ pub type ReaderRng = rand_core::UnwrapErr<getrandom::SysRng>;
 /// keeps its lease.
 #[cfg(feature = "voting")]
 #[derive(Clone)]
-pub struct ReaderSource { path: String, params: super::Document }
+pub struct ReaderSource {
+    path: String,
+    params: super::Document,
+}
 #[cfg(feature = "voting")]
 impl ReaderSource {
     pub fn open(&self) -> Result<WalletReader, String> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = crate::host::host().open(&self.path, flags).map_err(|_| "STORAGE_OPEN_FAILED")?;
-        Ok(WalletDb::from_connection(conn, self.params.clone(), HostClock, rand_core::UnwrapErr(getrandom::SysRng)))
+        let conn = crate::host::host()
+            .open(&self.path, flags)
+            .map_err(|_| "STORAGE_OPEN_FAILED")?;
+        Ok(WalletDb::from_connection(
+            conn,
+            self.params.clone(),
+            HostClock,
+            rand_core::UnwrapErr(getrandom::SysRng),
+        ))
     }
 }
 /// The [`ReaderSource`] for the open wallet `generation`. Memory wallets have
@@ -82,37 +112,67 @@ impl ReaderSource {
 pub fn reader_source(generation: u32) -> Result<ReaderSource, String> {
     DOMAIN.with(|domain| {
         let domain = domain.try_borrow().map_err(|_| "STORAGE_BUSY")?;
-        let active = domain.active.iter().find(|a| a.generation == generation).ok_or("STALE_HANDLE")?;
-        if active.path == ":memory:" { return Err("METHOD_NOT_SUPPORTED".into()); }
-        Ok(ReaderSource { path: active.path.clone(), params: active.wallet.params().clone() })
+        let active = domain
+            .active
+            .iter()
+            .find(|a| a.generation == generation)
+            .ok_or("STALE_HANDLE")?;
+        if active.path == ":memory:" {
+            return Err("METHOD_NOT_SUPPORTED".into());
+        }
+        Ok(ReaderSource {
+            path: active.path.clone(),
+            params: active.wallet.params().clone(),
+        })
     })
 }
-struct Active { transparent_checks: std::collections::BTreeSet<String>, scan_plan: Option<(String,serde_json::Value)>, wallet: Wallet, bytes: Vec<u8>, generation: u32, receipt: Rc<RefCell<CloseReceipt>>, #[cfg(feature = "voting")] path: String }
+struct Active {
+    transparent_checks: std::collections::BTreeSet<String>,
+    scan_plan: Option<(String, serde_json::Value)>,
+    wallet: Wallet,
+    bytes: Vec<u8>,
+    generation: u32,
+    receipt: Rc<RefCell<CloseReceipt>>,
+    #[cfg(feature = "voting")]
+    path: String,
+}
 #[derive(Default)]
-struct Domain { active: Vec<Active>, generation: u32, failed: Option<Rc<RefCell<CloseReceipt>>> }
+struct Domain {
+    active: Vec<Active>,
+    generation: u32,
+    failed: Option<Rc<RefCell<CloseReceipt>>>,
+}
 // One serialized native owner; bounded databases share its existing memory ceiling.
 thread_local! { static DOMAIN: RefCell<Domain> = RefCell::new(Domain::default()); }
 
-mod schema;
 mod revision;
+mod schema;
 
 fn validate_schema(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Result<bool, String> {
     schema::validate(conn, bytes, genesis)
 }
 
 fn bind_network(conn: &mut Connection, bytes: &[u8], genesis: &[u8]) -> Result<(), String> {
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| "STORAGE_BUSY")?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| "STORAGE_BUSY")?;
     if !validate_schema(&tx, bytes, genesis)? {
         // Independent host bootstrap migration, committed before backend migrations:
         // an interrupted empty-wallet migration remains bound to the same network.
         tx.execute_batch("CREATE TABLE ext_wallet_storage(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, parameters BLOB NOT NULL, genesis BLOB NOT NULL CHECK(length(genesis)=32));").map_err(|_| "STORAGE_INIT_FAILED")?;
-        tx.execute("INSERT INTO ext_wallet_storage VALUES(1,1,?1,?2)", rusqlite::params![bytes, genesis]).map_err(|_| "STORAGE_INIT_FAILED")?;
+        tx.execute(
+            "INSERT INTO ext_wallet_storage VALUES(1,1,?1,?2)",
+            rusqlite::params![bytes, genesis],
+        )
+        .map_err(|_| "STORAGE_INIT_FAILED")?;
     }
     tx.commit().map_err(|_| "STORAGE_INIT_FAILED".into())
 }
 
 fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<u32, String> {
-    if genesis.len() != 32 { return Err("INVALID_ARGUMENT".into()); }
+    if genesis.len() != 32 {
+        return Err("INVALID_ARGUMENT".into());
+    }
     let document = super::Document::parse_format(format, bytes).map_err(|_| "INVALID_ARGUMENT")?;
     let mut epoch = [0; 16];
     getrandom::fill(&mut epoch).map_err(|_| "ENTROPY_UNAVAILABLE")?;
@@ -192,25 +252,45 @@ fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<
 }
 
 /// Open or create the wallet database at `path` through the installed host.
-pub fn storage_initialize_path(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<u32, String> {
+pub fn storage_initialize_path(
+    path: &str,
+    format: &str,
+    bytes: &[u8],
+    genesis: &[u8],
+) -> Result<u32, String> {
     initialize(path, format, bytes, genesis)
 }
 
 /// Open an in-memory wallet database through the installed host.
-pub fn storage_initialize_memory(format: &str, bytes: &[u8], genesis: &[u8]) -> Result<u32, String> {
+pub fn storage_initialize_memory(
+    format: &str,
+    bytes: &[u8],
+    genesis: &[u8],
+) -> Result<u32, String> {
     initialize(":memory:", format, bytes, genesis)
 }
 
 /// Retained name for existing native tests.
-pub fn initialize_path(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<u32, String> {
+pub fn initialize_path(
+    path: &str,
+    format: &str,
+    bytes: &[u8],
+    genesis: &[u8],
+) -> Result<u32, String> {
     storage_initialize_path(path, format, bytes, genesis)
 }
 
 pub fn storage_binding(generation: u32) -> Result<Vec<u8>, String> {
     DOMAIN.with(|domain| {
         let domain = domain.try_borrow().map_err(|_| "STORAGE_BUSY")?;
-        if domain.failed.is_some() { return Err("DOMAIN_INVALID".into()); }
-        let active = domain.active.iter().find(|a| a.generation == generation).ok_or("STALE_HANDLE")?;
+        if domain.failed.is_some() {
+            return Err("DOMAIN_INVALID".into());
+        }
+        let active = domain
+            .active
+            .iter()
+            .find(|a| a.generation == generation)
+            .ok_or("STALE_HANDLE")?;
         Ok(active.bytes.clone())
     })
 }
@@ -218,12 +298,19 @@ pub fn storage_binding(generation: u32) -> Result<Vec<u8>, String> {
 pub fn storage_close(generation: u32) -> Result<(), String> {
     DOMAIN.with(|domain| {
         let mut domain = domain.try_borrow_mut().map_err(|_| "STORAGE_BUSY")?;
-        let index = domain.active.iter().position(|a| a.generation == generation).ok_or("STALE_HANDLE")?;
+        let index = domain
+            .active
+            .iter()
+            .position(|a| a.generation == generation)
+            .ok_or("STALE_HANDLE")?;
         let active = domain.active.remove(index);
         signer::detach_wallet(generation);
         drop(active.wallet);
         let error = active.receipt.borrow().error.clone();
-        if let Some(error) = error { domain.failed = Some(active.receipt); return Err(error); }
+        if let Some(error) = error {
+            domain.failed = Some(active.receipt);
+            return Err(error);
+        }
         Ok(())
     })
 }
@@ -232,30 +319,30 @@ pub fn storage_close(generation: u32) -> Result<(), String> {
 #[path = "../../../tests/wallet-schema/prefix.rs"]
 mod schema_prefix;
 
-mod accounts;
 mod account_lifecycle;
+mod accounts;
 pub mod signer;
 
-mod scan;
-mod view_only;
-mod sync;
 mod creation;
-mod proposal;
+mod enhancement;
+mod fused_send;
+mod payment;
 mod pczt_build;
+mod pczt_finalize;
 mod pczt_import;
 mod pczt_prove;
-mod pczt_finalize;
-mod payment;
-mod fused_send;
-mod enhancement;
+mod proposal;
+mod scan;
+mod sync;
+mod view_only;
 
 mod query;
 
 mod inventory;
 
 // Exported surface (see crate::api); child modules stay private.
-pub use accounts::{views_call, views_mnemonic_call, views_seed_call};
 pub use account_lifecycle::account_lifecycle_call;
+pub use accounts::{views_call, views_mnemonic_call, views_seed_call};
 pub use enhancement::enhancement_call;
 pub use fused_send::fused_send_call;
 pub use payment::payment_call;
@@ -265,5 +352,8 @@ pub use pczt_prove::pczt_prove_call;
 pub use proposal::proposal_call;
 pub use query::query_call;
 pub use scan::scan_call;
+pub use signer::{
+    signer_authorize, signer_bind, signer_capabilities, signer_create_account, signer_describe,
+    signer_release, signer_unbind,
+};
 pub use sync::sync_call;
-pub use signer::{signer_authorize, signer_bind, signer_capabilities, signer_create_account, signer_describe, signer_release, signer_unbind};

@@ -5,8 +5,12 @@
 use std::sync::Arc;
 
 use crate::wire::{Args, Value};
+use zcashjs_bindings_voting::zcash_voting::{
+    self, RouteResponse,
+    prelude::{ChainSubmissionControl, HelperHealth, RoundDrivePolicy, RoundHostContext},
+    wire::RoundRunReportView,
+};
 use zcashjs_bindings_voting::{config, drive, round, route, session};
-use zcashjs_bindings_voting::zcash_voting::{self, prelude::{ChainSubmissionControl, HelperHealth, RoundDrivePolicy, RoundHostContext}, wire::RoundRunReportView, RouteResponse};
 
 type Outcome = Result<Value, String>;
 
@@ -15,14 +19,30 @@ fn text(r: Result<String, String>) -> Outcome {
 }
 
 fn utf8(bytes: Option<&[u8]>) -> Result<Option<&str>, String> {
-    bytes.map(|b| std::str::from_utf8(b).map_err(|_| "INVALID_ARGUMENT".to_string())).transpose()
+    bytes
+        .map(|b| std::str::from_utf8(b).map_err(|_| "INVALID_ARGUMENT".to_string()))
+        .transpose()
 }
 
 /// The vote servers named by the authenticated config, as chain endpoints.
-fn chain_endpoints(source: &str, static_bytes: &[u8], dynamic_bytes: &[u8]) -> Result<Vec<String>, String> {
-    let resolved: serde_json::Value =
-        serde_json::from_str(&config::resolve_dynamic(source, static_bytes, dynamic_bytes, None)?).map_err(|e| e.to_string())?;
-    Ok(resolved["vote_servers"].as_array().into_iter().flatten().filter_map(|s| s["url"].as_str().map(str::to_owned)).collect())
+fn chain_endpoints(
+    source: &str,
+    static_bytes: &[u8],
+    dynamic_bytes: &[u8],
+) -> Result<Vec<String>, String> {
+    let resolved: serde_json::Value = serde_json::from_str(&config::resolve_dynamic(
+        source,
+        static_bytes,
+        dynamic_bytes,
+        None,
+    )?)
+    .map_err(|e| e.to_string())?;
+    Ok(resolved["vote_servers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["url"].as_str().map(str::to_owned))
+        .collect())
 }
 
 pub fn call(name: &str, a: &Args) -> Option<Outcome> {
@@ -38,11 +58,14 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
             }
             Ok(Value::U32(handle))
         }),
-        "voting_close" => a.check(1).and_then(|()| session::close(a.u32(0)?).map(|()| Value::None)),
+        "voting_close" => a
+            .check(1)
+            .and_then(|()| session::close(a.u32(0)?).map(|()| Value::None)),
         // (database, network, source, staticConfig, dynamicConfig, roundId, roundResponse, roundName)
         "voting_round_ensure" => a.check(8).and_then(|()| {
             let network = session::network(a.str(1)?)?;
-            let trusted = round::trusted_round(a.str(2)?, a.bytes(3)?, a.bytes(4)?, a.str(5)?, a.bytes(6)?)?;
+            let trusted =
+                round::trusted_round(a.str(2)?, a.bytes(3)?, a.bytes(4)?, a.str(5)?, a.bytes(6)?)?;
             let database = session::database(a.u32(0)?)?;
             round::ensure(&database, network, &trusted, a.str(7)?).map(|()| Value::None)
         }),
@@ -50,7 +73,8 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
         "voting_ballot" => a.check(8).and_then(|()| {
             let network = session::network(a.str(1)?)?;
             let (source, static_bytes, dynamic_bytes) = (a.str(2)?, a.bytes(3)?, a.bytes(4)?);
-            let trusted = round::trusted_round(source, static_bytes, dynamic_bytes, a.str(5)?, a.bytes(6)?)?;
+            let trusted =
+                round::trusted_round(source, static_bytes, dynamic_bytes, a.str(5)?, a.bytes(6)?)?;
             text(drive::set_ballot(
                 session::database(a.u32(0)?)?,
                 network,
@@ -60,11 +84,16 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
                 a.str(7)?,
             ))
         }),
-        "voting_eligibility" => a.check(3).and_then(|()| text(session::eligibility(a.u32(0)?, a.u32(1)?, a.str(2)?))),
-        "voting_setup_bundles" => a.check(3).and_then(|()| text(session::setup_bundles(a.u32(0)?, a.u32(1)?, a.str(2)?))),
+        "voting_eligibility" => a
+            .check(3)
+            .and_then(|()| text(session::eligibility(a.u32(0)?, a.u32(1)?, a.str(2)?))),
+        "voting_setup_bundles" => a
+            .check(3)
+            .and_then(|()| text(session::setup_bundles(a.u32(0)?, a.u32(1)?, a.str(2)?))),
         "voting_prepare_delegation" => a.check(3).and_then(|()| {
             let (bundle, summary) = session::prepare_delegation(a.u32(0)?, a.u32(1)?, a.str(2)?)?;
-            let mut summary: serde_json::Value = serde_json::from_str(&summary).map_err(|e| e.to_string())?;
+            let mut summary: serde_json::Value =
+                serde_json::from_str(&summary).map_err(|e| e.to_string())?;
             summary["bundle"] = bundle.into();
             Ok(Value::Str(summary.to_string()))
         }),
@@ -106,17 +135,37 @@ fn advance(a: &Args) -> Outcome {
     let network_name = a.str(1)?;
     let network = session::network(network_name)?;
     let (source, static_bytes, dynamic_bytes) = (a.str(2)?, a.bytes(3)?, a.bytes(4)?);
-    let trusted = round::trusted_round(source, static_bytes, dynamic_bytes, a.str(5)?, a.bytes(6)?)?;
-    let context: Context = match a.str(7)? { "" => Context::default(), json => serde_json::from_str(json).map_err(|_| "INVALID_ARGUMENT")? };
-    let config: zcash_voting::config::ResolvedVotingConfig =
-        serde_json::from_str(&config::resolve_dynamic(source, static_bytes, dynamic_bytes, None)?).map_err(|e| e.to_string())?;
+    let trusted =
+        round::trusted_round(source, static_bytes, dynamic_bytes, a.str(5)?, a.bytes(6)?)?;
+    let context: Context = match a.str(7)? {
+        "" => Context::default(),
+        json => serde_json::from_str(json).map_err(|_| "INVALID_ARGUMENT")?,
+    };
+    let config: zcash_voting::config::ResolvedVotingConfig = serde_json::from_str(
+        &config::resolve_dynamic(source, static_bytes, dynamic_bytes, None)?,
+    )
+    .map_err(|e| e.to_string())?;
     let servers: Vec<String> = config.vote_servers.iter().map(|s| s.url.clone()).collect();
     let route = Arc::new(route::HostRoute::new(route::Queue));
-    let hotkey = context.hotkey_secret.as_deref().map(hex::decode).transpose().map_err(|_| "INVALID_ARGUMENT")?;
+    let hotkey = context
+        .hotkey_secret
+        .as_deref()
+        .map(hex::decode)
+        .transpose()
+        .map_err(|_| "INVALID_ARGUMENT")?;
     let delegation = match &context.delegation {
         Some(d) => Some(session::delegation_step_inputs(
-            d.generation, a.u32(0)?, network_name, trusted.params.clone(), &d.round_name, &d.anchor_tree_state,
-            &d.account_uuid, d.signer_token, hotkey.as_deref(), &config, Arc::clone(&route),
+            d.generation,
+            a.u32(0)?,
+            network_name,
+            trusted.params.clone(),
+            &d.round_name,
+            &d.anchor_tree_state,
+            &d.account_uuid,
+            d.signer_token,
+            hotkey.as_deref(),
+            &config,
+            Arc::clone(&route),
         )?),
         None => None,
     };
@@ -125,7 +174,12 @@ fn advance(a: &Args) -> Outcome {
     let helpers = servers.clone();
     let host = move || RoundHostContext {
         configured_helper_urls: helpers.clone(),
-        now_seconds: now.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)),
+        now_seconds: now.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        }),
         ceremony_start_seconds: (ceremony > 0).then_some(ceremony),
         vote_end_time_seconds: (vote_end > 0).then_some(vote_end),
         vote_tree_node_urls: helpers.clone(),
@@ -133,7 +187,10 @@ fn advance(a: &Args) -> Outcome {
         chain_policy: Default::default(),
         max_proof_concurrency: 1,
     };
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().map_err(|e| e.to_string())?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .map_err(|e| e.to_string())?;
     let report = runtime.block_on(drive::advance_round(
         session::database(a.u32(0)?)?,
         network,
@@ -146,7 +203,9 @@ fn advance(a: &Args) -> Outcome {
         &ChainSubmissionControl::new(1),
     ))?;
     let view = RoundRunReportView::try_from(report).map_err(|e| format!("{e:?}"))?;
-    serde_json::to_string(&view).map(Value::Str).map_err(|e| e.to_string())
+    serde_json::to_string(&view)
+        .map(Value::Str)
+        .map_err(|e| e.to_string())
 }
 
 /// Calls JavaScript makes on its own thread while the driver runs.

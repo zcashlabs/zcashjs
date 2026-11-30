@@ -1,8 +1,8 @@
 //! Exercise the URI admission path used by wallet proposals (normalization + backend codec).
 #![allow(deprecated)]
 
-use zcash_address::{ToAddress, ZcashAddress};
 use crate::wallet::proposal::parse_uri;
+use zcash_address::{ToAddress, ZcashAddress};
 use zcash_protocol::consensus::NetworkType;
 
 fn address() -> String {
@@ -15,8 +15,7 @@ fn optional_flags_match_empty_values_and_roundtrip() {
     for index in ["", ".3", ".9999"] {
         let prefix = format!("zcash:?address{index}={address}&amount{index}=0.0001");
         let bare = parse_uri(&format!("{prefix}&merchantflag{index}")).unwrap();
-        let empty =
-            parse_uri(&format!("{prefix}&merchantflag{index}=")).unwrap();
+        let empty = parse_uri(&format!("{prefix}&merchantflag{index}=")).unwrap();
         assert_eq!(
             bare, empty,
             "same canonical proposal intent for index {index}"
