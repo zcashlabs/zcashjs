@@ -23,6 +23,7 @@ import { operation } from './clients/light-chain-reads.js';
 import * as chain from './clients/public-chain-reads.js';
 import * as blocks from './clients/public-block-reads.js';
 import * as transactions from './clients/public-transaction-reads.js';
+import { broadcastOutcome } from './clients/broadcast-outcome.js';
 import { blockHash, txId } from './primitives.js';
 import { JsonNumber, protocolError } from './json.js';
 import { failure, invalidArgument } from './errors.js';
@@ -337,8 +338,8 @@ export function createPublicClient(
       if ('result' in reply && reply.result === id) outcome = 'acknowledged';
       if ('error' in reply) {
         const code = rpcErrorCode(reply.error);
-        if (code === -22 || code === -25) {
-          outcome = 'rejected';
+        if (code !== undefined) {
+          outcome = broadcastOutcome(code);
           diagnosticCode = `rpc-send:${code}`;
         }
       }
