@@ -157,6 +157,16 @@ fn header(path: &Path) -> Result<Option<Vec<u8>>, String> {
 
 /// Admission before SQLite opens anything (mirrors encryptStorage / checkUnencryptedStorage).
 fn admit(directory: &Path, keys: Option<&crate::vfs::Keys>) -> Result<(), String> {
+    // The wallet never uses WAL (journal_mode=TRUNCATE). A WAL or shared-memory file
+    // beside it was planted, and SQLite before 3.54 can return uninitialized memory
+    // for a crafted one (RUSTSEC-2026-0459, zcashlabs/zcashjs#90): refuse it.
+    for name in ["wallet.db-wal", "wallet.db-shm"] {
+        match std::fs::symlink_metadata(directory.join(name)) {
+            Ok(_) => return Err("STORAGE_ERROR".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_code(&e).into()),
+        }
+    }
     for (name, kind) in [("wallet.db", 1u8), ("wallet.db-journal", 2u8)] {
         let Some(bytes) = header(&directory.join(name))? else {
             continue;
