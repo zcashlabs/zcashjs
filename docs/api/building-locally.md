@@ -58,6 +58,7 @@ cd bindings
 cargo test --locked --manifest-path xtask/Cargo.toml   # build tooling
 cargo xtask generate --check                           # committed codec generation
 cargo xtask deps                                       # one version of every Zakura crate
+cargo deny check                                       # licenses, advisories, sources (deny.toml)
 WALLET_TEST_ROOT=$(mktemp -d) cargo test --locked -p zcashjs-bindings-core --features wallet-storage
 cargo test --locked -p zcashjs-bindings-native
 ```

@@ -61,6 +61,23 @@ jobs:
       - name: Native/WASM parity
         run: node tests/native-parity.mjs "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/native/host/zcashjs-native-bridge"
 
+  # Licenses, security advisories, crate sources and wildcards (bindings/deny.toml),
+  # for the workspace and both separately locked codec crates.
+  deny:
+    name: cargo-deny (${{ matrix.manifest }})
+    strategy:
+      fail-fast: false
+      matrix:
+        manifest: [Cargo.toml, lightwire/Cargo.toml, transparent-address/Cargo.toml]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: bindings/${{ matrix.manifest }}
+          command: check
+
   # The Node filesystem host's single-owner lease and durable syncs, per platform.
   owner-lease:
     name: Owner lease (${{ matrix.os }})
