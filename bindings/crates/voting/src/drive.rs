@@ -16,8 +16,34 @@ use zcash_voting::{
         RoundBinding, RoundDrivePolicy, RoundDriver, RoundExecutor, RoundHostContext, RoundHostSourceBridge,
         RoundRunReport, VotingDb,
     },
+    session::Decision,
+    vote_work::BallotIntent,
     HelperTransport, HyperTransport, Network, RouteHttp,
 };
+
+type Executor<R> = RoundExecutor<Arc<HyperTransport<R>>>;
+
+fn executor<R: RouteHttp>(
+    voting_db: Arc<VotingDb>,
+    network: Network,
+    chain_endpoints: Vec<String>,
+    route: Arc<R>,
+    helper_health: HelperHealth,
+    binding: RoundBinding,
+) -> Result<Executor<R>, String> {
+    let transport = Arc::new(HyperTransport::with_shared_route(route));
+    let helper_transport: Arc<dyn HelperTransport> = transport.clone();
+    Ok(RoundExecutor::with_transport(
+        voting_db,
+        Arc::clone(&transport),
+        ChainSubmissionClientConfig::for_network(network, chain_endpoints),
+        HelperClient::new(helper_transport, helper_health),
+    )
+    .map_err(|failure| format!("build round executor: {}", failure.message()))?
+    .with_binding(binding)
+    .map_err(|error| format!("bind round executor: {error}"))?
+    .with_tree_transport(transport))
+}
 
 /// Runs `binding`'s round on `voting_db` until only the host can make progress.
 /// `host` is asked for fresh context (time, helpers, delegation inputs) on each
@@ -35,20 +61,42 @@ pub async fn advance_round<R: RouteHttp>(
     policy: RoundDrivePolicy,
     control: &ChainSubmissionControl,
 ) -> Result<RoundRunReport, String> {
-    let transport = Arc::new(HyperTransport::with_shared_route(route));
-    let helper_transport: Arc<dyn HelperTransport> = transport.clone();
-    let executor = RoundExecutor::with_transport(
-        voting_db,
-        Arc::clone(&transport),
-        ChainSubmissionClientConfig::for_network(network, chain_endpoints),
-        HelperClient::new(helper_transport, helper_health),
-    )
-    .map_err(|failure| format!("build round executor: {}", failure.message()))?
-    .with_binding(binding)
-    .map_err(|error| format!("bind round executor: {error}"))?
-    .with_tree_transport(transport);
+    let executor = executor(voting_db, network, chain_endpoints, route, helper_health, binding)?;
     Ok(RoundDriver::new(&executor)
         .with_policy(policy)
         .run(&RoundHostSourceBridge::new(host), control, &NoopRoundDriveReporter {})
         .await)
+}
+
+/// One ballot decision from the host: a 0-based option index, or `null` to skip.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Choice {
+    pub proposal_id: u32,
+    pub option: Option<u32>,
+}
+
+/// Records the voter's ballot (`choices`, JSON `[{proposalId, option}]`) for
+/// `binding`'s round. zcash_voting checks every decision against the roster
+/// and writes the batch in one transaction, so a rejected ballot changes
+/// nothing. Returns the refreshed plan as JSON.
+pub fn set_ballot<R: RouteHttp>(
+    voting_db: Arc<VotingDb>,
+    network: Network,
+    chain_endpoints: Vec<String>,
+    route: Arc<R>,
+    binding: RoundBinding,
+    choices: &str,
+) -> Result<String, String> {
+    let choices: Vec<Choice> = serde_json::from_str(choices).map_err(|_| "INVALID_ARGUMENT")?;
+    let intents: Vec<BallotIntent> = choices
+        .iter()
+        .map(|c| BallotIntent {
+            proposal_id: c.proposal_id,
+            decision: c.option.map_or(Decision::Skipped, Decision::Choice),
+        })
+        .collect();
+    let executor = executor(voting_db, network, chain_endpoints, route, HelperHealth::default(), binding)?;
+    let plan = executor.set_ballot_intents(&intents).map_err(|e| e.to_string())?;
+    Ok(format!("{plan:?}"))
 }

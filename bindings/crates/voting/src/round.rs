@@ -143,3 +143,17 @@ pub fn binding(trusted: &TrustedRound, network: zcash_voting::Network, hotkey_se
         hotkey_secret: hotkey_secret.map(zeroize::Zeroizing::new),
     }
 }
+
+/// Registers `trusted`'s round in the voting database, idempotently, so
+/// ballot intents and delegation state can refer to it. Call it once per
+/// session before recording a ballot.
+pub fn ensure(
+    voting_db: &zcash_voting::prelude::VotingDb,
+    network: zcash_voting::Network,
+    trusted: &TrustedRound,
+    round_name: &str,
+) -> Result<(), String> {
+    zcash_voting::delegate::ensure_round_context(voting_db, network, &trusted.params, round_name, None)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
