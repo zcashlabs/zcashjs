@@ -47,6 +47,28 @@ JavaScript reuse the cached native build. Uncommitted changes under `bindings/` 
 refused: commit them first, so the build receipt names its exact source. The toolchain,
 lockfiles and tool hashes pin the build inputs.
 
+## Work on the Rust workspace
+
+`bindings/` is a Cargo workspace. Rustup installs the toolchain pinned in
+`bindings/rust-toolchain.toml` on first use; `cargo xtask` is a repository-local alias,
+so run these from `bindings/`:
+
+```sh
+cd bindings
+cargo test --locked --manifest-path xtask/Cargo.toml   # build tooling
+cargo xtask generate --check                           # committed codec generation
+cargo xtask deps                                       # one version of every Zakura crate
+WALLET_TEST_ROOT=$(mktemp -d) cargo test --locked -p zcashjs-bindings-core --features wallet-storage
+cargo test --locked -p zcashjs-bindings-native
+```
+
+The native/WebAssembly parity suite, the C ABI test and the native library outputs are
+described in [`bindings/BUILDING.md`](https://github.com/zcashlabs/zcashjs/blob/main/bindings/BUILDING.md).
+Android builds need `ANDROID_NDK_HOME` (NDK r26+); iOS builds need macOS with Xcode.
+
+A change to `bindings/` and the JavaScript that depends on it land in the same pull
+request: the SDK build always uses the committed `bindings/` tree of its own commit.
+
 Releases up to v0.1.4 were built from the separate `jp4g/zakura-wasm-bindings` repository
 (later `jp4g/zakura-bindings`), which was imported into `bindings/` with its history.
 

@@ -14,6 +14,9 @@
   streaming `fetch` on React Native).
 
 ### Changed
+- The Rust core is part of this repository: zcash.js builds from `bindings/` (the
+  former `jp4g/zakura-bindings`, renamed to `zcashjs-bindings-*`) instead of a pinned
+  external revision, and its CI runs here.
 - JSON-RPC parsing no longer requires `JSON.parse` reviver `context.source`; an
   equivalent strict parser is used when the engine lacks it.
 - Cancellation and hashing no longer require `AbortSignal.any` or WebCrypto.
