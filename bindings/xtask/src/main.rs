@@ -44,16 +44,18 @@ fn run() -> Result<()> {
             let mut output = root.join("build/native");
             let mut cache = root.join(".cache/sdk");
             let mut targets = vec!["android".to_string(), "ios".to_string()];
+            let mut variant = mobile::Variant::Wallet;
             while let Some(option) = args.next() {
                 let value = args.next().ok_or_else(|| format!("missing value for {option}"))?;
                 match option.as_str() {
                     "--output" => output = value.into(),
                     "--cache" => cache = value.into(),
                     "--targets" => targets = value.split(',').map(String::from).collect(),
+                    "--variant" => variant = value.parse()?,
                     _ => return Err(format!("unknown build-mobile option: {option}").into()),
                 }
             }
-            mobile::build(&root, &output, &cache, &targets)
+            mobile::build(&root, &output, &cache, &targets, variant)
         }
         Some("generate") => {
             let options: Vec<_> = args.collect();
@@ -70,7 +72,7 @@ fn run() -> Result<()> {
         None | Some("--help" | "-h") => {
             println!(
                 "cargo xtask build [--output PATH] [--cache PATH]\n\
-                 cargo xtask build-mobile [--output PATH] [--cache PATH] [--targets android,ios,host]\n\
+                 cargo xtask build-mobile [--output PATH] [--cache PATH] [--targets android,ios,host] [--variant wallet|voting]\n\
                  cargo xtask generate [--check]\n\
                  cargo xtask deps"
             );

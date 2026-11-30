@@ -326,6 +326,7 @@ export async function openWalletRuntime(
         && baseline.manifestSha256 === bundledArtifact.manifestSha256,
       session: opened.session,
       close: opened.close,
+      engine: opened.engine,
       // Internal signer composition retains this owner independently of its creating wallet.
       owner: Object.freeze({
         identity: owner.token,
@@ -365,7 +366,9 @@ export async function openWalletRuntime(
   }
 }
 
-type OpenedWallet = { session: ReturnType<typeof attachWalletWorker>; close(): Promise<void> };
+/** A React Native wallet's native runtime and generation (internal, for @zcashlabs/zcash.js-voting). */
+export interface NativeEngine { readonly runtime: number; readonly generation: number }
+type OpenedWallet = { session: ReturnType<typeof attachWalletWorker>; close(): Promise<void>; engine?: NativeEngine };
 type Owner = Awaited<ReturnType<typeof createOwner>>;
 const bootstrapFailures = new WeakSet<object>();
 const owners = new Map<string, { refs: number; wallets: number; controller: AbortController; ready: Promise<Owner> }>();
@@ -621,7 +624,14 @@ async function createOwner(
             budget,
           );
           sessions.add(session);
-          return { session, close: () => session.close() };
+          const engine = opened.engine as Partial<NativeEngine> | undefined;
+          return {
+            session,
+            close: () => session.close(),
+            ...(Number.isSafeInteger(engine?.runtime) && Number.isSafeInteger(engine?.generation)
+              ? { engine: Object.freeze({ runtime: engine!.runtime!, generation: engine!.generation! }) }
+              : {}),
+          };
         } catch (error) {
           channel.port1.close();
           channel.port2.close();

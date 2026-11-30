@@ -3,8 +3,9 @@ use std::{cell::RefCell, rc::Rc};
 use rusqlite::{Connection, OpenFlags};
 use zcash_client_sqlite::{WalletDb, util::Clock, wallet::init::WalletMigrator};
 
+#[doc(hidden)]
 #[derive(Clone)]
-struct HostClock;
+pub struct HostClock;
 impl Clock for HostClock {
     fn now(&self) -> std::time::SystemTime { crate::host::host().now() }
 }
@@ -13,7 +14,8 @@ impl Clock for HostClock {
 // real rusqlite close result on drop, retaining a failed connection until teardown.
 #[derive(Default)]
 struct CloseReceipt { failed: Option<Connection>, error: Option<String> }
-struct OwnedConnection { connection: Option<Connection>, receipt: Rc<RefCell<CloseReceipt>> }
+#[doc(hidden)]
+pub struct OwnedConnection { connection: Option<Connection>, receipt: Rc<RefCell<CloseReceipt>> }
 impl std::borrow::Borrow<Connection> for OwnedConnection {
     fn borrow(&self) -> &Connection { self.connection.as_ref().expect("owned connection") }
 }
@@ -32,7 +34,60 @@ impl Drop for OwnedConnection {
     }
 }
 type Wallet = WalletDb<OwnedConnection, super::Document, HostClock, rand_core::UnwrapErr<getrandom::SysRng>>;
-struct Active { transparent_checks: std::collections::BTreeSet<String>, scan_plan: Option<(String,serde_json::Value)>, wallet: Wallet, bytes: Vec<u8>, generation: u32, receipt: Rc<RefCell<CloseReceipt>> }
+/// The open wallet's database, lent to the voting front-end by [`with_wallet`].
+#[cfg(feature = "voting")]
+pub type WalletDatabase = Wallet;
+/// Lends the open wallet `generation` to `f` on the owner thread, so the voting
+/// front-end runs `zcash_voting`'s wallet-side steps (note selection, snapshot
+/// witnesses, delegation preparation) on the database the engine already owns
+/// instead of opening it again. `f` must not call back into the wallet API.
+#[cfg(feature = "voting")]
+pub fn with_wallet<T>(generation: u32, f: impl FnOnce(&mut WalletDatabase) -> T) -> Result<T, String> {
+    DOMAIN.with(|domain| {
+        let mut domain = domain.borrow_mut();
+        let active = domain.active.iter_mut().find(|a| a.generation == generation).ok_or("STALE_HANDLE")?;
+        Ok(f(&mut active.wallet))
+    })
+}
+/// A read-only handle on an open wallet's database, owned and `Send`, for the
+/// voting pipeline's reads on its proving thread.
+#[cfg(feature = "voting")]
+pub type WalletReader = WalletDb<ReaderConnection, ReaderParams, ReaderClock, ReaderRng>;
+#[cfg(feature = "voting")]
+pub type ReaderConnection = Connection;
+#[cfg(feature = "voting")]
+pub type ReaderParams = super::Document;
+#[cfg(feature = "voting")]
+pub type ReaderClock = HostClock;
+#[cfg(feature = "voting")]
+pub type ReaderRng = rand_core::UnwrapErr<getrandom::SysRng>;
+/// Where to open [`WalletReader`]s for an open wallet. Captured on the owner
+/// thread by [`reader_source`]; opening works from any thread, through the
+/// host, so readers use the wallet's VFS and encryption keys while the owner
+/// keeps its lease.
+#[cfg(feature = "voting")]
+#[derive(Clone)]
+pub struct ReaderSource { path: String, params: super::Document }
+#[cfg(feature = "voting")]
+impl ReaderSource {
+    pub fn open(&self) -> Result<WalletReader, String> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = crate::host::host().open(&self.path, flags).map_err(|_| "STORAGE_OPEN_FAILED")?;
+        Ok(WalletDb::from_connection(conn, self.params.clone(), HostClock, rand_core::UnwrapErr(getrandom::SysRng)))
+    }
+}
+/// The [`ReaderSource`] for the open wallet `generation`. Memory wallets have
+/// no file to read from and are refused.
+#[cfg(feature = "voting")]
+pub fn reader_source(generation: u32) -> Result<ReaderSource, String> {
+    DOMAIN.with(|domain| {
+        let domain = domain.try_borrow().map_err(|_| "STORAGE_BUSY")?;
+        let active = domain.active.iter().find(|a| a.generation == generation).ok_or("STALE_HANDLE")?;
+        if active.path == ":memory:" { return Err("METHOD_NOT_SUPPORTED".into()); }
+        Ok(ReaderSource { path: active.path.clone(), params: active.wallet.params().clone() })
+    })
+}
+struct Active { transparent_checks: std::collections::BTreeSet<String>, scan_plan: Option<(String,serde_json::Value)>, wallet: Wallet, bytes: Vec<u8>, generation: u32, receipt: Rc<RefCell<CloseReceipt>>, #[cfg(feature = "voting")] path: String }
 #[derive(Default)]
 struct Domain { active: Vec<Active>, generation: u32, failed: Option<Rc<RefCell<CloseReceipt>>> }
 // One serialized native owner; bounded databases share its existing memory ceiling.
@@ -131,7 +186,7 @@ fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<
             return Err("VIEWING_SCHEMA_REQUIRED".into());
         }
         domain.generation = generation;
-        domain.active.push(Active { transparent_checks:Default::default(), scan_plan:None, wallet, bytes: bytes.to_vec(), generation, receipt });
+        domain.active.push(Active { transparent_checks:Default::default(), scan_plan:None, wallet, bytes: bytes.to_vec(), generation, receipt, #[cfg(feature = "voting")] path: path.to_string() });
         Ok(generation)
     })
 }

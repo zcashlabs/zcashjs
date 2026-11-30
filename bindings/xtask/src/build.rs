@@ -79,8 +79,9 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
             "1",
         ],
     )?)?;
-    // The receipt covers the WASM build; packages reachable only from the native
-    // front-end belong to the native (mobile) build and are excluded here.
+    // The receipt covers the WASM build: every locked package outside its closure
+    // (the native front-end's, the voting engine's, and optional dependencies no
+    // build enables) belongs elsewhere and is excluded here.
     let tree = |args: &[&str]| -> Result<std::collections::BTreeSet<String>> {
         let mut all = vec!["tree", "--locked", "--offline", "-e", "normal,build,dev", "--target", "all", "--prefix", "none", "-f", "{p}"];
         all.extend_from_slice(args);
@@ -91,8 +92,13 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
         }).collect())
     };
     let wasm_closure = tree(&["-p", "zcashjs-bindings-wasm", "-p", "zcashjs-bindings-core", "--features", "zcashjs-bindings-wasm/wallet-storage"])?;
-    let native_only: std::collections::BTreeSet<String> = tree(&["-p", "zcashjs-bindings-native"])?
-        .difference(&wasm_closure).cloned().collect();
+    let locked: std::collections::BTreeSet<String> = metadata["packages"]
+        .as_array()
+        .ok_or("missing packages")?
+        .iter()
+        .filter_map(|p| Some(format!("{}@{}", p["name"].as_str()?, p["version"].as_str()?)))
+        .collect();
+    let native_only: std::collections::BTreeSet<String> = locked.difference(&wasm_closure).cloned().collect();
     let packages = inputs::verify(root, &cargo, &metadata, &native_only)?;
     configure_wallet(&mut run, root, &cargo, &sdk, &metadata)?;
     run.run(root, "cargo", &["test", "--locked", "--offline", "-p", "zcashjs-bindings-core", "--lib"])?;

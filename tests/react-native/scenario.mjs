@@ -30,6 +30,11 @@ try {
   try {
     check(memory.network.identity === 'zcash-testnet', 'testnet preset');
     check((await memory.accounts.list()).length === 0, 'empty memory wallet');
+    // The native engine behind the client, for @zcashlabs/zcash.js-voting: internal, non-enumerable.
+    const engine = memory[Symbol.for('@zcashlabs/zcash.js/native-engine')];
+    check(Number.isSafeInteger(engine?.runtime) && engine.runtime > 0 && Number.isSafeInteger(engine.generation)
+      && engine.generation > 0 && Object.isFrozen(engine), 'native engine handle');
+    check(!Object.keys(memory).some(key => key.includes('engine')), 'engine handle is not enumerable');
     await reject(memory.propose({ accountId: 'test', to: 'test', amount: 1n }), 'SYNC_REQUIRED');
   } finally { await memory.close(); }
 

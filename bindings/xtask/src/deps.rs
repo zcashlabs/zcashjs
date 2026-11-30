@@ -18,6 +18,8 @@ const LOCKFILES: &[&str] = &["Cargo.lock", "lightwire/Cargo.lock", "transparent-
 /// Crates that must resolve to a single version, besides every `zakura-*` crate.
 const SINGLE: &[&str] = &["orchard", "sapling-crypto", "halo2_proofs", "halo2_gadgets", "bellman"];
 
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
 fn single(name: &str) -> bool {
     name.starts_with("zakura-") || name.starts_with("zakura_") || SINGLE.contains(&name)
 }
@@ -35,8 +37,9 @@ pub fn check(root: &Path) -> Result<()> {
 /// Counts the single-version crates across `(lockfile, contents)` pairs, or names every
 /// crate locked at more than one version and where.
 fn single_versions(locks: &[(&str, String)]) -> Result<usize> {
-    // name -> version -> lockfiles that contain it
-    let mut seen: BTreeMap<&str, BTreeMap<&str, BTreeSet<&str>>> = BTreeMap::new();
+    // name -> copy (version, plus its source unless crates.io) -> lockfiles that contain it.
+    // The same version from two sources (crates.io and a git checkout) is two copies.
+    let mut seen: BTreeMap<&str, BTreeMap<String, BTreeSet<&str>>> = BTreeMap::new();
     let parsed = locks
         .iter()
         .map(|(file, text)| Ok((*file, text.parse::<toml::Value>()?)))
@@ -46,7 +49,12 @@ fn single_versions(locks: &[(&str, String)]) -> Result<usize> {
             let name = package.get("name").and_then(|v| v.as_str()).ok_or("package without name")?;
             let version = package.get("version").and_then(|v| v.as_str()).ok_or("package without version")?;
             if single(name) {
-                seen.entry(name).or_default().entry(version).or_default().insert(lockfile);
+                let copy = match package.get("source").and_then(|v| v.as_str()) {
+                    Some(CRATES_IO) => version.to_string(),
+                    Some(source) => format!("{version} from {source}"),
+                    None => format!("{version} from a path"),
+                };
+                seen.entry(name).or_default().entry(copy).or_default().insert(lockfile);
             }
         }
     }
@@ -78,7 +86,9 @@ mod tests {
     fn lock(packages: &[(&str, &str)]) -> String {
         packages
             .iter()
-            .map(|(name, version)| format!("[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n\n"))
+            .map(|(name, version)| {
+                format!("[[package]]\nname = \"{name}\"\nversion = \"{version}\"\nsource = \"{}\"\n\n", super::CRATES_IO)
+            })
             .collect()
     }
 
@@ -96,6 +106,14 @@ mod tests {
             ("lightwire/Cargo.lock", lock(&[("zakura-orchard", "5.4.0"), ("sha2", "0.9.9")])),
         ];
         assert_eq!(single_versions(&locks).unwrap(), 1);
+    }
+
+    #[test]
+    fn same_version_from_a_second_source_fails() {
+        let registry = lock(&[("zakura-client-backend", "0.1.0-rc9.8")]);
+        let git = registry.replace(super::CRATES_IO, "git+https://example.invalid/fork#abc");
+        let error = single_versions(&[("Cargo.lock", format!("{registry}{git}"))]).unwrap_err().to_string();
+        assert!(error.contains("0.1.0-rc9.8 from git+https://example.invalid/fork#abc"), "{error}");
     }
 
     #[test]

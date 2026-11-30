@@ -78,7 +78,8 @@ export function startNativeWorker(control: LocalPort, transport: NativeTransport
       } else throw Error('INVALID_ARGUMENT');
       owner = viewsForStorage(opened);
       installWalletWorker(owner, data.port as MessagePort, () => runtime!.invalid);
-      post({ type: 'opened', id: data.id });
+      // The engine's runtime and wallet generation, for @zcashlabs/zcash.js-voting (internal).
+      post({ type: 'opened', id: data.id, engine: { runtime: runtimeId, generation: owner.generation } });
     } catch (error) {
       const tag = errorTag(error);
       const known = typeof tag === 'string' && knownFailures.has(tag);

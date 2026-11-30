@@ -392,6 +392,10 @@ export async function createWalletClient(
         return closing;
       },
     };
+    // React Native: the wallet's native engine, read by @zcashlabs/zcash.js-voting. Not public API.
+    if (wallet.engine) {
+      Object.defineProperty(api, Symbol.for('@zcashlabs/zcash.js/native-engine'), { value: wallet.engine });
+    }
     return Object.freeze(api);
   } catch (error) {
     await Promise.allSettled([sync?.stop(), payments?.close()]);

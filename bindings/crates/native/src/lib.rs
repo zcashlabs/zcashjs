@@ -4,6 +4,8 @@
 //! argument orders and string error codes as the wasm-bindgen exports, so the
 //! zcash.js glue runs unchanged on React Native (JSI) and in host tests (FFI).
 pub mod wire;
+#[cfg(feature = "voting")]
+mod voting;
 mod dispatch;
 mod runtime;
 mod proving;
@@ -28,6 +30,7 @@ pub fn identity() -> String {
         "dependencyGraphSha256": option_env!("ZAKURA_NATIVE_GRAPH_SHA256").unwrap_or("unversioned"),
         "target": format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
         "wallet": cfg!(feature = "wallet"),
+        "voting": cfg!(feature = "voting"),
     }).to_string()
 }
 
