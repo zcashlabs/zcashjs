@@ -21,7 +21,49 @@ const ANDROID: &[(&str, &str, &str)] = &[
 const IOS_DEVICE: &str = "aarch64-apple-ios";
 const IOS_SIMULATOR: &[&str] = &["aarch64-apple-ios-sim", "x86_64-apple-ios"];
 
-pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String]) -> Result<()> {
+/// Which engine to build: the wallet, or the wallet with shielded voting
+/// (`crates/voting`). The voting build is a drop-in replacement library with
+/// the same name and the voting calls added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variant {
+    Wallet,
+    Voting,
+}
+
+impl std::str::FromStr for Variant {
+    type Err = String;
+    fn from_str(value: &str) -> std::result::Result<Self, String> {
+        match value {
+            "wallet" => Ok(Self::Wallet),
+            "voting" => Ok(Self::Voting),
+            _ => Err(format!("unknown build-mobile variant: {value}")),
+        }
+    }
+}
+
+impl Variant {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Wallet => "wallet",
+            Self::Voting => "voting",
+        }
+    }
+    fn features(self) -> &'static [&'static str] {
+        match self {
+            Self::Wallet => &[],
+            Self::Voting => &["--features", "voting"],
+        }
+    }
+    /// Separate target directories keep one variant from reusing the other's build.
+    fn target_dir(self) -> &'static str {
+        match self {
+            Self::Wallet => "target/native",
+            Self::Voting => "target/native-voting",
+        }
+    }
+}
+
+pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String], variant: Variant) -> Result<()> {
     let output = absolute(output)?;
     let cache = absolute(cache)?;
     if output.try_exists()? {
@@ -32,11 +74,13 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String]) -> Re
     let channel = toolchain["toolchain"]["channel"].as_str().ok_or("missing Rust toolchain channel")?;
     let mut run = Runner::new();
     run.set("RUSTUP_TOOLCHAIN", channel);
-    run.set("CARGO_TARGET_DIR", cache.join("target/native"));
+    run.set("CARGO_TARGET_DIR", cache.join(variant.target_dir()));
     run.set("ZAKURA_NATIVE_REVISION", &revision);
     // The graph digest covers exactly what the native library links.
-    let graph = run.capture(root, "cargo", &["tree", "--locked", "-p", "zcashjs-bindings-native", "-e", "normal,build",
-        "--target", "all", "--prefix", "none", "-f", "{p}"])?;
+    let mut tree = vec!["tree", "--locked", "-p", "zcashjs-bindings-native", "-e", "normal,build",
+        "--target", "all", "--prefix", "none", "-f", "{p}"];
+    tree.extend_from_slice(variant.features());
+    let graph = run.capture(root, "cargo", &tree)?;
     let mut lines: Vec<&str> = graph.lines().map(|l| l.trim_end_matches(" (*)")).collect();
     lines.sort_unstable();
     lines.dedup();
@@ -50,12 +94,13 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String]) -> Re
     }
     let cargo = |run: &Runner, target: Option<&str>, kind: &[&str]| -> Result<()> {
         let mut args = vec!["build", "--locked", "--profile", "mobile", "-p", "zcashjs-bindings-native"];
+        args.extend_from_slice(variant.features());
         args.extend_from_slice(kind);
         if let Some(target) = target { args.extend(["--target", target]); }
         run.run(root, "cargo", &args)
     };
     let built = |target: Option<&str>, file: &str| {
-        let mut path = cache.join("target/native");
+        let mut path = cache.join(variant.target_dir());
         if let Some(target) = target { path = path.join(target); }
         path.join("mobile").join(file)
     };
@@ -144,6 +189,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String]) -> Re
     });
     write_json(&output.join("native-build.json"), &json!({
         "format": "zakura-native-build/1",
+        "variant": variant.name(),
         "revision": revision,
         "commit": commit,
         "tree": revision,

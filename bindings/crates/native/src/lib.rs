@@ -30,6 +30,7 @@ pub fn identity() -> String {
         "dependencyGraphSha256": option_env!("ZAKURA_NATIVE_GRAPH_SHA256").unwrap_or("unversioned"),
         "target": format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
         "wallet": cfg!(feature = "wallet"),
+        "voting": cfg!(feature = "voting"),
     }).to_string()
 }
 
