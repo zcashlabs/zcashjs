@@ -23,6 +23,7 @@ export type {
   WalletStorage,
   RuntimeOptions,
   EngineTransport,
+  EngineHost,
   WasmArtifact,
   LocalProvingOptions,
   AssetRequirement,

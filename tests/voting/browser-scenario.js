@@ -1,0 +1,57 @@
+// Runs in the page (see browser.check.js): the SDK's browser build with the wallet on
+// the voting engine in workers and OPFS, and fetch serving Valar's staging fixtures.
+const check = (ok, label) => { if (!ok) throw Error(label); };
+const SOURCE = 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f';
+const ROUND_ID = 'feb05137d34830ee7af826965b187bab1ee427f1db7af99df9bfade66331a72d';
+const FIXTURES = '/bindings/crates/voting/tests/fixtures/';
+
+export async function run() {
+  const requests = [];
+  const fetchStub = async url => {
+    requests.push(url);
+    const name = url.endsWith('/static-voting-config.json') ? 'stage-static-voting-config.json'
+      : url.endsWith('/dynamic-voting-config.json') ? 'stage-dynamic-voting-config.json'
+        : url.endsWith(`/shielded-vote/v1/round/${ROUND_ID}`) ? 'stage-round.json' : undefined;
+    return name ? fetch(FIXTURES + name) : new Response('not found', { status: 404 });
+  };
+  const sdk = await import('/dist/src/index.js');
+  const { createVoting } = await import('/packages/voting/index.js');
+  const { createEngine } = await import('/packages/voting/engine/browser.js');
+  const directory = `voting-test-${crypto.randomUUID()}`;
+  const results = { crossOriginIsolated };
+  const engine = await createEngine({ wasm: '/engine.wasm', directory });
+  try {
+    const wallet = await sdk.createWalletClient('http://127.0.0.1:1', {
+      network: 'testnet', runtime: { engine }, storage: { kind: 'native-filesystem', path: '/wallet' },
+    });
+    try {
+      let busy;
+      try {
+        await sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', runtime: { engine }, storage: { kind: 'native-filesystem', path: '/wallet' } });
+      } catch (error) { busy = error.code; }
+      results.secondOwner = busy;
+      const voting = await createVoting(wallet, { engine, config: SOURCE, network: 'testnet', path: '/voting.db', walletId: 'wallet-1', fetch: fetchStub });
+      try {
+        check(voting.rounds().some(r => r.roundId === ROUND_ID), 'signed round listed');
+        const round = await voting.round(ROUND_ID);
+        check(round.proposals.length > 0 && round.roundParams.vote_round_id === ROUND_ID, 'round metadata');
+        check((await voting.generateHotkey()).secret.length === 64, 'hotkey secret');
+        await voting.ballot(ROUND_ID, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
+        const before = requests.length;
+        const report = await voting.advance(ROUND_ID);
+        results.quiescence = report.quiescence.kind;
+        results.driverRequests = requests.length - before;
+        results.proposals = round.proposals.length;
+      } finally { await voting.close(); }
+    } finally { await wallet.close(); }
+  } finally {
+    engine.close();
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle(directory);
+    results.files = [];
+    for await (const name of dir.keys()) results.files.push(name);
+    results.files.sort();
+    await root.removeEntry(directory, { recursive: true });
+  }
+  return results;
+}

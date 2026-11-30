@@ -295,7 +295,15 @@ export interface RuntimeOptions {
    * voting engine from `@zcashlabs/zcash.js-voting` on Node or browsers. The wallet
    * then takes `native-filesystem` storage, with paths in the engine's file system.
    */
-  readonly engine?: EngineTransport;
+  readonly engine?: EngineTransport | EngineHost;
+}
+/**
+ * A native engine hosted in a worker (browsers, where the page thread cannot block):
+ * the SDK hands it a port, and the engine's worker serves the wallet owner over it
+ * with `serveNativeWallet` from `@zcashlabs/zcash.js/engine-host`.
+ */
+export interface EngineHost {
+  connect(port: MessagePort): void;
 }
 /** The call interface of a native engine: the zcashjs native C ABI, as JavaScript. */
 export interface EngineTransport {

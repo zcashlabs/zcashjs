@@ -5,8 +5,8 @@
 import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { wasiImports, createShared } from './wasi.js';
+import { bindAbi, initialize } from './abi.js';
 
-const PENDING = 3;
 const thread = new URL('./thread.js', import.meta.url);
 
 /** Instantiates one thread's copy of the engine over the shared memory. */
@@ -38,63 +38,15 @@ export function createEngine({ wasm, root, maximumPages = 16384 }) {
   const workers = new Set();
   const context = { module, memory, root, shared: createShared(), threads: new SharedArrayBuffer(4), workers };
   const x = instantiate(context).exports;
-  if (typeof x._initialize !== 'function') throw new Error('voting engine module is not a WASI reactor');
-  x._initialize();
-  if (x.zb_abi_version() !== 1) throw new Error('voting engine ABI mismatch');
-  const u8 = () => new Uint8Array(memory.buffer);
-  const encoder = new TextEncoder();
-  // ZbBuffer { ptr, len } comes back through an out-pointer and is freed by pointer.
-  const result = x.__wbindgen_malloc(8, 4);
-  const take = () => {
-    const v = new DataView(memory.buffer);
-    const ptr = v.getUint32(result, true), len = v.getUint32(result + 4, true);
-    const bytes = u8().slice(ptr, ptr + len);
-    x.zb_buffer_free(result);
-    return bytes;
-  };
-  const start = (runtime, name, args) => {
-    const nameBytes = encoder.encode(name);
-    const n = Math.max(nameBytes.length, 1), a = Math.max(args.length, 1);
-    const namePtr = x.__wbindgen_malloc(n, 1), argsPtr = x.__wbindgen_malloc(a, 1);
-    u8().set(nameBytes, namePtr);
-    u8().set(args, argsPtr);
-    try {
-      return x.zb_call_start(BigInt(runtime), namePtr, nameBytes.length, argsPtr, args.length);
-    } finally {
-      x.__wbindgen_free(namePtr, n, 1);
-      x.__wbindgen_free(argsPtr, a, 1);
-    }
-  };
+  initialize(x);
+  const abi = bindAbi(x, memory);
   let closed = false;
   const open = () => { if (closed) throw new Error('voting engine closed'); };
   return Object.freeze({
-    call(runtime, name, args) {
-      open();
-      x.zb_call_wait(result, start(runtime, name, args));
-      return take();
-    },
-    start(runtime, name, args) {
-      open();
-      const ticket = start(runtime, name, args);
-      return new Promise((resolve, reject) => {
-        const poll = () => {
-          try {
-            x.zb_call_poll(result, ticket);
-            const bytes = take();
-            if (bytes.length === 1 && bytes[0] === PENDING) setTimeout(poll, 2);
-            else resolve(bytes);
-          } catch (error) { reject(error); }
-        };
-        poll();
-      });
-    },
-    createRuntime() {
-      open();
-      const id = x.zb_runtime_create();
-      if (id === 0n) throw new Error('RUNTIME_UNAVAILABLE');
-      return Number(id);
-    },
-    destroyRuntime(runtime) { if (!closed) x.zb_runtime_destroy(BigInt(runtime)); },
+    call(runtime, name, args) { open(); return abi.call(runtime, name, args); },
+    start(runtime, name, args) { open(); return abi.start(runtime, name, args); },
+    createRuntime() { open(); return abi.createRuntime(); },
+    destroyRuntime(runtime) { if (!closed) abi.destroyRuntime(runtime); },
     /** Stops every engine thread. Close wallets and voting first. */
     async close() {
       closed = true;
