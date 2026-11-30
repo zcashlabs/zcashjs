@@ -197,10 +197,15 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String], varia
                     "--target={TRIPLE} --sysroot={}/share/wasi-sysroot -pthread", sdk.display()));
                 wasi.set("CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS", format!(
                     "--cfg tokio_unstable --remap-path-prefix={}=/source", root.display()));
-                cargo(&wasi, Some(TRIPLE), &["--lib"])?;
+                // The release profile, not mobile: fat LTO drops the reactor's _initialize
+                // export, and the module then never runs its constructors.
+                let mut args = vec!["build", "--locked", "--release", "-p", "zcashjs-bindings-native", "--lib", "--target", TRIPLE];
+                args.extend_from_slice(variant.features());
+                wasi.run(root, "cargo", &args)?;
                 let dir = output.join("wasi");
                 fs::create_dir_all(&dir)?;
-                fs::copy(built(Some(TRIPLE), "zcashjs_bindings_native.wasm"), dir.join("engine.wasm"))?;
+                let module = cache.join(variant.target_dir()).join(TRIPLE).join("release/zcashjs_bindings_native.wasm");
+                fs::copy(module, dir.join("engine.wasm"))?;
                 record(&mut artifacts, "wasi/engine.wasm".into(), &dir.join("engine.wasm"))?;
             }
             other => return Err(format!("unknown mobile target: {other} (android, ios, host, wasi)").into()),

@@ -36,6 +36,7 @@ export function createEngine({ wasm, root, maximumPages = 16384 }) {
   const workers = new Set();
   const context = { module, memory, root, shared: createShared(), threads: new SharedArrayBuffer(4), workers };
   const x = instantiate(context).exports;
+  if (typeof x._initialize !== 'function') throw new Error('voting engine module is not a WASI reactor');
   x._initialize();
   if (x.zb_abi_version() !== 1) throw new Error('voting engine ABI mismatch');
   const u8 = () => new Uint8Array(memory.buffer);
