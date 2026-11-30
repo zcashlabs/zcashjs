@@ -27,19 +27,8 @@ fn chain_endpoints(source: &str, static_bytes: &[u8], dynamic_bytes: &[u8]) -> R
 
 pub fn call(name: &str, a: &Args) -> Option<Outcome> {
     let r = match name {
-        "voting_config_static" => a.check(2).and_then(|()| text(config::resolve_static(a.str(0)?, a.bytes(1)?))),
-        "voting_config_resolve" => a.check(4).and_then(|()| {
-            text(config::resolve_dynamic(a.str(0)?, a.bytes(1)?, a.bytes(2)?, utf8(a.opt_bytes(3)?)?))
-        }),
-        "voting_round_trusted" => a.check(5).and_then(|()| {
-            text(round::trusted_round_json(a.str(0)?, a.bytes(1)?, a.bytes(2)?, a.str(3)?, a.bytes(4)?))
-        }),
         "voting_open" => a.check(2).and_then(|()| session::open(a.str(0)?, a.str(1)?).map(Value::U32)),
         "voting_close" => a.check(1).and_then(|()| session::close(a.u32(0)?).map(|()| Value::None)),
-        "voting_hotkey_generate" => a.check(1).and_then(|()| {
-            let (secret, address) = session::generate_hotkey(a.str(0)?)?;
-            Ok(Value::Str(serde_json::json!({ "secret": hex::encode(secret), "address": hex::encode(address) }).to_string()))
-        }),
         // (database, network, source, staticConfig, dynamicConfig, roundId, roundResponse, roundName)
         "voting_round_ensure" => a.check(8).and_then(|()| {
             let network = session::network(a.str(1)?)?;
@@ -153,6 +142,19 @@ fn advance(a: &Args) -> Outcome {
 /// Calls JavaScript makes on its own thread while the driver runs.
 pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
     let r = match name {
+        // Pure functions of their inputs: callable on runtime 0 and on owners.
+        // Pure functions of their inputs: callable on runtime 0 and on owners.
+        "voting_config_static" => a.check(2).and_then(|()| text(config::resolve_static(a.str(0)?, a.bytes(1)?))),
+        "voting_config_resolve" => a.check(4).and_then(|()| {
+            text(config::resolve_dynamic(a.str(0)?, a.bytes(1)?, a.bytes(2)?, utf8(a.opt_bytes(3)?)?))
+        }),
+        "voting_round_trusted" => a.check(5).and_then(|()| {
+            text(round::trusted_round_json(a.str(0)?, a.bytes(1)?, a.bytes(2)?, a.str(3)?, a.bytes(4)?))
+        }),
+        "voting_hotkey_generate" => a.check(1).and_then(|()| {
+            let (secret, address) = session::generate_hotkey(a.str(0)?)?;
+            Ok(Value::Str(serde_json::json!({ "secret": hex::encode(secret), "address": hex::encode(address) }).to_string()))
+        }),
         // -> JSON {id, method, url, headers, body (hex), timeoutMs, maxResponseBytes} or none
         "voting_host_next" => a.check(0).map(|()| match route::next_request() {
             Some((id, request)) => Value::Str(serde_json::json!({

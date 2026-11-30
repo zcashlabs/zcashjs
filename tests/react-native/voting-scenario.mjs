@@ -17,7 +17,10 @@ const fetchStub = async url => {
   const body = url.endsWith('/static-voting-config.json') ? fixture('stage-static-voting-config.json')
     : url.endsWith('/dynamic-voting-config.json') ? fixture('stage-dynamic-voting-config.json')
       : url.endsWith(`/shielded-vote/v1/round/${ROUND_ID}`) ? fixture('stage-round.json') : undefined;
-  return body ? new Response(body, { status: 200 }) : new Response('not found', { status: 404 });
+  // A minimal response: Node's Response needs MessagePort, which the simulated
+  // React Native environment removes.
+  const bytes = body ?? new TextEncoder().encode('not found');
+  return { ok: !!body, status: body ? 200 : 404, headers: new Map(), arrayBuffer: async () => bytes.slice().buffer };
 };
 
 const sdk = await import('../../dist/react-native/index.js');
