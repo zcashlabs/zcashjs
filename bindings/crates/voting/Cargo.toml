@@ -26,6 +26,9 @@ getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] 
 uuid = { version = "1", features = ["js"] }
 
 [dev-dependencies]
+# Verifying-key fingerprints (tests/vk_fingerprints.rs): the circuits zcash_voting uses.
+voting-circuits = "=0.15.0"
+blake2b_simd = "1"
 base64 = "0.22"
 prost = "0.14"
 hex = "0.4"
