@@ -8,6 +8,7 @@ description = "Shielded coin-holder voting for zcash.js, over Valar's zcash_voti
 
 [dependencies]
 base64 = "0.22"
+tokio = { version = "1", default-features = false, features = ["sync"] }
 hex = "0.4"
 prost = "0.14"
 serde = { version = "1", features = ["derive"] }

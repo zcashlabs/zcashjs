@@ -131,3 +131,27 @@ fn the_pir_fleet_for_a_staging_config_is_built_without_any_request() {
     zcashjs_bindings_voting::route::pir_fleet(&config, Arc::new(HostRoute::new(host.clone()))).unwrap();
     assert!(host.seen.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_polled_host_answers_requests_made_on_another_thread() {
+    use zcashjs_bindings_voting::route::{next_request, reply, Queue};
+    // The SDK's helper POST waits on its thread while "JavaScript" (this
+    // thread) takes the request from the queue and answers it.
+    let caller = std::thread::spawn(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        runtime.block_on(async {
+            let transport = HyperTransport::with_route(HostRoute::new(Queue));
+            transport.post_json("https://helper.example/share", b"{\"share\":7}".to_vec(), Duration::from_secs(10)).await
+        })
+    });
+    let (id, request) = loop {
+        if let Some(next) = next_request() { break next; }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!((request.method.as_str(), request.url.as_str(), request.body.as_slice()), ("POST", "https://helper.example/share", b"{\"share\":7}".as_slice()));
+    assert!(reply(id, Ok(RouteResponse { status: 200, headers: vec![], body: b"{\"accepted\":true}".to_vec() })));
+    let response = caller.join().unwrap().unwrap();
+    assert_eq!((response.status(), response.body()), (200, b"{\"accepted\":true}".as_slice()));
+    // A second answer finds nothing waiting.
+    assert!(!reply(id, Ok(RouteResponse { status: 200, headers: vec![], body: vec![] })));
+}

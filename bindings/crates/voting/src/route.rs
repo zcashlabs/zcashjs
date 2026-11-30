@@ -109,3 +109,54 @@ impl HostFetch for Offline {
         Box::pin(async { Err(HostFailure::BeforeDispatch("no network for this operation".into())) })
     }
 }
+
+/// A host reached by polling: requests wait in a process-wide queue until the
+/// host takes them ([`next_request`]) and answers ([`reply`]). Native front-ends
+/// use it while the round driver runs on the owner thread and JavaScript, on
+/// its own thread, performs each request with `fetch`. A request the host
+/// never answers is ended by the SDK's own deadline; a late answer finds no
+/// waiter and is dropped.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Queue;
+
+type Reply = tokio::sync::oneshot::Sender<Result<RouteResponse, HostFailure>>;
+
+#[derive(Default)]
+struct Pending {
+    next: u64,
+    waiting: std::collections::VecDeque<(u64, HostRequest)>,
+    replies: std::collections::BTreeMap<u64, Reply>,
+}
+
+static PENDING: std::sync::Mutex<Option<Pending>> = std::sync::Mutex::new(None);
+
+impl HostFetch for Queue {
+    fn fetch(&self, request: HostRequest) -> HostFuture {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        {
+            let mut pending = PENDING.lock().unwrap_or_else(|p| p.into_inner());
+            let pending = pending.get_or_insert_with(Pending::default);
+            pending.next += 1;
+            let id = pending.next;
+            pending.waiting.push_back((id, request));
+            pending.replies.insert(id, sender);
+        }
+        Box::pin(async move {
+            receiver
+                .await
+                .unwrap_or_else(|_| Err(HostFailure::AfterDispatch("host dropped the request".into())))
+        })
+    }
+}
+
+/// The next request for the host to perform, with the id to answer it by.
+pub fn next_request() -> Option<(u64, HostRequest)> {
+    PENDING.lock().unwrap_or_else(|p| p.into_inner()).as_mut()?.waiting.pop_front()
+}
+
+/// The host's answer to request `id`. Returns `false` when nothing is waiting
+/// for it any more (its deadline passed).
+pub fn reply(id: u64, outcome: Result<RouteResponse, HostFailure>) -> bool {
+    let sender = PENDING.lock().unwrap_or_else(|p| p.into_inner()).as_mut().and_then(|p| p.replies.remove(&id));
+    sender.is_some_and(|sender| sender.send(outcome).is_ok())
+}
