@@ -33,7 +33,11 @@ export async function bundle(consumer, signal) {
       child.once('close', code => {
         // Also reap any bundler service left behind on a normal/error exit.
         if (child.pid) kill();
-        finish(failure || (code === 0 ? undefined : Error(`Vite build exited ${code}`)));
+        if (failure || code === 0) return finish(failure);
+        // A build that exits on its own reports why: the consumer folder (and its
+        // stderr) is deleted by callers, so an intermittent exit is otherwise opaque (#43).
+        readFile(join(consumer, 'build.stderr'), 'utf8').catch(() => '').then(text =>
+          finish(Error(`Vite build exited ${code}${text.trim() ? `: ${text.trim().slice(-800)}` : ''}`)));
       });
       signal.addEventListener('abort', abort, { once: true });
       if (signal.aborted) abort();
