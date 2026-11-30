@@ -401,7 +401,7 @@ pub fn signer_authorize(
                         continue;
                     }
                     match spend.verify_rk(Some(
-                        &signer
+                        signer
                             .key
                             .sapling()
                             .to_diversifiable_full_viewing_key()
@@ -488,6 +488,23 @@ pub fn signer_authorize(
             return Err("RESOURCE_LIMIT".into());
         }
         Ok(output)
+    })
+}
+
+// Synchronous worker-local borrowing only; no raw spending-key representation crosses the ABI.
+pub(super) fn with_spending_key<T>(
+    token: u32,
+    use_key: impl FnOnce(&UnifiedSpendingKey, &[u8], &[u8]) -> super::accounts::Result<T>,
+) -> super::accounts::Result<T> {
+    SIGNERS.with(|table| {
+        let table = table
+            .try_borrow()
+            .map_err(|_| super::accounts::Failure::from("STORAGE_BUSY"))?;
+        let signer = table
+            .get(index(token).map_err(super::accounts::Failure)?)
+            .and_then(Option::as_ref)
+            .ok_or(super::accounts::Failure::from("STALE_HANDLE"))?;
+        use_key(&signer.key, &signer.parameters, &signer.genesis)
     })
 }
 
@@ -675,7 +692,7 @@ mod authorization_tests {
         let mut sapling_signature = None;
         Verifier::new(signed.clone())
             .with_sapling::<(), _>(|bundle| {
-                sapling_signature = bundle.spends()[0].spend_auth_sig().clone();
+                sapling_signature = *bundle.spends()[0].spend_auth_sig();
                 Ok(())
             })
             .unwrap()
@@ -786,7 +803,7 @@ mod authorization_tests {
         let mut transparent_signature = None;
         Verifier::new(signed.clone())
             .with_sapling::<(), _>(|b| {
-                sapling_signature = b.spends()[0].spend_auth_sig().clone();
+                sapling_signature = *b.spends()[0].spend_auth_sig();
                 Ok(())
             })
             .unwrap()
@@ -892,7 +909,7 @@ mod authorization_tests {
             let mut signature = None;
             Verifier::new(signed.clone())
                 .with_sapling::<(), _>(|b| {
-                    signature = b.spends()[0].spend_auth_sig().clone();
+                    signature = *b.spends()[0].spend_auth_sig();
                     Ok(())
                 })
                 .unwrap();
@@ -937,21 +954,4 @@ mod authorization_tests {
             "STALE_HANDLE"
         );
     }
-}
-
-// Synchronous worker-local borrowing only; no raw spending-key representation crosses the ABI.
-pub(super) fn with_spending_key<T>(
-    token: u32,
-    use_key: impl FnOnce(&UnifiedSpendingKey, &[u8], &[u8]) -> super::accounts::Result<T>,
-) -> super::accounts::Result<T> {
-    SIGNERS.with(|table| {
-        let table = table
-            .try_borrow()
-            .map_err(|_| super::accounts::Failure::from("STORAGE_BUSY"))?;
-        let signer = table
-            .get(index(token).map_err(super::accounts::Failure)?)
-            .and_then(Option::as_ref)
-            .ok_or(super::accounts::Failure::from("STALE_HANDLE"))?;
-        use_key(&signer.key, &signer.parameters, &signer.genesis)
-    })
 }

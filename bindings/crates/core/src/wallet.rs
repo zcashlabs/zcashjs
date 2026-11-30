@@ -36,12 +36,12 @@ impl std::borrow::BorrowMut<Connection> for OwnedConnection {
 }
 impl Drop for OwnedConnection {
     fn drop(&mut self) {
-        if let Some(conn) = self.connection.take() {
-            if let Err((conn, _)) = conn.close() {
-                let mut receipt = self.receipt.borrow_mut();
-                receipt.error = Some("STORAGE_CLOSE_FAILED".into());
-                receipt.failed = Some(conn);
-            }
+        if let Some(conn) = self.connection.take()
+            && let Err((conn, _)) = conn.close()
+        {
+            let mut receipt = self.receipt.borrow_mut();
+            receipt.error = Some("STORAGE_CLOSE_FAILED".into());
+            receipt.failed = Some(conn);
         }
     }
 }

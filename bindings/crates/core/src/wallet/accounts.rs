@@ -309,7 +309,7 @@ fn exposed_transparent<W: WalletRead<AccountId = AccountUuid, Error = SqliteClie
                 .ok_or(Failure::from("INVALID_STORED_ADDRESS"))?;
             if meta.source().scope() != Some(TransparentKeyScope::EXTERNAL)
                 || !matches!(meta.exposure(), Exposure::Exposed { .. })
-                || row["index"] != j.index().to_string()
+                || row["index"].as_str() != Some(j.index().to_string().as_str())
             {
                 return Err("INVALID_STORED_ADDRESS".into());
             }

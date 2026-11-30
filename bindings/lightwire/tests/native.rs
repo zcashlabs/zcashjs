@@ -129,7 +129,7 @@ fn hostile_wire_rejected_before_decode() {
     assert!(decode_response("GetLightdInfo", &[10, 1, 255]).is_err());
     assert!(decode_response("SendTransaction", &[8, 128, 128, 128, 128, 16]).is_err());
     assert!(decode_response("GetTreeState", &[32, 128, 128, 128, 128, 16]).is_err());
-    assert!(decode_response("GetLatestBlock", &vec![8, 0].repeat(8193)).is_err());
+    assert!(decode_response("GetLatestBlock", &[8, 0].repeat(8193)).is_err());
     assert!(decode_response("GetLatestBlock", &vec![0; 4 * 1024 * 1024 + 1]).is_err());
 }
 #[test]
@@ -199,7 +199,9 @@ fn independently_generated_python_vectors() {
         let hex = f["hex"].as_str().unwrap();
         let wire: Vec<u8> = hex
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u8::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap())
             .collect();
         match f["direction"].as_str().unwrap() {
@@ -235,7 +237,9 @@ fn independent_malformed_prefixes() {
             .as_str()
             .unwrap()
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u8::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap())
             .collect();
         for end in f["cuts"].as_array().unwrap() {
@@ -265,7 +269,7 @@ fn duplicated_nested_messages_cannot_amplify_without_a_bound() {
     assert_eq!(v["chain_metadata"]["orchard_commitment_tree_size"], 2);
     assert!(decode_item("GetBlockRange", &[66, 2, 8, 1].repeat(4097)).is_err());
     // Unknown nested groups count toward the same recursion/field budgets.
-    let mut groups = vec![163, 6].repeat(17);
+    let mut groups = [163, 6].repeat(17);
     groups.extend([164, 6].repeat(17));
     assert!(decode_response("GetLatestBlock", &groups).is_err());
 }

@@ -174,7 +174,7 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                         let (tx,mined)=transaction(&transactions[0],&p)?;
                         if mined.is_some_and(|h|tip.is_none_or(|t|h>t)){return Err("CHAIN_MISMATCH".into());}
                         if tx.txid()!=id{return Err("CHAIN_MISMATCH".into());}
-                        if let Some(known)=db.get_tx_height(id)? {if Some(known)!=mined{return Err("CHAIN_MISMATCH".into());}}
+                        if let Some(known)=db.get_tx_height(id)?&& Some(known)!=mined{return Err("CHAIN_MISMATCH".into());}
                         decrypt_and_store_transaction(&p,db,&tx,mined)?;
                     },
                     Request::TransactionsInvolvingAddress(r)=>{
@@ -191,7 +191,7 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                                 let(tx,mined)=transaction(&json!({"bytes":item["bytes"],"minedHeight":item["minedHeight"]}),&p)?;
                                 if tx.txid().to_string()!=string(item,"txid")?{return Err("CHAIN_MISMATCH".into());}
                                 if mined.is_some_and(|h|h<r.block_range_start()||u32::from(h)>as_of){return Err("CHAIN_MISMATCH".into());}
-                                if let Some(known)=db.get_tx_height(tx.txid())?{if Some(known)!=mined{return Err("CHAIN_MISMATCH".into());}}
+                                if let Some(known)=db.get_tx_height(tx.txid())?&& Some(known)!=mined{return Err("CHAIN_MISMATCH".into());}
                                 let outputs=item["unspentOutputs"].as_array().ok_or(Failure::from("INVALID_ARGUMENT"))?;
                                 if outputs.is_empty(){return Err("INVALID_ARGUMENT".into());}count+=outputs.len();if count>1000{return Err("RESOURCE_LIMIT".into());}
                                 let mut positive=vec![];
@@ -222,7 +222,7 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                         for item in transactions {
                             let (tx,mined)=transaction(item,&p)?;
                             if mined.is_none_or(|h|h<r.block_range_start()||h>=end){return Err("CHAIN_MISMATCH".into());}
-                            if let Some(known)=db.get_tx_height(tx.txid())? {if Some(known)!=mined{return Err("CHAIN_MISMATCH".into());}}
+                            if let Some(known)=db.get_tx_height(tx.txid())?&& Some(known)!=mined{return Err("CHAIN_MISMATCH".into());}
                             decrypt_and_store_transaction(&p,db,&tx,mined)?;
                         }
                         if complete {db.notify_address_checked(r,as_of.into())?;}

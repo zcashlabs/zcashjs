@@ -252,7 +252,7 @@ fn creation_scanned_frontiers_and_rewind_invalidation() {
             height: height.into(),
             hash,
             prev_hash: hex::decode(&previous).unwrap(),
-            chain_metadata: block.chain_metadata.clone(),
+            chain_metadata: block.chain_metadata,
             ..Default::default()
         };
         crate::wallet::scan::scan_call(g,"scan_ingest_batch",&json!({"revision":plan["revision"],"target":next,"priorTreeState":hex::encode(tree.encode_to_vec()),"blocks":[hex::encode(empty.encode_to_vec())]}).to_string()).unwrap();

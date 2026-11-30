@@ -24,7 +24,8 @@ pub unsafe extern "C" fn zb_buffer_free(buffer: ZbBuffer) {
     if buffer.ptr.is_null() {
         return;
     }
-    let mut boxed = unsafe { Box::from_raw(slice::from_raw_parts_mut(buffer.ptr, buffer.len)) };
+    let mut boxed =
+        unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(buffer.ptr, buffer.len)) };
     boxed.iter_mut().for_each(|b| *b = 0);
 }
 

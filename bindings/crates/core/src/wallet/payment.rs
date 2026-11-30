@@ -393,14 +393,12 @@ fn observation(input: &Value, txid: &Value) -> Result<Value> {
     if let (Some(h), Some(t)) = (
         v["inclusion"]["height"].as_u64(),
         v["tip"]["height"].as_u64(),
-    ) {
-        if h > t
-            || (h == t
-                && !v["inclusion"]["blockHash"].is_null()
-                && v["inclusion"]["blockHash"] != v["tip"]["hash"])
-        {
-            return Err("PROTOCOL_MISMATCH".into());
-        }
+    ) && (h > t
+        || (h == t
+            && !v["inclusion"]["blockHash"].is_null()
+            && v["inclusion"]["blockHash"] != v["tip"]["hash"]))
+    {
+        return Err("PROTOCOL_MISMATCH".into());
     }
     Ok(v.clone())
 }
@@ -694,11 +692,7 @@ where
         .checked_add(interval.unwrap_or(0))
         .filter(|n| *n <= 9007199254740991)
         .ok_or(Failure("RESOURCE_LIMIT".into()))?;
-    let consent = if let Some(origin) = origin {
-        Some(json!({"version":1,"epoch":epoch,"binding":binding,"routeBinding":route,"origin":origin,"at":wall}).to_string())
-    } else {
-        None
-    };
+    let consent = origin.map(|origin| json!({"version":1,"epoch":epoch,"binding":binding,"routeBinding":route,"origin":origin,"at":wall}).to_string());
     let mut attempt = [0; 32];
     getrandom::fill(&mut attempt).map_err(|_| Failure("ENTROPY_UNAVAILABLE".into()))?;
     ext.execute("INSERT INTO ext_wallet_attempts(sequence,attempt,operation,step,automatic,source,started,outcome) SELECT COALESCE(MAX(sequence),0)+1,?1,?2,?6,?3,?4,?5,'started' FROM ext_wallet_attempts",params![attempt,raw,automatic,source,wall,index])?;

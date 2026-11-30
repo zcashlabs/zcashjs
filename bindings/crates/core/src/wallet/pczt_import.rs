@@ -48,7 +48,7 @@ pub(super) fn combine(retained: Pczt, incoming: Pczt) -> Result<Pczt> {
         .with_sapling::<(), _>(|bundle| {
             for (index, spend) in bundle.spends().iter().enumerate() {
                 if let Some(sig) = spend.spend_auth_sig() {
-                    role.apply_sapling_signature(index, sig.clone())
+                    role.apply_sapling_signature(index, *sig)
                         .map_err(|_| pczt::roles::verifier::SaplingError::Custom(()))?;
                 }
             }
@@ -72,9 +72,8 @@ pub(super) fn combine(retained: Pczt, incoming: Pczt) -> Result<Pczt> {
                     let key=secp256k1::PublicKey::from_slice(public).map_err(|_|invalid())?;
                     // Native append_signature reads P2PKH preimage maps; bind the key to the actual script too.
                     let script=input.redeem_script().as_ref().unwrap_or(input.script_pubkey());
-                    if let Some(address @ zcash_transparent::address::TransparentAddress::PublicKeyHash(_))=zcash_transparent::address::TransparentAddress::from_script_from_chain(script){
-                        if zcash_transparent::address::TransparentAddress::from_pubkey(&key)!=address{return Err(invalid());}
-                    }
+                    if let Some(address @ zcash_transparent::address::TransparentAddress::PublicKeyHash(_))=zcash_transparent::address::TransparentAddress::from_script_from_chain(script)
+                        && zcash_transparent::address::TransparentAddress::from_pubkey(&key)!=address{return Err(invalid());}
                     secp256k1::ecdsa::verify(&signature,secp256k1::Message::from_digest(role.transparent_sighash(index).map_err(|_|invalid())?),&key).map_err(|_|invalid())?;
                     role.append_transparent_signature(index,signature).map_err(|_|invalid())?;
                 }

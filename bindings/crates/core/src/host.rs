@@ -19,8 +19,10 @@ pub trait Host: Send + Sync + 'static {
         rusqlite::Connection::open_with_flags(path, flags)
     }
 
-    /// Host storage policy applied after the core's own pragma checks.
+    /// Host storage policy applied after the core's own pragma checks. The error
+    /// carries no detail: callers map any failure to STORAGE_POLICY_FAILED.
     #[cfg(feature = "wallet-storage")]
+    #[allow(clippy::result_unit_err)]
     fn configure(&self, _conn: &rusqlite::Connection, _memory: bool) -> Result<(), ()> {
         Ok(())
     }

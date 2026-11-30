@@ -249,7 +249,7 @@ fn projection(
             .iter()
             .position(|out| {
                 if intent["pool"] != out.pool
-                    || intent["amount"] != out.value.to_string()
+                    || intent["amount"].as_str() != Some(out.value.to_string().as_str())
                     || expected_memo != out.memo
                 {
                     return false;
@@ -354,10 +354,10 @@ fn execute(
             let mut retained=ext.query_row("SELECT artifact,CASE WHEN length(bytes)<=4194304 THEN bytes END FROM ext_wallet_pczt WHERE operation=?1",[&operation_bytes],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()?;
             if operation!="pczt_build" {
                 let wanted=input.get("artifactId").map(|_|string(input,"artifactId")).transpose()?;
-                if let Some(wanted)=wanted {if wanted.len()!=64||!wanted.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("INVALID_ARGUMENT".into());}}
+                if let Some(wanted)=wanted&& (wanted.len()!=64||!wanted.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))){return Err("INVALID_ARGUMENT".into());}
                 let newer=ext.query_row("SELECT artifact,CASE WHEN length(bytes)<=4194304 THEN bytes END FROM ext_wallet_pczt_artifacts WHERE operation=?1 AND (?2 IS NULL OR artifact=?2) ORDER BY sequence DESC LIMIT 1",rusqlite::params![operation_bytes,wanted],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()?;
                 if newer.is_some(){retained=newer;}
-                else if let Some(wanted)=wanted {if retained.as_ref().is_none_or(|(id,_)|id!=wanted){return Err(bad());}}
+                else if let Some(wanted)=wanted&& retained.as_ref().is_none_or(|(id,_)|id!=wanted){return Err(bad());}
             }
             let account_id=zcash_client_sqlite::AccountUuid::from_uuid(account);
             let account=db.get_account(account_id)?.ok_or(Failure::from("ACCOUNT_NOT_FOUND"))?;

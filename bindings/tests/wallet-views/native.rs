@@ -945,11 +945,10 @@ fn policy_scan_matrix(legacy: bool) -> Vec<Value> {
             let count:u32=conn.query_row(&format!("SELECT count(*) FROM {pool}_received_notes WHERE nf IS NOT NULL AND value>0 AND commitment_tree_position=0"),[],|r|r.get(0)).unwrap();
             assert_eq!(count, 1, "viewing history and spentness retained: {pool}");
         }
-        assert_eq!(
+        assert!(
             conn.query_row("SELECT ufvk IS NOT NULL FROM accounts", [], |r| r
                 .get::<_, bool>(0))
-                .unwrap(),
-            true
+                .unwrap()
         );
         let preserved_tables = [
             "accounts",

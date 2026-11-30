@@ -11,6 +11,7 @@
 //! - `voting.db` / `voting.db-journal` (zcash_voting's database, voting engine only):
 //!   the same two formats as kinds 3 and 4, so their file keys are domain-separated
 //!   from the wallet's under the same master key.
+//!
 //! Only those files, in directories registered with a key, are encrypted; every
 //! other file and all locking pass through to the platform's default VFS, except
 //! WAL files (`-wal`, `-shm`), which a registered directory refuses: they would hold
@@ -308,7 +309,7 @@ impl PageFile {
         let (blocks, tail) = (body / FRAME, body % FRAME);
         // A tail without room for any ciphertext is an interrupted append; ignore it.
         let overhead = (NONCE + TAG) as u64;
-        file.length = blocks * BLOCK + if tail > overhead { tail - overhead } else { 0 };
+        file.length = blocks * BLOCK + tail.saturating_sub(overhead);
         Ok(file)
     }
     fn block_length(&self, index: u64) -> usize {

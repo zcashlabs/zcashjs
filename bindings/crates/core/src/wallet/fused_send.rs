@@ -13,6 +13,8 @@ use zcash_client_backend::{
     wallet::OvkPolicy,
 };
 
+// One argument per field of the fused-send wire call.
+#[allow(clippy::too_many_arguments)]
 pub fn fused_send_call(
     generation: u32,
     operation_id: &str,

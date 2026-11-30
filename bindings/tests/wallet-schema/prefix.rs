@@ -155,8 +155,8 @@ fn schema_source_effects_compose() {
         conn
     };
     let mut effects: Vec<BTreeMap<String, Option<Shape>>> = Vec::new();
-    for i in 0..source.len() {
-        let conn = reference(&closures[i]);
+    for (i, closure) in closures.iter().enumerate().take(source.len()) {
+        let conn = reference(closure);
         let before = read_schema(&conn);
         apply(&conn, i);
         let after = read_schema(&conn);

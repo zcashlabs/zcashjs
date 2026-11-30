@@ -37,6 +37,17 @@ jobs:
         with:
           path: bindings/.cache/sdk
           key: bindings-sdk-${{ hashFiles('bindings/Cargo.lock', 'bindings/rust-toolchain.toml', 'bindings/xtask/Cargo.lock') }}
+      # rustfmt and clippy for the workspace and both separately locked codec crates.
+      # Generated sources are #[rustfmt::skip] at their module declarations.
+      - name: Format and lint
+        run: |
+          rustup component add rustfmt clippy
+          for dir in . lightwire transparent-address; do
+            (cd "$dir" && cargo fmt --all -- --check)
+          done
+          cargo clippy --locked --workspace --all-targets --features zcashjs-bindings-native/voting -- -D warnings
+          (cd lightwire && cargo clippy --locked --all-targets -- -D warnings)
+          (cd transparent-address && cargo clippy --locked --all-targets -- -D warnings)
       - name: xtask tests
         run: cargo test --locked --manifest-path xtask/Cargo.toml
       - name: Committed codec generation

@@ -68,7 +68,7 @@ pub(super) fn scan_fixture(with_signer: bool, internal: bool) -> Value {
         hash: vec![8; 32],
         prev_hash: block.hash.clone(),
         time: 2,
-        chain_metadata: block.chain_metadata.clone(),
+        chain_metadata: block.chain_metadata,
         ..Default::default()
     };
     json!({"import":import,"target":{"height":40000,"hash":"08".repeat(32)},"batches":[{"priorTreeState":hex::encode(state.encode_to_vec()),"blocks":[hex::encode(block.encode_to_vec()),hex::encode(confirmation.encode_to_vec())]}]})
@@ -164,7 +164,7 @@ fn prepared_mode(
             if mode=="fixture" {
                 let coinbase=zcash_transparent::bundle::TxIn::coinbase(39900.into(),None).unwrap();
                 let parent=zcash_primitives::transaction::TransactionData::<zcash_primitives::transaction::Authorized>::from_parts(zcash_primitives::transaction::TxVersion::V5,zcash_protocol::consensus::BranchId::for_height(db.params(),39900.into()),0,0.into(),Some(zcash_transparent::bundle::Bundle{vin:vec![zcash_transparent::bundle::TxIn::from_parts(coinbase.prevout().clone(),coinbase.script_sig().into(),coinbase.sequence())],vout:vec![zcash_transparent::bundle::TxOut::new(zcash_protocol::value::Zatoshis::const_from_u64(70000),address.script().into())],authorization:zcash_transparent::bundle::Authorized}),None,None,None).freeze().unwrap();
-                parent_id=*parent.txid().as_ref();let mut bytes=vec![];parent.write(&mut bytes).unwrap();input["fundingParent"]=json!({"raw":hex::encode(bytes),"txid":parent.txid().to_string(),"minedHeight":39900});
+                parent_id = *parent.txid().as_ref();let mut bytes=vec![];parent.write(&mut bytes).unwrap();input["fundingParent"]=json!({"raw":hex::encode(bytes),"txid":parent.txid().to_string(),"minedHeight":39900});
             }
             let utxo=zcash_client_backend::wallet::WalletTransparentOutput::from_parts(zcash_transparent::bundle::OutPoint::new(parent_id,0),zcash_transparent::bundle::TxOut::new(zcash_protocol::value::Zatoshis::const_from_u64(70000),address.script().into()),Some(40000u32.into()),Some(id),Some(TransparentKeyScope::EXTERNAL),None).unwrap();
             db.put_received_transparent_utxo(&utxo).unwrap();
@@ -415,7 +415,7 @@ fn pczt_build_real_retained_signer_authorizes_after_wallet_close() {
         pczt::roles::verifier::Verifier::new(signed)
             .with_sapling::<(), _>(|bundle| {
                 for (index, spend) in bundle.spends().iter().enumerate() {
-                    role.apply_sapling_signature(index, spend.spend_auth_sig().clone().unwrap())
+                    role.apply_sapling_signature(index, (*spend.spend_auth_sig()).unwrap())
                         .unwrap();
                 }
                 Ok(())
@@ -479,7 +479,7 @@ fn pczt_import_retains_versions_and_rolls_back_invalid_returns() {
     let mut signature = vec![];
     pczt::roles::verifier::Verifier::new(pczt::Pczt::parse(&signed).unwrap())
         .with_sapling::<(), _>(|bundle| {
-            let bytes: [u8; 64] = bundle.spends()[0].spend_auth_sig().clone().unwrap().into();
+            let bytes: [u8; 64] = (*bundle.spends()[0].spend_auth_sig()).unwrap().into();
             signature = bytes.to_vec();
             Ok(())
         })

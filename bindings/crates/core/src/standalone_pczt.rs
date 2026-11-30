@@ -418,12 +418,11 @@ mod tests {
                 "pczt":hex::encode(&encoded),"v2":hex::encode(v2),"v4":hex::encode(unsupported),"redacted":hex::encode(redacted.serialize().unwrap())});
             std::fs::write(path, serde_json::to_string_pretty(&fixture).unwrap() + "\n").unwrap();
         }
-        assert_eq!(
+        assert!(
             open(empty(BranchId::Nu6_3, 1), 100)
                 .inspect()
                 .unwrap()
-                .contains("\"transactionVersion\":6"),
-            true
+                .contains("\"transactionVersion\":6")
         );
     }
     fn ironwood_fixture() -> (Vec<u8>, Vec<u8>) {

@@ -141,7 +141,7 @@ fn funded_wallet_crosses_nu7_builds_and_signs_then_rewinds() {
             hash: vec![(height - 39990) as u8; 32],
             prev_hash: last.hash.clone(),
             time: last.time + 1,
-            chain_metadata: last.chain_metadata.clone(),
+            chain_metadata: last.chain_metadata,
             ..Default::default()
         };
         blocks.push(json!(hex::encode(next.encode_to_vec())));
@@ -193,7 +193,7 @@ fn funded_wallet_crosses_nu7_builds_and_signs_then_rewinds() {
         .with_sapling::<(), _>(|bundle| {
             assert_eq!(bundle.spends().len(), 1);
             verifier
-                .apply_sapling_signature(0, bundle.spends()[0].spend_auth_sig().clone().unwrap())
+                .apply_sapling_signature(0, (*bundle.spends()[0].spend_auth_sig()).unwrap())
                 .unwrap();
             Ok(())
         })

@@ -11,8 +11,9 @@ type Outcome = Result<Value, String>;
 // ---- native objects (wasm-bindgen classes) --------------------------------------
 
 enum Object {
-    Viewing(api::ViewingHandle),
-    Pczt(api::StandalonePczt),
+    // Boxed: both are large, and the table holds many.
+    Viewing(Box<api::ViewingHandle>),
+    Pczt(Box<api::StandalonePczt>),
 }
 static OBJECTS: Mutex<Option<HashMap<u64, Object>>> = Mutex::new(None);
 static NEXT_OBJECT: AtomicU64 = AtomicU64::new(1);
@@ -91,7 +92,7 @@ pub fn stateless(name: &str, a: &Args) -> Option<Result<Outcome, ErrorObject>> {
         }),
         "viewing_open" => a.check(4).and_then(|()| {
             api::viewing_open(a.bytes(0)?, a.str(1)?, a.str(2)?, a.str(3)?)
-                .and_then(|h| store(Object::Viewing(h)))
+                .and_then(|h| store(Object::Viewing(Box::new(h))))
         }),
         "viewing_decode_address" => a
             .check(2)
@@ -123,7 +124,7 @@ pub fn stateless(name: &str, a: &Args) -> Option<Result<Outcome, ErrorObject>> {
                 a.bytes(4)?,
                 a.u32(5)?,
             )
-            .and_then(|p| store(Object::Pczt(p)))
+            .and_then(|p| store(Object::Pczt(Box::new(p))))
         }),
         "ViewingHandle.describe" => a
             .check(1)
@@ -133,7 +134,7 @@ pub fn stateless(name: &str, a: &Args) -> Option<Result<Outcome, ErrorObject>> {
             .and_then(|()| viewing(a.handle(0)?, |v| s(v.export(a.str(1)?, a.str(2)?)))),
         "ViewingHandle.to_incoming" => a.check(1).and_then(|()| {
             let h = viewing(a.handle(0)?, |v| Ok(v.to_incoming()))?;
-            store(Object::Viewing(h))
+            store(Object::Viewing(Box::new(h)))
         }),
         "ViewingHandle.derive" => a
             .check(3)
@@ -163,11 +164,11 @@ pub fn stateless(name: &str, a: &Args) -> Option<Result<Outcome, ErrorObject>> {
                     _ => return Err("INVALID_ARGUMENT".into()),
                 }
             };
-            store(Object::Pczt(combined))
+            store(Object::Pczt(Box::new(combined)))
         }),
         "StandalonePczt.redact" => a.check(2).and_then(|()| {
             let p = pczt(a.handle(0)?, |p| p.redact(a.str(1)?))?;
-            store(Object::Pczt(p))
+            store(Object::Pczt(Box::new(p)))
         }),
         "free" => a.check(1).and_then(|()| free(a.handle(0)?)),
         "lightwire_encode" => a

@@ -9,7 +9,9 @@ use std::io::Read;
 use std::sync::{Arc, Mutex};
 
 const MAGIC: &[u8; 8] = b"ZBPARAM1";
-static CACHE: Mutex<Option<HashMap<[u8; 32], Arc<Vec<u8>>>>> = Mutex::new(None);
+/// Loaded parameter files by SHA-256, shared by every runtime.
+type ParamCache = Mutex<Option<HashMap<[u8; 32], Arc<Vec<u8>>>>>;
+static CACHE: ParamCache = Mutex::new(None);
 const MAX_LENGTH: u64 = 256 * 1024 * 1024;
 
 pub enum Params<'a> {
