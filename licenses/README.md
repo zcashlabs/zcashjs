@@ -4,7 +4,7 @@ The project-owned SDK, bindings, C adapter and codec wrappers are licensed under
 
 Keep this directory and the root LICENSE with redistributed JavaScript/WASM artifacts. The SDK ships one copy here; its bundled-asset inventory verifies the runtime notices at these root paths. Standalone runtime distributions retain their own accompanying notices. The runtime manifest describes executable assets; these notices are accompanying distribution files, not executable assets to load into a worker.
 
-- `NATIVE.txt` and `native-sources.json`: 323 third-party package versions covering the NU7 wallet graph and the retained baseline inventory, including conservative host/build/target-only coverage. This also covers every registry package/version in the standalone lightwire and transparent-address locks. It does not claim every listed crate is linked.
+- `NATIVE.txt` and `native-sources.json`: 370 third-party package versions covering the NU7 wallet graph and the retained baseline inventory, including conservative host/build/target-only coverage. This also covers every registry package/version in the standalone lightwire and transparent-address locks. It does not claim every listed crate is linked.
 - `PLATFORM.txt`: WASI SDK 27.0, wasi-libc, LLVM/compiler-rt and SQLite notices, preserving their MIT, Apache, BSD and LLVM-exception conditions. SQLite's copyright dedication is separate from its Rust wrapper license.
 - `RUST-STABLE.html` and `RUST-NIGHTLY.html`: the installed toolchains' complete standard-library copyright documents, including their third-party attributions.
 - `CODECS.txt`: the pinned vendored protocol and generated binding/bundler helper notices. Upstream server-product references in COPYING do not add those server dependencies to this SDK.
