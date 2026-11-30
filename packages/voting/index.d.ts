@@ -5,8 +5,11 @@ export interface VotingOptions {
   /** Pinned static config source, e.g. `https://…/static-voting-config.json?checksum=sha256:<hex>`. */
   config: string;
   network: 'mainnet' | 'testnet' | 'regtest';
-  /** Voting database file, for example beside the wallet. */
-  path: string;
+  /**
+   * Voting database file. Defaults to `voting.db` in the wallet's directory, which
+   * an encrypted wallet requires: its voting data is encrypted with the wallet's key.
+   */
+  path?: string;
   /** Scopes this wallet's voting state within the database. */
   walletId: string;
   fetch?: typeof fetch;
@@ -33,6 +36,8 @@ export interface Voting {
   round(roundId: string): Promise<Round>;
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
   ballot(roundId: string, choices: readonly Choice[]): Promise<void>;
+  /** Splits the account's eligible notes at the snapshot into the round's bundles; the driver then delegates them. */
+  setupBundles(roundId: string, input: { accountId: string; treeState: Uint8Array }): Promise<unknown>;
   eligibility(roundId: string, input: { accountId: string; treeState: Uint8Array }): Promise<{
     distinctNotes: number; eligibleWeightZatoshi: number; eligible: boolean;
   }>;

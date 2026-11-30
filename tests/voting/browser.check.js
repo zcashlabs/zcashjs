@@ -73,7 +73,9 @@ test('voting runs in a browser in the voting engine with JavaScript serving its 
     assert.equal(results.driverRequests, 0);
     assert.ok(results.proposals > 0);
     assert.equal(results.secondOwner, 'STORAGE_BUSY');
-    assert.deepEqual(results.files, ['voting.db', 'wallet']);
+    assert.deepEqual(results.files, ['wallet']);
+    assert.ok(results.walletFiles.includes('voting.db') && !results.walletFiles.some(name => /-(wal|shm)$/.test(name)), results.walletFiles.join());
+    assert.equal(results.votingHeader, 'ZJSWENC1\x03', 'voting.db encrypted with the wallet key');
   } finally {
     if (session) await fetch(`http://${endpoint}/session/${session}`, { method: 'DELETE' }).catch(() => {});
     driver.kill();

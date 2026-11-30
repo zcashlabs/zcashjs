@@ -23,5 +23,8 @@ test('voting runs on Node in the voting engine with JavaScript serving its netwo
   assert.equal(results.secondOwner, 'STORAGE_BUSY');
   assert.ok(results.outsideRoot, 'a path through a symlink out of the engine root is refused');
   assert.deepEqual(results.outsideFiles, []);
-  assert.deepEqual(results.files, ['voting.db', 'wallet']);
+  assert.deepEqual(results.files, ['plain', 'wallet']);
+  assert.ok(results.walletFiles.includes('voting.db') && !results.walletFiles.some(name => /-(wal|shm)$/.test(name)), results.walletFiles.join());
+  assert.equal(results.votingHeader, 'ZJSWENC1\x03', 'voting.db encrypted with the wallet key');
+  assert.equal(results.encryptedElsewhere, 'INVALID_ARGUMENT');
 });

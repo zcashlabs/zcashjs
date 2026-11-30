@@ -9,19 +9,18 @@ import { bindAbi, initialize } from './abi.js';
 
 const thread = new URL('./thread.js', import.meta.url);
 
-/** Instantiates one thread's copy of the engine over the shared memory. */
-export function instantiate({ module, memory, root, shared, threads, workers }) {
+/**
+ * Instantiates one thread's copy of the engine over the shared memory. `spawn`
+ * starts an engine thread; it always runs on the main thread (see createEngine).
+ */
+export function instantiate({ module, memory, root, shared, threads }, spawn) {
   return new WebAssembly.Instance(module, {
     env: { memory },
     wasi_snapshot_preview1: wasiImports(memory, root, shared),
     wasi: {
       'thread-spawn': arg => {
         const tid = Atomics.add(new Int32Array(threads), 0, 1) + 1;
-        const worker = new Worker(thread, { workerData: { module, memory, root, shared, threads, tid, arg } });
-        worker.unref();
-        // An engine thread that fails leaves its callers waiting; report it.
-        worker.on('error', error => { console.error(`voting engine thread ${tid} failed:`, error); });
-        workers?.add(worker);
+        spawn(tid, arg);
         return tid;
       },
     },
@@ -36,8 +35,20 @@ export function createEngine({ wasm, root, maximumPages = 16384 }) {
   const module = new WebAssembly.Module(wasm instanceof Uint8Array ? wasm : readFileSync(wasm));
   const memory = new WebAssembly.Memory({ initial: 80, maximum: maximumPages, shared: true });
   const workers = new Set();
-  const context = { module, memory, root, shared: createShared(), threads: new SharedArrayBuffer(4), workers };
-  const x = instantiate(context).exports;
+  const context = { module, memory, root, shared: createShared(), threads: new SharedArrayBuffer(4) };
+  // Every engine thread is started here, on the main thread, which never blocks on the
+  // engine. A worker started by another engine thread would not come up while that
+  // thread waits for it (a prover waiting on its pool), so engine threads ask the main
+  // thread to start their threads instead.
+  const spawn = (tid, arg) => {
+    const worker = new Worker(thread, { workerData: { ...context, tid, arg } });
+    worker.unref();
+    worker.on('message', message => { if (message?.type === 'spawn') spawn(message.tid, message.arg); });
+    // An engine thread that fails leaves its callers waiting; report it.
+    worker.on('error', error => { console.error(`voting engine thread ${tid} failed:`, error); });
+    workers.add(worker);
+  };
+  const x = instantiate(context, spawn).exports;
   initialize(x);
   const abi = bindAbi(x, memory);
   let closed = false;

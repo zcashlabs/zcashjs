@@ -22,15 +22,15 @@ export async function run() {
   const engine = await createEngine({ wasm: '/engine.wasm', directory });
   try {
     const wallet = await sdk.createWalletClient('http://127.0.0.1:1', {
-      network: 'testnet', runtime: { engine }, storage: { kind: 'native-filesystem', path: '/wallet' },
+      network: 'testnet', runtime: { engine }, storage: { kind: 'native-filesystem', path: '/wallet', encryptionKey: new Uint8Array(32).fill(7) },
     });
     try {
       let busy;
       try {
-        await sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', runtime: { engine }, storage: { kind: 'native-filesystem', path: '/wallet' } });
+        await sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', runtime: { engine }, storage: { kind: 'native-filesystem', path: '/wallet', encryptionKey: new Uint8Array(32).fill(7) } });
       } catch (error) { busy = error.code; }
       results.secondOwner = busy;
-      const voting = await createVoting(wallet, { engine, config: SOURCE, network: 'testnet', path: '/voting.db', walletId: 'wallet-1', fetch: fetchStub });
+      const voting = await createVoting(wallet, { engine, config: SOURCE, network: 'testnet', walletId: 'wallet-1', fetch: fetchStub });
       try {
         check(voting.rounds().some(r => r.roundId === ROUND_ID), 'signed round listed');
         const round = await voting.round(ROUND_ID);
@@ -51,6 +51,11 @@ export async function run() {
     results.files = [];
     for await (const name of dir.keys()) results.files.push(name);
     results.files.sort();
+    const walletDir = await dir.getDirectoryHandle('wallet');
+    results.walletFiles = [];
+    for await (const name of walletDir.keys()) results.walletFiles.push(name);
+    const header = new Uint8Array(await (await (await walletDir.getFileHandle('voting.db')).getFile()).slice(0, 9).arrayBuffer());
+    results.votingHeader = String.fromCharCode(...header);
     await root.removeEntry(directory, { recursive: true });
   }
   return results;

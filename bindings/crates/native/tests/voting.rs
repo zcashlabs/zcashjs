@@ -39,7 +39,7 @@ fn a_round_is_resolved_registered_balloted_and_driven_through_the_native_runtime
     let root = std::env::temp_dir().join(format!("zcashjs-native-voting-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let database = match call(runtime, "voting_open", &[s(root.join("voting.db").to_str().unwrap()), s("wallet-1")]).unwrap() {
+    let database = match call(runtime, "voting_open", &[s(root.join("voting.db").to_str().unwrap()), s("wallet-1"), Value::None]).unwrap() {
         Value::U32(handle) => handle, other => panic!("{other:?}"),
     };
     let round_args = |last: Value| vec![Value::U32(database), s("testnet"), s(SOURCE), b(STATIC), b(DYNAMIC), s(ROUND_ID), b(ROUND), last];
@@ -67,7 +67,7 @@ fn a_round_is_resolved_registered_balloted_and_driven_through_the_native_runtime
     assert_eq!(report["quiescence"]["kind"], "needs_bundle_setup", "{report}");
     let error = call(runtime, "voting_ballot", &round_args(s(r#"[{"proposalId":99,"option":0}]"#))).unwrap_err();
     assert!(error.contains("99"), "{error}");
-    assert_eq!(call(runtime, "voting_open", &[s(root.join("other.db").to_str().unwrap()), s("")]).unwrap_err(), "INVALID_ARGUMENT");
+    assert_eq!(call(runtime, "voting_open", &[s(root.join("other.db").to_str().unwrap()), s(""), Value::None]).unwrap_err(), "INVALID_ARGUMENT");
 
     call(runtime, "voting_close", &[Value::U32(database)]).unwrap();
     assert_eq!(call(runtime, "voting_close", &[Value::U32(database)]).unwrap_err(), "STALE_HANDLE");
@@ -81,4 +81,72 @@ fn host_replies_are_validated() {
     assert_eq!(call(0, "voting_host_reply", &[s("1"), s(r#"{"status":200,"failure":"after"}"#)]).unwrap_err(), "INVALID_ARGUMENT");
     // Nothing waits for request 999999.
     assert!(matches!(call(0, "voting_host_reply", &[s("999999"), s(r#"{"status":200,"body":""}"#)]).unwrap(), Value::Bool(false)));
+}
+
+const PARAMS: &str = r#"{"encoding":"regtest","Overwinter":10,"Sapling":20,"Blossom":30,"Heartwood":40,"Canopy":50,"Nu5":60,"Nu6":70,"Nu6_1":80,"Nu6_2":90,"Nu6_3":100}"#;
+
+fn wallet(runtime: u64, directory: &std::path::Path, key: Option<[u8; 32]>) -> u32 {
+    let key = key.map_or(Value::None, |k| Value::Bytes(k.to_vec()));
+    match call(runtime, "storage_initialize_native", &[s(directory.to_str().unwrap()), s("zcash-js-network/1"),
+        b(PARAMS.as_bytes()), b(&[3; 32]), key]).unwrap() {
+        Value::U32(generation) => generation,
+        other => panic!("{other:?}"),
+    }
+}
+fn voting(runtime: u64, path: &str, generation: u32) -> Result<u32, String> {
+    call(runtime, "voting_open", &[s(path), s("wallet-1"), Value::U32(generation)]).map(|value| match value {
+        Value::U32(handle) => handle,
+        other => panic!("{other:?}"),
+    })
+}
+fn register_and_ballot(runtime: u64, database: u32) {
+    let round_args = |last: Value| vec![Value::U32(database), s("testnet"), s(SOURCE), b(STATIC), b(DYNAMIC), s(ROUND_ID), b(ROUND), last];
+    call(runtime, "voting_round_ensure", &round_args(s("staging round"))).unwrap();
+    call(runtime, "voting_ballot", &round_args(s(r#"[{"proposalId":1,"option":0}]"#))).unwrap();
+}
+fn contains(haystack: &[u8], needle: &[u8]) -> bool { haystack.windows(needle.len()).any(|w| w == needle) }
+
+/// An encrypted wallet's voting database sits in the wallet's directory, encrypted
+/// with the wallet's key (its own file kinds), never in a plaintext WAL.
+#[test]
+fn an_encrypted_wallet_encrypts_its_voting_database() {
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
+    let root = std::env::temp_dir().join(format!("zcashjs-native-voting-enc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let (sealed, plain) = (root.join("sealed"), root.join("plain"));
+    let encrypted = wallet(runtime, &sealed, Some([7; 32]));
+    let plaintext = wallet(runtime, &plain, None);
+
+    let database = voting(runtime, "", encrypted).unwrap();
+    register_and_ballot(runtime, database);
+    call(runtime, "voting_close", &[Value::U32(database)]).unwrap();
+    let bytes = std::fs::read(sealed.join("voting.db")).unwrap();
+    assert!(bytes.starts_with(b"ZJSWENC1") && bytes[8] == 3, "voting.db is sealed as its own kind");
+    for secret in [&b"SQLite format 3"[..], b"wallet-1", ROUND_ID.as_bytes(), b"staging round"] {
+        assert!(!contains(&bytes, secret), "plaintext {:?} in voting.db", String::from_utf8_lossy(secret));
+    }
+    for name in ["voting.db-wal", "voting.db-shm"] { assert!(!sealed.join(name).exists(), "{name}"); }
+    // Reopened with the same key, it reads back.
+    let database = voting(runtime, "", encrypted).unwrap();
+    register_and_ballot(runtime, database);
+    call(runtime, "voting_close", &[Value::U32(database)]).unwrap();
+    // An encrypted wallet's voting data is never put elsewhere in plaintext.
+    assert_eq!(voting(runtime, root.join("voting.db").to_str().unwrap(), encrypted).unwrap_err(), "INVALID_ARGUMENT");
+
+    // A plaintext wallet keeps a plaintext voting database beside it.
+    let database = voting(runtime, "", plaintext).unwrap();
+    register_and_ballot(runtime, database);
+    call(runtime, "voting_close", &[Value::U32(database)]).unwrap();
+    assert!(std::fs::read(plain.join("voting.db")).unwrap().starts_with(b"SQLite format 3\0"));
+    // Mismatches fail before SQLite reads: plaintext beside an encrypted wallet, and
+    // the reverse.
+    std::fs::copy(plain.join("voting.db"), sealed.join("voting.db")).unwrap();
+    assert_eq!(voting(runtime, "", encrypted).unwrap_err(), "STORAGE_KEY_MISMATCH");
+    std::fs::write(plain.join("voting.db"), &bytes).unwrap();
+    assert_eq!(voting(runtime, "", plaintext).unwrap_err(), "STORAGE_KEY_MISMATCH");
+
+    for generation in [encrypted, plaintext] { call(runtime, "storage_close", &[Value::U32(generation)]).unwrap(); }
+    zcashjs_bindings_native::runtime_destroy(runtime);
+    std::fs::remove_dir_all(&root).unwrap();
 }

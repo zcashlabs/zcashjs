@@ -8,8 +8,14 @@
 //!   AAD = frame header || sequence (LE u64); parsing stops at the first bad frame.
 //! - Header: "ZJSWENC1", kind byte, zero padding, 32-byte salt at 16, truncated
 //!   HMAC-SHA256 check at 48. File key = HKDF-SHA256(master, salt, info).
-//! Only those two files, in directories registered with a key, are encrypted; every
-//! other file and all locking pass through to the platform's default VFS. Encrypted
+//! - `voting.db` / `voting.db-journal` (zcash_voting's database, voting engine only):
+//!   the same two formats as kinds 3 and 4, so their file keys are domain-separated
+//!   from the wallet's under the same master key.
+//! Only those files, in directories registered with a key, are encrypted; every
+//! other file and all locking pass through to the platform's default VFS, except
+//! WAL files (`-wal`, `-shm`), which a registered directory refuses: they would hold
+//! plaintext pages. The encrypted files offer no shared memory, so SQLite keeps a
+//! rollback journal for them. Encrypted
 //! files report a 4096-byte sector and no atomic/powersafe guarantees, so SQLite's
 //! journal restores any torn block write.
 use aes_gcm::aead::{AeadInPlace, KeyInit};
@@ -120,12 +126,39 @@ pub fn register(directory: &Path, keys: Keys) -> Result<(), String> {
 pub fn forget(directory: &Path) {
     if let Ok(mut d) = DIRECTORIES.lock() { d.as_mut().map(|d| d.remove(directory)); }
 }
-fn keys_for(path: &Path) -> Option<(Arc<Keys>, u8)> {
-    let kind = match path.file_name()?.to_str()? { "wallet.db" => 1, "wallet.db-journal" => 2, _ => return None };
-    let keys = DIRECTORIES.lock().ok()?.as_ref()?.get(path.parent()?)?.clone();
-    Some((keys, kind))
+/// Encrypted file kinds: odd kinds are databases (page format), even kinds their
+/// rollback journals (log format).
+pub const WALLET: u8 = 1;
+pub const VOTING: u8 = 3;
+pub fn kind_of(name: &str) -> Option<u8> {
+    match name {
+        "wallet.db" => Some(WALLET), "wallet.db-journal" => Some(WALLET + 1),
+        "voting.db" => Some(VOTING), "voting.db-journal" => Some(VOTING + 1),
+        _ => None,
+    }
 }
-pub fn encrypted(path: &Path) -> bool { keys_for(path).is_some_and(|(_, kind)| kind == 1) }
+const fn is_database(kind: u8) -> bool { kind % 2 == 1 }
+fn registered(directory: &Path) -> Option<Arc<Keys>> {
+    DIRECTORIES.lock().ok()?.as_ref()?.get(directory)?.clone().into()
+}
+fn keys_for(path: &Path) -> Option<(Arc<Keys>, u8)> {
+    let kind = kind_of(path.file_name()?.to_str()?)?;
+    Some((registered(path.parent()?)?, kind))
+}
+/// Whether `path` is a database this VFS encrypts (its directory has keys).
+pub fn encrypted(path: &Path) -> bool { keys_for(path).is_some_and(|(_, kind)| is_database(kind)) }
+/// Whether `directory` holds an encrypted wallet.
+#[cfg(feature = "voting")]
+pub fn encrypted_directory(directory: &Path) -> bool { registered(directory).is_some() }
+/// The keys of an encrypted directory, for admitting its files before SQLite opens them.
+#[cfg(feature = "voting")]
+pub fn admit(directory: &Path, kind: u8, header: &[u8]) -> Result<(), AdmitError> {
+    registered(directory).ok_or(AdmitError::Io)?.admit(kind, header).map(|mut key| key.fill(0))
+}
+fn wal_file(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("-wal") || n.ends_with("-shm"))
+        && path.parent().is_some_and(|d| registered(d).is_some())
+}
 
 // ---- encrypted file state (ports of PageFile / LogFile) -------------------------
 
@@ -159,16 +192,16 @@ impl Real {
 
 const IOERR: c_int = ffi::SQLITE_IOERR;
 
-struct PageFile { keys: Arc<Keys>, key: Option<[u8; 32]>, length: u64 }
+struct PageFile { keys: Arc<Keys>, kind: u8, key: Option<[u8; 32]>, length: u64 }
 impl PageFile {
-    fn open(real: &Real, keys: Arc<Keys>) -> Result<Self, c_int> {
+    fn open(real: &Real, keys: Arc<Keys>, kind: u8) -> Result<Self, c_int> {
         let physical = real.size()?;
-        let mut file = PageFile { keys, key: None, length: 0 };
+        let mut file = PageFile { keys, kind, key: None, length: 0 };
         if physical == 0 { return Ok(file); }
         if physical < HEADER as u64 { return Err(IOERR); }
         let mut header = [0u8; HEADER];
         if real.read(&mut header, 0)? != HEADER { return Err(IOERR); }
-        file.key = Some(file.keys.admit(1, &header).map_err(|_| IOERR)?);
+        file.key = Some(file.keys.admit(file.kind, &header).map_err(|_| IOERR)?);
         let body = physical - HEADER as u64;
         let (blocks, tail) = (body / FRAME, body % FRAME);
         // A tail without room for any ciphertext is an interrupted append; ignore it.
@@ -186,7 +219,7 @@ impl PageFile {
     }
     fn write_block(&mut self, real: &Real, index: u64, plain: &[u8]) -> Result<(), c_int> {
         if self.key.is_none() {
-            let (header, key) = self.keys.header(1);
+            let (header, key) = self.keys.header(self.kind);
             real.write(&header, 0)?;
             self.key = Some(key);
         }
@@ -263,10 +296,10 @@ impl PageFile {
 }
 impl Drop for PageFile { fn drop(&mut self) { if let Some(k) = self.key.as_mut() { *k = [0; 32]; } } }
 
-struct LogFile { keys: Arc<Keys>, key: Option<[u8; 32]>, data: Vec<u8>, length: usize, end: u64, sequence: u64 }
+struct LogFile { keys: Arc<Keys>, kind: u8, key: Option<[u8; 32]>, data: Vec<u8>, length: usize, end: u64, sequence: u64 }
 impl LogFile {
-    fn open(real: &Real, keys: Arc<Keys>, read_only: bool) -> Result<Self, c_int> {
-        let mut file = LogFile { keys, key: None, data: Vec::new(), length: 0, end: 0, sequence: 0 };
+    fn open(real: &Real, keys: Arc<Keys>, kind: u8, read_only: bool) -> Result<Self, c_int> {
+        let mut file = LogFile { keys, kind, key: None, data: Vec::new(), length: 0, end: 0, sequence: 0 };
         let physical = real.size()?;
         if physical == 0 { return Ok(file); }
         if physical < HEADER as u64 {
@@ -277,7 +310,7 @@ impl LogFile {
         let mut bytes = vec![0u8; physical as usize];
         if real.read(&mut bytes, 0)? != bytes.len() { return Err(IOERR); }
         let parsed = (|| -> Result<(), c_int> {
-            file.key = Some(file.keys.admit(2, &bytes[..HEADER]).map_err(|_| IOERR)?);
+            file.key = Some(file.keys.admit(file.kind, &bytes[..HEADER]).map_err(|_| IOERR)?);
             file.end = HEADER as u64;
             while file.end as usize + LOG_FRAME_HEADER + NONCE + TAG <= bytes.len() {
                 let at = file.end as usize;
@@ -326,7 +359,7 @@ impl LogFile {
     }
     fn append(&mut self, real: &Real, flags: u32, offset: u64, plain: &[u8]) -> Result<(), c_int> {
         if self.key.is_none() {
-            let (header, key) = self.keys.header(2);
+            let (header, key) = self.keys.header(self.kind);
             real.write(&header, 0)?;
             self.key = Some(key);
             self.end = HEADER as u64;
@@ -488,11 +521,12 @@ fn base(vfs: *mut ffi::sqlite3_vfs) -> *mut ffi::sqlite3_vfs { unsafe { (*vfs).p
 
 unsafe extern "C" fn v_open(vfs: *mut ffi::sqlite3_vfs, name: *const c_char, file: *mut ffi::sqlite3_file, flags: c_int, out: *mut c_int) -> c_int {
     let base = base(vfs);
-    let target = if name.is_null() { None } else {
-        unsafe { CStr::from_ptr(name) }.to_str().ok().map(PathBuf::from).and_then(|p| keys_for(&p))
-    };
+    let path = if name.is_null() { None } else { unsafe { CStr::from_ptr(name) }.to_str().ok().map(PathBuf::from) };
+    // A WAL beside encrypted databases would hold their pages in plaintext.
+    if path.as_deref().is_some_and(wal_file) { return ffi::SQLITE_CANTOPEN; }
+    let target = path.as_deref().and_then(keys_for);
     let wanted = flags & (ffi::SQLITE_OPEN_MAIN_DB | ffi::SQLITE_OPEN_MAIN_JOURNAL);
-    let Some((keys, kind)) = target.filter(|(_, kind)| wanted == if *kind == 1 { ffi::SQLITE_OPEN_MAIN_DB } else { ffi::SQLITE_OPEN_MAIN_JOURNAL }) else {
+    let Some((keys, kind)) = target.filter(|(_, kind)| wanted == if is_database(*kind) { ffi::SQLITE_OPEN_MAIN_DB } else { ffi::SQLITE_OPEN_MAIN_JOURNAL }) else {
         // Not an encrypted wallet file: the platform VFS owns this file entirely.
         return unsafe { ((*base).xOpen.unwrap())(base, name, file, flags, out) };
     };
@@ -508,7 +542,7 @@ unsafe extern "C" fn v_open(vfs: *mut ffi::sqlite3_vfs, name: *const c_char, fil
     if rc != ffi::SQLITE_OK { return rc; }
     let real_file = Real(real);
     let read_only = flags & ffi::SQLITE_OPEN_READONLY != 0;
-    let opened = if kind == 1 { PageFile::open(&real_file, keys).map(Encrypted::Page) } else { LogFile::open(&real_file, keys, read_only).map(Encrypted::Log) };
+    let opened = if is_database(kind) { PageFile::open(&real_file, keys, kind).map(Encrypted::Page) } else { LogFile::open(&real_file, keys, kind, read_only).map(Encrypted::Log) };
     match opened {
         Ok(encrypted) => unsafe {
             (*f).state = Box::into_raw(Box::new(State { file: encrypted, read_only }));

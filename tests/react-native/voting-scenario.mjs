@@ -29,10 +29,10 @@ const directory = mkdtempSync(join(tmpdir(), 'zcash-rn-voting-'));
 const results = {};
 try {
   const wallet = await sdk.createWalletClient('http://127.0.0.1:1', {
-    network: 'testnet', storage: { kind: 'native-filesystem', path: join(directory, 'wallet') },
+    network: 'testnet', storage: { kind: 'native-filesystem', path: join(directory, 'wallet'), encryptionKey: new Uint8Array(32).fill(7) },
   });
   try {
-    const voting = await createVoting(wallet, { config: SOURCE, network: 'testnet', path: join(directory, 'voting.db'), walletId: 'wallet-1', fetch: fetchStub });
+    const voting = await createVoting(wallet, { config: SOURCE, network: 'testnet', walletId: 'wallet-1', fetch: fetchStub });
     try {
       check(voting.rounds().some(r => r.roundId === ROUND_ID), 'signed round listed');
       const round = await voting.round(ROUND_ID);
@@ -52,6 +52,7 @@ try {
     try { await createVoting({}, { config: SOURCE, network: 'testnet', path: 'x', walletId: 'w' }); } catch (error) { unavailable = error.code; }
     results.withoutEngine = unavailable;
   } finally { await wallet.close(); }
+  results.votingHeader = readFileSync(join(directory, 'wallet', 'voting.db')).subarray(0, 9).toString('latin1');
 } finally {
   rmSync(directory, { recursive: true, force: true });
   globalThis.__zakuraNativeClose?.();
