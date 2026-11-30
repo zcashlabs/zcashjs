@@ -115,3 +115,32 @@ fn the_delegation_pipeline_binds_to_the_open_wallet() {
     zcashjs_bindings_core::api::storage_close(generation).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn eligibility_and_bundle_setup_read_the_accounts_wallet_state() {
+    let root = scratch("eligibility");
+    let generation = open_wallet(&root);
+    let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+    let created: serde_json::Value = serde_json::from_str(&zcashjs_bindings_core::api::signer_create_account(
+        generation, "account_import_hd", r#"{"accountIndex":0,"birthday":"fullScan","name":"voter"}"#, mnemonic.as_bytes().to_vec(), Vec::new(),
+    ).unwrap()).unwrap();
+    let account = created["account"]["id"].as_str().unwrap();
+    let database = session::open(root.join("voting.db").to_str().unwrap(), "wallet-1").unwrap();
+    let tree_state = <zcash_voting::backend::zcash_client_backend::proto::service::TreeState as prost::Message>::encode_to_vec(
+        &zcash_voting::backend::zcash_client_backend::proto::service::TreeState { network: "regtest".into(), height: 100, ..Default::default() },
+    );
+    let request = serde_json::json!({
+        "network": "regtest",
+        "roundParams": { "vote_round_id": ROUND_ID, "snapshot_height": 100, "ea_pk": vec![1u8; 32], "nc_root": vec![0u8; 32], "nullifier_imt_root": vec![0u8; 32] },
+        "roundName": "test", "anchorTreeState": hex::encode(tree_state), "accountUuid": account,
+    })
+    .to_string();
+    for result in [session::eligibility(generation, database, &request), session::setup_bundles(generation, database, &request)] {
+        let error = result.unwrap_err();
+        assert!(error.contains("not synced to voting snapshot height 100"), "{error}");
+    }
+    assert_eq!(session::eligibility(generation, database, "{}").unwrap_err(), "INVALID_ARGUMENT");
+    session::close(database).unwrap();
+    zcashjs_bindings_core::api::storage_close(generation).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}

@@ -185,3 +185,60 @@ pub fn delegation_pipeline(
     DelegationPipeline::new(voting_db, core_wallet(generation)?, lwd, account_uuid, hotkey, recoverable_bundle_policy_v1(), session)
         .map_err(|e| e.to_string())
 }
+
+/// What the host supplies to bind the delegation pipeline to a round.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PipelineRequest {
+    pub network: String,
+    pub round_params: VotingRoundParams,
+    pub round_name: String,
+    /// The `TreeState` protobuf at the snapshot height, hex.
+    pub anchor_tree_state: String,
+    pub account_uuid: String,
+    /// The app's stored hotkey secret, hex; needed from delegation on.
+    #[serde(default)]
+    pub hotkey_secret: Option<String>,
+}
+
+fn pipeline(generation: u32, database: u32, request: &str) -> Result<DelegationPipeline<CoreWallet>, String> {
+    let request: PipelineRequest = serde_json::from_str(request).map_err(|_| "INVALID_ARGUMENT")?;
+    let network = network(&request.network)?;
+    let tree_state_bytes = hex::decode(&request.anchor_tree_state).map_err(|_| "INVALID_ARGUMENT")?;
+    let anchor_tree_state =
+        <zcash_voting::backend::zcash_client_backend::proto::service::TreeState as prost::Message>::decode(
+            tree_state_bytes.as_slice(),
+        )
+        .map_err(|_| "INVALID_ARGUMENT")?;
+    let hotkey = match &request.hotkey_secret {
+        Some(secret) => {
+            let secret = zeroize::Zeroizing::new(hex::decode(secret).map_err(|_| "INVALID_ARGUMENT")?);
+            Some(VotingHotkey::from_stored_secret(&secret, network).map_err(|e| e.to_string())?)
+        }
+        None => None,
+    };
+    let lwd = DelegationLwdInputs::from_anchor_tree_state(network, request.round_params, &request.round_name, &anchor_tree_state)
+        .map_err(|e| e.to_string())?;
+    delegation_pipeline(generation, database, lwd, &request.account_uuid, hotkey, None)
+}
+
+/// Whether the account can vote in the round, without persisting anything.
+pub fn eligibility(generation: u32, database: u32, request: &str) -> Result<String, String> {
+    let report = pipeline(generation, database, request)?.eligibility().map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "distinctNotes": report.eligibility.distinct_note_count,
+        "eligibleWeightZatoshi": report.eligibility.eligible_weight,
+        "eligible": report.eligibility.is_eligible(),
+        "skippedSuffixBundles": report.skipped_suffix_bundles,
+        "skippedSuffixNotes": report.skipped_suffix_notes,
+        "skippedSuffixValueZatoshi": report.skipped_suffix_value_zatoshi,
+    })
+    .to_string())
+}
+
+/// Creates or validates the round's delegation bundles from the account's
+/// eligible notes at the snapshot (the driver's `needs_bundle_setup`).
+pub fn setup_bundles(generation: u32, database: u32, request: &str) -> Result<String, String> {
+    let layout = pipeline(generation, database, request)?.setup_bundles().map_err(|e| e.to_string())?;
+    serde_json::to_string(&layout).map_err(|e| e.to_string())
+}
