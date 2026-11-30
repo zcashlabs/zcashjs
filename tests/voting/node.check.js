@@ -21,6 +21,7 @@ test('voting runs on Node in the voting engine with JavaScript serving its netwo
   assert.equal(results.driverRequests, 0);
   assert.ok(results.proposals > 0);
   assert.equal(results.secondOwner, 'STORAGE_BUSY');
-  assert.ok(results.outsideRoot, 'a path outside the engine root is refused');
+  assert.ok(results.outsideRoot, 'a path through a symlink out of the engine root is refused');
+  assert.deepEqual(results.outsideFiles, []);
   assert.deepEqual(results.files, ['voting.db', 'wallet']);
 });

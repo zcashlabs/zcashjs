@@ -1,7 +1,7 @@
 // The voting package on Node: the SDK's Node build with the wallet on the voting
 // engine (wasm32-wasip1-threads, @zcashlabs/zcash.js-voting/engine), fetch serving
 // Valar's staging config and a staging round (bindings/crates/voting/tests/fixtures).
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -23,6 +23,7 @@ const sdk = await import('../../dist/src/index.js');
 const { createVoting } = await import('../../packages/voting/index.js');
 const { createEngine } = await import('../../packages/voting/engine/node.js');
 const root = mkdtempSync(join(tmpdir(), 'zcash-node-voting-'));
+const outside = mkdtempSync(join(tmpdir(), 'zcash-node-voting-outside-'));
 const engine = createEngine({ wasm: process.env.ZAKURA_VOTING_WASM, root });
 const results = {};
 try {
@@ -48,14 +49,19 @@ try {
       results.driverRequests = requests.length - before;
       results.proposals = round.proposals.length;
     } finally { await voting.close(); }
+    // `/..` is `/` inside the engine; a symlink leading out of its root is refused.
+    symlinkSync(outside, join(root, 'escape'));
     let escaped;
-    try { await createVoting(wallet, { engine, config: SOURCE, network: 'testnet', path: '/../outside.db', walletId: 'w', fetch: fetchStub }); }
+    try { await createVoting(wallet, { engine, config: SOURCE, network: 'testnet', path: '/escape/voting.db', walletId: 'w', fetch: fetchStub }); }
     catch (error) { escaped = error.code ?? error.message; }
+    rmSync(join(root, 'escape'));
     results.outsideRoot = escaped;
+    results.outsideFiles = readdirSync(outside);
   } finally { await wallet.close(); }
 } finally {
   await engine.close();
-  results.files = (await import('node:fs')).readdirSync(root).sort();
+  results.files = readdirSync(root).sort();
   rmSync(root, { recursive: true, force: true });
+  rmSync(outside, { recursive: true, force: true });
 }
 console.log(JSON.stringify(results));
