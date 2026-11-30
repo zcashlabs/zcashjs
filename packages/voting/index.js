@@ -103,8 +103,8 @@ export async function createVoting(wallet, options) {
   const identity = json(await call('identity', []));
   if (identity.voting !== true) throw failure('RUNTIME_UNAVAILABLE', 'The native engine was built without voting.');
   const { config: source, network, path, walletId, fetch: fetchImpl = globalThis.fetch, signal } = options ?? {};
-  if (typeof source !== 'string' || !['mainnet', 'testnet', 'regtest'].includes(network) || typeof path !== 'string'
-    || typeof walletId !== 'string' || !walletId) throw failure('INVALID_ARGUMENT');
+  if (typeof source !== 'string' || !['mainnet', 'testnet', 'regtest'].includes(network)
+    || (path !== undefined && typeof path !== 'string') || typeof walletId !== 'string' || !walletId) throw failure('INVALID_ARGUMENT');
   const owned = async (name, args) => decodeResult(await transport.start(engine.runtime, name, encodeArgs(args)));
 
   // Static config (pinned by its source), then the first dynamic mirror that resolves.
@@ -120,7 +120,8 @@ export async function createVoting(wallet, options) {
     } catch (error) { lastError = error; }
   }
   if (!config) throw lastError ?? failure('TRANSPORT_ERROR');
-  const database = await owned('voting_open', [path, walletId]);
+  // No path: voting.db in the wallet's directory, encrypted with the wallet's key when it is.
+  const database = await owned('voting_open', [path ?? '', walletId, engine.generation]);
   const rounds = new Map();
   let closed = false;
   const open = () => { if (closed) throw failure('CLOSED'); };

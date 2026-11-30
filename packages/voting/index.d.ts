@@ -5,8 +5,11 @@ export interface VotingOptions {
   /** Pinned static config source, e.g. `https://…/static-voting-config.json?checksum=sha256:<hex>`. */
   config: string;
   network: 'mainnet' | 'testnet' | 'regtest';
-  /** Voting database file, for example beside the wallet. */
-  path: string;
+  /**
+   * Voting database file. Defaults to `voting.db` in the wallet's directory, which
+   * an encrypted wallet requires: its voting data is encrypted with the wallet's key.
+   */
+  path?: string;
   /** Scopes this wallet's voting state within the database. */
   walletId: string;
   fetch?: typeof fetch;

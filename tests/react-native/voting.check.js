@@ -21,4 +21,5 @@ test('voting runs in the wallet\'s native engine with JavaScript serving its net
   assert.equal(results.driverRequests, 0);
   assert.ok(results.proposals > 0);
   assert.equal(results.withoutEngine, 'RUNTIME_UNAVAILABLE');
+  assert.equal(results.votingHeader, 'ZJSWENC1\x03', 'voting.db encrypted with the wallet key');
 });

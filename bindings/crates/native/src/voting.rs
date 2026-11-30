@@ -27,7 +27,17 @@ fn chain_endpoints(source: &str, static_bytes: &[u8], dynamic_bytes: &[u8]) -> R
 
 pub fn call(name: &str, a: &Args) -> Option<Outcome> {
     let r = match name {
-        "voting_open" => a.check(2).and_then(|()| session::open(a.str(0)?, a.str(1)?).map(Value::U32)),
+        // (path, walletId, walletGeneration): an empty path is voting.db in the wallet's
+        // directory, encrypted with the wallet's key when the wallet is encrypted.
+        "voting_open" => a.check(3).and_then(|()| {
+            let target = crate::storage::voting_database(a.opt_u32(2)?, a.str(0)?)?;
+            let handle = session::open(&target.open_as, a.str(1)?)?;
+            if let Err(error) = crate::storage::voting_sealed(&target) {
+                let _ = session::close(handle);
+                return Err(error);
+            }
+            Ok(Value::U32(handle))
+        }),
         "voting_close" => a.check(1).and_then(|()| session::close(a.u32(0)?).map(|()| Value::None)),
         // (database, network, source, staticConfig, dynamicConfig, roundId, roundResponse, roundName)
         "voting_round_ensure" => a.check(8).and_then(|()| {

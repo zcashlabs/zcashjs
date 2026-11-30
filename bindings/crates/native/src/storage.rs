@@ -193,3 +193,74 @@ pub fn close(generation: u32) -> Result<(), String> {
     LEASES.with(|l| l.borrow_mut().remove(&generation));
     result
 }
+
+/// The directory of wallet `generation`, opened from disk on this owner thread.
+#[cfg(feature = "voting")]
+pub fn directory(generation: u32) -> Option<PathBuf> {
+    LEASES.with(|l| l.borrow().get(&generation).map(|lease| lease.directory.clone()))
+}
+
+/// A voting database to open with zcash_voting, beside an encrypted wallet or not.
+#[cfg(feature = "voting")]
+pub struct VotingDatabase { pub open_as: String, pub file: PathBuf, pub encrypted: bool }
+
+/// Resolves where wallet `generation` keeps its voting database: `path`, or
+/// `voting.db` in the wallet's directory when `path` is empty. An encrypted wallet's
+/// voting data is encrypted with the wallet's key (its own file kinds, so its own
+/// file keys), which needs it in the wallet's directory as `voting.db`; anywhere
+/// else is refused rather than left in plaintext. Admission runs before SQLite
+/// opens anything, as for the wallet.
+#[cfg(feature = "voting")]
+pub fn voting_database(generation: Option<u32>, path: &str) -> Result<VotingDatabase, String> {
+    let wallet = generation.and_then(directory);
+    let file = if path.is_empty() {
+        wallet.clone().ok_or("INVALID_ARGUMENT")?.join("voting.db")
+    } else {
+        let path = Path::new(path);
+        if !path.is_absolute() { return Err("INVALID_ARGUMENT".into()); }
+        let name = path.file_name().ok_or("INVALID_ARGUMENT")?;
+        std::fs::canonicalize(path.parent().ok_or("INVALID_ARGUMENT")?).map_err(|e| io_code(&e))?.join(name)
+    };
+    let parent = file.parent().ok_or("INVALID_ARGUMENT")?;
+    let encrypted_wallet = wallet.as_deref().is_some_and(crate::vfs::encrypted_directory);
+    let encrypted = crate::vfs::encrypted(&file);
+    if encrypted_wallet && !encrypted { return Err("INVALID_ARGUMENT".into()); }
+    let journal = PathBuf::from(format!("{}-journal", file.to_str().ok_or("INVALID_ARGUMENT")?));
+    for (path, kind) in [(&file, crate::vfs::VOTING), (&journal, crate::vfs::VOTING + 1)] {
+        let Some(bytes) = header(path)? else { continue };
+        if bytes.is_empty() { continue; }
+        let sealed = bytes.len() >= 8 && bytes[..8] == crate::vfs::MAGIC[..];
+        if !encrypted {
+            if sealed && kind == crate::vfs::VOTING { return Err(KEY_MISMATCH.into()); }
+            continue;
+        }
+        if bytes.len() >= SQLITE_MAGIC.len() && bytes[..SQLITE_MAGIC.len()] == SQLITE_MAGIC[..] { return Err(KEY_MISMATCH.into()); }
+        if bytes.len() < crate::vfs::HEADER {
+            if kind == crate::vfs::VOTING { return Err("STORAGE_ERROR".into()); }
+            continue;
+        }
+        crate::vfs::admit(parent, kind, &bytes).map_err(|e| e.to_string())?;
+    }
+    let text = file.to_str().ok_or("INVALID_ARGUMENT")?;
+    let open_as = if encrypted { format!("file:{}?vfs={}", uri_path(text), crate::vfs::NAME) } else { text.to_string() };
+    Ok(VotingDatabase { open_as, file, encrypted })
+}
+
+/// After zcash_voting opened (and migrated) it: fail closed if an encrypted
+/// wallet's voting database is not encrypted on disk.
+#[cfg(feature = "voting")]
+pub fn voting_sealed(database: &VotingDatabase) -> Result<(), String> {
+    if database.encrypted && !header(&database.file)?.is_some_and(|bytes| bytes.starts_with(crate::vfs::MAGIC)) {
+        return Err("STORAGE_ERROR".into());
+    }
+    Ok(())
+}
+
+/// Percent-encodes a filesystem path for an SQLite URI.
+#[cfg(feature = "voting")]
+fn uri_path(path: &str) -> String {
+    path.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    }).collect()
+}

@@ -28,15 +28,16 @@ const engine = createEngine({ wasm: process.env.ZAKURA_VOTING_WASM, root });
 const results = {};
 try {
   const wallet = await sdk.createWalletClient('http://127.0.0.1:1', {
-    network: 'testnet', runtime: { engine }, storage: { kind: 'native-filesystem', path: '/wallet' },
+    network: 'testnet', runtime: { engine }, storage: { kind: 'native-filesystem', path: '/wallet', encryptionKey: new Uint8Array(32).fill(7) },
   });
   try {
     let busy;
     try {
-      await sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', runtime: { engine }, storage: { kind: 'native-filesystem', path: '/wallet' } });
+      await sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', runtime: { engine }, storage: { kind: 'native-filesystem', path: '/wallet', encryptionKey: new Uint8Array(32).fill(7) } });
     } catch (error) { busy = error.code; }
     results.secondOwner = busy;
-    const voting = await createVoting(wallet, { engine, config: SOURCE, network: 'testnet', path: '/voting.db', walletId: 'wallet-1', fetch: fetchStub });
+    // No path: voting.db in the encrypted wallet's directory, under the wallet's key.
+    const voting = await createVoting(wallet, { engine, config: SOURCE, network: 'testnet', walletId: 'wallet-1', fetch: fetchStub });
     try {
       check(voting.rounds().some(r => r.roundId === ROUND_ID), 'signed round listed');
       const round = await voting.round(ROUND_ID);
@@ -49,11 +50,17 @@ try {
       results.driverRequests = requests.length - before;
       results.proposals = round.proposals.length;
     } finally { await voting.close(); }
+    let elsewhere;
+    try { await createVoting(wallet, { engine, config: SOURCE, network: 'testnet', path: '/voting.db', walletId: 'w', fetch: fetchStub }); }
+    catch (error) { elsewhere = error.code; }
+    results.encryptedElsewhere = elsewhere;
     // `/..` is `/` inside the engine; a symlink leading out of its root is refused.
     symlinkSync(outside, join(root, 'escape'));
+    const plain = await sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', runtime: { engine }, storage: { kind: 'native-filesystem', path: '/plain' } });
     let escaped;
-    try { await createVoting(wallet, { engine, config: SOURCE, network: 'testnet', path: '/escape/voting.db', walletId: 'w', fetch: fetchStub }); }
+    try { await createVoting(plain, { engine, config: SOURCE, network: 'testnet', path: '/escape/voting.db', walletId: 'w', fetch: fetchStub }); }
     catch (error) { escaped = error.code ?? error.message; }
+    await plain.close();
     rmSync(join(root, 'escape'));
     results.outsideRoot = escaped;
     results.outsideFiles = readdirSync(outside);
@@ -61,6 +68,8 @@ try {
 } finally {
   await engine.close();
   results.files = readdirSync(root).sort();
+  results.walletFiles = readdirSync(join(root, 'wallet')).sort();
+  results.votingHeader = readFileSync(join(root, 'wallet', 'voting.db')).subarray(0, 9).toString('latin1');
   rmSync(root, { recursive: true, force: true });
   rmSync(outside, { recursive: true, force: true });
 }
