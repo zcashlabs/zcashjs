@@ -278,6 +278,55 @@ test('reorg replay starts at the native actual checkpoint, not the requested anc
   assert.deepEqual(replayed, [97, 98, 99, 100]);
 });
 
+// #29: after the source's tip rolls back one block, the wallet still held the orphaned
+// block and its tip, so confirmations (and spendability) counted a block that no longer exists.
+function rollbackFixture({ scanned = 100, tipHeight = scanned } = {}) {
+  const hash = '01'.repeat(32);
+  const state = { scanned, tipHeight, revision: 0, rewinds: [] };
+  const session = { scan: {
+    async state() { return { revision: String(state.revision), tipHeight: state.tipHeight,
+      maxScannedHeight: state.scanned, fullyScannedHeight: state.scanned }; },
+    async block({ height }) { return { revision: String(state.revision), point: height <= state.scanned ? { height, hash } : null }; },
+    async rewind({ requestedPoint }) {
+      state.rewinds.push(requestedPoint.height);
+      state.scanned = Math.min(state.scanned, requestedPoint.height); state.tipHeight = state.scanned; state.revision++;
+      return { revision: String(state.revision), point: { height: state.scanned, hash } };
+    },
+    async plan({ target }) { return { revision: String(state.revision), ranges: state.scanned >= target.height ? []
+      : [{ start: state.scanned + 1, endExclusive: target.height + 1, priorState: { height: state.scanned, hash } }] }; },
+    async ingest({ blocks }) { state.scanned += blocks.length; state.revision++; },
+    async complete() { return { revision: String(++state.revision) }; },
+  }, enhancement: { async requests() { return { revision: String(state.revision), requests: [] }; } } };
+  const light = {
+    async getTreeState({ height }) { return { point: { height, hash }, encoded: new Uint8Array() }; },
+    async *streamCompactBlocks({ fromHeight, toHeight }) {
+      for (let height = fromHeight; height <= toHeight; height++) yield { point: { height, hash }, encoded: new Uint8Array([height]) };
+    },
+  };
+  return { state, session, light, hash };
+}
+
+test('a tip sync after a one-block rollback rewinds the orphaned block (#29)', async () => {
+  const { state, session, light, hash } = rollbackFixture();
+  await syncWallet(session, light, { height: 99, hash }, undefined, 16, undefined, true);
+  assert.deepEqual(state.rewinds, [99]);
+  assert.equal(state.tipHeight, 99);
+});
+
+test('a stale known tip above the source rewinds to the last scanned block (#29)', async () => {
+  const { state, session, light, hash } = rollbackFixture({ scanned: 97, tipHeight: 100 });
+  await syncWallet(session, light, { height: 99, hash }, undefined, 16, undefined, true);
+  assert.deepEqual(state.rewinds, [97]);
+  assert.equal(state.scanned, 99);
+});
+
+test('an explicit historical target leaves later wallet blocks alone (#29)', async () => {
+  const { state, session, light, hash } = rollbackFixture();
+  await syncWallet(session, light, { height: 99, hash });
+  assert.deepEqual(state.rewinds, []);
+  assert.equal(state.scanned, 100);
+});
+
 test('finite sync follows native ranges in bounded batches and visits persistent status requests once', async () => {
   const hash = '03'.repeat(32), target = { height: 20, hash };
   let scanned = 0, revision = 0, applications = 0, pins = 0;
