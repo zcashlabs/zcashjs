@@ -1,0 +1,18 @@
+[package]
+name = "zcashjs-bindings-voting"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Shielded coin-holder voting for zcash.js, over Valar's zcash_voting with host-supplied transports"
+
+[dependencies]
+# Network-free build: the host (zcash.js) supplies every transport.
+zcash_voting = { git = "https://github.com/jp4g/zcash_voting", branch = "feat/optional-builtin-network", default-features = false, features = ["zakura-backend"] }
+
+# WebAssembly: take randomness from the JS host, as zcashjs-bindings-wasm does.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+uuid = { version = "1", features = ["js"] }

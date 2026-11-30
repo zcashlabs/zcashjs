@@ -46,3 +46,9 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# Valar's zcash_voting and Zakura's zakura-wallet-lib from our forks until
+# valargroup/zcash_voting#415 and zakura-core/wallet-libraries#410 are released.
+allow-git = [
+  "https://github.com/jp4g/zcash_voting",
+  "https://github.com/jp4g/wallet-libraries",
+]
