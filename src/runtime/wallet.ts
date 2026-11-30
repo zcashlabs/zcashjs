@@ -200,12 +200,15 @@ export function walletStorage(value: unknown, native = reactNative): WalletStora
   }
   const name = storage[node ? 'path' : 'name'];
   const key = storage.encryptionKey;
-  if (key !== undefined && !node) throw unavailable();
   if (key !== undefined && (!(key instanceof Uint8Array) || key.length !== 32)) throw invalidArgument();
   if (Object.keys(storage).length !== (key === undefined ? 2 : 3) || typeof name !== 'string' || !name.length
     || name.includes('\0') || (!node && !/^[a-zA-Z0-9_-]{1,128}$/.test(name))) throw invalidArgument();
-  if (!node) return { kind: 'browser-opfs', name };
   // Defensive copy: the caller may clear its key after the factory returns.
+  if (!node) {
+    return key === undefined
+      ? { kind: 'browser-opfs', name }
+      : { kind: 'browser-opfs', name, encryptionKey: Uint8Array.from(key) };
+  }
   return key === undefined
     ? { kind: 'node-filesystem', path: name }
     : { kind: 'node-filesystem', path: name, encryptionKey: Uint8Array.from(key) };

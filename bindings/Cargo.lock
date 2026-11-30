@@ -3038,9 +3038,13 @@ dependencies = [
 name = "zcashjs-bindings-wasm"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "getrandom 0.4.3",
+ "hkdf",
+ "hmac 0.12.1",
  "rayon",
  "rusqlite",
+ "sha2 0.10.9",
  "time",
  "uuid",
  "wasm-bindgen",

@@ -236,13 +236,14 @@ export interface LightClient {
 /** Bundled SQLite in wallet WASM; never an injected native SQLite connection.
  * Node filesystem and OPFS are intended durable modes, pending F3 qualification.
  * Memory is explicitly ephemeral; no silent fallback or secret vault.
- * `encryptionKey` (32 bytes, Node filesystem only) enables authenticated at-rest
- * encryption of the database and journal. The application owns key derivation and
+ * `encryptionKey` (32 bytes; Node filesystem, browser OPFS and native storage) enables
+ * authenticated at-rest encryption of the database and journal, in one format for all
+ * three. The application owns key derivation and
  * custody; the SDK copies the key and clears its copy after admission.
  */
 export type WalletStorage
   = | { readonly kind: 'node-filesystem'; readonly path: string; readonly encryptionKey?: Uint8Array }
-    | { readonly kind: 'browser-opfs'; readonly name: string }
+    | { readonly kind: 'browser-opfs'; readonly name: string; readonly encryptionKey?: Uint8Array }
     /** React Native, or a native `runtime.engine`: an absolute directory path in the engine's storage. */
     | { readonly kind: 'native-filesystem'; readonly path: string; readonly encryptionKey?: Uint8Array }
     | { readonly kind: 'memory' };

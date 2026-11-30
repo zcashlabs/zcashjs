@@ -32,6 +32,8 @@ jobs:
           restore-keys: sdk-native-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
       - run: npm run check
+      # Encrypted browser-opfs wallets in headless Firefox (#33); Firefox comes with the runner.
+      - run: node --test tests/wallet/opfs-encryption.check.js
       # The native build is Linux-only; the built SDK (portable WASM + JS glue) is
       # what other platforms consume, so share it with the storage job below.
       - uses: actions/upload-artifact@v4

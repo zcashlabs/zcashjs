@@ -2,8 +2,10 @@ import type { InitializedViews, InitializedSigners } from '../wallet/session.js'
 import { errorTag } from '../errors.js';
 import { installWalletWorker } from '../wallet/worker.js';
 import { sameRecord, walletProfile } from './wallet-profile.js';
-import { checkUnencryptedStorage, encryptStorage, ENCRYPTION_KEY_BYTES, KEY_MISMATCH } from './encrypted-storage.js';
-import type { StorageBackend } from './encrypted-storage.js';
+import {
+  checkUnencryptedStorage, encryptStorage, ENCRYPTION_KEY_BYTES, KEY_MISMATCH, nodePrimitives,
+} from './encrypted-storage.js';
+import type { StorageBackend, StoragePrimitives } from './encrypted-storage.js';
 import type { WalletRuntimeIdentity } from './wallet-profile.js';
 
 const node = typeof (globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node === 'string';
@@ -26,6 +28,8 @@ let api: {
   finishThreaded(): ReturnType<typeof api.initializeWalletRuntime>;
   viewsForStorage(storage: unknown): InitializedViews;
   consensusContext(format: string, parameters: Uint8Array, height: number): unknown;
+  /** The WASM's synchronous encryption primitives, for browser storage (#33). */
+  storagePrimitives?(): StoragePrimitives;
 };
 let runtime: ReturnType<typeof api.initializeWalletRuntime>;
 let signerPort = false;
@@ -88,7 +92,7 @@ function openRequest(data: Record<string, unknown>): OpenRequest {
     if (typeof path !== 'string' || !executableUrl(data.hostUrl)) failed('INVALID_ARGUMENT');
     const key = record.encryptionKey;
     const validKey = key instanceof Uint8Array && key.length === ENCRYPTION_KEY_BYTES;
-    if (key !== undefined && (!node || !validKey)) failed('INVALID_ARGUMENT');
+    if (key !== undefined && !validKey) failed('INVALID_ARGUMENT');
     const ledger = data.ledger;
     if (ledger !== undefined && (!node || !(ledger instanceof Int32Array)
       || !(ledger.buffer instanceof SharedArrayBuffer))) failed('INVALID_ARGUMENT');
@@ -225,12 +229,19 @@ async function acquireStorage(storage: PersistentRequest): Promise<StorageBacken
   const backend = await host.acquire(storage.location,
     { create: true, ...(storage.ledger ? { ledger: storage.ledger } : {}) }) as StorageBackend;
   try {
-    if (!node) return backend;
     if (!storage.encryptionKey) return checkUnencryptedStorage(backend);
-    const cryptoModule = 'node:crypto';
-    const crypto = await import(cryptoModule) as typeof import('node:crypto');
     try {
-      return encryptStorage(backend, crypto, storage.encryptionKey);
+      // Node uses node:crypto; browsers the wallet WASM's own primitives (#33), since
+      // SQLite's VFS calls are synchronous and WebCrypto is not. Same bytes either way.
+      let primitives: StoragePrimitives;
+      if (node) {
+        const cryptoModule = 'node:crypto';
+        primitives = nodePrimitives(await import(cryptoModule) as typeof import('node:crypto'));
+      } else {
+        if (typeof api.storagePrimitives !== 'function') failed('RUNTIME_UNAVAILABLE');
+        primitives = api.storagePrimitives();
+      }
+      return encryptStorage(backend, primitives, storage.encryptionKey);
     } finally {
       storage.encryptionKey.fill(0);
     }
