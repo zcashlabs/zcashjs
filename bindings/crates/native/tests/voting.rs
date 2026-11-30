@@ -339,3 +339,57 @@ fn an_encrypted_wallet_encrypts_its_voting_database() {
     zcashjs_bindings_native::runtime_destroy(runtime);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// #102: an encrypted wallet's voting database closes with the wallet. Voting calls
+/// after the wallet closes get STALE_HANDLE and never write a plaintext journal, and the
+/// voting data reopens with the wallet.
+#[test]
+fn voting_closes_with_its_encrypted_wallet() {
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "zcashjs-native-voting-close-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = root.join("wallet");
+    let generation = wallet(runtime, &dir, Some([5; 32]));
+    let database = voting(runtime, "", generation).unwrap();
+    register_and_ballot(runtime, database);
+    call(runtime, "storage_close", &[Value::U32(generation)]).unwrap();
+    let round_args = vec![
+        Value::U32(database),
+        s("testnet"),
+        s(SOURCE),
+        b(STATIC),
+        b(DYNAMIC),
+        s(ROUND_ID),
+        b(ROUND),
+        s(r#"[{"proposalId":1,"option":1}]"#),
+    ];
+    assert_eq!(
+        call(runtime, "voting_ballot", &round_args).unwrap_err(),
+        "STALE_HANDLE"
+    );
+    assert!(
+        !dir.join("voting.db-journal").exists(),
+        "no journal written after the wallet closed"
+    );
+    assert!(
+        std::fs::read(dir.join("voting.db"))
+            .unwrap()
+            .starts_with(b"ZJSWENC1")
+    );
+    // Without its wallet open, no keys are registered: the sealed file is refused.
+    assert_eq!(
+        voting(runtime, dir.join("voting.db").to_str().unwrap(), 999).unwrap_err(),
+        "STORAGE_KEY_MISMATCH"
+    );
+    let generation = wallet(runtime, &dir, Some([5; 32]));
+    let database = voting(runtime, "", generation).unwrap();
+    register_and_ballot(runtime, database);
+    call(runtime, "voting_close", &[Value::U32(database)]).unwrap();
+    call(runtime, "storage_close", &[Value::U32(generation)]).unwrap();
+    zcashjs_bindings_native::runtime_destroy(runtime);
+    std::fs::remove_dir_all(&root).unwrap();
+}

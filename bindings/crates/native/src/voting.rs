@@ -45,16 +45,38 @@ fn chain_endpoints(
         .collect())
 }
 
+thread_local! {
+    // Voting databases opened for each wallet on this owner thread (#102).
+    static BOUND: std::cell::RefCell<std::collections::HashMap<u32, Vec<u32>>> = Default::default();
+}
+
+/// Closes the voting databases opened for wallet `generation`, before its storage
+/// closes. An encrypted wallet's voting database is only encrypted while the wallet's
+/// keys are registered; once the wallet closes, a still-open handle would write its
+/// rollback journal in plaintext. Later calls on those handles get STALE_HANDLE.
+pub fn close_for_wallet(generation: u32) {
+    let handles = BOUND
+        .with(|b| b.borrow_mut().remove(&generation))
+        .unwrap_or_default();
+    for handle in handles {
+        let _ = session::close(handle);
+    }
+}
+
 pub fn call(name: &str, a: &Args) -> Option<Outcome> {
     let r = match name {
         // (path, walletId, walletGeneration): an empty path is voting.db in the wallet's
         // directory, encrypted with the wallet's key when the wallet is encrypted.
         "voting_open" => a.check(3).and_then(|()| {
-            let target = crate::storage::voting_database(a.opt_u32(2)?, a.str(0)?)?;
+            let generation = a.opt_u32(2)?;
+            let target = crate::storage::voting_database(generation, a.str(0)?)?;
             let handle = session::open(&target.open_as, a.str(1)?)?;
             if let Err(error) = crate::storage::voting_sealed(&target) {
                 let _ = session::close(handle);
                 return Err(error);
+            }
+            if let Some(generation) = generation {
+                BOUND.with(|b| b.borrow_mut().entry(generation).or_default().push(handle));
             }
             Ok(Value::U32(handle))
         }),
