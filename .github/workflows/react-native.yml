@@ -65,6 +65,13 @@ jobs:
           name: sdk-dist
           path: dist
           retention-days: 3
+      # The host library test:react-native built, reused by the Hermes job.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-host
+          path: .cache/native/*/mobile-host
+          include-hidden-files: true
+          retention-days: 3
 
   # The SDK on the Hermes engine React Native pins, through the real JSI module over
   # the native library, after React Native's Babel preset.
@@ -78,17 +85,23 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      # Hermes and its React Native sources only; the SDK and native host library come
+      # from the simulate job instead of a second build.
       - uses: actions/cache@v4
         with:
-          path: |
-            .cache/native
-            .cache/proving
-            build/hermes-check
-          key: rn-hermes-${{ runner.os }}-${{ hashFiles('bindings/**', 'scripts/test-hermes.sh') }}
+          path: build/hermes-check
+          key: rn-hermes-${{ runner.os }}-${{ hashFiles('scripts/test-hermes.sh') }}
           restore-keys: rn-hermes-${{ runner.os }}-
       - run: sudo apt-get update && sudo apt-get install -y cmake libicu-dev
       - run: npm ci
-      - run: npm run build
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-dist
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-host
+          path: .cache/native
       - run: npm run test:hermes
 
   # Native libraries built from bindings/.
