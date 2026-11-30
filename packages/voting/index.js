@@ -141,6 +141,13 @@ export async function createVoting(wallet, options) {
     }
     throw lastFailure ?? failure('TRANSPORT_ERROR');
   }
+  // The delegation pipeline's request: the account, at the round's snapshot.
+  const pipelineArgs = async (roundId, { accountId, treeState, generation = engine.generation }) => {
+    const { round } = await roundResponse(roundId);
+    return [generation, database, JSON.stringify({
+      network, roundParams: round.roundParams, roundName: round.title || roundId, anchorTreeState: hex(treeState), accountUuid: accountId,
+    })];
+  };
   const roundArgs = async (roundId, last) => {
     const { response } = await roundResponse(roundId);
     return [database, network, source, staticBytes, dynamicBytes, roundId, response, last];
@@ -159,12 +166,12 @@ export async function createVoting(wallet, options) {
     /** Records the voter's choices: `[{ proposalId, option }]`, `option: null` to skip. */
     ballot: async (roundId, choices) => { open(); await owned('voting_ballot', await roundArgs(roundId, JSON.stringify(choices))); },
     /** Whether `accountId` can vote in the round, given the snapshot `treeState` (TreeState protobuf bytes). */
-    eligibility: async (roundId, { accountId, treeState, generation = engine.generation }) => {
-      const { round } = await roundResponse(roundId);
-      return json(await owned('voting_eligibility', [generation, database, JSON.stringify({
-        network, roundParams: round.roundParams, roundName: round.title || roundId, anchorTreeState: hex(treeState), accountUuid: accountId,
-      })]));
-    },
+    eligibility: async (roundId, input) => json(await owned('voting_eligibility', await pipelineArgs(roundId, input))),
+    /**
+     * Splits the account's eligible notes at the snapshot into the round's bundles,
+     * which the round driver then delegates (see `advance`). Returns the layout.
+     */
+    setupBundles: async (roundId, input) => { open(); return json(await owned('voting_setup_bundles', await pipelineArgs(roundId, input))); },
     /**
      * Runs the round until only the app can make progress, serving the engine's
      * network requests meanwhile, and returns why it stopped (`report.quiescence`).

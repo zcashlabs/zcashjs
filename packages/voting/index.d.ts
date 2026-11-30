@@ -36,6 +36,8 @@ export interface Voting {
   round(roundId: string): Promise<Round>;
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
   ballot(roundId: string, choices: readonly Choice[]): Promise<void>;
+  /** Splits the account's eligible notes at the snapshot into the round's bundles; the driver then delegates them. */
+  setupBundles(roundId: string, input: { accountId: string; treeState: Uint8Array }): Promise<unknown>;
   eligibility(roundId: string, input: { accountId: string; treeState: Uint8Array }): Promise<{
     distinctNotes: number; eligibleWeightZatoshi: number; eligible: boolean;
   }>;
