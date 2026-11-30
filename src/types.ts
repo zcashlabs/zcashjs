@@ -243,7 +243,7 @@ export interface LightClient {
 export type WalletStorage
   = | { readonly kind: 'node-filesystem'; readonly path: string; readonly encryptionKey?: Uint8Array }
     | { readonly kind: 'browser-opfs'; readonly name: string }
-    /** React Native: an absolute directory path in app storage (e.g. the documents directory). */
+    /** React Native, or a native `runtime.engine`: an absolute directory path in the engine's storage. */
     | { readonly kind: 'native-filesystem'; readonly path: string; readonly encryptionKey?: Uint8Array }
     | { readonly kind: 'memory' };
 /** Application-pinned canonical manifest; H1.1 defines URL and verification rules. */
@@ -290,6 +290,21 @@ export interface RuntimeOptions {
   readonly maxPcztBytes: number;
   /** Optional sanitized startup diagnostics; no wallet identifiers or payloads. */
   readonly onDiagnostic?: (event: RuntimeDiagnostic) => void;
+  /**
+   * A native engine to run the wallet in instead of the bundled WASM, such as the
+   * voting engine from `@zcashlabs/zcash.js-voting` on Node or browsers. The wallet
+   * then takes `native-filesystem` storage, with paths in the engine's file system.
+   */
+  readonly engine?: EngineTransport;
+}
+/** The call interface of a native engine: the zcashjs native C ABI, as JavaScript. */
+export interface EngineTransport {
+  /** Synchronous call; runtime 0 runs stateless functions. Returns an encoded result. */
+  call(runtime: number, name: string, args: Uint8Array): Uint8Array;
+  /** Owner-thread call resolving with an encoded result. */
+  start(runtime: number, name: string, args: Uint8Array): Promise<Uint8Array>;
+  createRuntime(): number;
+  destroyRuntime(runtime: number): void;
 }
 export interface RuntimeDiagnostic {
   readonly code: 'BASELINE_SELECTED' | 'THREADED_SELECTED' | 'THREADED_FALLBACK';

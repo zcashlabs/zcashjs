@@ -89,13 +89,15 @@ async function perform(fetchImpl, request) {
 }
 
 /**
- * Voting bound to `wallet`, which must be a React Native wallet client running the
- * voting build of the native engine.
+ * Voting bound to `wallet`, which must run on the voting build of the native engine:
+ * on React Native, @zcashlabs/zcash.js-native's voting build; on Node, the engine
+ * from `@zcashlabs/zcash.js-voting/engine`, passed as the wallet's `runtime.engine`
+ * and here as `options.engine`.
  */
 export async function createVoting(wallet, options) {
   const engine = wallet?.[ENGINE];
-  const transport = globalThis.__zakuraNative;
-  if (!engine || !transport) throw failure('RUNTIME_UNAVAILABLE', 'Voting needs a React Native wallet with @zcashlabs/zcash.js-native.');
+  const transport = options?.engine ?? globalThis.__zakuraNative;
+  if (!engine || !transport) throw failure('RUNTIME_UNAVAILABLE', 'Voting needs a wallet running on the voting engine.');
   const identity = json(decodeResult(transport.call(0, 'identity', encodeArgs([]))));
   if (identity.voting !== true) throw failure('RUNTIME_UNAVAILABLE', 'The native engine was built without voting.');
   const { config: source, network, path, walletId, fetch: fetchImpl = globalThis.fetch, signal } = options ?? {};

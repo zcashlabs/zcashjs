@@ -16,7 +16,7 @@ import { acquireArtifacts, artifactEndpoint } from './artifacts.js';
 import { bundledArtifact } from './bundled-assets.mjs';
 import { sameRecord, walletProfile } from './wallet-profile.js';
 import type { WalletRuntimeIdentity } from './wallet-profile.js';
-import { nativeTransport, reactNative } from './platform.js';
+import { nativeTransport, reactNative, type NativeTransport } from './platform.js';
 import { LocalChannel } from './local-channel.js';
 
 const unavailable = () => failure('RUNTIME_UNAVAILABLE', 'runtime', 'configure', 'Wallet runtime unavailable.');
@@ -98,6 +98,7 @@ export function runtimeOptions(value: unknown): RuntimeOptions {
       'scanBatchSize',
       'maxPcztBytes',
       'onDiagnostic',
+      'engine',
     ],
   );
   const fields = {
@@ -109,6 +110,7 @@ export function runtimeOptions(value: unknown): RuntimeOptions {
     scanBatchSize: 16,
     maxPcztBytes: 4 * 1024 * 1024,
     onDiagnostic: undefined,
+    engine: undefined as unknown,
     ...supplied,
   };
   const raw = record(fields.threading, ['mode', 'artifact', 'workers', 'startupTimeoutMs']);
@@ -125,6 +127,7 @@ export function runtimeOptions(value: unknown): RuntimeOptions {
   } else throw invalidArgument();
   const diagnostic = fields.onDiagnostic;
   if (diagnostic !== undefined && typeof diagnostic !== 'function') throw invalidArgument();
+  const engine = fields.engine === undefined ? undefined : engineTransport(fields.engine);
   return {
     baseline: fields.baseline === bundledArtifact ? bundledArtifact : artifact(fields.baseline),
     threading,
@@ -134,11 +137,32 @@ export function runtimeOptions(value: unknown): RuntimeOptions {
     scanBatchSize: positive(fields.scanBatchSize),
     maxPcztBytes: positive(fields.maxPcztBytes),
     ...(diagnostic === undefined ? {} : { onDiagnostic: event => Reflect.apply(diagnostic, fields, [event]) }),
+    ...(engine === undefined ? {} : { engine }),
   };
 }
-export function walletStorage(value: unknown): WalletStorage {
+
+/** An application-supplied native engine (e.g. the voting engine on Node or browsers). */
+function engineTransport(value: unknown): NativeTransport {
+  const source = value as Partial<NativeTransport> | null;
+  if (typeof source !== 'object' || source === null) throw invalidArgument();
+  const { call, start, createRuntime, destroyRuntime } = source;
+  if (typeof call !== 'function' || typeof start !== 'function' || typeof createRuntime !== 'function'
+    || typeof destroyRuntime !== 'function') throw invalidArgument();
+  return Object.freeze({
+    call: (runtime: number, name: string, args: Uint8Array) =>
+      Reflect.apply(call, source, [runtime, name, args]) as Uint8Array,
+    start: (runtime: number, name: string, args: Uint8Array) =>
+      Reflect.apply(start, source, [runtime, name, args]) as Promise<Uint8Array>,
+    createRuntime: () => Reflect.apply(createRuntime, source, []) as number,
+    destroyRuntime: (runtime: number) => {
+      Reflect.apply(destroyRuntime, source, [runtime]);
+    },
+  });
+}
+/** `native`: the wallet runs on a native engine (React Native, or `runtime.engine`). */
+export function walletStorage(value: unknown, native = reactNative): WalletStorage {
   const storage = record(value, ['kind', 'path', 'name', 'encryptionKey']);
-  if (reactNative && storage.kind !== 'memory') {
+  if (native && storage.kind !== 'memory') {
     if (storage.kind !== 'native-filesystem') throw unavailable();
     const { path, encryptionKey: key } = storage;
     if (key !== undefined && (!(key instanceof Uint8Array) || key.length !== 32)) throw invalidArgument();
@@ -193,7 +217,7 @@ export async function openWalletRuntime(
     + (threaded && threading.mode === 'prefer-threaded' ? threading.workers * policy.maxAssetBytes : 0)
     + 8192 * 1024; // Native lifetime signer ceiling: one retained token/cleanup control each.
   if (!Number.isSafeInteger(reserved) || runtime.maxMemoryBytes < reserved) throw resource();
-  const storage = walletStorage(input.storage);
+  const storage = walletStorage(input.storage, reactNative || runtime.engine !== undefined);
   const network = bindNetworkDefinition(
     record(input.network, ['identity', 'genesisHash', 'parameters', 'parametersFormat']),
   );
@@ -644,7 +668,7 @@ async function createOwner(
 
   // React Native: an in-process owner over the native library (no artifacts, workers or WASM).
   async function bootstrapNative() {
-    const transport = nativeTransport();
+    const transport = runtime.engine ?? nativeTransport();
     const control = new LocalChannel();
     const { startNativeWorker } = await import('./native-worker.js');
     const teardown = startNativeWorker(control.port2, transport);
@@ -685,7 +709,7 @@ async function createOwner(
 
   try {
     check();
-    if (reactNative) return await bootstrapNative();
+    if (reactNative || runtime.engine) return await bootstrapNative();
     const verified = await acquireArtifacts(
       baseline,
       { ...policy, mode: threaded ? 'threaded' : 'baseline', maxFiles: threaded ? 6 : 5 },

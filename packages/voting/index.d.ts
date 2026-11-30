@@ -1,3 +1,4 @@
+import type { EngineTransport } from '@zcashlabs/zcash.js';
 import type { WalletClient } from '@zcashlabs/zcash.js';
 
 export interface VotingOptions {
@@ -10,6 +11,8 @@ export interface VotingOptions {
   walletId: string;
   fetch?: typeof fetch;
   signal?: AbortSignal;
+  /** The engine the wallet runs on, on Node (`createEngine` from `@zcashlabs/zcash.js-voting/engine`). */
+  engine?: EngineTransport;
 }
 
 export interface Proposal { id: number; title: string; options: readonly unknown[] }

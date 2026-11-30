@@ -54,6 +54,8 @@ fn io_code(error: &std::io::Error) -> &'static str {
         #[cfg(not(target_os = "android"))]
         Some(libc::EDQUOT) => "STORAGE_QUOTA",
         Some(libc::EWOULDBLOCK) => "STORAGE_BUSY",
+        // A WASI host refuses a second owner of a wallet directory with EBUSY.
+        Some(libc::EBUSY) => "STORAGE_BUSY",
         _ => "STORAGE_ERROR",
     }
 }
@@ -85,6 +87,31 @@ fn lock(directory: &Path) -> Result<std::fs::File, String> {
         return Err("STORAGE_BUSY".into());
     }
     Ok(file)
+}
+
+// WASI (browsers and Node through the engine's WASI host) has no permission bits,
+// owners or flock. The host's file layer is the sandbox: it serves only the
+// application's storage and grants one owner per wallet directory by refusing a
+// second open of `owner.lock` (OPFS sync access handles are exclusive; the Node
+// host leases the file as node-fs.mjs does), which arrives here as STORAGE_BUSY.
+#[cfg(target_os = "wasi")]
+fn prepare_directory(directory: &Path) -> Result<(), String> {
+    match std::fs::create_dir(directory) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(io_code(&e).into()),
+    }
+    let meta = std::fs::symlink_metadata(directory).map_err(|e| io_code(&e))?;
+    if !meta.is_dir() {
+        return Err("STORAGE_ERROR".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "wasi")]
+fn lock(directory: &Path) -> Result<std::fs::File, String> {
+    std::fs::OpenOptions::new().read(true).write(true).create(true).open(directory.join("owner.lock"))
+        .map_err(|e| io_code(&e).into())
 }
 
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";

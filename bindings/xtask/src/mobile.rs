@@ -176,7 +176,34 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String], varia
                     artifacts[format!("ios/ZakuraNative.xcframework/{name}")] = hash.into();
                 }
             }
-            other => return Err(format!("unknown mobile target: {other} (android, ios, host)").into()),
+            "wasi" => {
+                // Browsers and Node: the same engine as WASM with threads (wasm32-wasip1-threads),
+                // hosted by @zcashlabs/zcash.js-voting/engine. Stable rustc compiles this target
+                // with atomics but reports cfg(target_feature = "atomics") only on nightly, and
+                // maybe-rayon (behind zakura-pasta-curves' multicore feature) keys its thread
+                // pool off that cfg; RUSTC_BOOTSTRAP lets the pinned compiler report it.
+                const TRIPLE: &str = "wasm32-wasip1-threads";
+                let (sdk, _) = crate::tools::install(&run, root, &cache)?;
+                run.run(root, "rustup", &["target", "add", TRIPLE, "--toolchain", channel])?;
+                let mut wasi = Runner::new();
+                wasi.set("RUSTUP_TOOLCHAIN", channel);
+                wasi.set("RUSTC_BOOTSTRAP", "1");
+                wasi.set("CARGO_TARGET_DIR", cache.join(variant.target_dir()));
+                wasi.set("ZAKURA_NATIVE_REVISION", &revision);
+                wasi.set("ZAKURA_NATIVE_GRAPH_SHA256", &graph_sha);
+                wasi.set("CC_wasm32_wasip1_threads", sdk.join("bin/clang"));
+                wasi.set("AR_wasm32_wasip1_threads", sdk.join("bin/llvm-ar"));
+                wasi.set("CFLAGS_wasm32_wasip1_threads", format!(
+                    "--target={TRIPLE} --sysroot={}/share/wasi-sysroot -pthread", sdk.display()));
+                wasi.set("CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS", format!(
+                    "--cfg tokio_unstable --remap-path-prefix={}=/source", root.display()));
+                cargo(&wasi, Some(TRIPLE), &["--lib"])?;
+                let dir = output.join("wasi");
+                fs::create_dir_all(&dir)?;
+                fs::copy(built(Some(TRIPLE), "zcashjs_bindings_native.wasm"), dir.join("engine.wasm"))?;
+                record(&mut artifacts, "wasi/engine.wasm".into(), &dir.join("engine.wasm"))?;
+            }
+            other => return Err(format!("unknown mobile target: {other} (android, ios, host, wasi)").into()),
         }
     }
     fs::create_dir_all(output.join("include"))?;
