@@ -627,3 +627,37 @@ test('a pass batches all due standing polls into one inventory and answers each 
   assert.equal(inventories, 1);
   assert.equal(applied, 4);
 });
+
+// #29: an explicit rewind after a rollback the caller knows of.
+function rewindFixture({ scanned = 100 } = {}) {
+  const hash = '01'.repeat(32), state = { scanned, revision: 0, rewinds: [] };
+  const session = { scan: {
+    async state() { return { revision: String(state.revision), tipHeight: state.scanned, maxScannedHeight: state.scanned,
+      fullyScannedHeight: state.scanned, scanComplete: true }; },
+    async block({ height }) { return { revision: String(state.revision), point: height <= state.scanned ? { height, hash } : null }; },
+    async rewind({ revision, requestedPoint }) {
+      assert.equal(revision, String(state.revision));
+      state.rewinds.push(requestedPoint.height); state.scanned = requestedPoint.height; state.revision++;
+      return { revision: String(state.revision), point: requestedPoint };
+    },
+  }, enhancement: { async requests() { return { revision: String(state.revision), requests: [] }; } } };
+  return { state, owner: new WalletSync(session, {}, { pollIntervalMs: 5, maxBufferedUpdates: 8 }) };
+}
+
+test('rewind discards the blocks above a height the wallet holds (#29)', async () => {
+  const { state, owner } = rewindFixture();
+  const status = await owner.rewind({ height: 99 });
+  assert.deepEqual(state.rewinds, [99]);
+  assert.equal(status.scan.tipHeight, 99);
+  assert.equal(status.targetReached, false);
+});
+
+test('rewind refuses missing blocks, bad heights and a running sync (#29)', async () => {
+  const { state, owner } = rewindFixture({ scanned: 50 });
+  await assert.rejects(owner.rewind({ height: 60 }), error => error.code === 'RECOVERY_REQUIRED');
+  for (const height of [-1, 1.5, 2 ** 32, '10']) await assert.rejects(owner.rewind({ height }), error => error.code === 'INVALID_ARGUMENT');
+  const first = owner.rewind({ height: 40 });
+  await assert.rejects(owner.rewind({ height: 30 }), error => error.code === 'STORAGE_BUSY' && error.retryable);
+  await first;
+  assert.deepEqual(state.rewinds, [40]);
+});

@@ -978,6 +978,15 @@ export interface WalletClient {
 
   getSyncStatus(args?: Op): Promise<SyncStatus>; // local read only
 
+  /**
+   * Discards the wallet's blocks above `height`, after a chain rollback you know of (for
+   * example a test harness's `rollback`). Syncs rewind on their own when a block hash
+   * changes, but cannot tell a rolled-back tip from a lagging source. Fails with a
+   * retryable STORAGE_BUSY while a sync runs, and RECOVERY_REQUIRED when the wallet holds
+   * no block at `height`. The next sync rescans from there.
+   */
+  rewind(args: { height: number } & Op): Promise<SyncStatus>;
+
   close(): Promise<void>; // idempotent; flush, detach, invalidate; injected resources remain caller-owned
 
 }

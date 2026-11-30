@@ -56,4 +56,30 @@ start scanning.
 
 `getSyncStatus()` reads local status without starting network work. Use `scan.fullyScannedHeight`, `scan.scanComplete`, and enhancement progress rather than treating `maxScannedHeight` as complete coverage. A source error, reorganization, or unresolved transaction enhancement can leave useful partial progress.
 
-Only one finite sync runs at a time. For a UI, keep a controller for the active task, cancel it when the user leaves, and close any iterator you create manually.
+Only one finite sync runs at a time; a `sync()` without a target while another pass runs joins that pass. For a UI, keep a controller for the active task, cancel it when the user leaves, and close any iterator you create manually.
+
+## Reorganizations and rollbacks
+
+A sync rewinds on its own when a block it holds no longer matches the source: the
+next block on a reorganized chain produces that mismatch. A source whose tip is
+merely *lower* than the wallet's is not treated as a rollback, because a lagging
+server (common behind load balancers) looks the same, and rewinding then would
+discard valid blocks. Until the next block arrives after a real rollback, the
+wallet can count one confirmation too many.
+
+When you know a rollback happened (a test harness rolled the chain back, or your
+own node did), rewind the wallet explicitly:
+
+```ts
+import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
+
+export async function afterRollback(wallet: WalletClient, light: LightClient) {
+  const tip = await light.getTip();
+  await wallet.rewind({ height: tip.height }); // discards the wallet's blocks above it
+  return wallet.sync();
+}
+```
+
+`rewind` uses the wallet's own block at `height`, fails with a retryable
+`STORAGE_BUSY` while a sync runs, and with `RECOVERY_REQUIRED` when the wallet
+holds no block at that height.

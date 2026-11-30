@@ -45,7 +45,7 @@ Tests that share a sandbox can instead call `start()` in their setup hook and `s
 | `fundAddress(address, amountZatoshi, options?)` | Sends test funds to an application wallet and waits for broadcast. Amounts are bigint zatoshi, from `1n` to `500_000_000n` (5 ZEC). |
 | `produceBlock(count)` | Mines blocks and waits for the node, indexer and THS wallet to sync. |
 | `reorg(depth, { keepTransactions? })` | Replaces recent blocks, optionally trying to include their transactions again. |
-| `rollback(depth)` | Removes recent blocks without producing replacements. |
+| `rollback(depth)` | Removes recent blocks without producing replacements. Afterwards call `wallet.rewind({ height })` with the new tip on external wallets; a sync alone cannot tell a rollback from a lagging source (see [Sync](sync.md#reorganizations-and-rollbacks)). |
 | `rpc(method, params?)` | Calls a Zakura RPC method on this sandbox. Returns `unknown`; validate it or use the SDK's typed RPC client with `config().rpc`. |
 | `waitUntilSettled()` | Waits for node, indexer and THS wallet agreement after direct RPC changes. |
 

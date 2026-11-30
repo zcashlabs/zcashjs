@@ -322,6 +322,7 @@ export async function createWalletClient(
       listUtxos: call(runtimeOwner.session.listUtxos),
       sync: call(args => syncOwner.sync(args), true),
       getSyncStatus: call(args => syncOwner.getSyncStatus(args), true),
+      rewind: call(args => syncOwner.rewind(args), true),
       watchSync(args = {}): AsyncIterableIterator<SyncStatus> {
         check();
         const owned = snapshot(args, ['signal']);
