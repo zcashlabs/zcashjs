@@ -38,6 +38,28 @@ fn scratch(name: &str) -> std::path::PathBuf {
     root
 }
 
+/// App data directories reach the wallet through symlinked ancestors on devices
+/// (Android `/data/user/0` -> `/data/data`, iOS `/var` -> `/private/var`). SQLite
+/// resolves them before opening, so the wallet must still be encrypted and reopen.
+#[test]
+fn encrypted_storage_under_symlinked_ancestor() {
+    let root = scratch("symlinked");
+    std::fs::create_dir_all(root.join("data")).unwrap();
+    std::os::unix::fs::symlink(root.join("data"), root.join("user")).unwrap();
+    let dir = root.join("user").join("wallet");
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
+    let key = [7u8; 32];
+    let first = open(runtime, &dir, Some(key)).unwrap();
+    close(runtime, first);
+    let header = std::fs::read(root.join("data/wallet/wallet.db")).unwrap();
+    assert_eq!(&header[..8], b"ZJSWENC1", "wallet under a symlinked ancestor was written unencrypted");
+    let again = open(runtime, &dir, Some(key)).unwrap();
+    close(runtime, again);
+    assert_eq!(open(runtime, &dir, Some([8u8; 32])), Err("STORAGE_KEY_MISMATCH".into()));
+    zcashjs_bindings_native::runtime_destroy(runtime);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn encrypted_storage_admission_ownership_and_reopen() {
     let root = scratch("admission");
