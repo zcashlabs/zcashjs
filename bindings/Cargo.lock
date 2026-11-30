@@ -3015,11 +3015,16 @@ dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "getrandom 0.4.3",
+ "hex",
  "http",
+ "prost",
+ "serde",
  "serde_json",
  "tokio",
  "uuid",
  "zcash_voting",
+ "zcashjs-bindings-core",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,0 +1,72 @@
+//! Voting storage, the app-owned hotkey, and delegation preparation reaching
+//! zcash_voting through the open core wallet.
+use zcashjs_bindings_voting::session;
+
+const PARAMS: &str = r#"{"encoding":"regtest","Overwinter":10,"Sapling":20,"Blossom":30,"Heartwood":40,"Canopy":50,"Nu5":60,"Nu6":70,"Nu6_1":80,"Nu6_2":90,"Nu6_3":100}"#;
+const ROUND_ID: &str = "003ced6151e9b23903a55489724c2b7a8192f0e2fcaef8db5948cb7cf6c52f04";
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!("zcashjs-voting-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+fn prepare_request(hotkey_secret: &[u8], account: &str) -> String {
+    let tree_state = <zcash_voting::backend::zcash_client_backend::proto::service::TreeState as prost::Message>::encode_to_vec(
+        &zcash_voting::backend::zcash_client_backend::proto::service::TreeState { network: "regtest".into(), height: 100, ..Default::default() },
+    );
+    serde_json::json!({
+        "network": "regtest",
+        "roundParams": { "vote_round_id": ROUND_ID, "snapshot_height": 100, "ea_pk": vec![1u8; 32], "nc_root": vec![0u8; 32], "nullifier_imt_root": vec![0u8; 32] },
+        "roundName": "test",
+        "anchorTreeState": hex::encode(tree_state),
+        "accountUuid": account,
+        "hotkeySecret": hex::encode(hotkey_secret),
+        "bundleIndex": 0,
+    })
+    .to_string()
+}
+
+#[test]
+fn the_hotkey_is_an_app_owned_secret_that_restores_the_same_key() {
+    let (secret, address) = session::generate_hotkey("testnet").unwrap();
+    assert_eq!((secret.len(), address.len()), (64, 43));
+    let restored = zcash_voting::VotingHotkey::from_stored_secret(&secret, zcash_voting::Network::Testnet).unwrap();
+    assert_eq!(restored.raw_orchard_address().as_slice(), address.as_slice());
+    assert_ne!(session::generate_hotkey("testnet").unwrap().0, secret, "each hotkey is fresh");
+    assert_eq!(session::generate_hotkey("nonsense").unwrap_err(), "INVALID_ARGUMENT");
+}
+
+#[test]
+fn voting_databases_open_and_close_by_handle() {
+    let root = scratch("db");
+    let handle = session::open(root.join("voting.db").to_str().unwrap(), "wallet-1").unwrap();
+    session::close(handle).unwrap();
+    assert_eq!(session::close(handle).unwrap_err(), "STALE_HANDLE");
+    assert_eq!(session::open(root.join("voting.db").to_str().unwrap(), "").unwrap_err(), "INVALID_ARGUMENT");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn delegation_preparation_runs_on_the_open_wallet() {
+    zcashjs_bindings_core::host::install(&zcashjs_bindings_core::host::StdHost).unwrap();
+    let root = scratch("prepare");
+    let generation = zcashjs_bindings_core::api::storage_initialize_path(
+        root.join("wallet.db").to_str().unwrap(), "zcash-js-network/1", PARAMS.as_bytes(), &[3u8; 32],
+    )
+    .unwrap();
+    let database = session::open(root.join("voting.db").to_str().unwrap(), "wallet-1").unwrap();
+    let (secret, _) = session::generate_hotkey("regtest").unwrap();
+    let request = prepare_request(&secret, "00000000-0000-0000-0000-000000000000");
+    assert_eq!(session::prepare_delegation(generation + 1000, database, &request).unwrap_err(), "STALE_HANDLE");
+    assert_eq!(session::prepare_delegation(generation, database + 1000, &request).unwrap_err(), "STALE_HANDLE");
+    assert_eq!(session::prepare_delegation(generation, database, "{}").unwrap_err(), "INVALID_ARGUMENT");
+    // zcash_voting reads the core wallet's scan state through the hook: a new
+    // wallet is not scanned to the snapshot yet.
+    let error = session::prepare_delegation(generation, database, &request).unwrap_err();
+    assert!(error.contains("not synced to voting snapshot height 100"), "{error}");
+    session::close(database).unwrap();
+    zcashjs_bindings_core::api::storage_close(generation).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}
