@@ -110,6 +110,36 @@ pub fn signer_bind(token:u32,generation:u32,account_id:&str)->Result<String,Stri
         Ok(state.into())
     })
 }
+/// One bound account's Orchard SpendAuth authority, for `zcash_voting`'s
+/// delegation signing on its proving thread. It only produces randomized
+/// SpendAuth signatures; the key never leaves the handle.
+#[cfg(feature = "voting")]
+pub struct OrchardSpendAuth { ask: orchard::keys::SpendAuthorizingKey, account_index: u32 }
+#[cfg(feature = "voting")]
+impl OrchardSpendAuth {
+    /// ZIP-32 account index of the authority.
+    pub fn account_index(&self) -> u32 { self.account_index }
+    /// Signs `sighash` with the key randomized by `alpha`.
+    pub fn sign(&self, alpha: [u8; 32], sighash: &[u8; 32]) -> Result<[u8; 64], String> {
+        let randomizer = Option::from(orchard::primitives::redpallas::SpendAuthRandomizer::from_bytes(alpha))
+            .ok_or("INVALID_ARGUMENT")?;
+        let signature = self.ask.randomize(&randomizer).sign(rand_core::UnwrapErr(getrandom::SysRng), sighash);
+        Ok((&signature).into())
+    }
+}
+/// The Orchard SpendAuth authority of signer `token`, which must already be
+/// bound (`signer_bind`, which checks the key covers the account) to
+/// `account_id` in wallet `generation`.
+#[cfg(feature = "voting")]
+pub fn orchard_spend_auth(token:u32, generation:u32, account_id:&str) -> Result<OrchardSpendAuth,String> {
+    let account_id=AccountUuid::from_uuid(uuid::Uuid::parse_str(account_id).map_err(|_|"INVALID_ARGUMENT")?);
+    SIGNERS.with(|table| {
+        let table=table.try_borrow().map_err(|_|"STORAGE_BUSY")?;
+        let signer=table.get(index(token)?).and_then(Option::as_ref).ok_or("STALE_HANDLE")?;
+        if !signer.bindings.contains(&(generation,account_id)) { return Err("SIGNER_REQUIRED".into()); }
+        Ok(OrchardSpendAuth { ask: orchard::keys::SpendAuthorizingKey::from(signer.key.orchard()), account_index: signer.account_index })
+    })
+}
 pub fn signer_unbind(token:u32,generation:u32,account_id:&str)->Result<(),String> {
     let account_id=AccountUuid::from_uuid(uuid::Uuid::parse_str(account_id).map_err(|_|"INVALID_ARGUMENT")?);
     SIGNERS.with(|table| {
