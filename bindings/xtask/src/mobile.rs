@@ -197,8 +197,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String], varia
                     "--target={TRIPLE} --sysroot={}/share/wasi-sysroot -pthread", sdk.display()));
                 wasi.set("CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS", format!(
                     "--cfg tokio_unstable --remap-path-prefix={}=/source", root.display()));
-                // The release profile, not mobile: fat LTO drops the reactor's _initialize
-                // export, and the module then never runs its constructors.
+                // The release profile (thin LTO): the same profile as the SDK's WASM builds.
                 let mut args = vec!["build", "--locked", "--release", "-p", "zcashjs-bindings-native", "--lib", "--target", TRIPLE];
                 args.extend_from_slice(variant.features());
                 wasi.run(root, "cargo", &args)?;
