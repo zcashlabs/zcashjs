@@ -98,3 +98,14 @@ pub fn pir_fleet<R: RouteHttp>(config: &ResolvedVotingConfig, route: Arc<R>) -> 
     let transport: Arc<dyn zcash_voting::pir::Transport> = Arc::new(HyperTransport::with_shared_route(route));
     PirFleet::new(&endpoints, config.pir_layout, transport)
 }
+
+/// A host that refuses every request before dispatch, for operations that
+/// build an executor but make no request (recording a ballot).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Offline;
+
+impl HostFetch for Offline {
+    fn fetch(&self, _request: HostRequest) -> HostFuture {
+        Box::pin(async { Err(HostFailure::BeforeDispatch("no network for this operation".into())) })
+    }
+}

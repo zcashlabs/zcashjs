@@ -4,6 +4,8 @@
 //! argument orders and string error codes as the wasm-bindgen exports, so the
 //! zcash.js glue runs unchanged on React Native (JSI) and in host tests (FFI).
 pub mod wire;
+#[cfg(feature = "voting")]
+mod voting;
 mod dispatch;
 mod runtime;
 mod proving;

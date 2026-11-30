@@ -242,3 +242,8 @@ pub fn setup_bundles(generation: u32, database: u32, request: &str) -> Result<St
     let layout = pipeline(generation, database, request)?.setup_bundles().map_err(|e| e.to_string())?;
     serde_json::to_string(&layout).map_err(|e| e.to_string())
 }
+
+/// The voting database behind `handle`, shared with the round driver.
+pub fn database(handle: u32) -> Result<Arc<VotingDb>, String> {
+    DOMAIN.with(|d| d.borrow().databases.get(&handle).cloned()).ok_or_else(|| "STALE_HANDLE".to_string())
+}

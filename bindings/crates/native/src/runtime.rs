@@ -82,6 +82,10 @@ fn owned(name: &str, args: &mut Args) -> Vec<u8> {
     if let Some(outcome) = crate::dispatch::owned(name, args) {
         return match outcome { Ok(value) => wire::ok(value), Err(code) => wire::error(code) };
     }
+    #[cfg(feature = "voting")]
+    if let Some(outcome) = crate::voting::call(name, args) {
+        return match outcome { Ok(value) => wire::ok(value), Err(code) => wire::error(code) };
+    }
     // Stateless functions are also callable on an owner (e.g. from a worker-shaped host).
     run_stateless(name, args)
 }

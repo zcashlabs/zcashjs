@@ -13,8 +13,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = ["wallet"]
 wallet = ["zcashjs-bindings-core/wallet-storage", "zcashjs-bindings-core/wallet-threaded", "dep:rusqlite", "dep:libc"]
+# Shielded voting over zcash_voting (the voting build of the engine; crates/voting).
+voting = ["wallet", "zcashjs-bindings-core/voting", "dep:zcashjs-bindings-voting", "dep:hex"]
 
 [dependencies]
+hex = { version = "0.4", optional = true }
+zcashjs-bindings-voting = { path = "../voting", optional = true }
 zcashjs-bindings-core = { path = "../core", features = ["viewing", "birthday", "standalone-pczt"] }
 rusqlite = { version = "=0.37.0", features = ["bundled", "array"], optional = true }
 libc = { version = "0.2", optional = true }
@@ -29,3 +33,7 @@ getrandom = { version = "=0.4.3", features = ["sys_rng"] }
 [[bin]]
 name = "zcashjs-native-bridge"
 path = "src/bin/zcashjs-native-bridge.rs"
+
+[[test]]
+name = "voting"
+required-features = ["voting"]
