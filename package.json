@@ -34,7 +34,8 @@
     "lint:fix": "eslint src --fix",
     "check": "npm run lint && npm test",
     "test:react-native": "node --test tests/react-native/simulated.check.js && node --test tests/react-native/cross-format.check.js",
-    "test:hermes": "scripts/test-hermes.sh"
+    "test:hermes": "scripts/test-hermes.sh",
+    "test:voting": "node --test tests/react-native/voting.check.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

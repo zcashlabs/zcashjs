@@ -76,15 +76,21 @@ export function buildNative() {
 }
 
 /** The host build of the native front-end React Native links (tests and the Hermes run). */
-export function buildMobileHost() {
-  const { source, revision, mobileHost, cargoCache } = nativeSource();
+/**
+ * The host build of the native front-end (cached per bindings/ tree). `voting: true`
+ * builds the voting engine instead (`build-mobile --variant voting`), cached apart.
+ */
+export function buildMobileHost({ voting = false } = {}) {
+  const { source, revision, mobileHost: walletHost, cargoCache } = nativeSource();
+  const mobileHost = voting ? `${walletHost}-voting` : walletHost;
   if (!existsSync(join(mobileHost, 'native-build.json'))) {
     rmSync(mobileHost, { recursive: true, force: true });
-    execFileSync('cargo', ['xtask', 'build-mobile', '--targets', 'host', '--output', mobileHost, '--cache', cargoCache],
-      { cwd: source, stdio: ['ignore', 2, 2] });
+    execFileSync('cargo', ['xtask', 'build-mobile', '--targets', 'host', '--output', mobileHost, '--cache', cargoCache,
+      ...(voting ? ['--variant', 'voting'] : [])], { cwd: source, stdio: ['ignore', 2, 2] });
   }
   const receipt = JSON.parse(readFileSync(join(mobileHost, 'native-build.json'), 'utf8'));
   assert.equal(receipt.revision, revision, 'stale native host build');
+  assert.equal(receipt.variant ?? 'wallet', voting ? 'voting' : 'wallet', 'native host build variant');
   return mobileHost;
 }
 
