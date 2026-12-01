@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0-rc.2
+
+Packaging only; the code is unchanged from 1.0.0-rc.1.
+
+- The packages carry this complete changelog and their `next` publish configuration.
+
 ## 1.0.0-rc.1
 
 Release candidate for 1.0. Install with `npm install @zcashlabs/zcash.js@next` (and the

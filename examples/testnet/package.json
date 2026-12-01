@@ -8,7 +8,7 @@
     "status": "node wallet.js status"
   },
   "dependencies": {
-    "@zcashlabs/zcash.js": "1.0.0-rc.1",
+    "@zcashlabs/zcash.js": "1.0.0-rc.2",
     "@scure/bip39": "2.4.0"
   }
 }

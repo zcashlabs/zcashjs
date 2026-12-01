@@ -1,6 +1,6 @@
 {
   "name": "@zcashlabs/zcash.js-native",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "publishConfig": {
     "access": "public",
     "tag": "next",
@@ -37,7 +37,7 @@
     "react-native-url-polyfill": "^2.0.0"
   },
   "peerDependencies": {
-    "@zcashlabs/zcash.js": "1.0.0-rc.1",
+    "@zcashlabs/zcash.js": "1.0.0-rc.2",
     "react-native": ">=0.77.0"
   },
   "codegenConfig": {
