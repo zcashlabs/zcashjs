@@ -331,3 +331,38 @@ fn unsynced_journal_header_is_empty_not_a_wrong_key() {
     zcashjs_bindings_native::runtime_destroy(runtime);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// #88: the native engine carries Enhance PIR (it has the clock the client needs) and its
+/// phases refuse to run out of order.
+#[test]
+fn enhance_pir_calls_are_reachable_on_an_open_wallet() {
+    let root = scratch("enhance-pir");
+    let dir = root.join("wallet");
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
+    let generation = open(runtime, &dir, None).unwrap();
+    let pir = |operation: &str, input: &str| {
+        outcome(zcashjs_bindings_native::call(
+            runtime,
+            "pir_call",
+            &args(&[
+                Value::U32(generation),
+                Value::Str(operation.into()),
+                Value::Str(input.into()),
+            ]),
+        ))
+    };
+    assert!(
+        matches!(pir("pir_enhance_mode", r#"{"private":true}"#), Ok(Value::Str(s)) if s == "null")
+    );
+    assert_eq!(
+        pir("pir_enhance_accept", "{}").unwrap_err().1,
+        "OPERATION_NOT_FOUND"
+    );
+    assert_eq!(
+        pir("pir_enhance_mode", r#"{"private":1}"#).unwrap_err().1,
+        "INVALID_ARGUMENT"
+    );
+    close(runtime, generation);
+    zcashjs_bindings_native::runtime_destroy(runtime);
+    std::fs::remove_dir_all(&root).unwrap();
+}

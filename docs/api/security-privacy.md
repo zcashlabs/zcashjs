@@ -42,6 +42,17 @@ export async function checkPrivately(endpoint: string, storage: WalletStorage, t
   server sees an encrypted query, never the txid. The server's snapshot must be anchored
   to a block the wallet itself scanned (one of its last 1000), so sync first. A
   manifest naming any other block is refused before a session is opened.
+- **Receiver:** `wallet.recoverReceivers({ accountId })` runs one round of private recovery
+  for payments sent to the account's one-time Ironwood receivers (`pir.receiver`). The
+  first round enables recovery for the account, and it stays on. Found payments wait for
+  ordinary sync to admit them (`awaitingAdmission`). `upgradeRequired` means the service
+  needs a newer SDK.
+- **Enhance:** with `pir.enhance`, sync completes protected Ironwood notes by tree
+  position over PIR. Those transactions are then never fetched from lightwalletd. It needs
+  a native or WASI engine (`runtime.engine`, or React Native): the PIR client needs a clock
+  that the browser WASM wallet lacks, so creating that wallet with `pir.enhance` fails with
+  `RUNTIME_UNAVAILABLE`. A server snapshot newer than the wallet's scan is skipped until
+  sync catches up.
 - Requests go through `pir.fetch` (or the global `fetch`), all at once when a step has
   several. Each response is bounded to the size the protocol allows.
 - Valar Group publishes production (mainnet) servers only. Testnet and Regtest wallets

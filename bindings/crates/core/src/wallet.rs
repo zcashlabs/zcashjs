@@ -354,6 +354,8 @@ mod pczt_prove;
 mod pir;
 #[cfg(feature = "wallet-pir")]
 mod pir_receiver;
+#[cfg(all(feature = "wallet-pir", not(all(target_arch = "wasm32", target_os = "unknown"))))]
+mod pir_enhance;
 #[cfg(feature = "wallet-pir")]
 pub mod pir_bridge;
 #[cfg(feature = "wallet-pir")]

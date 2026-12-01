@@ -4,7 +4,7 @@
 import { failure, isZcashError } from '../errors.js';
 import { selectFetch, bodyReader } from '../clients/body.js';
 import { hex } from '../hash.js';
-import type { PirAnswer, PirRequest, PirStep, ReceiverBegin, ReceiverOutcome } from './commands.js';
+import type { EnhanceAccept, PirAnswer, PirRequest, PirStep, ReceiverBegin, ReceiverOutcome } from './commands.js';
 
 export interface PirSession {
   readonly pir: {
@@ -177,4 +177,39 @@ export async function runReceiverRound(
     awaitingAdmission: status?.awaitingAdmission ?? 0,
     waitsForRetry: status?.waitsForRetry ?? false,
     waitsForPublication: status?.waitsForPublication ?? false });
+}
+
+export interface EnhanceSession extends PirSession {
+  readonly pir: PirSession['pir'] & {
+    enhanceManifest(args: { origin: string; nowMs: number; signal?: AbortSignal }): Promise<PirStep>;
+    enhanceAccept(args?: { signal?: AbortSignal }): Promise<EnhanceAccept>;
+    enhanceQuery(args: { nowMs: number; signal?: AbortSignal }): Promise<PirStep>;
+    enhanceApply(args?: { signal?: AbortSignal }): Promise<{ applied: number; error?: string }>;
+    enhanceEnd(args?: { signal?: AbortSignal }): Promise<unknown>;
+  };
+}
+
+/**
+ * One Enhance PIR pass: fetch the manifest, accept it against the wallet's scanned chain,
+ * query every protected position under the client's cover policy, and apply the records.
+ * A manifest the wallet cannot yet check (not scanned that far) skips the pass.
+ */
+export async function runEnhancePass(
+  session: EnhanceSession, origin: string, options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<{ applied: number; state: EnhanceAccept['state'] }> {
+  const signal = options.signal ? { signal: options.signal } : {};
+  try {
+    await runPirTask(session, await session.pir.enhanceManifest({ origin, nowMs: Date.now(), ...signal }), options);
+    const accepted = await session.pir.enhanceAccept(signal);
+    if (accepted.state !== 'accepted' || !accepted.queries) return { applied: 0, state: accepted.state };
+    await runPirTask(session, await session.pir.enhanceQuery({ nowMs: Date.now(), ...signal }), options);
+    const result = await session.pir.enhanceApply(signal);
+    if (result.error) {
+      throw failure(result.error === 'TRANSPORT_ERROR' ? 'TRANSPORT_ERROR' : 'PROTOCOL_MISMATCH', 'sync', 'sync',
+        'Private enhancement failed.', result.error === 'TRANSPORT_ERROR');
+    }
+    return { applied: result.applied, state: 'accepted' };
+  } finally {
+    await session.pir.enhanceEnd().catch(() => {});
+  }
 }

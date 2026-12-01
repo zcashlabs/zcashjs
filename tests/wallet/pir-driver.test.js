@@ -83,3 +83,31 @@ test('a changed publication recaptures once; a required upgrade stops the round 
   assert.equal((await runReceiverRound(upgrade, { accountId: 'a', origin: 'https://p' })).upgradeRequired, true);
   assert.deepEqual(upgrade.calls, ['enable', 'capture', 'begin', 'end']);
 });
+
+import { runEnhancePass } from '../../dist/src/wallet/pir.js';
+
+function enhanceSession({ accept, apply }) {
+  const calls = [];
+  const done = { task: 1, done: {} };
+  return { calls, pir: { step: async () => done, cancel: async () => {},
+    enhanceManifest: async () => { calls.push('manifest'); return done; },
+    enhanceAccept: async () => { calls.push('accept'); return accept; },
+    enhanceQuery: async () => { calls.push('query'); return done; },
+    enhanceApply: async () => { calls.push('apply'); return apply; },
+    enhanceEnd: async () => { calls.push('end'); },
+  } };
+}
+
+test('an Enhance pass queries and applies only after the wallet accepts the manifest (#88)', async () => {
+  const s = enhanceSession({ accept: { state: 'accepted', queries: 3 }, apply: { applied: 3 } });
+  assert.deepEqual(await runEnhancePass(s, 'https://pir.example'), { applied: 3, state: 'accepted' });
+  assert.deepEqual(s.calls, ['manifest', 'accept', 'query', 'apply', 'end']);
+  for (const accept of [{ state: 'waitingForScanning' }, { state: 'mismatch' }, { state: 'accepted', queries: 0 }]) {
+    const skip = enhanceSession({ accept, apply: null });
+    assert.equal((await runEnhancePass(skip, 'https://p')).applied, 0);
+    assert.deepEqual(skip.calls, ['manifest', 'accept', 'end'], 'nothing is queried');
+  }
+  const failed = enhanceSession({ accept: { state: 'accepted', queries: 1 }, apply: { applied: 0, error: 'TRANSPORT_ERROR' } });
+  await assert.rejects(runEnhancePass(failed, 'https://p'), error => error.code === 'TRANSPORT_ERROR' && error.retryable);
+  assert.equal(failed.calls.at(-1), 'end');
+});

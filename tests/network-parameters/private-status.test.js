@@ -92,3 +92,15 @@ test('recoverReceivers runs a Receiver round through the engine and the app fetc
     await assert.rejects(wallet.privateStatus({ txid: 'ab'.repeat(32) }), { code: 'METHOD_NOT_SUPPORTED' });
   } finally { await wallet.close(); }
 });
+
+test('private Enhance is refused on the browser WASM wallet, which lacks the clock it needs (#88)', async t => {
+  if (process.platform !== 'linux') return t.skip('persistent wallet storage requires Linux');
+  const fixture = JSON.parse(readFixture('nu7/legacy-proposed.json'));
+  const path = await mkdtemp(join(tmpdir(), 'private-enhance-'));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  await writeFile(join(path, 'wallet.db'), gunzipSync(readFixture('nu7/legacy-proposed.db.gz')), { mode: 0o600 });
+  const network = await defineNetwork({ identity: 'private-enhance', genesisHash: fixture.genesis,
+    parametersFormat: 'zcash-js-network/1', parameters: Buffer.from(fixture.parameters, 'hex') });
+  await assert.rejects(createWalletClient('http://127.0.0.1:1', { network, storage: { kind: 'node-filesystem', path },
+    recovery: { mode: 'offline' }, pir: { enhance: { origin: 'https://pir.example' } } }), { code: 'RUNTIME_UNAVAILABLE' });
+});

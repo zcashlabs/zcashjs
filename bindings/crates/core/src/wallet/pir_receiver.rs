@@ -239,6 +239,11 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
                 }
             })
         }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        op if op.starts_with("pir_enhance_") => super::pir_enhance::execute(generation, op, input),
+        // Enhance reads std::time::Instant, which this target cannot provide.
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        op if op.starts_with("pir_enhance_") => Err("RUNTIME_UNAVAILABLE".into()),
         "pir_receiver_end" => {
             fields(input, &["accountId"])?;
             let id = account(input)?;

@@ -1,7 +1,8 @@
 import { admitSignal, anySignal } from './abort.js';
 import { addressInput, broadcastInput } from './clients/request-inputs.js';
 import { confirmationsPolicy, observationOptions, pirOptions, recoveryPolicy } from './options.js';
-import { runPirTask, runReceiverRound } from './wallet/pir.js';
+import { runEnhancePass, runPirTask, runReceiverRound } from './wallet/pir.js';
+import type { PrivateEnhance } from './wallet/sync.js';
 import { provingOptions } from './wallet/proving-assets.js';
 import { packageProving } from './runtime/package-proving.js';
 import type {
@@ -192,6 +193,10 @@ export async function createWalletClient(
       )) throw invalidArgument();
     const observation = observationOptions(input.observation);
     const pir = pirOptions(input.pir);
+    if (pir.enhance && !(reactNative || runtime.engine !== undefined)) {
+      throw failure('RUNTIME_UNAVAILABLE', 'runtime', 'configure',
+        'Private enhancement needs a native or WASI engine (runtime.engine).');
+    }
     const recovery = recoveryPolicy(input.recovery, Boolean(input.light), Boolean(input.broadcaster));
     const light = input.light === undefined ? undefined : capture(input.light, input.network, true);
     const broadcaster = input.broadcaster === undefined
@@ -227,7 +232,17 @@ export async function createWalletClient(
     });
     pending.check();
     accounts = walletAccounts(wallet, input.network);
-    sync = new WalletSync(wallet.session, light, observation, runtime.scanBatchSize);
+    let privateEnhance: PrivateEnhance | undefined;
+    if (pir.enhance) {
+      // Protected transactions now go to PIR only (#88).
+      await wallet.session.pir.enhanceMode({ private: true });
+      const origin = pir.enhance.origin,
+        session = wallet.session;
+      privateEnhance = signal => runEnhancePass(session, origin, {
+        ...(pir.fetch ? { fetch: pir.fetch } : {}), ...(signal ? { signal } : {}),
+      });
+    }
+    sync = new WalletSync(wallet.session, light, observation, runtime.scanBatchSize, privateEnhance);
     const proposals = new WalletProposals(wallet.session, input.network, proving, input.proving === undefined);
     const submissionSync = sync;
     payments = new WalletPayments(wallet, proposals, options,

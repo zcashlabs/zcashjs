@@ -424,6 +424,13 @@ export interface PirOptions {
   readonly status?: { readonly origin: string };
   /** Recovery of payments sent to the wallet's one-time Ironwood receivers. */
   readonly receiver?: { readonly origin: string };
+  /**
+   * Completing protected Ironwood notes during sync, by tree position: those transactions
+   * are then never fetched from lightwalletd. Needs a native or WASI engine
+   * (`runtime.engine`, or React Native): the PIR client needs a clock the browser WASM
+   * wallet lacks.
+   */
+  readonly enhance?: { readonly origin: string };
   /** Performs every PIR request; defaults to the global fetch. */
   readonly fetch?: typeof fetch;
 }

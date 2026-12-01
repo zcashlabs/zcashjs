@@ -50,7 +50,7 @@ export function recoveryPolicy(
 /** Private retrieval (#88): every product is opt-in and names an HTTPS origin. */
 export function pirOptions(value: PirOptions | undefined): PirOptions {
   if (value === undefined) return Object.freeze({});
-  const input = snapshot(value, ['status', 'receiver', 'fetch']);
+  const input = snapshot(value, ['status', 'receiver', 'enhance', 'fetch']);
   if (input.fetch !== undefined && typeof input.fetch !== 'function') throw invalidArgument();
   const product = (value: unknown) => {
     if (value === undefined) return undefined;
@@ -61,8 +61,12 @@ export function pirOptions(value: PirOptions | undefined): PirOptions {
     return Object.freeze({ origin });
   };
   const status = product(input.status),
-    receiver = product(input.receiver);
+    receiver = product(input.receiver),
+    enhance = product(input.enhance);
   return Object.freeze({
-    ...(status ? { status } : {}), ...(receiver ? { receiver } : {}), ...(input.fetch ? { fetch: input.fetch } : {}),
+    ...(status ? { status } : {}),
+    ...(receiver ? { receiver } : {}),
+    ...(enhance ? { enhance } : {}),
+    ...(input.fetch ? { fetch: input.fetch } : {}),
   });
 }

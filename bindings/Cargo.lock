@@ -2681,6 +2681,8 @@ version = "0.0.1-rc7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b10b723c5f68708da6541f44db24e82f2a36021507eb1d0afdab3b2dbbd82b7"
 dependencies = [
+ "base64",
+ "futures-util",
  "hex",
  "rand 0.8.8",
  "rand_chacha 0.3.1",

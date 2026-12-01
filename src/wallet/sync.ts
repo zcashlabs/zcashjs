@@ -56,6 +56,7 @@ export class WalletSync {
     private readonly light: LightClient | undefined,
     observation: ObservationOptions,
     private readonly scanBatchSize = 16,
+    private readonly privateEnhance?: PrivateEnhance,
   ) {
     if (!Number.isSafeInteger(scanBatchSize) || scanBatchSize < 1) throw invalidArgument();
     this.observation = observationOptions(observation);
@@ -317,7 +318,8 @@ export class WalletSync {
         const point = target ?? await this.light.getTip({ signal: dependent });
         this.target = Object.freeze({ height: point.height, hash: point.hash });
         try {
-          await syncWallet(this.session, this.light, this.target, dependent, this.scanBatchSize, this.polled);
+          await syncWallet(this.session, this.light, this.target, dependent, this.scanBatchSize, this.polled,
+            this.privateEnhance);
           break;
         } catch (error) {
           // Only our chain-view checks permit re-pinning; arbitrary protocol errors do not.
@@ -389,11 +391,12 @@ export async function syncWallet(
   signal?: AbortSignal,
   scanBatchSize = 16,
   polled?: PolledAddresses,
+  privateEnhance?: PrivateEnhance,
 ) {
   if (!Number.isSafeInteger(scanBatchSize) || scanBatchSize < 1) throw invalidArgument();
   for (let attempt = 0; ; attempt++) {
     try {
-      return await syncPass(session, light, target, signal, scanBatchSize, polled);
+      return await syncPass(session, light, target, signal, scanBatchSize, polled, privateEnhance);
     } catch (error) {
       // A rejected revision must be replanned, never reused. Bound contention per finite run.
       if (!isZcashError(error) || error.code !== 'CURSOR_STALE' || attempt === 2 || signal?.aborted
@@ -402,8 +405,12 @@ export async function syncWallet(
   }
 }
 
+/** Private Enhance (#88): a PIR pass over the wallet's protected Ironwood work. */
+export type PrivateEnhance = (signal: AbortSignal | undefined) => Promise<unknown>;
+
 async function syncPass(session: Session, light: LightClient, target: ChainPoint,
-  signal: AbortSignal | undefined, scanBatchSize: number, polled: PolledAddresses | undefined) {
+  signal: AbortSignal | undefined, scanBatchSize: number, polled: PolledAddresses | undefined,
+  privateEnhance?: PrivateEnhance) {
   const batchSize = Math.min(scanBatchSize, 16); // Native/control-message ceiling remains authoritative.
   const op = signal === undefined ? {} : { signal };
   const pin = async () => {
@@ -492,6 +499,8 @@ async function syncPass(session: Session, light: LightClient, target: ChainPoint
       throw error;
     }
   }
+  // Protected Ironwood transactions are enhanced only over PIR; never through lightwalletd.
+  if (privateEnhance) await privateEnhance(signal);
   // Upstream polling requests may remain after a successful status update. Visit each once per run.
   const visited = new Set<string>();
   for (; ;) {

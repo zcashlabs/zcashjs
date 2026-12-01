@@ -575,6 +575,12 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
       receiverRecord: (args: { accountId: string; index: number; nowMs: number } & Op) =>
         call('pir_receiver_record', args),
       receiverEnd: (args: { accountId: string } & Op) => call('pir_receiver_end', args),
+      enhanceMode: (args: { private: boolean } & Op) => call('pir_enhance_mode', args),
+      enhanceManifest: (args: { origin: string; nowMs: number } & Op) => call('pir_enhance_manifest', args),
+      enhanceAccept: (args?: Op) => call('pir_enhance_accept', args),
+      enhanceQuery: (args: { nowMs: number } & Op) => call('pir_enhance_query', args),
+      enhanceApply: (args?: Op) => call('pir_enhance_apply', args),
+      enhanceEnd: (args?: Op) => call('pir_enhance_end', args),
     },
     completion: (error: object) => receipts.get(error),
     crashed,
