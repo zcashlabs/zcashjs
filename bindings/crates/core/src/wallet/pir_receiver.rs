@@ -35,8 +35,18 @@ use zcash_client_sqlite::AccountUuid;
 struct HostTransport(Rc<RefCell<Option<Exchange>>>);
 
 impl HostTransport {
-    async fn fetch(&self, method: &'static str, url: &str, body: Vec<u8>, limit: usize) -> std::result::Result<Vec<u8>, ReceiverError> {
-        let exchange = self.0.borrow().clone().ok_or_else(|| ReceiverError::Transport("no task".into()))?;
+    async fn fetch(
+        &self,
+        method: &'static str,
+        url: &str,
+        body: Vec<u8>,
+        limit: usize,
+    ) -> std::result::Result<Vec<u8>, ReceiverError> {
+        let exchange = self
+            .0
+            .borrow()
+            .clone()
+            .ok_or_else(|| ReceiverError::Transport("no task".into()))?;
         match exchange.request(method, url.to_owned(), body, limit).await {
             Answer::Body(bytes) if bytes.len() <= limit => Ok(bytes),
             Answer::Body(_) => Err(ReceiverError::Malformed),
@@ -52,7 +62,12 @@ impl Transport for HostTransport {
     async fn get(&self, url: &str, limit: usize) -> std::result::Result<Vec<u8>, ReceiverError> {
         self.fetch("GET", url, vec![], limit).await
     }
-    async fn post(&self, url: &str, body: Vec<u8>, limit: usize) -> std::result::Result<Vec<u8>, ReceiverError> {
+    async fn post(
+        &self,
+        url: &str,
+        body: Vec<u8>,
+        limit: usize,
+    ) -> std::result::Result<Vec<u8>, ReceiverError> {
         self.fetch("POST", url, body, limit).await
     }
 }
@@ -70,7 +85,7 @@ struct Round {
 }
 
 thread_local! {
-    static ROUNDS: RefCell<BTreeMap<(u32, uuid::Uuid), Round>> = RefCell::new(BTreeMap::new());
+    static ROUNDS: RefCell<BTreeMap<(u32, uuid::Uuid), Round>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 fn account(input: &Value) -> Result<uuid::Uuid> {
@@ -94,26 +109,44 @@ fn receiver_error(e: &ReceiverError) -> &'static str {
 /// Runs `f` with the open wallet for `generation`.
 fn with_wallet<T>(generation: u32, f: impl FnOnce(&mut super::Active) -> Result<T>) -> Result<T> {
     super::DOMAIN.with(|domain| {
-        let mut domain = domain.try_borrow_mut().map_err(|_| Failure::from("STORAGE_BUSY"))?;
+        let mut domain = domain
+            .try_borrow_mut()
+            .map_err(|_| Failure::from("STORAGE_BUSY"))?;
         if domain.failed.is_some() {
             return Err("DOMAIN_INVALID".into());
         }
-        let active = domain.active.iter_mut().find(|a| a.generation == generation).ok_or(Failure::from("STALE_HANDLE"))?;
+        let active = domain
+            .active
+            .iter_mut()
+            .find(|a| a.generation == generation)
+            .ok_or(Failure::from("STALE_HANDLE"))?;
         f(active)
     })
 }
 
 fn genesis(generation: u32) -> Result<[u8; 32]> {
     with_wallet(generation, |active| {
-        active.wallet.transactionally_with_extension(|_, ext| -> Result<[u8; 32]> {
-            let genesis: Vec<u8> = ext.query_row("SELECT genesis FROM ext_wallet_storage WHERE id=1", [], |r| r.get(0))?;
-            genesis.try_into().map_err(|_| Failure::from("STORAGE_ERROR"))
-        })
+        active
+            .wallet
+            .transactionally_with_extension(|_, ext| -> Result<[u8; 32]> {
+                let genesis: Vec<u8> = ext.query_row(
+                    "SELECT genesis FROM ext_wallet_storage WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )?;
+                genesis
+                    .try_into()
+                    .map_err(|_| Failure::from("STORAGE_ERROR"))
+            })
     })
 }
 
 fn index(input: &Value) -> Result<usize> {
-    input.get("index").and_then(Value::as_u64).map(|i| i as usize).ok_or(Failure::from("INVALID_ARGUMENT"))
+    input
+        .get("index")
+        .and_then(Value::as_u64)
+        .map(|i| i as usize)
+        .ok_or(Failure::from("INVALID_ARGUMENT"))
 }
 
 fn seconds(now_ms: u64) -> i64 {
@@ -125,12 +158,21 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
         "pir_receiver_enable" => {
             fields(input, &["accountId"])?;
             let id = AccountUuid::from_uuid(account(input)?);
-            with_wallet(generation, |active| active.wallet.enable_one_time_recovery(id).map_err(Failure::from))?;
+            with_wallet(generation, |active| {
+                active
+                    .wallet
+                    .enable_one_time_recovery(id)
+                    .map_err(Failure::from)
+            })?;
             Ok(Value::Null)
         }
         "pir_receiver_capture" => {
             fields(input, &["accountId", "origin", "nowMs"])?;
-            let (id, origin, now_ms) = (account(input)?, string(input, "origin")?.to_owned(), now(input)?);
+            let (id, origin, now_ms) = (
+                account(input)?,
+                string(input, "origin")?.to_owned(),
+                now(input)?,
+            );
             let genesis = genesis(generation)?;
             let (transport, captured) = ROUNDS.with(|rounds| {
                 let mut rounds = rounds.borrow_mut();
@@ -143,8 +185,12 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
             start(
                 Task::new(move |exchange: Exchange| async move {
                     transport.0.replace(Some(exchange));
-                    let head = Inventories::head(&origin, &transport, &genesis).await.map_err(|e| receiver_error(&e).to_string())?;
-                    let inventory = Inventories::capture(&origin, &transport, head).await.map_err(|e| receiver_error(&e).to_string())?;
+                    let head = Inventories::head(&origin, &transport, &genesis)
+                        .await
+                        .map_err(|e| receiver_error(&e).to_string())?;
+                    let inventory = Inventories::capture(&origin, &transport, head)
+                        .await
+                        .map_err(|e| receiver_error(&e).to_string())?;
                     let end = u32::from(publication(&inventory).end.height);
                     captured.replace(Some(inventory));
                     Ok(json!({"publicationEnd": end}))
@@ -154,20 +200,39 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
         }
         "pir_receiver_begin" => {
             fields(input, &["accountId", "origin", "complete", "nowMs"])?;
-            let (id, origin, now_ms) = (account(input)?, string(input, "origin")?.to_owned(), now(input)?);
-            let complete = input.get("complete").and_then(Value::as_bool).unwrap_or(false);
+            let (id, origin, now_ms) = (
+                account(input)?,
+                string(input, "origin")?.to_owned(),
+                now(input)?,
+            );
+            let complete = input
+                .get("complete")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let (inventory, transport) = ROUNDS.with(|rounds| {
                 let mut rounds = rounds.borrow_mut();
-                let round = rounds.get_mut(&(generation, id)).ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
-                let inventory = round.captured.borrow_mut().take().ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+                let round = rounds
+                    .get_mut(&(generation, id))
+                    .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+                let inventory = round
+                    .captured
+                    .borrow_mut()
+                    .take()
+                    .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
                 Ok::<_, Failure>((inventory, round.transport.clone()))
             })?;
             let recovery = publication(&inventory);
             let end = recovery.end.height;
             let status = with_wallet(generation, |active| {
                 let account = AccountUuid::from_uuid(id);
-                active.wallet.begin_one_time_recovery(account, recovery, complete).map_err(Failure::from)?;
-                active.wallet.one_time_recovery(account, seconds(now_ms) , Some(end)).map_err(Failure::from)
+                active
+                    .wallet
+                    .begin_one_time_recovery(account, recovery, complete)
+                    .map_err(Failure::from)?;
+                active
+                    .wallet
+                    .one_time_recovery(account, seconds(now_ms), Some(end))
+                    .map_err(Failure::from)
             })?;
             let client = Rc::new(InventoryClient::new(&origin, transport, inventory, false));
             let due = status.lookups.len();
@@ -188,9 +253,18 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
             let (id, index, now_ms) = (account(input)?, index(input)?, now(input)?);
             let (client, work, pages, transport) = ROUNDS.with(|rounds| {
                 let rounds = rounds.borrow();
-                let round = rounds.get(&(generation, id)).ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
-                let client = round.client.clone().ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
-                let work = round.works.get(index).cloned().ok_or(Failure::from("INVALID_ARGUMENT"))?;
+                let round = rounds
+                    .get(&(generation, id))
+                    .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+                let client = round
+                    .client
+                    .clone()
+                    .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+                let work = round
+                    .works
+                    .get(index)
+                    .cloned()
+                    .ok_or(Failure::from("INVALID_ARGUMENT"))?;
                 Ok::<_, Failure>((client, work, round.pages.clone(), round.transport.clone()))
             })?;
             start(
@@ -212,20 +286,36 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
             let (id, index, now_ms) = (account(input)?, index(input)?, now(input)?);
             let (work, page) = ROUNDS.with(|rounds| {
                 let rounds = rounds.borrow();
-                let round = rounds.get(&(generation, id)).ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
-                let work = round.works.get(index).cloned().ok_or(Failure::from("INVALID_ARGUMENT"))?;
-                let page = round.pages.borrow_mut().remove(&index).ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+                let round = rounds
+                    .get(&(generation, id))
+                    .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+                let work = round
+                    .works
+                    .get(index)
+                    .cloned()
+                    .ok_or(Failure::from("INVALID_ARGUMENT"))?;
+                let page = round
+                    .pages
+                    .borrow_mut()
+                    .remove(&index)
+                    .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
                 Ok::<_, Failure>((work, page))
             })?;
             let account = AccountUuid::from_uuid(id);
             with_wallet(generation, |active| match page {
                 Ok(page) => {
-                    let accepted = active.wallet.record_one_time_lookup(account, &work, &page, seconds(now_ms)).map_err(Failure::from)?;
+                    let accepted = active
+                        .wallet
+                        .record_one_time_lookup(account, &work, &page, seconds(now_ms))
+                        .map_err(Failure::from)?;
                     Ok(json!({"outcome": if accepted {"recorded"} else {"stale"}}))
                 }
                 // The service needs a newer client: say so, and keep the work.
                 Err(ReceiverError::Unsupported) => {
-                    active.wallet.require_one_time_upgrade(account).map_err(Failure::from)?;
+                    active
+                        .wallet
+                        .require_one_time_upgrade(account)
+                        .map_err(Failure::from)?;
                     Ok(json!({"outcome": "upgradeRequired"}))
                 }
                 // The publication changed: the round captures again.
@@ -234,7 +324,10 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
                 Err(ReceiverError::Transport(_)) => Ok(json!({"outcome": "retry"})),
                 // An answer that failed its checks backs the lookup off.
                 Err(_) => {
-                    active.wallet.defer_one_time_lookup(account, &work, seconds(now_ms)).map_err(Failure::from)?;
+                    active
+                        .wallet
+                        .defer_one_time_lookup(account, &work, seconds(now_ms))
+                        .map_err(Failure::from)?;
                     Ok(json!({"outcome": "deferred"}))
                 }
             })

@@ -2,6 +2,7 @@
 // PIR client's own code and hands out each HTTP request; this performs them with the
 // app's fetch (all at once) and answers by id until the task finishes.
 import { failure, isZcashError } from '../errors.js';
+import type { ReceiverRecovery } from '../types.js';
 import { selectFetch, bodyReader } from '../clients/body.js';
 import { hex } from '../hash.js';
 import type { EnhanceAccept, PirAnswer, PirRequest, PirStep, ReceiverBegin, ReceiverOutcome } from './commands.js';
@@ -115,16 +116,6 @@ export interface ReceiverSession extends PirSession {
   };
 }
 
-/** What a private receiver recovery round did. */
-export interface ReceiverRound {
-  readonly recorded: number;
-  readonly deferred: number;
-  readonly upgradeRequired: boolean;
-  readonly awaitingAdmission: number;
-  readonly waitsForRetry: boolean;
-  readonly waitsForPublication: boolean;
-}
-
 /**
  * One Receiver PIR round for an account: capture the server's inventory, accept it for
  * the account's queued work, and look up every due receiver step by step. Lookups run in
@@ -133,7 +124,7 @@ export interface ReceiverRound {
 export async function runReceiverRound(
   session: ReceiverSession, args: { accountId: string; origin: string },
   options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
-): Promise<ReceiverRound> {
+): Promise<ReceiverRecovery> {
   const signal = options.signal ? { signal: options.signal } : {};
   const { accountId, origin } = args;
   let recorded = 0,

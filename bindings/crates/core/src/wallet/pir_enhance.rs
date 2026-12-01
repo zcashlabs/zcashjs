@@ -29,8 +29,7 @@ use zakura_pir_client::enhance::{
     wallet::{Acceptance, PreparedWork, acceptance},
 };
 use zcash_client_backend::data_api::enhance_pir::{
-    EnhancePirRead, EnhancePirWork, EnhancePirWrite, EnhancementMode,
-    TransactionEnhancementWork,
+    EnhancePirRead, EnhancePirWork, EnhancePirWrite, EnhancementMode, TransactionEnhancementWork,
 };
 
 /// Rows one shard setup may cover, and cached setups; the client's own defaults.
@@ -40,7 +39,10 @@ const LIMITS: ClientResourceLimits = ClientResourceLimits::new(1 << 20);
 struct HostTransport(Rc<RefCell<Option<Exchange>>>);
 
 impl Transport for HostTransport {
-    fn execute(&self, request: Request) -> impl Future<Output = std::result::Result<ResponseBody, ClientError>> {
+    fn execute(
+        &self,
+        request: Request,
+    ) -> impl Future<Output = std::result::Result<ResponseBody, ClientError>> {
         let exchange = self.0.borrow().clone();
         async move {
             let exchange = exchange.ok_or_else(|| ClientError::Response("no task".into()))?;
@@ -49,7 +51,15 @@ impl Transport for HostTransport {
                 zakura_pir_client::enhance::transport::Method::Post => "POST",
             };
             let mut collector = request.response_body();
-            match exchange.request(method, request.url.clone(), request.body.clone(), MAX_SESSION_BYTES).await {
+            match exchange
+                .request(
+                    method,
+                    request.url.clone(),
+                    request.body.clone(),
+                    MAX_SESSION_BYTES,
+                )
+                .await
+            {
                 Answer::Body(bytes) => {
                     collector.extend(&bytes)?;
                     Ok(collector.finish())
@@ -61,27 +71,36 @@ impl Transport for HostTransport {
     }
 }
 
+/// A query task's result, held for the apply step.
+type Records = std::result::Result<Vec<EnhanceRecord>, ClientError>;
+
 #[derive(Default)]
 struct Pass {
     transport: HostTransport,
     pending: Rc<RefCell<Option<PendingClient>>>,
     client: Rc<RefCell<Option<Client>>>,
     work: Option<Rc<PreparedWork>>,
-    records: Rc<RefCell<Option<std::result::Result<Vec<EnhanceRecord>, ClientError>>>>,
+    records: Rc<RefCell<Option<Records>>>,
     positions: Vec<u64>,
 }
 
 thread_local! {
-    static PASSES: RefCell<BTreeMap<u32, Pass>> = RefCell::new(BTreeMap::new());
+    static PASSES: RefCell<BTreeMap<u32, Pass>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 fn with_wallet<T>(generation: u32, f: impl FnOnce(&mut super::Active) -> Result<T>) -> Result<T> {
     super::DOMAIN.with(|domain| {
-        let mut domain = domain.try_borrow_mut().map_err(|_| Failure::from("STORAGE_BUSY"))?;
+        let mut domain = domain
+            .try_borrow_mut()
+            .map_err(|_| Failure::from("STORAGE_BUSY"))?;
         if domain.failed.is_some() {
             return Err("DOMAIN_INVALID".into());
         }
-        let active = domain.active.iter_mut().find(|a| a.generation == generation).ok_or(Failure::from("STALE_HANDLE"))?;
+        let active = domain
+            .active
+            .iter_mut()
+            .find(|a| a.generation == generation)
+            .ok_or(Failure::from("STALE_HANDLE"))?;
         f(active)
     })
 }
@@ -98,9 +117,16 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
     match operation {
         "pir_enhance_mode" => {
             fields(input, &["private"])?;
-            let private = input.get("private").and_then(Value::as_bool).ok_or(Failure::from("INVALID_ARGUMENT"))?;
+            let private = input
+                .get("private")
+                .and_then(Value::as_bool)
+                .ok_or(Failure::from("INVALID_ARGUMENT"))?;
             with_wallet(generation, |active| {
-                active.wallet.set_enhancement_mode(if private { EnhancementMode::PrivateIronwood } else { EnhancementMode::Standard });
+                active.wallet.set_enhancement_mode(if private {
+                    EnhancementMode::PrivateIronwood
+                } else {
+                    EnhancementMode::Standard
+                });
                 Ok(Value::Null)
             })
         }
@@ -116,7 +142,9 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
             start(
                 Task::new(move |exchange: Exchange| async move {
                     transport.0.replace(Some(exchange));
-                    let client = PendingClient::fetch(&transport, &origin).await.map_err(|e| client_error(&e).to_string())?;
+                    let client = PendingClient::fetch(&transport, &origin)
+                        .await
+                        .map_err(|e| client_error(&e).to_string())?;
                     let height = client.manifest().anchor_height;
                     pending.replace(Some(client));
                     Ok(json!({"anchorHeight": height}))
@@ -126,25 +154,41 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
         }
         "pir_enhance_accept" => {
             fields(input, &[])?;
-            let pending = PASSES.with(|passes| {
-                passes.borrow_mut().get_mut(&generation).and_then(|p| p.pending.borrow_mut().take())
-            }).ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+            let pending = PASSES
+                .with(|passes| {
+                    passes
+                        .borrow_mut()
+                        .get_mut(&generation)
+                        .and_then(|p| p.pending.borrow_mut().take())
+                })
+                .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
             let (verdict, work) = with_wallet(generation, |active| {
                 let params = active.wallet.params().clone();
-                let verdict = acceptance(&active.wallet, pending.manifest(), &params, LIMITS).map_err(Failure::from)?;
-                let work: Vec<EnhancePirWork> = active.wallet.transaction_enhancement_work().map_err(Failure::from)?
+                let verdict = acceptance(&active.wallet, pending.manifest(), &params, LIMITS)
+                    .map_err(Failure::from)?;
+                let work: Vec<EnhancePirWork> = active
+                    .wallet
+                    .transaction_enhancement_work()
+                    .map_err(Failure::from)?
                     .into_iter()
-                    .filter_map(|w| match w { TransactionEnhancementWork::Private(w) => Some(w), _ => None })
+                    .filter_map(|w| match w {
+                        TransactionEnhancementWork::Private(w) => Some(w),
+                        _ => None,
+                    })
                     .collect();
                 Ok((verdict, work))
             })?;
             let accepted = match verdict {
                 Ok(Acceptance::Accepted(accepted)) => accepted,
-                Ok(Acceptance::WaitingForScanning) => return Ok(json!({"state":"waitingForScanning"})),
+                Ok(Acceptance::WaitingForScanning) => {
+                    return Ok(json!({"state":"waitingForScanning"}));
+                }
                 Ok(Acceptance::Mismatch) => return Ok(json!({"state":"mismatch"})),
                 Err(e) => return Err(Failure(client_error(&e).into())),
             };
-            let client = pending.accept(&accepted).map_err(|e| Failure(client_error(&e).into()))?;
+            let client = pending
+                .accept(&accepted)
+                .map_err(|e| Failure(client_error(&e).into()))?;
             let work = PreparedWork::new(work);
             let positions: Vec<u64> = work.positions().collect();
             let summary = json!({"state":"accepted","queries":positions.len(),"rediscover":work.rediscover.len(),"suspended":work.suspended});
@@ -162,15 +206,27 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
             let now_ms = now(input)?;
             let (transport, client, records, positions) = PASSES.with(|passes| {
                 let passes = passes.borrow();
-                let pass = passes.get(&generation).ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
-                Ok::<_, Failure>((pass.transport.clone(), pass.client.clone(), pass.records.clone(), pass.positions.clone()))
+                let pass = passes
+                    .get(&generation)
+                    .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+                Ok::<_, Failure>((
+                    pass.transport.clone(),
+                    pass.client.clone(),
+                    pass.records.clone(),
+                    pass.positions.clone(),
+                ))
             })?;
             start(
                 Task::new(move |exchange: Exchange| async move {
                     transport.0.replace(Some(exchange));
-                    let mut owned = client.borrow_mut().take().ok_or_else(|| "OPERATION_NOT_FOUND".to_string())?;
+                    let mut owned = client
+                        .borrow_mut()
+                        .take()
+                        .ok_or_else(|| "OPERATION_NOT_FOUND".to_string())?;
                     // Cover from the first position: the server cannot tell which rows are wanted.
-                    let result = owned.query_positions_with_cover(&transport, &positions, 0).await;
+                    let result = owned
+                        .query_positions_with_cover(&transport, &positions, 0)
+                        .await;
                     client.replace(Some(owned));
                     let outcome: Outcome = match &result {
                         Ok(found) => Ok(json!({"records": found.len()})),
@@ -186,20 +242,41 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
             fields(input, &[])?;
             let (work, positions, result) = PASSES.with(|passes| {
                 let mut passes = passes.borrow_mut();
-                let pass = passes.get_mut(&generation).ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
-                let result = pass.records.borrow_mut().take().ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
-                Ok::<_, Failure>((pass.work.clone().ok_or(Failure::from("OPERATION_NOT_FOUND"))?, pass.positions.clone(), result))
+                let pass = passes
+                    .get_mut(&generation)
+                    .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+                let result = pass
+                    .records
+                    .borrow_mut()
+                    .take()
+                    .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+                Ok::<_, Failure>((
+                    pass.work
+                        .clone()
+                        .ok_or(Failure::from("OPERATION_NOT_FOUND"))?,
+                    pass.positions.clone(),
+                    result,
+                ))
             })?;
             let records = match result {
                 Ok(records) => records,
                 Err(e) => return Ok(json!({"applied":0,"error":client_error(&e)})),
             };
-            let mapped: Vec<_> = positions.iter().zip(records).flat_map(|(position, record)| work.map_record(*position, record).collect::<Vec<_>>()).collect();
+            let mapped: Vec<_> = positions
+                .iter()
+                .zip(records)
+                .flat_map(|(position, record)| {
+                    work.map_record(*position, record).collect::<Vec<_>>()
+                })
+                .collect();
             if mapped.is_empty() {
                 return Ok(json!({"applied":0}));
             }
             with_wallet(generation, |active| {
-                let result = active.wallet.apply_ironwood_enhance_records(&mapped).map_err(Failure::from)?;
+                let result = active
+                    .wallet
+                    .apply_ironwood_enhance_records(&mapped)
+                    .map_err(Failure::from)?;
                 Ok(json!({"applied": mapped.len(), "result": format!("{result:?}")}))
             })
         }

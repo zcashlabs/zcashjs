@@ -142,4 +142,7 @@ export type {
   LightUnaryMethod,
   LightStreamMethod,
   TransportOptions,
+  PirOptions,
+  PrivateStatus,
+  ReceiverRecovery,
 } from './types.js';

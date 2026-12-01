@@ -25,7 +25,7 @@ type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
 pub(super) type Outcome = std::result::Result<Value, String>;
 
 thread_local! {
-    static TASKS: RefCell<(u32, BTreeMap<u32, Task<Outcome>>)> = RefCell::new((0, BTreeMap::new()));
+    static TASKS: RefCell<(u32, BTreeMap<u32, Task<Outcome>>)> = const { RefCell::new((0, BTreeMap::new())) };
 }
 
 /// The status client's transport: every request goes to the host.
