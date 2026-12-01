@@ -225,7 +225,7 @@ fn a_polled_host_answers_requests_made_on_another_thread() {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let transport = HyperTransport::with_route(HostRoute::new(Queue));
+            let transport = HyperTransport::with_route(HostRoute::new(Queue::new("thread-test")));
             transport
                 .post_json(
                     "https://helper.example/share",
@@ -236,7 +236,7 @@ fn a_polled_host_answers_requests_made_on_another_thread() {
         })
     });
     let (id, request) = loop {
-        if let Some(next) = next_request() {
+        if let Some(next) = next_request("thread-test") {
             break next;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -254,6 +254,7 @@ fn a_polled_host_answers_requests_made_on_another_thread() {
         )
     );
     assert!(reply(
+        "thread-test",
         id,
         Ok(RouteResponse {
             status: 200,
@@ -268,6 +269,7 @@ fn a_polled_host_answers_requests_made_on_another_thread() {
     );
     // A second answer finds nothing waiting.
     assert!(!reply(
+        "thread-test",
         id,
         Ok(RouteResponse {
             status: 200,
@@ -275,4 +277,81 @@ fn a_polled_host_answers_requests_made_on_another_thread() {
             body: vec![]
         })
     ));
+}
+
+/// #109: each run has its own channel, and requests nobody waits for are never performed.
+#[test]
+fn polled_channels_keep_runs_apart_and_drop_abandoned_requests() {
+    use zcashjs_bindings_voting::route::{close, next_request, reply, Queue};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let post = |channel: &'static str, url: &'static str| {
+        let transport = HyperTransport::with_route(HostRoute::new(Queue::new(channel)));
+        async move {
+            transport
+                .post_json(url, b"{}".to_vec(), Duration::from_secs(10))
+                .await
+        }
+    };
+    runtime.block_on(async {
+        // A's request is only visible on A's channel.
+        let a = tokio::spawn(post("run-a", "https://a.example/vote"));
+        tokio::task::yield_now().await;
+        let mut taken = None;
+        for _ in 0..200 {
+            assert!(
+                next_request("run-b").is_none(),
+                "run B took run A's request"
+            );
+            if let Some(next) = next_request("run-a") {
+                taken = Some(next);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let (id, request) = taken.expect("run A's request");
+        assert_eq!(request.url, "https://a.example/vote");
+        assert!(!reply(
+            "run-b",
+            id,
+            Ok(RouteResponse {
+                status: 200,
+                headers: vec![],
+                body: b"{}".to_vec()
+            })
+        ));
+        assert!(reply(
+            "run-a",
+            id,
+            Ok(RouteResponse {
+                status: 200,
+                headers: vec![],
+                body: b"{}".to_vec()
+            })
+        ));
+        assert_eq!(a.await.unwrap().unwrap().status(), 200);
+
+        // A request whose waiter is gone is dropped, not handed to the host.
+        let abandoned = tokio::spawn(post("run-c", "https://c.example/vote"));
+        // Let the request reach the queue (the single-threaded runtime runs it now).
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        abandoned.abort();
+        let _ = abandoned.await;
+        assert!(
+            next_request("run-c").is_none(),
+            "an abandoned request was performed"
+        );
+
+        // Closing a channel drops whatever it still holds.
+        let pending = tokio::spawn(post("run-d", "https://d.example/vote"));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        close("run-d");
+        assert!(next_request("run-d").is_none());
+        assert!(
+            pending.await.unwrap().is_err(),
+            "the dropped request fails its waiter"
+        );
+    });
 }

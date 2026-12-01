@@ -137,6 +137,9 @@ struct Context {
     hotkey_secret: Option<String>,
     #[serde(default)]
     delegation: Option<Delegation>,
+    /// This run's request channel, which the host polls with `voting_host_next` (#109).
+    #[serde(default)]
+    channel: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -168,7 +171,19 @@ fn advance(a: &Args) -> Outcome {
     )
     .map_err(|e| e.to_string())?;
     let servers: Vec<String> = config.vote_servers.iter().map(|s| s.url.clone()).collect();
-    let route = Arc::new(route::HostRoute::new(route::Queue));
+    if context.channel.is_empty() || context.channel.len() > 64 {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    let channel = context.channel.clone();
+    // Whatever the run leaves unanswered is dropped when it ends, never performed later.
+    struct Close(String);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            route::close(&self.0);
+        }
+    }
+    let _close = Close(channel.clone());
+    let route = Arc::new(route::HostRoute::new(route::Queue::new(channel)));
     let hotkey = context
         .hotkey_secret
         .as_deref()
@@ -246,21 +261,21 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
             let (secret, address) = session::generate_hotkey(a.str(0)?)?;
             Ok(Value::Str(serde_json::json!({ "secret": hex::encode(secret), "address": hex::encode(address) }).to_string()))
         }),
-        // -> JSON {id, method, url, headers, body (hex), timeoutMs, maxResponseBytes} or none
-        "voting_host_next" => a.check(0).map(|()| match route::next_request() {
+        // (channel) -> JSON {id, method, url, headers, body (hex), timeoutMs, maxResponseBytes} or none
+        "voting_host_next" => a.check(1).and_then(|()| Ok(match route::next_request(a.str(0)?) {
             Some((id, request)) => Value::Str(serde_json::json!({
                 "id": id, "method": request.method, "url": request.url, "headers": request.headers,
                 "body": hex::encode(&request.body), "timeoutMs": request.timeout_ms, "maxResponseBytes": request.max_response_bytes,
             }).to_string()),
             None => Value::None,
-        }),
-        // (id, replyJson): {status, headers, body (hex)} or {failure: "before"|"after"|"read", message}
-        "voting_host_reply" => a.check(2).and_then(|()| {
+        })),
+        // (channel, id, replyJson): {status, headers, body (hex)} or {failure: "before"|"after"|"read", message}
+        "voting_host_reply" => a.check(3).and_then(|()| {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Reply { status: Option<u16>, #[serde(default)] headers: Vec<(String, String)>, #[serde(default)] body: String, failure: Option<String>, #[serde(default)] message: String }
-            let id: u64 = a.str(0)?.parse().map_err(|_| "INVALID_ARGUMENT")?;
-            let reply: Reply = serde_json::from_str(a.str(1)?).map_err(|_| "INVALID_ARGUMENT")?;
+            let id: u64 = a.str(1)?.parse().map_err(|_| "INVALID_ARGUMENT")?;
+            let reply: Reply = serde_json::from_str(a.str(2)?).map_err(|_| "INVALID_ARGUMENT")?;
             let outcome = match (reply.failure.as_deref(), reply.status) {
                 (None, Some(status)) => Ok(RouteResponse { status, headers: reply.headers, body: hex::decode(&reply.body).map_err(|_| "INVALID_ARGUMENT")? }),
                 (Some("before"), None) => Err(route::HostFailure::BeforeDispatch(reply.message)),
@@ -268,7 +283,7 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
                 (Some("read"), None) => Err(route::HostFailure::ResponseRead(reply.message)),
                 _ => return Err("INVALID_ARGUMENT".into()),
             };
-            Ok(Value::Bool(route::reply(id, outcome)))
+            Ok(Value::Bool(route::reply(a.str(0)?, id, outcome)))
         }),
         _ => return None,
     };

@@ -94,6 +94,9 @@ async function perform(fetchImpl, request) {
  * from `@zcashlabs/zcash.js-voting/engine`, passed as the wallet's `runtime.engine`
  * and here as `options.engine`.
  */
+// Per-process count of advance() runs; each run's request channel is named after it.
+let runs = 0;
+
 export async function createVoting(wallet, options) {
   const engine = wallet?.[ENGINE];
   const transport = options?.engine ?? globalThis.__zakuraNative;
@@ -178,7 +181,12 @@ export async function createVoting(wallet, options) {
      * Pass `hotkeySecret` once votes may be cast, and `delegation` to delegate.
      */
     advance: async (roundId, { hotkeySecret, delegation, nowSeconds } = {}) => {
+      // This run's own request channel: another voter's advance() never performs its
+      // requests through its own fetch, and the reverse (#109). It only has to be unique in
+      // this process, so a counter does; Hermes has no Web Crypto to draw on.
+      const channel = `run-${++runs}`;
       const context = JSON.stringify({
+        channel,
         ...(nowSeconds === undefined ? {} : { nowSeconds }),
         ...(hotkeySecret ? { hotkeySecret: hex(hotkeySecret) } : {}),
         ...(delegation ? { delegation: {
@@ -192,11 +200,11 @@ export async function createVoting(wallet, options) {
       // reject advance(), not surface as an unhandled rejection that ends the process (#101).
       run.then(() => { done = true; }, () => { done = true; });
       while (!done) {
-        const next = await call('voting_host_next', []);
+        const next = await call('voting_host_next', [channel]);
         if (next === undefined) { await new Promise(resolve => setTimeout(resolve, 10)); continue; }
         const request = json(next);
         const reply = await perform(fetchImpl, request);
-        await call('voting_host_reply', [String(request.id), JSON.stringify(reply)]);
+        await call('voting_host_reply', [channel, String(request.id), JSON.stringify(reply)]);
       }
       return json(await run);
     },

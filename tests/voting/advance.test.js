@@ -46,3 +46,38 @@ test('a driver failure between host requests rejects advance (#101)', async () =
     process.off('unhandledRejection', onUnhandled);
   }
 });
+
+// Decodes the engine's argument frames (see packages/voting/index.js encodeArgs).
+function decodeArgs(bytes) {
+  const out = [], view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), text = new TextDecoder();
+  for (let at = 0; at < bytes.length;) {
+    const tag = bytes[at++];
+    if (tag === 0) { out.push(undefined); continue; }
+    const n = view.getUint32(at, true); at += 4;
+    if (tag === 1) out.push(n);
+    else { const chunk = bytes.subarray(at, at + n); at += n; out.push(tag === 2 ? text.decode(chunk) : chunk); }
+  }
+  return out;
+}
+
+test('each advance() polls only its own request channel (#109)', async () => {
+  const polled = [], contexts = [];
+  const engine = scriptedEngine({ advance: () => new Promise(resolve => setTimeout(() => resolve(ok({ quiescence: { kind: 'idle' } })), 60)) });
+  const start = engine.start;
+  engine.start = async (runtime, name, args) => {
+    if (name === 'voting_host_next') polled.push(decodeArgs(args)[0]);
+    if (name === 'voting_advance') contexts.push(JSON.parse(decodeArgs(args).at(-1)).channel);
+    return start(runtime, name, args);
+  };
+  const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
+  const open = walletId => createVoting({ [ENGINE]: { runtime: 1, generation: 1 } }, { engine,
+    config: 'https://config.invalid/static.json', network: 'testnet', walletId, fetch });
+  const [a, b] = [await open('a'), await open('b')];
+  await Promise.all([a.advance('aa'.repeat(32)), b.advance('bb'.repeat(32))]);
+  assert.equal(contexts.length, 2);
+  assert.notEqual(contexts[0], contexts[1]);
+  for (const channel of contexts) assert.match(channel, /^run-\d+$/);
+  assert.ok(polled.length > 0);
+  assert.ok(polled.every(channel => contexts.includes(channel)), 'polls used only the runs\' own channels');
+  assert.ok(contexts.every(channel => polled.includes(channel)), 'each run polled its own channel');
+});
