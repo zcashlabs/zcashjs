@@ -353,6 +353,12 @@ class LogFile implements EncryptedFile {
     }
     const bytes = new Uint8Array(physical);
     if (readFully(backend, handle, bytes, 0) !== physical) throw ioError('short journal');
+    if (!equal(bytes.subarray(0, MAGIC.length), MAGIC)) {
+      // A header that was never synced: SQLite syncs the journal before touching the
+      // database, so nothing depends on it (#120).
+      if (!readOnly) backend.truncate(handle, 0);
+      return;
+    }
     try {
       this.key = keys.admit(KIND['wallet.db-journal'], bytes.subarray(0, HEADER));
       this.end = HEADER;
@@ -502,6 +508,9 @@ export function encryptStorage(backend: StorageBackend, crypto: StoragePrimitive
       if (path === 'wallet.db') throw ioError('truncated header');
       continue;
     }
+    // An unsynced journal header (zeros or garbage after a power loss) is treated as
+    // empty; only a valid magic with a failing check is a wrong key (#120).
+    if (path === 'wallet.db-journal' && !equal(header.subarray(0, MAGIC.length), MAGIC)) continue;
     keys.admit(kindOf(path), header);
   }
   const files = new Map<Handle, EncryptedFile>();

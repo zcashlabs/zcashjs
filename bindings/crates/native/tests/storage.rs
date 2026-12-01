@@ -298,3 +298,31 @@ fn encrypted_connections_see_each_others_growth() {
     zcashjs_bindings_native::runtime_destroy(runtime);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// #120: a journal whose header was never synced (zeros or garbage after a power loss)
+/// is treated as empty. Only a valid magic with a failing check is a wrong key.
+#[test]
+fn unsynced_journal_header_is_empty_not_a_wrong_key() {
+    let root = scratch("unsynced-journal");
+    let dir = root.join("wallet");
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
+    let key = [9u8; 32];
+    close(runtime, open(runtime, &dir, Some(key)).unwrap());
+    for junk in [vec![0u8; 4096], (0..200u32).map(|i| (i * 7 + 1) as u8).collect()] {
+        std::fs::write(dir.join("wallet.db-journal"), &junk).unwrap();
+        let generation = open(runtime, &dir, Some(key))
+            .unwrap_or_else(|e| panic!("unsynced journal of {} bytes: {e}", junk.len()));
+        close(runtime, generation);
+        assert_eq!(
+            std::fs::metadata(dir.join("wallet.db-journal")).map(|m| m.len()).unwrap_or(0),
+            0,
+            "the unsynced header is discarded"
+        );
+    }
+    assert_eq!(
+        open(runtime, &dir, Some([8u8; 32])),
+        Err("STORAGE_KEY_MISMATCH".into())
+    );
+    zcashjs_bindings_native::runtime_destroy(runtime);
+    std::fs::remove_dir_all(&root).unwrap();
+}

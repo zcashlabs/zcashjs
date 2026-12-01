@@ -492,6 +492,15 @@ impl LogFile {
         if real.read(&mut bytes, 0)? != bytes.len() {
             return Err(IOERR);
         }
+        if bytes[..MAGIC.len()] != MAGIC[..] {
+            // A header that was never synced (zeros or garbage after a power loss): SQLite
+            // syncs the journal before touching the database, so nothing depends on it.
+            // Only a valid magic with a failing check is a wrong key (#120).
+            if !read_only {
+                real.truncate(0)?;
+            }
+            return Ok(file);
+        }
         let parsed = (|| -> Result<(), c_int> {
             file.key = Some(
                 file.keys

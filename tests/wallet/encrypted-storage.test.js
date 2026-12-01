@@ -170,3 +170,32 @@ test('encrypted Linux wallet reopens with its key and rejects missing or wrong k
   await assert.rejects(createWalletClient('https://offline.invalid', { network,
     storage: { kind: 'node-filesystem', path, encryptionKey: new Uint8Array(16) } }), { code: 'INVALID_ARGUMENT' });
 });
+
+test('an unsynced journal header is treated as empty, not as a wrong key (#120)', () => {
+  const master = key();
+  for (const junk of [new Uint8Array(4096), random(200)]) {
+    const host = memoryHost();
+    const wrapped = encryptStorage(host, primitives, master);
+    const handle = wrapped.open('wallet.db', true, false);
+    const data = random(8192);
+    wrapped.write(handle, data, 0);
+    wrapped.close(handle);
+    junk[0] = 0; // never the encryption magic
+    host.files.set('wallet.db-journal', junk);
+    const reopened = encryptStorage(host, primitives, master);
+    const journal = reopened.open('wallet.db-journal', false, false);
+    assert.equal(reopened.size(journal), 0);
+    reopened.close(journal);
+    assert.equal(host.files.get('wallet.db-journal').length, 0, 'the unsynced header is discarded');
+    const again = reopened.open('wallet.db', false, false);
+    check(reopened, again, data);
+    reopened.close(again);
+  }
+  // A valid magic with a failing check is still a wrong key.
+  const host = memoryHost();
+  const wrapped = encryptStorage(host, primitives, master);
+  const handle = wrapped.open('wallet.db-journal', true, false);
+  wrapped.write(handle, random(100), 0);
+  wrapped.close(handle);
+  assert.throws(() => encryptStorage(host, primitives, key()), { message: 'STORAGE_KEY_MISMATCH' });
+});
