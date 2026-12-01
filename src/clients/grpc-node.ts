@@ -168,7 +168,9 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
   function operation(signal?: AbortSignal) {
     // Private dependent signals observe native cancellation, not caller-dispatched events.
     const dependent = signal === undefined ? undefined : anySignal([signal]);
-    const deadline = Date.now() + timeoutMs;
+    // Unary calls keep this one deadline; streams re-arm it for each wait (#115).
+    const initial = Date.now() + timeoutMs;
+    let deadline: number | undefined = initial;
     let stopped: ZcashError | undefined,
       held: Shared | undefined,
       call: { cancel(): void } | undefined;
@@ -184,7 +186,7 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
       cleanup();
     };
     const onAbort = () => stop(aborted());
-    const timer = setTimeout(() => stop(timeout()), timeoutMs);
+    let timer = setTimeout(() => stop(timeout()), timeoutMs);
     function cleanup() {
       clearTimeout(timer);
       dependent?.removeEventListener('abort', onAbort);
@@ -201,12 +203,22 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
     }
     function check() {
       if (signal !== undefined && signalAborted.call(signal)) onAbort();
-      if (!stopped && Date.now() >= deadline) stop(timeout());
+      if (!stopped && deadline !== undefined && Date.now() >= deadline) stop(timeout());
       if (stopped) throw stopped;
     }
     return {
-      deadline,
+      deadline: initial,
       cleanup,
+      arm() {
+        if (stopped) return;
+        clearTimeout(timer);
+        deadline = Date.now() + timeoutMs;
+        timer = setTimeout(() => stop(timeout()), timeoutMs);
+      },
+      disarm() {
+        clearTimeout(timer);
+        deadline = undefined;
+      },
       cancel: onAbort,
       check,
       async bounded<T>(promise: Promise<T>): Promise<T> {
@@ -284,7 +296,10 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
       const owned = admit(args, streamMethods);
       let op: ReturnType<typeof operation> | undefined,
         finished = false,
-        busy = false;
+        busy = false,
+        // Streams time each wait for the server, not the consumer's time between pulls;
+        // the mempool stream, silent until the next block by design, only until it opens.
+        watched = true;
       async function* run() {
         op = operation(owned.signal);
         try {
@@ -295,9 +310,15 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
             bytes => new Uint8Array(bytes),
             owned.request,
             metadata,
-            { deadline: op.deadline },
+            {},
           );
           op.own(call);
+          if (owned.method === 'GetMempoolStream') {
+            call.once('metadata', () => {
+              watched = false;
+              op?.disarm();
+            });
+          }
           call.on('error', () => { }); // Cancellation remains handled even between pulls.
           const terminal = new Promise<void>((resolve, reject) => call.once('status', (value) => {
             if (value.code === status.OK) resolve();
@@ -314,6 +335,7 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
             if (item.done) break;
             total += item.value.length;
             if (total > limits.totalBytes || ++count > limits.messages) throw limit();
+            op.disarm();
             yield item.value as Uint8Array;
           }
           await op.bounded(terminal);
@@ -334,6 +356,7 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
           if (busy) throw invalidArgument();
           busy = true;
           try {
+            if (watched) op?.arm();
             op?.check();
             const result = await iterator.next();
             if (result.done) finished = true;
