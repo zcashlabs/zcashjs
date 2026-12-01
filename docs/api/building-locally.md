@@ -70,7 +70,7 @@ Android builds need `ANDROID_NDK_HOME` (NDK r26+); iOS builds need macOS with Xc
 A change to `bindings/` and the JavaScript that depends on it land in the same pull
 request: the SDK build always uses the committed `bindings/` tree of its own commit.
 
-Releases up to v0.1.4 were built from the separate `jp4g/zakura-wasm-bindings` repository
+Releases up to v1.0.0-rc.1 were built from the separate `jp4g/zakura-wasm-bindings` repository
 (later `jp4g/zakura-bindings`), which was imported into `bindings/` with its history.
 
 Sapling parameters come from `https://download.z.cash/downloads/`, checked against
@@ -102,7 +102,7 @@ npm pack --pack-destination /tmp/zcash-package
 assets and licenses. Install the resulting tarball from your application:
 
 ```sh
-npm install /tmp/zcash-package/zcashlabs-zcash.js-0.1.4.tgz
+npm install /tmp/zcash-package/zcashlabs-zcash.js-1.0.0-rc.1.tgz
 ```
 
 Use the filename printed by `npm pack` for the current version.
