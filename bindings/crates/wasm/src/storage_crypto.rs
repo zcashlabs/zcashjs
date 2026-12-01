@@ -62,7 +62,12 @@ pub fn storage_hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
 
 /// HKDF-SHA256 expanding `master` with `salt` and `info` to `length` bytes (at most 8160).
 #[wasm_bindgen]
-pub fn storage_hkdf(master: &[u8], salt: &[u8], info: &[u8], length: usize) -> Result<Vec<u8>, String> {
+pub fn storage_hkdf(
+    master: &[u8],
+    salt: &[u8],
+    info: &[u8],
+    length: usize,
+) -> Result<Vec<u8>, String> {
     let mut out = vec![0u8; length];
     hkdf::Hkdf::<Sha256>::new(Some(salt), master)
         .expand(info, &mut out)

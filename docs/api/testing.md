@@ -1,6 +1,6 @@
 # Native Regtest tests with THS
 
-`@zcashlabs/zcash.js/testing` exports `withTestTHS` and `createTestTHSClient` for Node 22.23.4. They start an isolated, manually mined Regtest instance with the existing [Thus Spoke Zakura](https://github.com/zcashlabs/thus-spoke-zakura) launcher. The browser package entry does not import these helpers.
+`@zcashlabs/zcash.js/testing` exports `withTestTHS` and `createTestTHSClient` for Node (22.23.4+, 24.22.1+ or 26.12.1+). They start an isolated, manually mined Regtest instance with the existing [Thus Spoke Zakura](https://github.com/zcashlabs/thus-spoke-zakura) launcher. The browser package entry does not import these helpers.
 
 Install or build a THS launcher and matching native runtime before using this API. The launcher must support `start --native --json` and the status, mine, reorg and rollback APIs. Native bundles are not yet published; use a locally built native runtime following the THS development documentation. This API uses your installation and never downloads executables. Docker startup is not supported by this helper.
 

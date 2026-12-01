@@ -2,7 +2,7 @@
 
 ## Install from npm
 
-Use Node **22.23.4 or a later 22.x release** (the package engine is `^22.23.4`; 22.23.4 carries the Brotli security fix). The repository pins exactly 22.23.4 in `.nvmrc` for development.
+Use Node **22.23.4+, 24.22.1+ or 26.12.1+** (the package engine is `^22.23.4 || ^24.22.1 || >=26.12.1`). These are the first releases on each line with the fix for the Brotli decoder flaw CVE-2026-111497 (October 2026 Node security release), which is reachable through `fetch()` and `node:zlib`; earlier patches are refused. CI tests all three lines. The repository pins 22.23.4 in `.nvmrc` for development.
 
 ```sh
 npm install @zcashlabs/zcash.js@0.1.4

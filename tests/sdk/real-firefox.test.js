@@ -56,8 +56,10 @@ test('stalled Vite build is destroyed on cancellation', { timeout: 15000 }, asyn
       .replace("configFile: false,", `plugins: [{ name: 'stalled-control', async buildStart() {
         const { writeFile } = await import('node:fs/promises');
         await writeFile(join(consumer, 'started'), String(process.pid));
-        setInterval(() => {}, 1000);
-        await new Promise(() => {});
+        // Block the thread rather than await a promise that never settles: rolldown can
+        // cancel a pending hook itself ("oneshot canceled") and exit the build before the
+        // abort under test arrives (#43). A blocked thread stays stalled until killed.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
       } }], configFile: false,`);
     const helper = join(folder, 'real-firefox-build.js');
     await writeFile(helper, source);
