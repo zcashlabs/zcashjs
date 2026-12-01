@@ -1,6 +1,11 @@
 {
   "name": "@zcashlabs/zcash.js-voting",
-  "version": "0.1.4",
+  "version": "1.0.0-rc.1",
+  "publishConfig": {
+    "access": "public",
+    "tag": "next",
+    "registry": "https://registry.npmjs.org/"
+  },
   "description": "Shielded coin-holder voting for @zcashlabs/zcash.js, over Valar Group's zcash_voting (React Native, Node and browsers).",
   "repository": {
     "type": "git",
@@ -31,8 +36,8 @@
     "engine/browser-thread.js"
   ],
   "peerDependencies": {
-    "@zcashlabs/zcash.js": "0.1.4",
-    "@zcashlabs/zcash.js-native": "0.1.4"
+    "@zcashlabs/zcash.js": "1.0.0-rc.1",
+    "@zcashlabs/zcash.js-native": "1.0.0-rc.1"
   },
   "exports": {
     ".": {

@@ -1,6 +1,11 @@
 {
   "name": "@zcashlabs/zcash.js-native",
-  "version": "0.1.4",
+  "version": "1.0.0-rc.1",
+  "publishConfig": {
+    "access": "public",
+    "tag": "next",
+    "registry": "https://registry.npmjs.org/"
+  },
   "description": "Native Zakura core for @zcashlabs/zcash.js on React Native (iOS and Android).",
   "repository": {
     "type": "git",
@@ -32,7 +37,7 @@
     "react-native-url-polyfill": "^2.0.0"
   },
   "peerDependencies": {
-    "@zcashlabs/zcash.js": "0.1.4",
+    "@zcashlabs/zcash.js": "1.0.0-rc.1",
     "react-native": ">=0.77.0"
   },
   "codegenConfig": {

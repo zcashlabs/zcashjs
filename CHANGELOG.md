@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-rc.1
+
+Release candidate for 1.0. Install with `npm install @zcashlabs/zcash.js@next` (and the
+`-native` and `-voting` companions at the same version).
+
+### Breaking
+- Node: requires a release line with the CVE-2026-111497 Brotli fix (22.23.4+, 24.22.1+,
+  26.12.1+).
+- Error codes: a damaged wallet file is `STORAGE_ERROR`, not `MIGRATION_REQUIRED`;
+  `accounts.remove` reports `ACCOUNT_BUSY`; building reports `INSUFFICIENT_FUNDS`,
+  `SYNC_REQUIRED` or `STALE_PROPOSAL` instead of `ROLE_PRECONDITION` (details below).
 
 ### Added
 - React Native support with the same API, through the companion package
