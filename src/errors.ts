@@ -56,6 +56,7 @@ const messages: Partial<Record<ErrorInfo['code'], string>> = {
   UNSUPPORTED_POOL: 'A requested pool is unsupported or unavailable for this authority or consensus context.',
   UNSUPPORTED_VERSION: 'The data version or requested format is unsupported.',
   ACCOUNT_NOT_FOUND: 'The account does not exist in this wallet.',
+  ACCOUNT_BUSY: 'An unresolved payment uses this account: let it complete, or abandon it, before removing the account.',
   ACCOUNT_KEY_MISMATCH: 'The signing authority does not match the wallet account.',
   ACCOUNT_COLLISION: 'This account already exists in the wallet; use the existing account.',
   FULL_VIEWING_KEY_REQUIRED: 'This operation requires full viewing authority.',

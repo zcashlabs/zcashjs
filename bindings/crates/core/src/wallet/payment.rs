@@ -186,7 +186,7 @@ where
     }
     Ok((value, known))
 }
-fn state<D: WalletRead>(
+pub(super) fn state<D: WalletRead>(
     db: &D,
     ext: &ExtensionTransaction<'_>,
     p: &crate::Document,

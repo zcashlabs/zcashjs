@@ -158,7 +158,8 @@ fn proposal_retains_native_selection_locks_and_reopens() {
             &json!({"accountId":account["id"],"acknowledge":"deletes-local-history"}).to_string()
         )
         .unwrap_err(),
-        "RECOVERY_REQUIRED"
+        // A retained, unresolved proposal blocks removal (#107); the SDK reports ACCOUNT_BUSY.
+        "OPERATION_PENDING"
     );
     assert_eq!(plan["steps"][0]["inputs"][0]["pool"], "sapling");
     assert_eq!(

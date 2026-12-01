@@ -39,10 +39,15 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                 return Ok(json!(if account.purpose()==AccountPurpose::ViewOnly {"recovery-required"}else{"ready"}));
             }
             if string(input,"acknowledge")?!="deletes-local-history" {return Err("INVALID_ARGUMENT".into());}
-            // Every retained plan is unresolved in this journal version. Later built artifacts
-            // retain the same operation/account relation; deletion cannot erase their recovery.
-            let pending:bool=ext.query_row("SELECT EXISTS(SELECT 1 FROM ext_wallet_proposals WHERE account=?1)",[uuid.as_bytes()],|r|r.get(0))?;
-            if pending{return Err("RECOVERY_REQUIRED".into());}
+            // A retained operation blocks removal until it is resolved: every step mined, or
+            // abandoned. Deleting the account would erase the record its recovery needs (#107).
+            let operations:String=ext.query_row("SELECT json_group_array(lower(hex(operation))) FROM (SELECT operation FROM ext_wallet_proposals WHERE account=?1 ORDER BY sequence)",[uuid.as_bytes()],|r|r.get(0))?;
+            let operations:Vec<String>=serde_json::from_str(&operations).map_err(|_|Failure::from("STORAGE_ERROR"))?;
+            for operation in operations {
+                let state=super::payment::state(db,ext,&p,&operation)?;
+                let phase=state["state"]["phase"].as_str();
+                if phase!=Some("complete") && phase!=Some("abandoned") {return Err("OPERATION_PENDING".into());}
+            }
             let next=db.chain_height()?.map(u32::from).and_then(|h|h.checked_add(1));
             let locked:bool=ext.query_row("SELECT EXISTS(SELECT 1 FROM (SELECT account_id,lock_expiry_height FROM sapling_received_notes UNION ALL SELECT account_id,lock_expiry_height FROM orchard_received_notes UNION ALL SELECT account_id,lock_expiry_height FROM ironwood_received_notes UNION ALL SELECT account_id,lock_expiry_height FROM transparent_received_outputs) r JOIN accounts a ON a.id=r.account_id WHERE a.uuid=?1 AND r.lock_expiry_height IS NOT NULL AND (?2 IS NULL OR r.lock_expiry_height>=?2))",rusqlite::params![uuid.as_bytes(),next],|r|r.get(0))?;
             if locked{return Err("INPUT_LOCKED".into());}
