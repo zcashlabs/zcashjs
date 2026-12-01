@@ -169,14 +169,35 @@ fn revision_legacy_migration_and_corrupt_row_admission() {
     super::super::revision::validate(&conn).unwrap();
     drop(conn);
     let valid = std::fs::read(&path).unwrap();
-    for sql in [
-        "DELETE FROM ext_wallet_revision",
-        "UPDATE ext_wallet_revision SET sequence=-1",
-        "UPDATE ext_wallet_revision SET sequence=1.5",
-        "UPDATE ext_wallet_revision SET epoch='0123456789abcdef'",
-        "UPDATE ext_wallet_revision SET epoch=zeroblob(15)",
-        "INSERT INTO ext_wallet_revision VALUES(2,zeroblob(16),0)",
-        "ALTER TABLE ext_wallet_revision ADD COLUMN extra TEXT",
+    // An intact file that does not match the schema is SCHEMA_MISMATCH. A row that violates
+    // its own table's CHECK constraints can only come from damage or tampering, which
+    // quick_check reports: STORAGE_ERROR, restore or rebuild (#97).
+    for (sql, code) in [
+        ("DELETE FROM ext_wallet_revision", "SCHEMA_MISMATCH"),
+        (
+            "UPDATE ext_wallet_revision SET sequence=-1",
+            "STORAGE_ERROR",
+        ),
+        (
+            "UPDATE ext_wallet_revision SET sequence=1.5",
+            "STORAGE_ERROR",
+        ),
+        (
+            "UPDATE ext_wallet_revision SET epoch='0123456789abcdef'",
+            "STORAGE_ERROR",
+        ),
+        (
+            "UPDATE ext_wallet_revision SET epoch=zeroblob(15)",
+            "STORAGE_ERROR",
+        ),
+        (
+            "INSERT INTO ext_wallet_revision VALUES(2,zeroblob(16),0)",
+            "STORAGE_ERROR",
+        ),
+        (
+            "ALTER TABLE ext_wallet_revision ADD COLUMN extra TEXT",
+            "SCHEMA_MISMATCH",
+        ),
     ] {
         std::fs::write(&path, &valid).unwrap();
         let conn = rusqlite::Connection::open(&path).unwrap();
@@ -188,7 +209,7 @@ fn revision_legacy_migration_and_corrupt_row_admission() {
         assert_eq!(
             crate::wallet::initialize_path(&path, "zcash-js-network/1", PARAMS, &[3; 32])
                 .unwrap_err(),
-            "SCHEMA_MISMATCH",
+            code,
             "{sql}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), before, "{sql}");
