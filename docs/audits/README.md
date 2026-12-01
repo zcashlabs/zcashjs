@@ -50,7 +50,9 @@ Measured on a Linux x86_64 developer machine (8 cores, 30 GB RAM), Node 26, 2026
 | Voting engine `engine.wasm` | 31.1 MB (9.4 MB gzip) | `wasm32-wasip1-threads`, release profile, no size optimization |
 | React Native JS bundle | 496 KB | `dist/react-native/index.js` |
 | Delegation proof, WASM on Node | 38.5–43.8 s | 1 note padded to 5 slots, K=12 Halo2; live testnet run |
-| Delegation proof, native | not measured | Expected to be well under WASM |
+| Delegation proof, native | 1.30–1.73 s (median 1.49 s) | K=12, `voting-circuits` 0.15.0's own `delegation` bench, i7-4770K, 8 threads; key generation 1.15 s once; proving key 156 MB in memory; proof 11,328 bytes |
+| Vote proof, native | 1.59 s (key generation, prove and verify) | K=11, `voting-circuits`' `typed_verify_accepts_proof_created_by_typed_builder`; peak RSS 170 MB |
+| Vote proof, WASM | not measured | Needs a live round in its voting phase; `voting-circuits` does not build single-threaded for WASI |
 | PIR inputs for delegation | 0.07 s | Local PIR server; network time excluded |
 | Voting engine startup in a browser | not measured | Module compile plus worker start-up |
 
