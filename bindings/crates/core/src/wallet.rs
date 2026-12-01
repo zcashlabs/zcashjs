@@ -353,6 +353,8 @@ mod pczt_prove;
 #[cfg(feature = "wallet-pir")]
 mod pir;
 #[cfg(feature = "wallet-pir")]
+mod pir_receiver;
+#[cfg(feature = "wallet-pir")]
 pub mod pir_bridge;
 #[cfg(feature = "wallet-pir")]
 pub use pir::pir_call;

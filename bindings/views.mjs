@@ -11,7 +11,7 @@ const queries = new Set(['wallet_history','wallet_transaction','wallet_notes','w
 const syncs = new Set(['scan_state','scan_block_hash','scan_rewind','scan_complete']);
 const enhancements = new Set(['enhancement_requests','enhancement_apply']);
 // Private retrieval (#88): the host performs each request the PIR task hands out.
-const pirs = new Set(['pir_status_start','pir_task_step','pir_task_cancel']);
+const pirs = new Set(['pir_status_start','pir_task_step','pir_task_cancel','pir_receiver_enable','pir_receiver_capture','pir_receiver_begin','pir_receiver_lookup','pir_receiver_record','pir_receiver_end']);
 const proposals = new Set(['proposal_create','proposal_get','proposal_list','proposal_lookup_intent','payment_request_parse']);
 const pczt = new Set(['fused_send','pczt_finalize','finalized_get','pczt_prove','pczt_build','pczt_get_artifact','pczt_import']);
 const lifecycle = new Set(['account_remove','account_check_key','account_viewing_key']);
@@ -145,7 +145,9 @@ function lowerPayment(args, operation) {
   return input;
 }
 function lowerPir(args,operation) {
-  const keys=operation==='pir_status_start'?['origin','txid','earliestInclusion','requiredThrough','nowMs']:operation==='pir_task_step'?['task','answers','nowMs']:['task'];
+  const keys={pir_status_start:['origin','txid','earliestInclusion','requiredThrough','nowMs'],pir_task_step:['task','answers','nowMs'],pir_task_cancel:['task'],
+    pir_receiver_enable:['accountId'],pir_receiver_capture:['accountId','origin','nowMs'],pir_receiver_begin:['accountId','origin','complete','nowMs'],
+    pir_receiver_lookup:['accountId','index','nowMs'],pir_receiver_record:['accountId','index','nowMs'],pir_receiver_end:['accountId']}[operation];
   const input=scanFields(args,[...keys,'signal']);delete input.signal;
   if(operation==='pir_task_step'){
     if(!Array.isArray(input.answers)||input.answers.length>64)throw TypeError('INVALID_ARGUMENT');

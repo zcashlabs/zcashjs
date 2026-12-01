@@ -78,6 +78,14 @@ export interface NativeWalletCalls {
   pir_status_start(args: PirStatusStart & Op): PirStep;
   pir_task_step(args: PirTaskStep & Op): PirStep;
   pir_task_cancel(args: { task: number } & Op): null;
+  pir_receiver_enable(args: { accountId: string } & Op): null;
+  pir_receiver_capture(args: { accountId: string; origin: string; nowMs: number } & Op): PirStep;
+  pir_receiver_begin(
+    args: { accountId: string; origin: string; complete?: boolean; nowMs: number } & Op,
+  ): ReceiverBegin;
+  pir_receiver_lookup(args: { accountId: string; index: number; nowMs: number } & Op): PirStep;
+  pir_receiver_record(args: { accountId: string; index: number; nowMs: number } & Op): { outcome: ReceiverOutcome };
+  pir_receiver_end(args: { accountId: string } & Op): null;
   account_balance(args: { accountId: string; confirmations: ConfirmationsPolicy } & Op): WalletBalance;
   account_import_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
   account_restore_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
@@ -127,6 +135,15 @@ export interface PirStatusStart {
   readonly earliestInclusion?: number;
   readonly requiredThrough?: number;
 }
+export interface ReceiverBegin {
+  readonly enabled: boolean;
+  readonly upgradeRequired: boolean;
+  readonly lookups: number;
+  readonly awaitingAdmission: number;
+  readonly waitsForRetry: boolean;
+  readonly waitsForPublication: boolean;
+}
+export type ReceiverOutcome = 'recorded' | 'stale' | 'upgradeRequired' | 'recapture' | 'retry' | 'deferred';
 export interface PirTaskStep { readonly task: number; readonly answers: readonly PirAnswer[]; readonly nowMs: number }
 
 // Signer commands adapt the separate native signer owner.
@@ -173,6 +190,12 @@ export const walletCommands: Record<keyof NativeWalletCalls, CommandPolicy> = {
   pir_status_start: { stage: 'observation' },
   pir_task_step: { stage: 'observation' },
   pir_task_cancel: { stage: 'observation' },
+  pir_receiver_enable: { stage: 'sync', write: true },
+  pir_receiver_capture: { stage: 'sync' },
+  pir_receiver_begin: { stage: 'sync', write: true },
+  pir_receiver_lookup: { stage: 'sync' },
+  pir_receiver_record: { stage: 'sync', write: true },
+  pir_receiver_end: { stage: 'sync' },
   account_balance: { stage: 'query' },
   close: { stage: 'runtime' },
   wallet_notes: { stage: 'query' },

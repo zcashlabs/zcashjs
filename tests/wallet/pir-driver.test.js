@@ -46,3 +46,40 @@ test('an oversized response or an abort cancels the task (#88)', async () => {
   await assert.rejects(runPirTask(session([]), { task: 3, requests: [request(1, { url: 'http://x' })] },
     { fetch: async () => new Response('') }), { code: 'PROTOCOL_MISMATCH' });
 });
+
+import { runReceiverRound } from '../../dist/src/wallet/pir.js';
+
+function receiverSession({ begins, outcomes }) {
+  const calls = [];
+  const done = { task: 1, done: {} };
+  return { calls, pir: {
+    step: async () => done, cancel: async () => {},
+    receiverEnable: async () => { calls.push('enable'); },
+    receiverCapture: async () => { calls.push('capture'); return done; },
+    receiverBegin: async () => { calls.push('begin'); return begins.shift(); },
+    receiverLookup: async ({ index }) => { calls.push(`lookup${index}`); return done; },
+    receiverRecord: async () => ({ outcome: outcomes.shift() }),
+    receiverEnd: async () => { calls.push('end'); },
+  } };
+}
+const begin = (lookups, extra = {}) => ({ enabled: true, upgradeRequired: false, lookups, awaitingAdmission: 0,
+  waitsForRetry: false, waitsForPublication: false, ...extra });
+
+test('a receiver round looks up every due step and keeps going while full batches stay due (#88)', async () => {
+  const s = receiverSession({ begins: [begin(4), begin(1, { awaitingAdmission: 2 })],
+    outcomes: ['recorded', 'deferred', 'recorded', 'stale', 'recorded'] });
+  const round = await runReceiverRound(s, { accountId: 'a', origin: 'https://pir.example' }, { fetch: async () => new Response('') });
+  assert.deepEqual({ ...round }, { recorded: 3, deferred: 1, upgradeRequired: false, awaitingAdmission: 2,
+    waitsForRetry: false, waitsForPublication: false });
+  assert.deepEqual(s.calls, ['enable', 'capture', 'begin', 'lookup0', 'lookup1', 'lookup2', 'lookup3',
+    'capture', 'begin', 'lookup0', 'end']);
+});
+
+test('a changed publication recaptures once; a required upgrade stops the round (#88)', async () => {
+  const recapture = receiverSession({ begins: [begin(1), begin(1)], outcomes: ['recapture', 'recorded'] });
+  assert.equal((await runReceiverRound(recapture, { accountId: 'a', origin: 'https://p' })).recorded, 1);
+  assert.equal(recapture.calls.filter(c => c === 'capture').length, 2);
+  const upgrade = receiverSession({ begins: [begin(0, { upgradeRequired: true })], outcomes: [] });
+  assert.equal((await runReceiverRound(upgrade, { accountId: 'a', origin: 'https://p' })).upgradeRequired, true);
+  assert.deepEqual(upgrade.calls, ['enable', 'capture', 'begin', 'end']);
+});

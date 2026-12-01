@@ -1,7 +1,7 @@
 import { admitSignal, anySignal } from './abort.js';
 import { addressInput, broadcastInput } from './clients/request-inputs.js';
 import { confirmationsPolicy, observationOptions, pirOptions, recoveryPolicy } from './options.js';
-import { runPirTask } from './wallet/pir.js';
+import { runPirTask, runReceiverRound } from './wallet/pir.js';
 import { provingOptions } from './wallet/proving-assets.js';
 import { packageProving } from './runtime/package-proving.js';
 import type {
@@ -330,6 +330,18 @@ export async function createWalletClient(
       sync: call(args => syncOwner.sync(args), true),
       getSyncStatus: call(args => syncOwner.getSyncStatus(args), true),
       rewind: call(args => syncOwner.rewind(args), true),
+      recoverReceivers: call(async (args) => {
+        const owned = snapshot(args, ['accountId', 'signal']) as { accountId: unknown; signal?: AbortSignal };
+        if (!pir.receiver) {
+          throw failure('METHOD_NOT_SUPPORTED', 'sync', 'configure',
+            'Private receiver recovery is not configured (pir.receiver).');
+        }
+        if (typeof owned.accountId !== 'string') throw invalidArgument();
+        const round = { accountId: owned.accountId, origin: pir.receiver.origin };
+        return await runReceiverRound(runtimeOwner.session, round, {
+          ...(pir.fetch ? { fetch: pir.fetch } : {}), ...(owned.signal ? { signal: owned.signal } : {}),
+        });
+      }),
       privateStatus: call(async (args) => {
         const owned = snapshot(args, ['txid', 'earliestInclusion', 'requiredThrough', 'signal']) as
           { txid: unknown; earliestInclusion?: unknown; requiredThrough?: unknown; signal?: AbortSignal };

@@ -4,7 +4,7 @@
 import { failure, isZcashError } from '../errors.js';
 import { selectFetch, bodyReader } from '../clients/body.js';
 import { hex } from '../hash.js';
-import type { PirAnswer, PirRequest, PirStep } from './commands.js';
+import type { PirAnswer, PirRequest, PirStep, ReceiverBegin, ReceiverOutcome } from './commands.js';
 
 export interface PirSession {
   readonly pir: {
@@ -100,4 +100,81 @@ export async function runPirTask(
     await session.pir.cancel({ task: step.task }).catch(() => {});
     throw error;
   }
+}
+
+export interface ReceiverSession extends PirSession {
+  readonly pir: PirSession['pir'] & {
+    receiverEnable(args: { accountId: string; signal?: AbortSignal }): Promise<unknown>;
+    receiverCapture(args: { accountId: string; origin: string; nowMs: number; signal?: AbortSignal }): Promise<PirStep>;
+    receiverBegin(args: { accountId: string; origin: string; nowMs: number; signal?: AbortSignal }):
+    Promise<ReceiverBegin>;
+    receiverLookup(args: { accountId: string; index: number; nowMs: number; signal?: AbortSignal }): Promise<PirStep>;
+    receiverRecord(args: { accountId: string; index: number; nowMs: number; signal?: AbortSignal }):
+    Promise<{ outcome: ReceiverOutcome }>;
+    receiverEnd(args: { accountId: string }): Promise<unknown>;
+  };
+}
+
+/** What a private receiver recovery round did. */
+export interface ReceiverRound {
+  readonly recorded: number;
+  readonly deferred: number;
+  readonly upgradeRequired: boolean;
+  readonly awaitingAdmission: number;
+  readonly waitsForRetry: boolean;
+  readonly waitsForPublication: boolean;
+}
+
+/**
+ * One Receiver PIR round for an account: capture the server's inventory, accept it for
+ * the account's queued work, and look up every due receiver step by step. Lookups run in
+ * turn: they share the round's inventory client. A changed publication recaptures once.
+ */
+export async function runReceiverRound(
+  session: ReceiverSession, args: { accountId: string; origin: string },
+  options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
+): Promise<ReceiverRound> {
+  const signal = options.signal ? { signal: options.signal } : {};
+  const { accountId, origin } = args;
+  let recorded = 0,
+    deferred = 0,
+    upgradeRequired = false;
+  let status: ReceiverBegin | undefined;
+  await session.pir.receiverEnable({ accountId, ...signal });
+  try {
+    // A round handles at most four lookups per capture; keep going while work stays due.
+    for (let capture = 0, recaptures = 0; capture < 16; capture++) {
+      const captured = await session.pir.receiverCapture({ accountId, origin, nowMs: Date.now(), ...signal });
+      await runPirTask(session, captured, options);
+      status = await session.pir.receiverBegin({ accountId, origin, nowMs: Date.now(), ...signal });
+      if (status.upgradeRequired) {
+        upgradeRequired = true;
+        break;
+      }
+      let recapture = false,
+        progressed = false;
+      for (let index = 0; index < status.lookups; index++) {
+        const started = await session.pir.receiverLookup({ accountId, index, nowMs: Date.now(), ...signal });
+        await runPirTask(session, started, options);
+        const { outcome } = await session.pir.receiverRecord({ accountId, index, nowMs: Date.now(), ...signal });
+        if (outcome === 'recorded') {
+          recorded++;
+          progressed = true;
+        } else if (outcome === 'deferred') deferred++;
+        else if (outcome === 'upgradeRequired') upgradeRequired = true;
+        else if (outcome === 'recapture') recapture = true;
+      }
+      if (upgradeRequired) break;
+      if (recapture && recaptures++ < 1) continue;
+      if (!progressed || status.lookups < 4) break;
+    }
+  } finally {
+    await session.pir.receiverEnd({ accountId }).catch(() => {});
+  }
+  return Object.freeze({ recorded,
+    deferred,
+    upgradeRequired,
+    awaitingAdmission: status?.awaitingAdmission ?? 0,
+    waitsForRetry: status?.waitsForRetry ?? false,
+    waitsForPublication: status?.waitsForPublication ?? false });
 }

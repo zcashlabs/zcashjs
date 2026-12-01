@@ -22,7 +22,7 @@ const ANCHOR_WINDOW: u32 = 1000;
 const MAX_TASKS: usize = 16;
 
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
-type Outcome = std::result::Result<Value, String>;
+pub(super) type Outcome = std::result::Result<Value, String>;
 
 thread_local! {
     static TASKS: RefCell<(u32, BTreeMap<u32, Task<Outcome>>)> = RefCell::new((0, BTreeMap::new()));
@@ -189,7 +189,7 @@ fn project(task: u32, step: std::result::Result<Step<Outcome>, &'static str>) ->
     }
 }
 
-fn start(task: Task<Outcome>, now_ms: u64) -> Result<Value> {
+pub(super) fn start(task: Task<Outcome>, now_ms: u64) -> Result<Value> {
     TASKS.with(|tasks| {
         let mut tasks = tasks.borrow_mut();
         if tasks.1.len() >= MAX_TASKS {
@@ -232,7 +232,7 @@ fn status_task(
     })
 }
 
-fn now(input: &Value) -> Result<u64> {
+pub(super) fn now(input: &Value) -> Result<u64> {
     input
         .get("nowMs")
         .and_then(Value::as_u64)
@@ -294,7 +294,7 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
             TASKS.with(|tasks| tasks.borrow_mut().1.remove(&id));
             Ok(Value::Null)
         }
-        _ => Err("INVALID_ARGUMENT".into()),
+        _ => super::pir_receiver::execute(generation, operation, input),
     }
 }
 

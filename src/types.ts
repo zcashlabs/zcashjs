@@ -422,8 +422,19 @@ export interface WalletOptions extends Op {
 export interface PirOptions {
   /** Transaction status without telling the server which transaction. */
   readonly status?: { readonly origin: string };
+  /** Recovery of payments sent to the wallet's one-time Ironwood receivers. */
+  readonly receiver?: { readonly origin: string };
   /** Performs every PIR request; defaults to the global fetch. */
   readonly fetch?: typeof fetch;
+}
+/** What one private receiver recovery round did. */
+export interface ReceiverRecovery {
+  readonly recorded: number;
+  readonly deferred: number;
+  readonly upgradeRequired: boolean;
+  readonly awaitingAdmission: number;
+  readonly waitsForRetry: boolean;
+  readonly waitsForPublication: boolean;
 }
 /** A transaction's chain status, observed privately. */
 export interface PrivateStatus {
@@ -1001,6 +1012,14 @@ export interface WalletClient {
   privateStatus(
     args: { txid: TxId; earliestInclusion?: number; requiredThrough?: number } & Op,
   ): Promise<PrivateStatus>;
+
+  /**
+   * One Receiver PIR round for `accountId`: enables recovery for the account (it stays on),
+   * then looks up payments sent to its one-time Ironwood receivers without telling the
+   * server which receivers are the wallet's. Found payments wait for ordinary sync to admit
+   * them (`awaitingAdmission`). Needs `pir.receiver` in the wallet options.
+   */
+  recoverReceivers(args: { accountId: string } & Op): Promise<ReceiverRecovery>;
 
   /**
    * Discards the wallet's blocks above `height`, after a chain rollback you know of (for

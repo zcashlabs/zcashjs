@@ -565,6 +565,16 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
       statusStart: (args: PirStatusStart & Op) => call('pir_status_start', args),
       step: (args: PirTaskStep & Op) => call('pir_task_step', args),
       cancel: (args: { task: number } & Op) => call('pir_task_cancel', args),
+      receiverEnable: (args: { accountId: string } & Op) => call('pir_receiver_enable', args),
+      receiverCapture: (args: { accountId: string; origin: string; nowMs: number } & Op) =>
+        call('pir_receiver_capture', args),
+      receiverBegin: (args: { accountId: string; origin: string; complete?: boolean; nowMs: number } & Op) =>
+        call('pir_receiver_begin', args),
+      receiverLookup: (args: { accountId: string; index: number; nowMs: number } & Op) =>
+        call('pir_receiver_lookup', args),
+      receiverRecord: (args: { accountId: string; index: number; nowMs: number } & Op) =>
+        call('pir_receiver_record', args),
+      receiverEnd: (args: { accountId: string } & Op) => call('pir_receiver_end', args),
     },
     completion: (error: object) => receipts.get(error),
     crashed,

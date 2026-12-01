@@ -68,3 +68,27 @@ test('privateStatus runs Status PIR through the wallet engine and the app fetch 
   } finally { await wallet.close(); }
   await assert.rejects(open({ status: { origin: 'http://pir.example' } }), { code: 'INVALID_ARGUMENT' });
 });
+
+test('recoverReceivers runs a Receiver round through the engine and the app fetch (#88)', async t => {
+  if (process.platform !== 'linux') return t.skip('persistent wallet storage requires Linux');
+  const fixture = JSON.parse(readFixture('nu7/legacy-proposed.json'));
+  const path = await mkdtemp(join(tmpdir(), 'private-receiver-'));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  await writeFile(join(path, 'wallet.db'), gunzipSync(readFixture('nu7/legacy-proposed.db.gz')), { mode: 0o600 });
+  const network = await defineNetwork({ identity: 'private-receiver', genesisHash: fixture.genesis,
+    parametersFormat: 'zcash-js-network/1', parameters: Buffer.from(fixture.parameters, 'hex') });
+  const seen = [];
+  const fetch = async (url, init = {}) => { seen.push(`${init.method ?? 'GET'} ${new URL(url).pathname}`); return new Response(null, { status: 503 }); };
+  const wallet = await createWalletClient('http://127.0.0.1:1', { network, storage: { kind: 'node-filesystem', path },
+    recovery: { mode: 'offline' }, pir: { receiver: { origin: 'https://pir.example' }, fetch } });
+  try {
+    const accountId = fixture.plan.accountId;
+    // Recovery is enabled, then the inventory head is requested from the receiver routes;
+    // the server failing is a transport error and leaves the wallet open.
+    await assert.rejects(wallet.recoverReceivers({ accountId }), { code: 'TRANSPORT_ERROR' });
+    assert.equal(seen.length, 1);
+    assert.match(seen[0], /^GET \/receiver\//);
+    assert.ok(await wallet.accounts.get({ accountId }), 'the wallet stays usable');
+    await assert.rejects(wallet.privateStatus({ txid: 'ab'.repeat(32) }), { code: 'METHOD_NOT_SUPPORTED' });
+  } finally { await wallet.close(); }
+});
