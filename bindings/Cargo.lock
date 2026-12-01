@@ -3018,6 +3018,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "blake2b_simd",
+ "ed25519-dalek",
  "getrandom 0.2.17",
  "getrandom 0.3.4",
  "getrandom 0.4.3",
@@ -3026,6 +3027,7 @@ dependencies = [
  "prost",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "uuid",
  "voting-circuits",

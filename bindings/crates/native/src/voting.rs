@@ -257,6 +257,14 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
         "voting_round_trusted" => a.check(5).and_then(|()| {
             text(round::trusted_round_json(a.str(0)?, a.bytes(1)?, a.bytes(2)?, a.str(3)?, a.bytes(4)?))
         }),
+        // Round building (#95). (treeState) -> JSON {height, snapshotBlockhash, ncRoot}
+        "voting_round_anchor" => a
+            .check(1)
+            .and_then(|()| text(zcashjs_bindings_voting::builder::anchor_from_tree_state(a.bytes(0)?))),
+        // (roundIdHex, eaPk, layoutJson, keyId, secret) -> JSON {entry, publicKey}
+        "voting_round_attest" => a.check(5).and_then(|()| {
+            text(zcashjs_bindings_voting::builder::attest_round(a.str(0)?, a.bytes(1)?, a.str(2)?, a.str(3)?, a.bytes(4)?))
+        }),
         "voting_hotkey_generate" => a.check(1).and_then(|()| {
             let (secret, address) = session::generate_hotkey(a.str(0)?)?;
             Ok(Value::Str(serde_json::json!({ "secret": hex::encode(secret), "address": hex::encode(address) }).to_string()))

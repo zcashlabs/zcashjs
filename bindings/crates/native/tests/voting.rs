@@ -403,3 +403,33 @@ fn voting_closes_with_its_encrypted_wallet() {
     zcashjs_bindings_native::runtime_destroy(runtime);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// #95: the round-building calls are stateless engine calls.
+#[test]
+fn round_building_calls_are_reachable() {
+    assert_eq!(
+        call(
+            0,
+            "voting_round_anchor",
+            &[Value::Bytes(b"not a tree state".to_vec())]
+        )
+        .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    let layout = s(r#"{"pirDepth":19,"tier0Layers":12,"tier1Layers":7,"polyLen":4096}"#);
+    assert_eq!(
+        call(
+            0,
+            "voting_round_attest",
+            &[
+                s("zz"),
+                Value::Bytes(vec![7; 32]),
+                layout,
+                s("k"),
+                Value::Bytes(vec![1; 32])
+            ]
+        )
+        .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+}

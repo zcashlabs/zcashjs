@@ -223,3 +223,87 @@ export async function createVoting(wallet, options) {
     close: async () => { if (!closed) { closed = true; await owned('voting_close', [database]); } },
   });
 }
+
+/**
+ * Building a round (#95): the steps that need no chain writes or coordinator keys.
+ * `engine`: the voting engine (as for createVoting); `fetch`: performs every request.
+ */
+export function createRoundBuilder({ engine, fetch: fetchImpl = globalThis.fetch } = {}) {
+  const transport = engine ?? globalThis.__zakuraNative;
+  if (!transport) throw failure('RUNTIME_UNAVAILABLE', 'Round building needs the voting engine.');
+  const call = async (name, args) => decodeResult(await transport.start(0, name, encodeArgs(args)));
+  const networks = { mainnet: 'main', testnet: 'test', regtest: 'test' };
+  return Object.freeze({
+    /**
+     * The four snapshot fields for the snapshot the PIR fleet serves: its height and
+     * nullifier root from `GET {pir}/root`, and the block hash and Ironwood note
+     * commitment root at that height from `light` (a zcash.js light client).
+     */
+    async resolveAnchor({ pir, light, network, signal }) {
+      if (typeof pir !== 'string' || !/^https?:\/\//.test(pir) || !networks[network]) throw failure('INVALID_ARGUMENT');
+      const root = json(new TextDecoder().decode(await bytesFrom(fetchImpl, `${pir.replace(/\/+$/, '')}/root`, signal)));
+      if (root.zcash_network !== networks[network]) {
+        throw failure('NETWORK_MISMATCH', `The PIR fleet serves the ${root.zcash_network} network.`);
+      }
+      if (root.nullifier_pool !== 'ironwood') throw failure('PROTOCOL_MISMATCH', 'The PIR fleet does not serve Ironwood nullifiers.');
+      if (!Number.isSafeInteger(root.height) || !/^[0-9a-f]{64}$/.test(root.circuit_root ?? '')) {
+        throw failure('PROTOCOL_MISMATCH', 'Malformed PIR snapshot.');
+      }
+      const state = await light.getTreeState({ height: root.height, ...(signal ? { signal } : {}) });
+      const anchor = json(await call('voting_round_anchor', [state.encoded]));
+      if (anchor.height !== root.height) throw failure('PROTOCOL_MISMATCH', 'Tree state is for another height.');
+      return Object.freeze({ snapshotHeight: root.height, snapshotBlockhash: anchor.snapshotBlockhash,
+        ncRoot: anchor.ncRoot, nullifierImtRoot: root.circuit_root, pirLayout: root.pir_layout });
+    },
+    /**
+     * The round description `svoted tx vote create-voting-session` consumes, checked
+     * against the chain's ballot rules: one-based proposal ids up to 50, two to eight
+     * options each with zero-based indexes. `proposals_hash` uses the provisioner
+     * encoding of zcash_voting's own provisioning code; the chain does not recompute it.
+     */
+    async describeRound({ anchor, proposals, voteEndTime }) {
+      if (!Number.isSafeInteger(voteEndTime) || voteEndTime <= 0 || !Array.isArray(proposals)
+        || proposals.length < 1 || proposals.length > 50) throw failure('INVALID_ARGUMENT');
+      proposals.forEach((proposal, i) => {
+        const options = proposal?.options;
+        if (proposal.id !== i + 1 || typeof proposal.title !== 'string' || !proposal.title
+          || !Array.isArray(options) || options.length < 2 || options.length > 8
+          || options.some((o, j) => o?.index !== j || typeof o.label !== 'string' || !o.label
+            || /[:=,|]/.test(o.label))) throw failure('INVALID_ARGUMENT', `Invalid proposal ${i + 1}.`);
+      });
+      const encoded = proposals.map(p => `${p.id}:${p.options.map(o => `${o.index}=${o.label},`).join('')}|`).join('');
+      const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(encoded)));
+      return Object.freeze({
+        snapshot_height: anchor.snapshotHeight, snapshot_blockhash: anchor.snapshotBlockhash,
+        proposals_hash: hex(digest), vote_end_time: voteEndTime,
+        nullifier_imt_root: anchor.nullifierImtRoot, nc_root: anchor.ncRoot,
+        proposals: proposals.map(p => ({ id: p.id, title: p.title, ...(p.description ? { description: p.description } : {}),
+          options: p.options.map(o => ({ index: o.index, label: o.label, ...(o.description ? { description: o.description } : {}) })) })),
+      });
+    },
+    /**
+     * The dry-run `svoted` command that proposes the round from `descriptionPath`
+     * (the description written as JSON). Creating a round needs coordinator approval;
+     * this package never broadcasts it.
+     */
+    proposeCommand({ descriptionPath, node, chainId, from }) {
+      for (const value of [descriptionPath, node, chainId, from]) {
+        if (typeof value !== 'string' || !value || /[\s'"`$\\]/.test(value)) throw failure('INVALID_ARGUMENT');
+      }
+      return ['svoted', 'tx', 'vote', 'create-voting-session', descriptionPath, '--node', node,
+        '--chain-id', chainId, '--from', from, '--output', 'json', '--dry-run'];
+    },
+    /**
+     * A dynamic-config round entry attesting `roundId` and `eaPk` under the PIR
+     * `layout`, signed by `secret` (an ed25519 key named `keyId` in the static
+     * config's trusted_keys). zcash_voting builds the signed bytes.
+     */
+    async attestRound({ roundId, eaPk, layout, keyId, secret }) {
+      if (!(eaPk instanceof Uint8Array) || !(secret instanceof Uint8Array) || !layout) throw failure('INVALID_ARGUMENT');
+      const attested = json(await call('voting_round_attest', [roundId, eaPk, JSON.stringify({
+        pirDepth: layout.pir_depth, tier0Layers: layout.tier0_layers, tier1Layers: layout.tier1_layers, polyLen: layout.poly_len,
+      }), keyId, secret]));
+      return Object.freeze({ entry: attested.entry, publicKey: attested.publicKey });
+    },
+  });
+}
