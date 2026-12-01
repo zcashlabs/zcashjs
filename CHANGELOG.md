@@ -5,7 +5,13 @@
 Release candidate for 1.0. Install with `npm install @zcashlabs/zcash.js@next` (and the
 `-native` and `-voting` companions at the same version).
 
+The last npm release is 0.1.3. 0.1.4 was tagged but never published, so upgrading from
+0.1.3 also brings the [0.1.4](#014) changes below, including its NU7 preset change,
+which is breaking for stored wallets.
+
 ### Breaking
+- Stored wallets created with a pre-NU7 preset fail to open with `NETWORK_MISMATCH`; restore
+  them from the mnemonic (from 0.1.4, see there).
 - Node: requires a release line with the CVE-2026-111497 Brotli fix (22.23.4+, 24.22.1+,
   26.12.1+).
 - Error codes: a damaged wallet file is `STORAGE_ERROR`, not `MIGRATION_REQUIRED`;
@@ -30,6 +36,18 @@ Release candidate for 1.0. Install with `npm install @zcashlabs/zcash.js@next` (
   (transaction status), `recoverReceivers` (payments to one-time Ironwood receivers), and
   private Enhance during sync on native and WASI engines (#88). See
   [Private retrieval](docs/api/private-retrieval.md).
+- `@zcashlabs/zcash.js-voting`: shielded coin-holder voting over Valar's `zcash_voting`
+  (#92, #93, #94).
+  - `createVoting(wallet, options)` runs eligibility, delegation, ballots and the round
+    driver inside the wallet's own engine, signing with the wallet's key authority.
+  - On React Native it uses the voting build of the native engine. On Node and in
+    browsers, `@zcashlabs/zcash.js-voting/engine` hosts the same engine compiled for
+    `wasm32-wasip1-threads` (`createEngine({ wasm, root })` on Node, over OPFS in
+    browsers, which need cross-origin isolation).
+  - An encrypted wallet's `voting.db` is encrypted with the wallet's key and kept in the
+    wallet's directory; no extra key is needed.
+- `runtime.engine` accepts an engine transport, so a wallet on Node or in a browser can
+  run on the native engine with `native-filesystem` storage (#93).
 - `createRoundBuilder` in `@zcashlabs/zcash.js-voting`: resolve a round's snapshot anchor,
   describe its ballot, and attest it, short of the coordinator-approved chain write (#95).
 - `ErrorInfo.detail`: the runtime's own failure tag when a public code groups several
@@ -39,6 +57,11 @@ Release candidate for 1.0. Install with `npm install @zcashlabs/zcash.js@next` (
 - The Rust core is part of this repository: zcash.js builds from `bindings/` (the
   former `jp4g/zakura-bindings`, renamed to `zcashjs-bindings-*`) instead of a pinned
   external revision, and its CI runs here.
+- Zakura upgrade: Common crates 5.4.0 and client rc9.8 (#87). Existing wallets migrate
+  forward on open. One migration resets Ironwood one-time *recovery progress* (rebuilt
+  on the next sync); notes, keys and transactions are untouched.
+- The default wallet path adopts the bundled loader's Sapling parameter buffers instead
+  of copying them, about 45 MiB less peak memory on a cold load in Node (#58).
 - JSON-RPC parsing no longer requires `JSON.parse` reviver `context.source`; an
   equivalent strict parser is used when the engine lacks it.
 - Cancellation and hashing no longer require `AbortSignal.any` or WebCrypto.
@@ -72,6 +95,9 @@ Release candidate for 1.0. Install with `npm install @zcashlabs/zcash.js@next` (
 - Reproducible builds no longer depend on the build machine's paths (#118).
 
 ## 0.1.4
+
+Tagged but never published to npm; these changes first ship in 1.0.0-rc.1.
+
 
 - Native components are built from zakura-wasm-bindings v0.1.4, which no longer patches any
   upstream crate. Behaviour is unchanged.
