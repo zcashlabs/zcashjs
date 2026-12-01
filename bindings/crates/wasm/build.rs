@@ -4,8 +4,10 @@ fn main() {
     {
         return;
     }
-    let sdk = std::env::var("WALLET_SDK").expect("WALLET_SDK unset: build with `cargo xtask build`");
-    let sqlite = std::env::var("WALLET_SQLITE").expect("WALLET_SQLITE unset: build with `cargo xtask build`");
+    let sdk =
+        std::env::var("WALLET_SDK").expect("WALLET_SDK unset: build with `cargo xtask build`");
+    let sqlite = std::env::var("WALLET_SQLITE")
+        .expect("WALLET_SQLITE unset: build with `cargo xtask build`");
     let out = std::env::var("OUT_DIR").unwrap();
     let threaded = std::env::var_os("CARGO_FEATURE_WALLET_THREADED").is_some();
     let target = if threaded {

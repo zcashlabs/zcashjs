@@ -5,10 +5,10 @@ use zcashjs_bindings_core::api;
 
 type Result<T> = std::result::Result<T, String>;
 
-#[cfg(feature = "wallet-threaded")]
-mod wallet_threads;
 #[cfg(feature = "wallet-storage")]
 mod storage_crypto;
+#[cfg(feature = "wallet-threaded")]
+mod wallet_threads;
 
 /// Host services provided by the wallet adapter (`wallet-host/adapter.c`) and JS host.
 #[cfg(feature = "wallet-storage")]
