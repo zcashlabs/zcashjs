@@ -324,6 +324,8 @@ pub fn storage_close(generation: u32) -> Result<(), String> {
             .ok_or("STALE_HANDLE")?;
         let active = domain.active.remove(index);
         signer::detach_wallet(generation);
+        #[cfg(feature = "wallet-pir")]
+        pir::forget(generation);
         drop(active.wallet);
         let error = active.receipt.borrow().error.clone();
         if let Some(error) = error {
@@ -350,6 +352,19 @@ mod pczt_build;
 mod pczt_finalize;
 mod pczt_import;
 mod pczt_prove;
+#[cfg(feature = "wallet-pir")]
+mod pir;
+#[cfg(feature = "wallet-pir")]
+pub mod pir_bridge;
+#[cfg(all(
+    feature = "wallet-pir",
+    not(all(target_arch = "wasm32", target_os = "unknown"))
+))]
+mod pir_enhance;
+#[cfg(feature = "wallet-pir")]
+mod pir_receiver;
+#[cfg(feature = "wallet-pir")]
+pub use pir::pir_call;
 mod proposal;
 mod scan;
 mod sync;

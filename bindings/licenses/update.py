@@ -46,6 +46,12 @@ def existing_texts(text):
 
 
 CC0 = '7179683e8000e6bdc9bbc60d85edf0a4ac8e76f951857f54fcb775d5886f1309'  # hex-conservative 1.3.0 LICENSE
+# The standard MIT text (template copyright line), already recorded in NATIVE.txt.
+MIT_TEXT = '002c2696d92b5c8cf956c11072baa58eaf9f6ade995c031ea635c6a1ee342ad1'
+# Reviewed by hand (#88): these declare MIT OR Apache-2.0 but neither the package nor its
+# recorded source revision publishes a license file. Their entries cite the standard MIT
+# text; the copyright holders are the package authors named in the entry.
+UNPUBLISHED_MIT = {'reinspiring@0.1.3-rc.1', 'valar-spiral-rs@0.5.3-rc.1'}
 
 
 def recorded(directory):
@@ -112,14 +118,18 @@ def entry_for(key, receipt, registries, texts, new_texts, revisions, fallback):
                     if borrowed:
                         note = f'recorded revision {recorded(directory)} is not published; same file at {revision}'
                         break
-            if borrowed is None:
+            if borrowed is None and key in UNPUBLISHED_MIT and selected == 'MIT' and MIT_TEXT in texts:
+                notices.append({'source': 'standard MIT text (no license file published by the package or its source)',
+                                'sha256': MIT_TEXT})
+            elif borrowed is None:
                 return f'{key}: no packaged or source-revision notice ({declared})'
-            selected, url, data = borrowed
-            if note is None:
-                revisions.setdefault(repository, []).append(url.split('/')[5])
-            notices.append({'url': url, 'sha256': sha(data), **({'note': note} if note else {})})
-            if sha(data) not in texts:
-                new_texts[sha(data)] = data.decode('utf-8')
+            else:
+                selected, url, data = borrowed
+                if note is None:
+                    revisions.setdefault(repository, []).append(url.split('/')[5])
+                notices.append({'url': url, 'sha256': sha(data), **({'note': note} if note else {})})
+                if sha(data) not in texts:
+                    new_texts[sha(data)] = data.decode('utf-8')
     elif selected == 'MIT' and not any(re.search(r'mit', p.name, re.I) or b'Permission is hereby granted' in p.read_bytes() for p in files):
         return f'{key}: MIT selected but no MIT text packaged'
     for path in reversed(files):

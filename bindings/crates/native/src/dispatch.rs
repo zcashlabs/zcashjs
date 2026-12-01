@@ -268,7 +268,8 @@ pub fn owned(name: &str, a: &mut Args) -> Option<Outcome> {
         | "enhancement_call"
         | "proposal_call"
         | "pczt_build_call"
-        | "account_lifecycle_call" => a.check(3).and_then(|()| {
+        | "account_lifecycle_call"
+        | "pir_call" => a.check(3).and_then(|()| {
             let f = match name {
                 "views_call" => api::views_call,
                 "payment_call" => api::payment_call,
@@ -278,6 +279,7 @@ pub fn owned(name: &str, a: &mut Args) -> Option<Outcome> {
                 "enhancement_call" => api::enhancement_call,
                 "proposal_call" => api::proposal_call,
                 "pczt_build_call" => api::pczt_build_call,
+                "pir_call" => api::pir_call,
                 _ => api::account_lifecycle_call,
             };
             s(f(a.u32(0)?, a.str(1)?, a.str(2)?))

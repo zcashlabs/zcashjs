@@ -19,7 +19,7 @@ import { saplingAssets } from './proving-assets.js';
 import { ownBytes, snapshot as fields } from '../clients/owned-plumbing.js';
 import { prepareCommand } from './command-inputs.js';
 import type { CopyBounds } from './command-inputs.js';
-import type { WalletInput, WalletResult } from './commands.js';
+import type { PirStatusStart, PirTaskStep, WalletInput, WalletResult } from './commands.js';
 import { operation } from '../clients/light-chain-reads.js';
 import type { ScanTarget, ScanBatch, ScanRewind, ScanCompletion, Completion } from './session.js';
 import type { EnhancementApply } from './session.js';
@@ -344,7 +344,7 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
     if (!data.outcome.ok) {
       const e = data.outcome.error;
       if (!e || !walletErrorCodes.has(e.code) || typeof e.retryable !== 'boolean'
-        || (e.retryable && e.code !== 'STORAGE_BUSY') || typeof e.message !== 'string'
+        || (e.retryable && e.code !== 'STORAGE_BUSY' && e.code !== 'TRANSPORT_ERROR') || typeof e.message !== 'string'
         || (e.detail !== undefined && (typeof e.detail !== 'string' || !/^[A-Z][A-Z0-9_]{0,63}$/.test(e.detail)))
 
         || ![
@@ -560,6 +560,27 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
     enhancement: {
       requests: (args?: Op) => call('enhancement_requests', args),
       apply: (args: EnhancementApply & Op) => call('enhancement_apply', args),
+    },
+    pir: {
+      statusStart: (args: PirStatusStart & Op) => call('pir_status_start', args),
+      step: (args: PirTaskStep & Op) => call('pir_task_step', args),
+      cancel: (args: { task: number } & Op) => call('pir_task_cancel', args),
+      receiverEnable: (args: { accountId: string } & Op) => call('pir_receiver_enable', args),
+      receiverCapture: (args: { accountId: string; origin: string; nowMs: number } & Op) =>
+        call('pir_receiver_capture', args),
+      receiverBegin: (args: { accountId: string; origin: string; complete?: boolean; nowMs: number } & Op) =>
+        call('pir_receiver_begin', args),
+      receiverLookup: (args: { accountId: string; index: number; nowMs: number } & Op) =>
+        call('pir_receiver_lookup', args),
+      receiverRecord: (args: { accountId: string; index: number; nowMs: number } & Op) =>
+        call('pir_receiver_record', args),
+      receiverEnd: (args: { accountId: string } & Op) => call('pir_receiver_end', args),
+      enhanceMode: (args: { private: boolean } & Op) => call('pir_enhance_mode', args),
+      enhanceManifest: (args: { origin: string; nowMs: number } & Op) => call('pir_enhance_manifest', args),
+      enhanceAccept: (args?: Op) => call('pir_enhance_accept', args),
+      enhanceQuery: (args: { nowMs: number } & Op) => call('pir_enhance_query', args),
+      enhanceApply: (args?: Op) => call('pir_enhance_apply', args),
+      enhanceEnd: (args?: Op) => call('pir_enhance_end', args),
     },
     completion: (error: object) => receipts.get(error),
     crashed,

@@ -16,6 +16,11 @@ Public address/UTXO requests reveal addresses and their grouping. Transaction fe
 
 Default unified receive addresses link all available supported receivers and allow transparent receipt. Shielded-only requests are explicit. Shielding cannot erase already public history. External PCZT handoff must minimize disclosed metadata while retaining enough for qualified independent review; returned effects and authorization are revalidated in Rust.
 
+## Private retrieval (PIR)
+
+See [Private retrieval](private-retrieval.md): what each PIR product hides, what it
+doesn't, and how to opt in.
+
 ## Application responsibilities
 
 Pin the canonical artifact manifest digest through trusted application configuration and verify the complete executable closure before execution as required by [H1.1](host-contract.md#h1-1-negotiation-before-authority), choose endpoint and storage policy, keep credentials out of browser bundles and diagnostics, and protect the application against injected code. Parameter caches are integrity-checked on every retrieval. Runtime entropy must fail closed when unavailable; mnemonic generation remains outside zcash.js.

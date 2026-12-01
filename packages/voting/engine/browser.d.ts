@@ -16,4 +16,6 @@ export function createEngine(options: {
   wasm: string | URL | Response | Uint8Array | ArrayBuffer | WebAssembly.Module;
   directory?: string;
   maximumPages?: number;
+  /** Initial memory pages when `wasm` is a precompiled module (otherwise read from its bytes). Default 1024. */
+  initialPages?: number;
 }): Promise<VotingEngine>;

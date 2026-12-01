@@ -48,6 +48,16 @@ const nativeCodes: Record<string, ErrorCode> = {
   CURSOR_STALE: 'CURSOR_STALE',
   RECOVERY_REQUIRED: 'RECOVERY_REQUIRED',
   OPERATION_PENDING: 'ACCOUNT_BUSY',
+  // Private retrieval (#88): a failed or stale PIR exchange, and a task the host misdrove.
+  TRANSPORT_ERROR: 'TRANSPORT_ERROR',
+  PIR_STALE: 'TRANSPORT_ERROR',
+  PIR_PROTOCOL: 'PROTOCOL_MISMATCH',
+  PIR_REVISION: 'TRANSPORT_ERROR',
+  PIR_UPGRADE_REQUIRED: 'PROTOCOL_MISMATCH',
+  // Enhance on the browser WASM wallet, which lacks the clock its client needs.
+  PIR_UNAVAILABLE: 'RUNTIME_UNAVAILABLE',
+  TASK_STALLED: 'PROTOCOL_MISMATCH',
+  TASK_FINISHED: 'PROTOCOL_MISMATCH',
   INVALID_MNEMONIC: 'INVALID_MNEMONIC',
   ENTROPY_UNAVAILABLE: 'ENTROPY_UNAVAILABLE',
   ACCOUNT_KEY_MISMATCH: 'ACCOUNT_KEY_MISMATCH',
@@ -117,7 +127,8 @@ export function errorInfo(error: unknown, command: WalletCommand): { error: Erro
         ? 'validation'
         : definition.stage;
   // A busy store is a transient lock held elsewhere: retry, nothing to reopen (#125).
-  const busy = code === 'STORAGE_BUSY' && !invalid;
+  // A busy store is a lock held elsewhere; a transport error is an outage. Both pass.
+  const busy = (code === 'STORAGE_BUSY' || code === 'TRANSPORT_ERROR') && !invalid;
   const recovery: ErrorInfo['recovery'] = code === 'RESOURCE_LIMIT'
     ? 'configure'
     : busy
@@ -131,7 +142,8 @@ export function errorInfo(error: unknown, command: WalletCommand): { error: Erro
             ? 'review-new-proposal'
             : code === 'ABORTED' || code === 'CLOSED' ? 'none' : 'correct-input';
   // The runtime's own tag, when the public code groups several causes (#125).
-  const detail = typeof tag === 'string' && tag !== code && /^[A-Z][A-Z0-9_]{0,63}$/.test(tag) ? tag : undefined;
+  // Only the runtime's own vocabulary, never a foreign message that happens to be upper case.
+  const detail = typeof tag === 'string' && tag !== code && Object.hasOwn(nativeCodes, tag) ? tag : undefined;
   return {
     error: { code, stage, recovery, retryable: busy, message: errorMessage(code), ...(detail ? { detail } : {}) },
     invalid,

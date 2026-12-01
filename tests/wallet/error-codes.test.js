@@ -19,6 +19,10 @@ test('grouped codes keep the runtime tag as a sanitized detail (#125)', () => {
   assert.deepEqual([scan.detail, chain.detail], ['SCAN_FAILED', 'CHAIN_MISMATCH']);
   assert.equal(errorInfo('INSUFFICIENT_FUNDS', 'fused_send').error.detail, undefined, 'no detail when the code is the tag');
   const unmapped = errorInfo('BACKEND_ERROR', 'payment_get');
-  assert.deepEqual([unmapped.error.code, unmapped.error.detail, unmapped.invalid], ['RUNTIME_UNAVAILABLE', 'BACKEND_ERROR', true]);
+  // An unmapped tag is not part of the vocabulary, so it is not exposed as detail.
+  assert.deepEqual([unmapped.error.code, unmapped.error.detail, unmapped.invalid], ['RUNTIME_UNAVAILABLE', undefined, true]);
+  const outage = errorInfo('TRANSPORT_ERROR', 'pir_task_step').error;
+  assert.deepEqual([outage.retryable, outage.recovery], [true, 'none']);
+  assert.equal(errorInfo('PIR_UNAVAILABLE', 'pir_enhance_mode').invalid, false, 'a browser Enhance call never closes the wallet');
   assert.equal(errorInfo('scan failed: /home/x', 'payment_get').error.detail, undefined, 'only the fixed vocabulary');
 });

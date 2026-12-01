@@ -75,6 +75,23 @@ export interface NativeWalletCalls {
   scan_complete(args: ScanCompletion & Op): { readonly revision: string };
   enhancement_requests(args: Op | undefined): EnhancementRequests;
   enhancement_apply(args: EnhancementApply & Op): { revision: string };
+  pir_status_start(args: PirStatusStart & Op): PirStep;
+  pir_task_step(args: PirTaskStep & Op): PirStep;
+  pir_task_cancel(args: { task: number } & Op): null;
+  pir_receiver_enable(args: { accountId: string } & Op): null;
+  pir_receiver_capture(args: { accountId: string; origin: string; nowMs: number } & Op): PirStep;
+  pir_receiver_begin(
+    args: { accountId: string; origin: string; complete?: boolean; nowMs: number } & Op,
+  ): ReceiverBegin;
+  pir_receiver_lookup(args: { accountId: string; index: number; nowMs: number } & Op): PirStep;
+  pir_receiver_record(args: { accountId: string; index: number; nowMs: number } & Op): { outcome: ReceiverOutcome };
+  pir_receiver_end(args: { accountId: string } & Op): null;
+  pir_enhance_mode(args: { private: boolean } & Op): null;
+  pir_enhance_manifest(args: { origin: string; nowMs: number } & Op): PirStep;
+  pir_enhance_accept(args: Op | undefined): EnhanceAccept;
+  pir_enhance_query(args: { nowMs: number } & Op): PirStep;
+  pir_enhance_apply(args: Op | undefined): { applied: number; error?: string };
+  pir_enhance_end(args: Op | undefined): null;
   account_balance(args: { accountId: string; confirmations: ConfirmationsPolicy } & Op): WalletBalance;
   account_import_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
   account_restore_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
@@ -103,6 +120,43 @@ export interface NativeWalletCalls {
   wallet_transaction(args: Parameters<WalletClient['getTransaction']>[0]): WalletTransaction | null;
   close(): void;
 }
+
+/** Private retrieval (#88): one PIR task step. The host performs `requests` (all of them
+ * at once if it can) and answers each by id in the next step, until `done`. */
+export interface PirRequest {
+  readonly id: number;
+  readonly method: 'GET' | 'POST';
+  readonly url: string;
+  readonly body: string;
+  readonly maxBytes: number;
+}
+export interface PirStep { readonly task: number; readonly requests?: readonly PirRequest[]; readonly done?: unknown }
+export interface PirAnswer {
+  readonly id: number; readonly body?: string; readonly status?: number; readonly unavailable?: true;
+}
+export interface PirStatusStart {
+  readonly origin: string;
+  readonly txid: string;
+  readonly nowMs: number;
+  readonly earliestInclusion?: number;
+  readonly requiredThrough?: number;
+}
+export interface ReceiverBegin {
+  readonly enabled: boolean;
+  readonly upgradeRequired: boolean;
+  readonly lookups: number;
+  readonly awaitingAdmission: number;
+  readonly waitsForRetry: boolean;
+  readonly waitsForPublication: boolean;
+}
+export type ReceiverOutcome = 'recorded' | 'stale' | 'upgradeRequired' | 'recapture' | 'retry' | 'deferred';
+export interface EnhanceAccept {
+  readonly state: 'accepted' | 'waitingForScanning' | 'mismatch';
+  readonly queries?: number;
+  readonly rediscover?: number;
+  readonly suspended?: number;
+}
+export interface PirTaskStep { readonly task: number; readonly answers: readonly PirAnswer[]; readonly nowMs: number }
 
 // Signer commands adapt the separate native signer owner.
 function command<Owner, F extends (...args: never[]) => unknown>(
@@ -145,6 +199,21 @@ export const walletCommands: Record<keyof NativeWalletCalls, CommandPolicy> = {
   scan_complete: { stage: 'sync', write: true },
   enhancement_requests: { stage: 'sync' },
   enhancement_apply: { stage: 'sync', write: true },
+  pir_status_start: { stage: 'observation' },
+  pir_task_step: { stage: 'observation' },
+  pir_task_cancel: { stage: 'observation' },
+  pir_receiver_enable: { stage: 'sync', write: true },
+  pir_receiver_capture: { stage: 'sync' },
+  pir_receiver_begin: { stage: 'sync', write: true },
+  pir_receiver_lookup: { stage: 'sync' },
+  pir_receiver_record: { stage: 'sync', write: true },
+  pir_receiver_end: { stage: 'sync' },
+  pir_enhance_mode: { stage: 'sync', write: true },
+  pir_enhance_manifest: { stage: 'sync' },
+  pir_enhance_accept: { stage: 'sync' },
+  pir_enhance_query: { stage: 'sync' },
+  pir_enhance_apply: { stage: 'sync', write: true },
+  pir_enhance_end: { stage: 'sync' },
   account_balance: { stage: 'query' },
   close: { stage: 'runtime' },
   wallet_notes: { stage: 'query' },

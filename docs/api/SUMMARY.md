@@ -9,6 +9,7 @@
 - [Accounts and signers](accounts-signers.md)
 - [Receive addresses and viewing](receive-addresses.md)
 - [Sync](sync.md)
+- [Private retrieval](private-retrieval.md)
 - [Balances and history](queries.md)
 - [Send and shield](send-shield.md)
 - [Review a proposal](proposals.md)

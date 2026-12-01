@@ -60,6 +60,9 @@ export function prepareCommand(command: WalletCommand, args: object, pcztMaximum
   const maximum = Math.min(pcztMaximum, 4 * 1024 * 1024);
   const result = (args: object, bounds: CopyBounds = {}, maxDepth = 5) => ({ args, bounds, maxDepth });
   switch (command) {
+    // A PIR step answers every request it handed out (#88).
+    case 'pir_task_step':
+      return result(args as object, { fields: { answers: { items: 64 } } });
     case 'enhancement_apply': {
       const input = fields(args as unknown, ['revision', 'request', 'result', 'signal']);
       const request = fields(

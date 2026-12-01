@@ -243,7 +243,8 @@ calls!(
     enhancement_call,
     proposal_call,
     pczt_build_call,
-    account_lifecycle_call
+    account_lifecycle_call,
+    pir_call
 );
 
 #[cfg(feature = "wallet-storage")]
@@ -407,3 +408,12 @@ pub fn signer_authorize(
 ) -> Result<Vec<u8>> {
     api::signer_authorize(token, parameters, genesis, height, branch, bytes, maximum)
 }
+
+/// getrandom 0.2 (rand 0.8, used by the PIR clients, #88) draws from the same source as
+/// getrandom 0.4, so the module gains no new imports.
+#[cfg(all(target_arch = "wasm32", feature = "wallet-storage"))]
+fn getrandom_02_source(buf: &mut [u8]) -> std::result::Result<(), getrandom_02::Error> {
+    getrandom::fill(buf).map_err(|_| getrandom_02::Error::UNSUPPORTED)
+}
+#[cfg(all(target_arch = "wasm32", feature = "wallet-storage"))]
+getrandom_02::register_custom_getrandom!(getrandom_02_source);
