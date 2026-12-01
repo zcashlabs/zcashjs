@@ -1,6 +1,6 @@
 {
   "name": "@zcashlabs/zcash.js-voting",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "publishConfig": {
     "access": "public",
     "tag": "next",
@@ -36,8 +36,8 @@
     "engine/browser-thread.js"
   ],
   "peerDependencies": {
-    "@zcashlabs/zcash.js": "1.0.0-rc.1",
-    "@zcashlabs/zcash.js-native": "1.0.0-rc.1"
+    "@zcashlabs/zcash.js": "1.0.0-rc.2",
+    "@zcashlabs/zcash.js-native": "1.0.0-rc.2"
   },
   "exports": {
     ".": {
