@@ -44,6 +44,17 @@ network presets, and canonical custom-network parameter requirements. Messages
 contain fixed SDK guidance, not supplied URLs, credentials, or secret values.
 Branch on `code`; message wording is diagnostic text, not a stable API.
 
+Where one public code groups several causes, `detail` carries the runtime's own tag:
+for example `SCAN_FAILED` or `CHAIN_MISMATCH` under `PROTOCOL_MISMATCH`. It is a fixed
+vocabulary, never server or file text. Use it for diagnostics and support, and keep
+branching on `code`.
+
+`STORAGE_BUSY` is `retryable` with recovery `none`: another connection holds a lock for a
+moment, so retry the call; there is nothing to reopen. Building a transaction reports
+`INSUFFICIENT_FUNDS`, `SYNC_REQUIRED` (scan first) or `STALE_PROPOSAL` (a note changed;
+review a new proposal) for those causes, and `ROLE_PRECONDITION` only when the
+operation's state does not allow the step.
+
 Viewing/address messages explain authority, receiver, consensus and search-limit
 failures. Some causes share a code: check the alternatives named in the message.
 

@@ -61,7 +61,14 @@ pub unsafe extern "C" fn zb_call_start(
 ) -> u64 {
     let name = match std::str::from_utf8(unsafe { slice::from_raw_parts(name, name_len) }) {
         Ok(n) => n.to_owned(),
-        Err(_) => return 0,
+        // A bad name is the caller's input error, not a lost call (#125).
+        Err(_) => {
+            return runtime::start(
+                0,
+                "__invalid".into(),
+                wire::Args(vec![wire::Value::Str("INVALID_ARGUMENT".into())]),
+            );
+        }
     };
     let bytes = if args_len == 0 {
         &[][..]

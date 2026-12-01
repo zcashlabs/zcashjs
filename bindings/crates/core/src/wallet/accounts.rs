@@ -63,8 +63,37 @@ pub(super) fn initialize(conn: &mut rusqlite::Connection) -> std::result::Result
 #[derive(Debug)]
 pub(super) struct Failure(pub(super) String);
 impl From<rusqlite::Error> for Failure {
-    fn from(_: rusqlite::Error) -> Self {
-        Self("STORAGE_ERROR".into())
+    fn from(e: rusqlite::Error) -> Self {
+        // A lock held by another connection is transient; everything else is storage (#125).
+        let busy = matches!(
+            e.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        );
+        Self(
+            if busy {
+                "STORAGE_BUSY"
+            } else {
+                "STORAGE_ERROR"
+            }
+            .into(),
+        )
+    }
+}
+/// Distinct codes for the transaction-building failures an app can act on (#125). Anything
+/// else stays ROLE_PRECONDITION: the operation's state does not allow this step.
+pub(super) fn build_failure<CE, SE, FE, CHE, N>(
+    e: zcash_client_backend::data_api::error::Error<SqliteClientError, CE, SE, FE, CHE, N>,
+) -> Failure {
+    use zcash_client_backend::data_api::error::Error as E;
+    match e {
+        E::DataSource(e) => e.into(),
+        E::ScanRequired => "SYNC_REQUIRED".into(),
+        E::Change(zcash_client_backend::fees::ChangeError::InsufficientFunds { .. }) => {
+            "INSUFFICIENT_FUNDS".into()
+        }
+        // A note the proposal spends changed since it was made: review a new proposal.
+        E::NoteMismatch(_) => "STALE_PROPOSAL".into(),
+        _ => "ROLE_PRECONDITION".into(),
     }
 }
 impl From<SqliteClientError> for Failure {
@@ -76,6 +105,9 @@ impl From<SqliteClientError> for Failure {
                 SqliteClientError::ReachedGapLimit(..) => "ADDRESS_GAP_LIMIT",
                 SqliteClientError::ChainHeightUnknown => "SYNC_REQUIRED",
                 SqliteClientError::DiversifierIndexReuse(..) => "ADDRESS_INDEX_REUSE",
+                SqliteClientError::DbError(e) => return Failure::from(e),
+                SqliteClientError::CorruptedData(_) => "STORAGE_ERROR",
+                SqliteClientError::BlockConflict(_) => "CHAIN_MISMATCH",
                 _ => "BACKEND_ERROR",
             }
             .into(),
@@ -800,3 +832,30 @@ pub fn views_call(
 #[cfg(test)]
 #[path = "../../../../tests/wallet-views/native.rs"]
 mod tests;
+
+#[cfg(test)]
+mod failure_codes {
+    use super::Failure;
+
+    /// #125: a lock held elsewhere is STORAGE_BUSY (retryable), not storage damage.
+    #[test]
+    fn busy_and_locked_sqlite_errors_are_storage_busy() {
+        let sqlite = |code| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+        assert_eq!(
+            Failure::from(sqlite(rusqlite::ffi::SQLITE_BUSY)).0,
+            "STORAGE_BUSY"
+        );
+        assert_eq!(
+            Failure::from(sqlite(rusqlite::ffi::SQLITE_LOCKED)).0,
+            "STORAGE_BUSY"
+        );
+        assert_eq!(
+            Failure::from(sqlite(rusqlite::ffi::SQLITE_CORRUPT)).0,
+            "STORAGE_ERROR"
+        );
+        assert_eq!(
+            Failure::from(rusqlite::Error::QueryReturnedNoRows).0,
+            "STORAGE_ERROR"
+        );
+    }
+}

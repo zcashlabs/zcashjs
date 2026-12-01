@@ -1549,7 +1549,12 @@ fn hd_metadata_and_commit_failures_roll_back_and_reopen() {
         }
         assert_eq!(
             hd(g, "account_create_hd", 40, json!({})).unwrap_err(),
-            "STORAGE_ERROR"
+            // Another connection's open read blocks the commit: busy, not damage (#125).
+            if commit_failure {
+                "STORAGE_BUSY"
+            } else {
+                "STORAGE_ERROR"
+            }
         );
         if commit_failure {
             conn.execute_batch("ROLLBACK").unwrap();
@@ -1735,7 +1740,12 @@ fn mnemonic_native_provenance_boundaries_and_transaction_rollback() {
         }
         assert_eq!(
             mnemonic(g, hd_input(3), MNEMONIC.as_bytes(), b"").unwrap_err(),
-            "STORAGE_ERROR"
+            // Another connection's open read blocks the commit: busy, not damage (#125).
+            if commit_failure {
+                "STORAGE_BUSY"
+            } else {
+                "STORAGE_ERROR"
+            }
         );
         if commit_failure {
             conn.execute_batch("ROLLBACK").unwrap();
