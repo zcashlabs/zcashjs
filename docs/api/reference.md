@@ -37,7 +37,7 @@ Use the chapter links for examples. The [package entry point](https://github.com
 | Submission | `broadcast` | Submit retained bytes for an operation |
 | Queries | `getBalance`, `getHistory`, `getTransaction`, `listNotes`, `listUtxos` | Read local scan/accounting state |
 | Sync | `sync`, `getSyncStatus`, `watchSync`, `rewind` | Scan, observe progress, or discard blocks after a known rollback |
-| Private retrieval | `privateStatus`, `recoverReceivers` | Status and receiver recovery over PIR (opt-in `pir` option; see [Security and privacy](security-privacy.md#private-retrieval-pir)) |
+| Private retrieval | `privateStatus`, `recoverReceivers` | Status and receiver recovery over PIR (opt-in `pir` option; see [Private retrieval](private-retrieval.md)) |
 | Lifetime | `close` | Drain work and close the wallet |
 
 A `PendingPayment` exposes `operationId`, `snapshot`, `events`, `broadcast`, and `wait`. A wallet exposes `network` and the startup `recovery` report.

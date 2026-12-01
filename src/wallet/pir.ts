@@ -4,7 +4,7 @@
 import { failure, isZcashError } from '../errors.js';
 import type { ReceiverRecovery } from '../types.js';
 import { selectFetch, bodyReader } from '../clients/body.js';
-import { anySignal, timeoutSignal } from '../abort.js';
+import { anySignal } from '../abort.js';
 import { hex } from '../hash.js';
 import type { EnhanceAccept, PirAnswer, PirRequest, PirStep, ReceiverBegin, ReceiverOutcome } from './commands.js';
 
@@ -29,8 +29,22 @@ function unhex(text: string): Uint8Array<ArrayBuffer> {
 async function perform(
   fetchImpl: typeof fetch, request: PirRequest, caller: AbortSignal | undefined, step: AbortSignal, timeoutMs: number,
 ): Promise<PirAnswer> {
-  // The caller's abort, a sibling's failure, or this request's own deadline ends it.
-  const signal = anySignal([step, timeoutSignal(timeoutMs), ...(caller ? [caller] : [])]);
+  // The caller's abort, a sibling's failure, or this request's own deadline ends it. The
+  // deadline is an ordinary timer: AbortSignal.timeout's does not keep Node's event loop
+  // alive, so a lone stalled request would end the process instead of timing out.
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), timeoutMs);
+  try {
+    return await performWithin(fetchImpl, request, caller,
+      anySignal([step, deadline.signal, ...(caller ? [caller] : [])]));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function performWithin(
+  fetchImpl: typeof fetch, request: PirRequest, caller: AbortSignal | undefined, signal: AbortSignal,
+): Promise<PirAnswer> {
   if ((request.method !== 'GET' && request.method !== 'POST') || !/^https:\/\//.test(request.url)
     || !Number.isSafeInteger(request.maxBytes) || request.maxBytes < 0) throw protocol();
   let response: Response;
