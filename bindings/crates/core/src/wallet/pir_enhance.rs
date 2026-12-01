@@ -25,7 +25,10 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use zakura_pir_client::enhance::{
     ClientError, ClientResourceLimits, EnhanceRecord,
-    transport::{Client, MAX_SESSION_BYTES, PendingClient, Request, ResponseBody, Transport},
+    transport::{
+        Client, MAX_MANIFEST_BYTES, MAX_SESSION_BYTES, PendingClient, Request, ResponseBody,
+        Transport,
+    },
     wallet::{Acceptance, PreparedWork, acceptance},
 };
 use zcash_client_backend::data_api::enhance_pir::{
@@ -51,13 +54,15 @@ impl Transport for HostTransport {
                 zakura_pir_client::enhance::transport::Method::Post => "POST",
             };
             let mut collector = request.response_body();
+            // The host may collect no more than the protocol allows: a manifest's own bound,
+            // otherwise a session's (the largest response); the collector checks the exact one.
+            let limit = if request.url.ends_with("/init") {
+                MAX_MANIFEST_BYTES
+            } else {
+                MAX_SESSION_BYTES
+            };
             match exchange
-                .request(
-                    method,
-                    request.url.clone(),
-                    request.body.clone(),
-                    MAX_SESSION_BYTES,
-                )
+                .request(method, request.url.clone(), request.body.clone(), limit)
                 .await
             {
                 Answer::Body(bytes) => {
@@ -65,7 +70,7 @@ impl Transport for HostTransport {
                     Ok(collector.finish())
                 }
                 Answer::Status(status) => Err(ClientError::HttpStatus(status)),
-                Answer::Unavailable => Err(ClientError::Response("request failed".into())),
+                Answer::Unavailable => Err(ClientError::Transport("request failed".into())),
             }
         }
     }
@@ -77,6 +82,8 @@ type Records = std::result::Result<Vec<EnhanceRecord>, ClientError>;
 #[derive(Default)]
 struct Pass {
     transport: HostTransport,
+    /// Set while one of this pass's tasks runs: they share the pass's transport.
+    busy: Rc<std::cell::Cell<bool>>,
     pending: Rc<RefCell<Option<PendingClient>>>,
     client: Rc<RefCell<Option<Client>>>,
     work: Option<Rc<PreparedWork>>,
@@ -108,7 +115,11 @@ fn with_wallet<T>(generation: u32, f: impl FnOnce(&mut super::Active) -> Result<
 fn client_error(e: &ClientError) -> &'static str {
     match e {
         ClientError::HttpStatus(410) => "PIR_REVISION",
-        ClientError::HttpStatus(_) => "TRANSPORT_ERROR",
+        // Refusals, transport failures and cancellations say nothing about the content.
+        ClientError::HttpStatus(_) | ClientError::Transport(_) | ClientError::Cancelled => {
+            "TRANSPORT_ERROR"
+        }
+        ClientError::Row(inner) => client_error(inner),
         _ => "PIR_PROTOCOL",
     }
 }
@@ -133,14 +144,20 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
         "pir_enhance_manifest" => {
             fields(input, &["origin", "nowMs"])?;
             let (origin, now_ms) = (string(input, "origin")?.to_owned(), now(input)?);
-            let (transport, pending) = PASSES.with(|passes| {
+            let (transport, pending, busy) = PASSES.with(|passes| {
                 let mut passes = passes.borrow_mut();
                 let pass = passes.entry(generation).or_default();
+                if pass.busy.get() {
+                    return Err(Failure::from("STORAGE_BUSY"));
+                }
                 *pass = Pass::default();
-                (pass.transport.clone(), pass.pending.clone())
-            });
+                let busy = super::pir_receiver::Busy::take(&pass.busy)?;
+                Ok((pass.transport.clone(), pass.pending.clone(), busy))
+            })?;
             start(
+                generation,
                 Task::new(move |exchange: Exchange| async move {
+                    let _busy = busy;
                     transport.0.replace(Some(exchange));
                     let client = PendingClient::fetch(&transport, &origin)
                         .await
@@ -204,20 +221,24 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
         "pir_enhance_query" => {
             fields(input, &["nowMs"])?;
             let now_ms = now(input)?;
-            let (transport, client, records, positions) = PASSES.with(|passes| {
+            let (transport, client, records, positions, busy) = PASSES.with(|passes| {
                 let passes = passes.borrow();
                 let pass = passes
                     .get(&generation)
                     .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+                let busy = super::pir_receiver::Busy::take(&pass.busy)?;
                 Ok::<_, Failure>((
                     pass.transport.clone(),
                     pass.client.clone(),
                     pass.records.clone(),
                     pass.positions.clone(),
+                    busy,
                 ))
             })?;
             start(
+                generation,
                 Task::new(move |exchange: Exchange| async move {
+                    let _busy = busy;
                     transport.0.replace(Some(exchange));
                     let mut owned = client
                         .borrow_mut()
@@ -287,4 +308,9 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
         }
         _ => Err("INVALID_ARGUMENT".into()),
     }
+}
+
+/// Drops a closing wallet session's pass.
+pub(super) fn forget(generation: u32) {
+    PASSES.with(|passes| passes.borrow_mut().remove(&generation));
 }

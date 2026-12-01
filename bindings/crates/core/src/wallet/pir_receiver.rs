@@ -72,13 +72,40 @@ impl Transport for HostTransport {
     }
 }
 
+/// Marks a round busy for as long as a task holds it, including a task that is dropped.
+pub(super) struct Busy(Rc<std::cell::Cell<bool>>);
+impl Busy {
+    pub(super) fn take(flag: &Rc<std::cell::Cell<bool>>) -> Result<Self> {
+        if flag.replace(true) {
+            return Err("STORAGE_BUSY".into());
+        }
+        Ok(Self(flag.clone()))
+    }
+}
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 /// One account's round in progress.
 #[derive(Default)]
 struct Round {
     transport: HostTransport,
     client: Option<Rc<InventoryClient<HostTransport>>>,
-    /// Captured by the capture task, consumed by `pir_receiver_begin`.
-    captured: Rc<RefCell<Option<zakura_pir_client::receiver::inventory::Inventory>>>,
+    /// Captured by the capture task (with its failure), consumed by `pir_receiver_begin`.
+    captured: Rc<
+        RefCell<
+            Option<
+                std::result::Result<
+                    zakura_pir_client::receiver::inventory::Inventory,
+                    ReceiverError,
+                >,
+            >,
+        >,
+    >,
+    /// Set while one of this round's tasks runs: they share the round's transport.
+    busy: Rc<std::cell::Cell<bool>>,
     works: Vec<LookupWork>,
     /// Each lookup task's result, by work index.
     pages: Rc<RefCell<BTreeMap<usize, std::result::Result<LookupPage, ReceiverError>>>>,
@@ -174,26 +201,33 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
                 now(input)?,
             );
             let genesis = genesis(generation)?;
-            let (transport, captured) = ROUNDS.with(|rounds| {
+            let (transport, captured, busy) = ROUNDS.with(|rounds| {
                 let mut rounds = rounds.borrow_mut();
                 let round = rounds.entry((generation, id)).or_default();
+                let busy = Busy::take(&round.busy)?;
                 round.client = None;
                 round.works.clear();
                 round.pages.borrow_mut().clear();
-                (round.transport.clone(), round.captured.clone())
-            });
+                Ok::<_, Failure>((round.transport.clone(), round.captured.clone(), busy))
+            })?;
             start(
+                generation,
                 Task::new(move |exchange: Exchange| async move {
+                    let _busy = busy;
                     transport.0.replace(Some(exchange));
-                    let head = Inventories::head(&origin, &transport, &genesis)
-                        .await
-                        .map_err(|e| receiver_error(&e).to_string())?;
-                    let inventory = Inventories::capture(&origin, &transport, head)
-                        .await
-                        .map_err(|e| receiver_error(&e).to_string())?;
-                    let end = u32::from(publication(&inventory).end.height);
-                    captured.replace(Some(inventory));
-                    Ok(json!({"publicationEnd": end}))
+                    let result = match Inventories::head(&origin, &transport, &genesis).await {
+                        Ok(head) => Inventories::capture(&origin, &transport, head).await,
+                        Err(e) => Err(e),
+                    };
+                    // Kept with its failure: begin records an Unsupported one as an upgrade.
+                    let outcome: Outcome = match &result {
+                        Ok(inventory) => Ok(
+                            json!({"publicationEnd": u32::from(publication(inventory).end.height)}),
+                        ),
+                        Err(e) => Ok(json!({"error": receiver_error(e)})),
+                    };
+                    captured.replace(Some(result));
+                    outcome
                 }),
                 now_ms,
             )
@@ -221,19 +255,51 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
                     .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
                 Ok::<_, Failure>((inventory, round.transport.clone()))
             })?;
+            let account = AccountUuid::from_uuid(id);
+            let inventory = match inventory {
+                Ok(inventory) => inventory,
+                // Any step returning Unsupported means the service needs a newer client.
+                Err(ReceiverError::Unsupported) => {
+                    with_wallet(generation, |active| {
+                        active
+                            .wallet
+                            .require_one_time_upgrade(account)
+                            .map_err(Failure::from)
+                    })?;
+                    return Ok(
+                        json!({"enabled": true, "upgradeRequired": true, "lookups": 0, "awaitingAdmission": 0,
+                        "waitsForRetry": false, "waitsForPublication": false}),
+                    );
+                }
+                Err(e) => return Err(Failure(receiver_error(&e).into())),
+            };
             let recovery = publication(&inventory);
             let end = recovery.end.height;
-            let status = with_wallet(generation, |active| {
-                let account = AccountUuid::from_uuid(id);
-                active
+            let (accepted, status) = with_wallet(generation, |active| {
+                // With no filter marker yet, the round must run a complete check.
+                let before = active
+                    .wallet
+                    .one_time_recovery(account, seconds(now_ms), None)
+                    .map_err(Failure::from)?;
+                let complete = complete || before.filter_frontier.is_none();
+                let accepted = active
                     .wallet
                     .begin_one_time_recovery(account, recovery, complete)
                     .map_err(Failure::from)?;
-                active
+                let status = active
                     .wallet
                     .one_time_recovery(account, seconds(now_ms), Some(end))
-                    .map_err(Failure::from)
+                    .map_err(Failure::from)?;
+                Ok((accepted, status))
             })?;
+            // A refused publication (e.g. its end is past the wallet's scan) runs no lookups.
+            if !accepted {
+                return Ok(
+                    json!({"enabled": status.enabled, "upgradeRequired": status.upgrade_required, "lookups": 0,
+                    "awaitingAdmission": status.awaiting_admission, "waitsForRetry": status.waits_for_retry,
+                    "waitsForPublication": true, "refused": true}),
+                );
+            }
             let client = Rc::new(InventoryClient::new(&origin, transport, inventory, false));
             let due = status.lookups.len();
             ROUNDS.with(|rounds| {
@@ -251,7 +317,7 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
         "pir_receiver_lookup" => {
             fields(input, &["accountId", "index", "nowMs"])?;
             let (id, index, now_ms) = (account(input)?, index(input)?, now(input)?);
-            let (client, work, pages, transport) = ROUNDS.with(|rounds| {
+            let (client, work, pages, transport, busy) = ROUNDS.with(|rounds| {
                 let rounds = rounds.borrow();
                 let round = rounds
                     .get(&(generation, id))
@@ -265,10 +331,19 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
                     .get(index)
                     .cloned()
                     .ok_or(Failure::from("INVALID_ARGUMENT"))?;
-                Ok::<_, Failure>((client, work, round.pages.clone(), round.transport.clone()))
+                let busy = Busy::take(&round.busy)?;
+                Ok::<_, Failure>((
+                    client,
+                    work,
+                    round.pages.clone(),
+                    round.transport.clone(),
+                    busy,
+                ))
             })?;
             start(
+                generation,
                 Task::new(move |exchange: Exchange| async move {
+                    let _busy = busy;
                     transport.0.replace(Some(exchange));
                     let result = lookup(&client, &work).await;
                     let outcome: Outcome = match &result {
@@ -303,13 +378,27 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
             })?;
             let account = AccountUuid::from_uuid(id);
             with_wallet(generation, |active| match page {
-                Ok(page) => {
-                    let accepted = active
-                        .wallet
-                        .record_one_time_lookup(account, &work, &page, seconds(now_ms))
-                        .map_err(Failure::from)?;
-                    Ok(json!({"outcome": if accepted {"recorded"} else {"stale"}}))
-                }
+                Ok(page) => match active.wallet.record_one_time_lookup(
+                    account,
+                    &work,
+                    &page,
+                    seconds(now_ms),
+                ) {
+                    Ok(accepted) => Ok(json!({"outcome": if accepted {"recorded"} else {"stale"}})),
+                    // Server data the wallet's own checks refuse (a note that does not
+                    // authenticate, a malformed page or witness): back the lookup off, as for
+                    // any untrustworthy answer. It must never close the wallet.
+                    Err(zcash_client_sqlite::error::SqliteClientError::InvalidOneTimeIvkInput(
+                        _,
+                    )) => {
+                        active
+                            .wallet
+                            .defer_one_time_lookup(account, &work, seconds(now_ms))
+                            .map_err(Failure::from)?;
+                        Ok(json!({"outcome": "deferred"}))
+                    }
+                    Err(e) => Err(Failure::from(e)),
+                },
                 // The service needs a newer client: say so, and keep the work.
                 Err(ReceiverError::Unsupported) => {
                     active
@@ -336,7 +425,7 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
         op if op.starts_with("pir_enhance_") => super::pir_enhance::execute(generation, op, input),
         // Enhance reads std::time::Instant, which this target cannot provide.
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-        op if op.starts_with("pir_enhance_") => Err("RUNTIME_UNAVAILABLE".into()),
+        op if op.starts_with("pir_enhance_") => Err("PIR_UNAVAILABLE".into()),
         "pir_receiver_end" => {
             fields(input, &["accountId"])?;
             let id = account(input)?;
@@ -345,4 +434,9 @@ pub(super) fn execute(generation: u32, operation: &str, input: &Value) -> Result
         }
         _ => Err("INVALID_ARGUMENT".into()),
     }
+}
+
+/// Drops a closing wallet session's rounds.
+pub(super) fn forget(generation: u32) {
+    ROUNDS.with(|rounds| rounds.borrow_mut().retain(|(g, _), _| *g != generation));
 }

@@ -500,7 +500,16 @@ async function syncPass(session: Session, light: LightClient, target: ChainPoint
     }
   }
   // Protected Ironwood transactions are enhanced only over PIR; never through lightwalletd.
-  if (privateEnhance) await privateEnhance(signal);
+  // A PIR failure must not stop the rest of the sync: it is reported once the pass is done.
+  let enhanceError: unknown;
+  if (privateEnhance) {
+    try {
+      await privateEnhance(signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      enhanceError = error;
+    }
+  }
   // Upstream polling requests may remain after a successful status update. Visit each once per run.
   const visited = new Set<string>();
   for (; ;) {
@@ -550,5 +559,6 @@ async function syncPass(session: Session, light: LightClient, target: ChainPoint
   const tree = await pin();
   const current = await session.scan.state(op);
   await session.scan.complete({ revision: current.revision, target: nativeTarget, treeState: tree.encoded, ...op });
+  if (enhanceError !== undefined) throw enhanceError;
   return session.scan.state(op);
 }

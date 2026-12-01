@@ -4,6 +4,7 @@
 import { failure, isZcashError } from '../errors.js';
 import type { ReceiverRecovery } from '../types.js';
 import { selectFetch, bodyReader } from '../clients/body.js';
+import { anySignal, timeoutSignal } from '../abort.js';
 import { hex } from '../hash.js';
 import type { EnhanceAccept, PirAnswer, PirRequest, PirStep, ReceiverBegin, ReceiverOutcome } from './commands.js';
 
@@ -26,8 +27,10 @@ function unhex(text: string): Uint8Array<ArrayBuffer> {
 
 /** One request, bounded to `maxBytes` while the body streams in. */
 async function perform(
-  fetchImpl: typeof fetch, request: PirRequest, signal: AbortSignal | undefined,
+  fetchImpl: typeof fetch, request: PirRequest, caller: AbortSignal | undefined, step: AbortSignal, timeoutMs: number,
 ): Promise<PirAnswer> {
+  // The caller's abort, a sibling's failure, or this request's own deadline ends it.
+  const signal = anySignal([step, timeoutSignal(timeoutMs), ...(caller ? [caller] : [])]);
   if ((request.method !== 'GET' && request.method !== 'POST') || !/^https:\/\//.test(request.url)
     || !Number.isSafeInteger(request.maxBytes) || request.maxBytes < 0) throw protocol();
   let response: Response;
@@ -41,10 +44,10 @@ async function perform(
       credentials: 'omit',
       cache: 'no-store',
       referrerPolicy: 'no-referrer',
-      ...(signal ? { signal } : {}),
+      signal,
     });
   } catch (error) {
-    if (signal?.aborted) throw failure('ABORTED', 'observation', 'none', 'Private retrieval aborted.');
+    if (caller?.aborted) throw failure('ABORTED', 'observation', 'none', 'Private retrieval aborted.');
     void error;
     return { id: request.id, unavailable: true };
   }
@@ -80,18 +83,30 @@ async function perform(
   return { id: request.id, body: hex(body) };
 }
 
+export interface PirRunOptions {
+  readonly fetch?: typeof fetch;
+  readonly signal?: AbortSignal;
+  /** Bound on each request, headers through body (default 60 s). */
+  readonly timeoutMs?: number;
+}
+
 /** Runs a started task to completion and returns its result. */
-export async function runPirTask(
-  session: PirSession, first: PirStep, options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
-): Promise<unknown> {
+export async function runPirTask(session: PirSession, first: PirStep, options: PirRunOptions = {}): Promise<unknown> {
   const fetchImpl = selectFetch(options.fetch);
+  const timeoutMs = options.timeoutMs ?? 60_000;
   let step = first;
   try {
     for (;;) {
       if (step.done !== undefined) return step.done;
       const requests = step.requests ?? [];
       if (!requests.length || requests.length > MAX_REQUESTS) throw protocol();
-      const answers = await Promise.all(requests.map(request => perform(fetchImpl, request, options.signal)));
+      // The first failure stops the step's other downloads.
+      const siblings = new AbortController();
+      const answers = await Promise.all(requests.map(request =>
+        perform(fetchImpl, request, options.signal, siblings.signal, timeoutMs).catch((error: unknown) => {
+          siblings.abort();
+          throw error;
+        })));
       step = await session.pir.step({
         task: step.task, answers, nowMs: Date.now(), ...(options.signal ? { signal: options.signal } : {}),
       });
@@ -123,7 +138,7 @@ export interface ReceiverSession extends PirSession {
  */
 export async function runReceiverRound(
   session: ReceiverSession, args: { accountId: string; origin: string },
-  options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
+  options: PirRunOptions = {},
 ): Promise<ReceiverRecovery> {
   const signal = options.signal ? { signal: options.signal } : {};
   const { accountId, origin } = args;
@@ -135,7 +150,8 @@ export async function runReceiverRound(
   try {
     // A round handles at most four lookups per capture; keep going while work stays due.
     for (let capture = 0, recaptures = 0; capture < 16; capture++) {
-      const captured = await session.pir.receiverCapture({ accountId, origin, nowMs: Date.now(), ...signal });
+      // Starts take no abort signal: an abort there would orphan the engine's task.
+      const captured = await session.pir.receiverCapture({ accountId, origin, nowMs: Date.now() });
       await runPirTask(session, captured, options);
       status = await session.pir.receiverBegin({ accountId, origin, nowMs: Date.now(), ...signal });
       if (status.upgradeRequired) {
@@ -145,7 +161,7 @@ export async function runReceiverRound(
       let recapture = false,
         progressed = false;
       for (let index = 0; index < status.lookups; index++) {
-        const started = await session.pir.receiverLookup({ accountId, index, nowMs: Date.now(), ...signal });
+        const started = await session.pir.receiverLookup({ accountId, index, nowMs: Date.now() });
         await runPirTask(session, started, options);
         const { outcome } = await session.pir.receiverRecord({ accountId, index, nowMs: Date.now(), ...signal });
         if (outcome === 'recorded') {
@@ -186,18 +202,20 @@ export interface EnhanceSession extends PirSession {
  * A manifest the wallet cannot yet check (not scanned that far) skips the pass.
  */
 export async function runEnhancePass(
-  session: EnhanceSession, origin: string, options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
+  session: EnhanceSession, origin: string, options: PirRunOptions = {},
 ): Promise<{ applied: number; state: EnhanceAccept['state'] }> {
   const signal = options.signal ? { signal: options.signal } : {};
   try {
-    await runPirTask(session, await session.pir.enhanceManifest({ origin, nowMs: Date.now(), ...signal }), options);
+    await runPirTask(session, await session.pir.enhanceManifest({ origin, nowMs: Date.now() }), options);
     const accepted = await session.pir.enhanceAccept(signal);
     if (accepted.state !== 'accepted' || !accepted.queries) return { applied: 0, state: accepted.state };
-    await runPirTask(session, await session.pir.enhanceQuery({ nowMs: Date.now(), ...signal }), options);
+    await runPirTask(session, await session.pir.enhanceQuery({ nowMs: Date.now() }), options);
     const result = await session.pir.enhanceApply(signal);
     if (result.error) {
-      throw failure(result.error === 'TRANSPORT_ERROR' ? 'TRANSPORT_ERROR' : 'PROTOCOL_MISMATCH', 'sync', 'sync',
-        'Private enhancement failed.', result.error === 'TRANSPORT_ERROR');
+      // An outage or a newly published snapshot (PIR_REVISION) is worth retrying.
+      const transient = result.error === 'TRANSPORT_ERROR' || result.error === 'PIR_REVISION';
+      throw failure(transient ? 'TRANSPORT_ERROR' : 'PROTOCOL_MISMATCH', 'sync', 'sync',
+        'Private enhancement failed.', transient);
     }
     return { applied: result.applied, state: 'accepted' };
   } finally {

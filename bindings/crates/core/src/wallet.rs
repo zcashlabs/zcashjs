@@ -324,6 +324,8 @@ pub fn storage_close(generation: u32) -> Result<(), String> {
             .ok_or("STALE_HANDLE")?;
         let active = domain.active.remove(index);
         signer::detach_wallet(generation);
+        #[cfg(feature = "wallet-pir")]
+        pir::forget(generation);
         drop(active.wallet);
         let error = active.receipt.borrow().error.clone();
         if let Some(error) = error {

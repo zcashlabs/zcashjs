@@ -433,6 +433,8 @@ export interface PirOptions {
   readonly enhance?: { readonly origin: string };
   /** Performs every PIR request; defaults to the global fetch. */
   readonly fetch?: typeof fetch;
+  /** Bound on each PIR request, headers through body. Default 60,000. */
+  readonly timeoutMs?: number;
 }
 /** What one private receiver recovery round did. */
 export interface ReceiverRecovery {

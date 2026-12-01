@@ -51,10 +51,16 @@ export async function checkPrivately(endpoint: string, storage: WalletStorage, t
   position over PIR. Those transactions are then never fetched from lightwalletd. It needs
   a native or WASI engine (`runtime.engine`, or React Native): the PIR client needs a clock
   that the browser WASM wallet lacks, so creating that wallet with `pir.enhance` fails with
-  `RUNTIME_UNAVAILABLE`. A server snapshot newer than the wallet's scan is skipped until
-  sync catches up.
+  `RUNTIME_UNAVAILABLE`. A server snapshot newer than the wallet's scan, or one that
+  doesn't match it, is skipped and those notes wait for a later pass. The mode belongs to
+  the open wallet: open it with `pir.enhance` every time, or protected transactions are
+  fetched from lightwalletd again. A PIR failure doesn't stop the rest of the sync; the
+  sync completes and then rejects with that error.
 - Requests go through `pir.fetch` (or the global `fetch`), all at once when a step has
-  several. Each response is bounded to the size the protocol allows.
+  several, each bounded by `pir.timeoutMs` (default 60 seconds). A response is refused
+  past the size the protocol allows. With a fetch that cannot stream and no
+  `Content-Length`, the platform buffers the body before that check (see
+  [Platforms](platforms.md)).
 - Valar Group publishes production (mainnet) servers only. Testnet and Regtest wallets
   have no public PIR server.
 

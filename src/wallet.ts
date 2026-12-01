@@ -193,6 +193,10 @@ export async function createWalletClient(
       )) throw invalidArgument();
     const observation = observationOptions(input.observation);
     const pir = pirOptions(input.pir);
+    // How every PIR request is performed and bounded.
+    const pirRun = {
+      ...(pir.fetch ? { fetch: pir.fetch } : {}), ...(pir.timeoutMs ? { timeoutMs: pir.timeoutMs } : {}),
+    };
     if (pir.enhance && !(reactNative || runtime.engine !== undefined)) {
       throw failure('RUNTIME_UNAVAILABLE', 'runtime', 'configure',
         'Private enhancement needs a native or WASI engine (runtime.engine).');
@@ -239,7 +243,7 @@ export async function createWalletClient(
       const origin = pir.enhance.origin,
         session = wallet.session;
       privateEnhance = signal => runEnhancePass(session, origin, {
-        ...(pir.fetch ? { fetch: pir.fetch } : {}), ...(signal ? { signal } : {}),
+        ...pirRun, ...(signal ? { signal } : {}),
       });
     }
     sync = new WalletSync(wallet.session, light, observation, runtime.scanBatchSize, privateEnhance);
@@ -354,7 +358,7 @@ export async function createWalletClient(
         if (typeof owned.accountId !== 'string') throw invalidArgument();
         const round = { accountId: owned.accountId, origin: pir.receiver.origin };
         return await runReceiverRound(runtimeOwner.session, round, {
-          ...(pir.fetch ? { fetch: pir.fetch } : {}), ...(owned.signal ? { signal: owned.signal } : {}),
+          ...pirRun, ...(owned.signal ? { signal: owned.signal } : {}),
         });
       }),
       privateStatus: call(async (args) => {
@@ -374,10 +378,9 @@ export async function createWalletClient(
           nowMs: Date.now(),
           ...(owned.earliestInclusion === undefined ? {} : { earliestInclusion: owned.earliestInclusion as number }),
           ...(owned.requiredThrough === undefined ? {} : { requiredThrough: owned.requiredThrough as number }),
-          ...(owned.signal ? { signal: owned.signal } : {}),
         });
         return await runPirTask(runtimeOwner.session, first, {
-          ...(pir.fetch ? { fetch: pir.fetch } : {}), ...(owned.signal ? { signal: owned.signal } : {}),
+          ...pirRun, ...(owned.signal ? { signal: owned.signal } : {}),
         }) as PrivateStatus;
       }),
       watchSync(args = {}): AsyncIterableIterator<SyncStatus> {

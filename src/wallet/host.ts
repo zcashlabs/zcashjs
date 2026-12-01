@@ -344,7 +344,7 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
     if (!data.outcome.ok) {
       const e = data.outcome.error;
       if (!e || !walletErrorCodes.has(e.code) || typeof e.retryable !== 'boolean'
-        || (e.retryable && e.code !== 'STORAGE_BUSY') || typeof e.message !== 'string'
+        || (e.retryable && e.code !== 'STORAGE_BUSY' && e.code !== 'TRANSPORT_ERROR') || typeof e.message !== 'string'
         || (e.detail !== undefined && (typeof e.detail !== 'string' || !/^[A-Z][A-Z0-9_]{0,63}$/.test(e.detail)))
 
         || ![

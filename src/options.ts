@@ -50,12 +50,16 @@ export function recoveryPolicy(
 /** Private retrieval (#88): every product is opt-in and names an HTTPS origin. */
 export function pirOptions(value: PirOptions | undefined): PirOptions {
   if (value === undefined) return Object.freeze({});
-  const input = snapshot(value, ['status', 'receiver', 'enhance', 'fetch']);
+  const input = snapshot(value, ['status', 'receiver', 'enhance', 'fetch', 'timeoutMs']);
   if (input.fetch !== undefined && typeof input.fetch !== 'function') throw invalidArgument();
+  if (input.timeoutMs !== undefined
+    && (!Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1 || input.timeoutMs > 2_147_483_647)) {
+    throw invalidArgument();
+  }
   const product = (value: unknown) => {
     if (value === undefined) return undefined;
     const { origin } = snapshot(value as { origin: string }, ['origin']);
-    if (typeof origin !== 'string' || !/^https:\/\/[^\s/?#]+(?:\/[^\s?#]*)?$/.test(origin) || origin.length > 2048) {
+    if (typeof origin !== 'string' || !/^https:\/\/[^\s/?#@]+(?:\/[^\s?#]*)?$/.test(origin) || origin.length > 2048) {
       throw invalidArgument();
     }
     return Object.freeze({ origin });
@@ -68,5 +72,6 @@ export function pirOptions(value: PirOptions | undefined): PirOptions {
     ...(receiver ? { receiver } : {}),
     ...(enhance ? { enhance } : {}),
     ...(input.fetch ? { fetch: input.fetch } : {}),
+    ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
   });
 }

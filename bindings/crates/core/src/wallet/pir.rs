@@ -24,8 +24,12 @@ const MAX_TASKS: usize = 16;
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
 pub(super) type Outcome = std::result::Result<Value, String>;
 
+/// Tasks by id, with the wallet generation that started each.
+type TaskTable = BTreeMap<u32, (u32, Task<Outcome>)>;
+
 thread_local! {
-    static TASKS: RefCell<(u32, BTreeMap<u32, Task<Outcome>>)> = const { RefCell::new((0, BTreeMap::new())) };
+    /// Tasks by id, each bound to the wallet generation that started it.
+    static TASKS: RefCell<(u32, TaskTable)> = const { RefCell::new((0, BTreeMap::new())) };
 }
 
 /// The status client's transport: every request goes to the host.
@@ -189,16 +193,17 @@ fn project(task: u32, step: std::result::Result<Step<Outcome>, &'static str>) ->
     }
 }
 
-pub(super) fn start(task: Task<Outcome>, now_ms: u64) -> Result<Value> {
+pub(super) fn start(generation: u32, task: Task<Outcome>, now_ms: u64) -> Result<Value> {
     TASKS.with(|tasks| {
         let mut tasks = tasks.borrow_mut();
-        if tasks.1.len() >= MAX_TASKS {
+        // The cap is per wallet session, so one session's abandoned tasks never block another's.
+        if tasks.1.values().filter(|(g, _)| *g == generation).count() >= MAX_TASKS {
             return Err("RESOURCE_LIMIT".into());
         }
         tasks.0 = tasks.0.wrapping_add(1).max(1);
         let id = tasks.0;
-        tasks.1.insert(id, task);
-        let step = tasks.1.get_mut(&id).unwrap().step(vec![], now_ms);
+        tasks.1.insert(id, (generation, task));
+        let step = tasks.1.get_mut(&id).unwrap().1.step(vec![], now_ms);
         if !matches!(step, Ok(Step::Requests(_))) {
             tasks.1.remove(&id);
         }
@@ -261,7 +266,11 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
             };
             let verifier = anchors(generation)?;
             let now_ms = now(input)?;
-            start(status_task(origin, txid, coverage, verifier), now_ms)
+            start(
+                generation,
+                status_task(origin, txid, coverage, verifier),
+                now_ms,
+            )
         }
         "pir_task_step" => {
             fields(input, &["task", "answers", "nowMs"])?;
@@ -273,10 +282,13 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
             let (answers, now_ms) = (answers(input)?, now(input)?);
             TASKS.with(|tasks| {
                 let mut tasks = tasks.borrow_mut();
-                let task = tasks
+                let (owner, task) = tasks
                     .1
                     .get_mut(&id)
                     .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+                if *owner != generation {
+                    return Err("OPERATION_NOT_FOUND".into());
+                }
                 let step = task.step(answers, now_ms);
                 if !matches!(step, Ok(Step::Requests(_))) {
                     tasks.1.remove(&id);
@@ -291,11 +303,33 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                 .and_then(Value::as_u64)
                 .and_then(|t| u32::try_from(t).ok())
                 .ok_or(Failure::from("INVALID_ARGUMENT"))?;
-            TASKS.with(|tasks| tasks.borrow_mut().1.remove(&id));
+            TASKS.with(|tasks| {
+                let mut tasks = tasks.borrow_mut();
+                if tasks
+                    .1
+                    .get(&id)
+                    .is_some_and(|(owner, _)| *owner == generation)
+                {
+                    tasks.1.remove(&id);
+                }
+            });
             Ok(Value::Null)
         }
         _ => super::pir_receiver::execute(generation, operation, input),
     }
+}
+
+/// Drops every task, round and pass of a closing wallet session.
+pub(crate) fn forget(generation: u32) {
+    TASKS.with(|tasks| {
+        tasks
+            .borrow_mut()
+            .1
+            .retain(|_, (owner, _)| *owner != generation)
+    });
+    super::pir_receiver::forget(generation);
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    super::pir_enhance::forget(generation);
 }
 
 /// `pir_status_start`, `pir_task_step` and `pir_task_cancel` (see the module docs).

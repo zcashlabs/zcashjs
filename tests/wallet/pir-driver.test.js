@@ -111,3 +111,18 @@ test('an Enhance pass queries and applies only after the wallet accepts the mani
   await assert.rejects(runEnhancePass(failed, 'https://p'), error => error.code === 'TRANSPORT_ERROR' && error.retryable);
   assert.equal(failed.calls.at(-1), 'end');
 });
+
+test('a stalled request times out and a failure stops its siblings (#88)', async () => {
+  const s = session([args => ({ task: args.task, done: args.answers })]);
+  const stall = (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+  const answers = await runPirTask(s, { task: 1, requests: [request(1)] }, { fetch: stall, timeoutMs: 30 });
+  assert.deepEqual(answers, [{ id: 1, unavailable: true }], 'a timeout is an unavailable answer, not a hang');
+  let siblingAborted = false;
+  const fetch = async (url, init) => {
+    if (url.endsWith('/1')) return new Response(new Uint8Array(5));
+    return new Promise((_, reject) => init.signal.addEventListener('abort', () => { siblingAborted = true; reject(init.signal.reason); }));
+  };
+  await assert.rejects(runPirTask(session([]), { task: 2, requests: [request(1, { maxBytes: 2 }), request(2)] }, { fetch }),
+    { code: 'RESOURCE_LIMIT' });
+  assert.equal(siblingAborted, true);
+});
