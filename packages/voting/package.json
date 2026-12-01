@@ -17,6 +17,7 @@
     "index.d.ts",
     "README.md",
     "engine/abi.js",
+    "engine/failure.js",
     "engine/wasi.js",
     "engine/node.js",
     "engine/thread.js",
