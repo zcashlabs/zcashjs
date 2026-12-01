@@ -7,8 +7,13 @@
 //
 // wallet.db uses fixed 4096-byte plaintext blocks. Each block is stored as
 // nonce || ciphertext || tag (AES-256-GCM, random 96-bit nonce, block index as AAD).
-// Database writes are page-aligned and SQLite journals every page in a 4096-byte
-// sector, so a torn block write is always restored by hot-journal rollback.
+// Database writes are page-aligned, and SQLite journals the page it rewrites, so a torn
+// write *within* a block's frame is restored by hot-journal rollback. Frames are 4124
+// bytes after a 64-byte header, so they do not align with physical sectors: a write
+// that damaged bytes outside its own range could hit a neighbouring, unjournaled frame.
+// Like SQLite's own unix VFS (power-safe overwrite, its default), this relies on the
+// platform never corrupting bytes a write did not cover; the VFS only ever writes a
+// frame's own bytes (#121).
 //
 // wallet.db-journal is an append-only log of authenticated frames. A write never
 // rewrites bytes that an earlier write produced, so a torn append cannot damage

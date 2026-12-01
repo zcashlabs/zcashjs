@@ -16,9 +16,15 @@
 //! other file and all locking pass through to the platform's default VFS, except
 //! WAL files (`-wal`, `-shm`), which a registered directory refuses: they would hold
 //! plaintext pages. The encrypted files offer no shared memory, so SQLite keeps a
-//! rollback journal for them. Encrypted
-//! files report a 4096-byte sector and no atomic/powersafe guarantees, so SQLite's
-//! journal restores any torn block write.
+//! rollback journal for them.
+//!
+//! Crash safety: encrypted files report a 4096-byte sector (one logical block) and no
+//! atomic guarantees, so SQLite journals each block before rewriting it and restores a
+//! torn write within that block's frame. Frames (4124 bytes after a 64-byte header) do
+//! not align with physical sectors, and no sector size makes SQLite journal both
+//! neighbours of every block. So, like SQLite's own unix VFS (power-safe overwrite, its
+//! default since 3.7.10), the format relies on the platform never corrupting bytes a
+//! write did not cover. The VFS only ever writes a frame's own bytes (#121).
 use aes_gcm::aead::{AeadInPlace, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce, Tag};
 use hmac::{Hmac, Mac};
