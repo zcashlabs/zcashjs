@@ -1,6 +1,7 @@
 name: Reproducible build
 
-# Two clean builds of the same commit must produce byte-identical WebAssembly (#78).
+# Two clean builds of the same commit, from different paths, must produce byte-identical
+# outputs: every file, including receipts and build.json (#78, #118).
 on:
   schedule:
     - cron: '17 4 * * 1'
@@ -23,13 +24,22 @@ jobs:
           node-version-file: .nvmrc
       - name: First build
         run: cargo xtask build --output "$RUNNER_TEMP/a" --cache "$RUNNER_TEMP/cache-a"
-      - name: Second build
-        run: cargo xtask build --output "$RUNNER_TEMP/b" --cache "$RUNNER_TEMP/cache-b"
-      - name: Compare WebAssembly
+      # The second build runs from another checkout path and cache, so a receipt or
+      # artifact that embeds a machine path differs (#118).
+      - name: Second build, from another path
+        run: |
+          cp -a "$GITHUB_WORKSPACE" "$RUNNER_TEMP/elsewhere"
+          cd "$RUNNER_TEMP/elsewhere/bindings"
+          cargo xtask build --output "$RUNNER_TEMP/b" --cache "$RUNNER_TEMP/cache-b"
+      - name: Compare every built file
         run: |
           cd "$RUNNER_TEMP"
-          (cd a && find . -name '*.wasm' -type f | sort | xargs sha256sum) > a.sha256
-          (cd b && find . -name '*.wasm' -type f | sort | xargs sha256sum) > b.sha256
-          test -s a.sha256 || { echo "no WebAssembly built"; exit 1; }
+          # Build logs (*.log) are diagnostics that name local paths; everything else ships.
+          list() { (cd "$1" && find . -type f ! -name '*.log' -print0 | sort -z | xargs -0 -r sha256sum); }
+          list a > a.sha256
+          list b > b.sha256
+          # An empty build must fail, not compare equal to another empty build.
+          test "$(wc -l < a.sha256)" -gt 0 || { echo "no files built"; exit 1; }
+          grep -q '\.wasm$' a.sha256 || { echo "no WebAssembly built"; exit 1; }
           cat a.sha256
           diff a.sha256 b.sha256
