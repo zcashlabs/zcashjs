@@ -32,7 +32,9 @@ These returned details belong in the application's private UI/state, not generic
 | `STALE_PROPOSAL` | Obtain a fresh proposal for review after resolving the retained intent |
 | `SIGNER_REQUIRED` | Attach or supply an appropriate signer |
 | `PROVING_MATERIAL_REQUIRED` | Configure matching local proof assets |
-| `STORAGE_BUSY` | Release the other database owner |
+| `STORAGE_BUSY` | Another connection or owner holds a lock for a moment: retry (`retryable`). If it persists, release the other owner |
+| `TRANSPORT_ERROR` | A server or network outage: retry (`retryable` when it comes from the wallet engine); check the endpoint if it persists |
+| `ACCOUNT_BUSY` | Let the account's unresolved payment complete, or abandon it, then remove the account |
 | `RESOURCE_LIMIT` | Reduce concurrent work or adjust the relevant configured budget |
 | `CURSOR_STALE` | For pagination, restart from its first page; during sync, retry a fresh sync after reducing concurrent mutations |
 | `OBSERVATION_UNAVAILABLE` | Follow the recovery action; finite calls may exhaust coherent-read retries. Wallet payment events/wait keep polling through narrowly classified tip lag until cancellation or timeout |

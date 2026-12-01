@@ -52,6 +52,8 @@ export async function createEngine({ wasm, directory = 'zcash-voting', maximumPa
     return { port: port2, cell };
   };
   const latch = failureLatch();
+  // Every engine thread's file calls go through this worker: losing it fails the engine.
+  files.onerror = event => latch.trip(event.message ?? 'the file-system worker failed');
   const spawner = target => {
     // A trapped engine thread (a panic aborts on WASI) fails the whole engine (#122).
     target.onerror = event => latch.trip(event.message ?? 'an engine thread failed');
@@ -79,7 +81,8 @@ export async function createEngine({ wasm, directory = 'zcash-voting', maximumPa
     if (data?.type === 'result') {
       const call = pending.get(data.id);
       pending.delete(data.id);
-      if (data.error) call?.reject(new Error(data.error)); else call?.resolve(data.bytes);
+      if (data.trap) latch.trip(data.error);
+      if (data.error) call?.reject(latch.failure ?? new Error(data.error)); else call?.resolve(data.bytes);
     } else spawn(event);
   };
   const open = () => {

@@ -67,7 +67,9 @@ Browser endpoints must support gRPC-Web and CORS. See [platforms](platforms.md).
 
 ## Encrypt storage at rest
 
-On Node and React Native, pass a 32-byte `encryptionKey` with filesystem storage:
+Pass a 32-byte `encryptionKey` with persistent storage: `node-filesystem` on Node,
+`native-filesystem` on React Native, and `browser-opfs` in browsers. All three use the
+same on-disk format, so an encrypted wallet's files can move between them:
 
 ```ts
 import { createWalletClient } from '@zcashlabs/zcash.js';
@@ -85,7 +87,14 @@ per-file key derived from yours with HKDF-SHA256. Database pages are stored as
 authenticated 4 KiB blocks. The journal is an append-only log of authenticated
 frames, so an interrupted write cannot damage journal content that SQLite
 already synced. Every block and frame is authenticated, and a modified block
-fails to read rather than returning altered data.
+fails to read rather than returning altered data. A journal whose header was never
+synced (still zeros after a power loss) is treated as empty; any other damage there is
+refused with `STORAGE_ERROR` and left in place.
+
+Opening with the wrong key, without the key an encrypted wallet needs, or with a key
+for a plaintext wallet fails with `STORAGE_KEY_MISMATCH`. In browsers the encryption
+runs inside the wallet's WebAssembly, since SQLite's file calls are synchronous and
+WebCrypto is not.
 
 Your application derives and protects the key, for example from a password with
 a memory-hard KDF. The SDK makes one copy of the key, moves it to the wallet worker,

@@ -368,7 +368,7 @@ function messages(url: string, args: Args<LightUnaryMethod | LightStreamMethod>,
     }
   }
   const iterator = run();
-  return {
+  const stream: AsyncIterableIterator<Uint8Array> = {
     [Symbol.asyncIterator]() {
       return this;
     },
@@ -409,7 +409,18 @@ function messages(url: string, args: Args<LightUnaryMethod | LightStreamMethod>,
       return { value: undefined, done: true };
     },
   };
+  // A caller that drops a stream without finishing it never pulls again, and no timer runs
+  // between pulls (#115): release its request when the iterator is collected.
+  abandoned?.register(stream, () => {
+    if (!finished) stop(aborted());
+  });
+  return stream;
 }
+
+/** Releases streams their callers dropped; absent on runtimes without the API. */
+const abandoned = typeof FinalizationRegistry === 'function'
+  ? new FinalizationRegistry<() => void>(release => release())
+  : undefined;
 
 /** Internal byte profile only; no public GrpcTransport/LightClient identity or handshake. */
 export function createGrpcWebByteTransport(url: string, options: GrpcWebByteOptions) {

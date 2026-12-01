@@ -76,7 +76,7 @@ test('each advance() polls only its own request channel (#109)', async () => {
   await Promise.all([a.advance('aa'.repeat(32)), b.advance('bb'.repeat(32))]);
   assert.equal(contexts.length, 2);
   assert.notEqual(contexts[0], contexts[1]);
-  for (const channel of contexts) assert.match(channel, /^run-\d+$/);
+  for (const channel of contexts) assert.match(channel, /^[0-9a-z]{8,}-\d+$/, 'a per-instance prefix and a count');
   assert.ok(polled.length > 0);
   assert.ok(polled.every(channel => contexts.includes(channel)), 'polls used only the runs\' own channels');
   assert.ok(contexts.every(channel => polled.includes(channel)), 'each run polled its own channel');

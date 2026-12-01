@@ -581,3 +581,24 @@ test('streams time each message, not the stream or the consumer (#115)', async (
   const neverOpens = create(undefined, { timeoutMs: 50, fetch: () => new Promise(() => {}) });
   await assert.rejects(neverOpens.stream({ method: 'GetMempoolStream', request: new Uint8Array() }).next(), { code: 'TIMEOUT' });
 });
+
+test('a stream its caller drops without finishing is released when collected (#115)', async () => {
+  const { setFlagsFromString } = await import('node:v8');
+  const { runInNewContext } = await import('node:vm');
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc');
+  let cancelled = false;
+  const fetch = async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(base64(frame(new Uint8Array([1]))))); },
+    cancel() { cancelled = true; },
+  }), { headers: { 'content-type': media } });
+  await (async () => {
+    const dropped = stream(create(undefined, { timeoutMs: 50, fetch }));
+    await dropped.next(); // then the caller forgets it, mid-stream
+  })();
+  for (let i = 0; i < 20 && !cancelled; i++) {
+    gc();
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(cancelled, true);
+});

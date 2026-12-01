@@ -261,6 +261,10 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
         "voting_round_anchor" => a
             .check(1)
             .and_then(|()| text(zcashjs_bindings_voting::builder::anchor_from_tree_state(a.bytes(0)?))),
+        // (encodedProposals) -> hex SHA-256
+        "voting_round_proposals_hash" => a.check(1).and_then(|()| {
+            Ok(Value::Str(zcashjs_bindings_voting::builder::proposals_hash(a.str(0)?)))
+        }),
         // (roundIdHex, eaPk, layoutJson, keyId, secret) -> JSON {entry, publicKey}
         "voting_round_attest" => a.check(5).and_then(|()| {
             text(zcashjs_bindings_voting::builder::attest_round(a.str(0)?, a.bytes(1)?, a.str(2)?, a.str(3)?, a.bytes(4)?))

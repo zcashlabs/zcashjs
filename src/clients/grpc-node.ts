@@ -22,6 +22,10 @@ const unaryMethods = new Set(
 const streamMethods = new Set(['GetSubtreeRoots', 'GetBlockRange', 'GetTaddressTransactions', 'GetMempoolStream']);
 const aborted = () => failure('ABORTED', 'transport', 'none', 'Request aborted.');
 const timeout = () => failure('TIMEOUT', 'transport', 'none', 'Request timed out.', true);
+/** Cancels streams their callers dropped; absent on runtimes without the API. */
+const abandoned = typeof FinalizationRegistry === 'function'
+  ? new FinalizationRegistry<() => void>(release => release())
+  : undefined;
 const limit = () => failure('RESOURCE_LIMIT', 'transport', 'configure', 'gRPC byte or message limit exceeded.');
 const typedArray = Object.getPrototypeOf(Uint8Array.prototype);
 const bufferOf = Object.getOwnPropertyDescriptor(typedArray, 'buffer')!.get!;
@@ -347,7 +351,7 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
         }
       }
       const iterator = run();
-      return {
+      const stream: AsyncIterableIterator<Uint8Array> = {
         [Symbol.asyncIterator]() {
           return this;
         },
@@ -376,6 +380,12 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
           return { done: true, value: undefined };
         },
       };
+      // A caller that drops a stream without finishing it never pulls again, and no timer
+      // runs between pulls (#115): cancel its call when the iterator is collected.
+      abandoned?.register(stream, () => {
+        if (!finished) op?.cancel();
+      });
+      return stream;
     },
   });
 }

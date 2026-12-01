@@ -70,7 +70,8 @@ export function createEngine({ wasm, root, maximumPages = 16384 }) {
     start(runtime, name, args) {
       open();
       let started;
-      try { started = abi.start(runtime, name, args); } catch (error) { return trapped(error); }
+      const stopped = () => (closed ? new Error('voting engine closed') : latch.failure);
+      try { started = abi.start(runtime, name, args, stopped); } catch (error) { return trapped(error); }
       return latch.guard(started.catch(trapped));
     },
     createRuntime() { open(); return abi.createRuntime(); },

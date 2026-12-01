@@ -173,14 +173,26 @@ test('encrypted Linux wallet reopens with its key and rejects missing or wrong k
 
 test('an unsynced journal header is treated as empty, not as a wrong key (#120)', () => {
   const master = key();
-  for (const junk of [new Uint8Array(4096), random(200)]) {
+  // A damaged (non-zero) header fails closed and is kept: truncating could drop a rollback.
+  {
+    const host = memoryHost();
+    const wrapped = encryptStorage(host, primitives, master);
+    const handle = wrapped.open('wallet.db', true, false);
+    wrapped.write(handle, random(4096), 0);
+    wrapped.close(handle);
+    const garbage = random(200);
+    garbage[0] = 0;
+    host.files.set('wallet.db-journal', garbage);
+    assert.throws(() => encryptStorage(host, primitives, master), error => error.code === 'EIO');
+    assert.deepEqual(host.files.get('wallet.db-journal'), garbage, 'damage is kept');
+  }
+  for (const junk of [new Uint8Array(4096), new Uint8Array(64)]) {
     const host = memoryHost();
     const wrapped = encryptStorage(host, primitives, master);
     const handle = wrapped.open('wallet.db', true, false);
     const data = random(8192);
     wrapped.write(handle, data, 0);
     wrapped.close(handle);
-    junk[0] = 0; // never the encryption magic
     host.files.set('wallet.db-journal', junk);
     const reopened = encryptStorage(host, primitives, master);
     const journal = reopened.open('wallet.db-journal', false, false);
