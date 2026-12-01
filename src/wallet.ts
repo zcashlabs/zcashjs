@@ -14,7 +14,8 @@ import type {
   Op,
   SyncStatus,
 } from './types.js';
-import { openWalletRuntime, runtimeOptions, walletStorage } from './runtime/wallet.js';
+import { clearStorageKey, openWalletRuntime, runtimeOptions, walletStorage } from './runtime/wallet.js';
+import type { WalletStorage } from './types.js';
 import { reactNative } from './runtime/platform.js';
 import { networkBinding } from './network.js';
 import { createLightClient, lightClientBinding } from './light.js';
@@ -168,6 +169,7 @@ export async function createWalletClient(
     ],
   );
   const pending = operation(input.signal);
+  let ownedStorage: WalletStorage | undefined;
   let wallet: Awaited<ReturnType<typeof openWalletRuntime>> | undefined;
   let accounts: ReturnType<typeof walletAccounts> | undefined,
     sync: WalletSync | undefined,
@@ -177,6 +179,7 @@ export async function createWalletClient(
     const bound = networkBinding(input.network);
     const runtime = runtimeOptions(input.runtime);
     const storage = walletStorage(input.storage, reactNative || runtime.engine !== undefined);
+    ownedStorage = storage;
     const confirmations = confirmationsPolicy(input.confirmations);
     const policy = input.transactionPolicy === undefined ? undefined : policyCopy(input.transactionPolicy);
     if (policy
@@ -406,6 +409,8 @@ export async function createWalletClient(
     throw error;
   } finally {
     pending.close();
+    // Every path, including failures before the runtime opened, zeroes the SDK's copy (#113).
+    clearStorageKey(ownedStorage);
   }
 }
 
@@ -419,6 +424,15 @@ async function walletFromEndpoint(endpoint: string, options: WalletEndpointOptio
   // Own nested configuration before awaiting network initialization.
   const runtime = runtimeOptions(input.runtime);
   const storage = walletStorage(input.storage, reactNative || runtime.engine !== undefined);
+  try {
+    return await walletFromEndpointWith(endpoint, input, runtime, storage);
+  } finally {
+    clearStorageKey(storage);
+  }
+}
+
+async function walletFromEndpointWith(endpoint: string, input: WalletEndpointOptions,
+  runtime: ReturnType<typeof runtimeOptions>, storage: WalletStorage): Promise<WalletClient> {
   const policy = input.transactionPolicy === undefined ? undefined : policyCopy(input.transactionPolicy);
   const confirmations = confirmationsPolicy(input.confirmations === undefined
     ? policy?.confirmations ?? { trusted: 3, untrusted: 3, allowZeroConfirmationShielding: false }

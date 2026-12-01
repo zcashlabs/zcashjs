@@ -199,3 +199,33 @@ test('an unsynced journal header is treated as empty, not as a wrong key (#120)'
   wrapped.close(handle);
   assert.throws(() => encryptStorage(host, primitives, key()), { message: 'STORAGE_KEY_MISMATCH' });
 });
+
+test('the master key copy is zeroed on release and on refused admission (#113)', async () => {
+  const seen = [];
+  const spy = { ...primitives, hmacSha256: (k, d) => { seen.push(k); return primitives.hmacSha256(k, d); } };
+  const host = memoryHost(), master = key();
+  const wrapped = encryptStorage(host, spy, master);
+  const handle = wrapped.open('wallet.db', true, false);
+  wrapped.write(handle, random(4096), 0);
+  wrapped.close(handle);
+  wrapped.release();
+  assert.ok(seen.length > 0);
+  assert.ok(seen.every(copy => copy.every(b => b === 0)), 'released master copy is zeroed');
+  assert.ok(master.some(b => b !== 0), "the caller's own key is untouched");
+  seen.length = 0;
+  host.owned = true;
+  assert.throws(() => encryptStorage(host, spy, key()), { message: 'STORAGE_KEY_MISMATCH' });
+  assert.ok(seen.length > 0 && seen.every(copy => copy.every(b => b === 0)), 'refused master copy is zeroed');
+});
+
+test('normalizing storage keeps one key copy, cleared only by the SDK (#113)', async () => {
+  const { walletStorage, clearStorageKey } = await import('../../dist/src/runtime/wallet.js');
+  const caller = key();
+  const storage = walletStorage({ kind: 'node-filesystem', path: '/tmp/x', encryptionKey: caller }, false);
+  assert.notEqual(storage.encryptionKey, caller);
+  assert.equal(walletStorage(storage, false), storage, 'already normalized: no second copy');
+  clearStorageKey({ kind: 'node-filesystem', path: '/tmp/x', encryptionKey: caller });
+  assert.ok(caller.some(b => b !== 0), 'a caller record is never cleared');
+  clearStorageKey(storage);
+  assert.ok(storage.encryptionKey.every(b => b === 0));
+});

@@ -88,8 +88,12 @@ already synced. Every block and frame is authenticated, and a modified block
 fails to read rather than returning altered data.
 
 Your application derives and protects the key, for example from a password with
-a memory-hard KDF. The SDK copies the key and clears its copy once storage is
-open; clear your own copy when you no longer need it. Opening an encrypted
+a memory-hard KDF. The SDK makes one copy of the key, moves it to the wallet worker,
+and clears it once storage is open, or as soon as opening fails. Storage clears its
+derived master copy when the wallet closes. The SDK never touches your array: clear it
+yourself when you no longer need it. JavaScript cannot guarantee that no other copy of
+a byte array exists (an engine may move or copy objects in memory), so this limits the
+key's lifetime rather than proving erasure. Opening an encrypted
 database with the wrong key, or without one, fails with `STORAGE_KEY_MISMATCH`.
 The same error is returned when a key is supplied for an existing plaintext
 database: there is no in-place migration. A new encrypted database requires

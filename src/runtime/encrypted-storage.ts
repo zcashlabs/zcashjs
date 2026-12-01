@@ -161,6 +161,11 @@ const CHECK_LABEL = new TextEncoder().encode('zcash.js wallet storage check v1')
 
 class Keys {
   constructor(private readonly crypto: StoragePrimitives, private readonly master: Uint8Array) {}
+  /** Zeroes the master key; file keys are zeroed by their files (#113). */
+  dispose() {
+    this.master.fill(0);
+  }
+
   check(kind: number, salt: Uint8Array) {
     const data = new Uint8Array(CHECK_LABEL.length + 1 + salt.length);
     data.set(CHECK_LABEL, 0);
@@ -503,6 +508,16 @@ export function checkUnencryptedStorage(backend: StorageBackend) {
 export function encryptStorage(backend: StorageBackend, crypto: StoragePrimitives, master: Uint8Array): StorageBackend {
   if (!(master instanceof Uint8Array) || master.length !== ENCRYPTION_KEY_BYTES) throw Error('INVALID_ARGUMENT');
   const keys = new Keys(crypto, Uint8Array.from(master));
+  try {
+    admit(backend, keys);
+  } catch (error) {
+    keys.dispose();
+    throw error;
+  }
+  return wrap(backend, keys);
+}
+
+function admit(backend: StorageBackend, keys: Keys) {
   // Admission: wrong keys and plaintext databases fail before SQLite reads anything.
   for (const path of Object.keys(KIND) as Path[]) {
     const header = readHeader(backend, path);
@@ -518,6 +533,9 @@ export function encryptStorage(backend: StorageBackend, crypto: StoragePrimitive
     if (path === 'wallet.db-journal' && !equal(header.subarray(0, MAGIC.length), MAGIC)) continue;
     keys.admit(kindOf(path), header);
   }
+}
+
+function wrap(backend: StorageBackend, keys: Keys): StorageBackend {
   const files = new Map<Handle, EncryptedFile>();
   const file = (handle: Handle) => {
     const found = files.get(handle);
@@ -579,6 +597,7 @@ export function encryptStorage(backend: StorageBackend, crypto: StoragePrimitive
     release() {
       for (const found of files.values()) found.dispose();
       files.clear();
+      keys.dispose();
       backend.release();
     },
   };
