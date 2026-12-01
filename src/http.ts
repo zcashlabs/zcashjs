@@ -1,4 +1,4 @@
-import { bridgeSignal, waitFor } from './abort.js';
+import { bridgeSignal, delay as sharedDelay, schedule as scheduleTimer, waitFor } from './abort.js';
 import type { BlockHash, HttpTransport, Op, TransportOptions, ZcashError } from './types.js';
 import { failure, invalidArgument, isZcashError } from './errors.js';
 import { JsonNumber, parseJson, protocolError } from './json.js';
@@ -107,18 +107,8 @@ function resourceLimit(): ZcashError {
   return failure('RESOURCE_LIMIT', 'transport', 'configure', 'Response exceeds configured byte limit.');
 }
 
-// Chunk long timers so valid safe-integer durations cannot overflow host timers.
-function schedule(ms: number, callback: () => void): () => void {
-  const start = performance.now();
-  let timer: ReturnType<typeof setTimeout>;
-  const tick = () => {
-    const remaining = ms - (performance.now() - start);
-    if (remaining <= 0) callback();
-    else timer = setTimeout(tick, Math.min(remaining, 2_147_483_647));
-  };
-  timer = setTimeout(tick, Math.min(ms, 2_147_483_647));
-  return () => clearTimeout(timer);
-}
+// Long timers are chunked by the shared scheduler (#124).
+const schedule = (ms: number, callback: () => void): (() => void) => scheduleTimer(callback, ms);
 
 function requestHeaders(supplied: unknown): Headers {
   if (typeof supplied !== 'object' || supplied === null || Array.isArray(supplied)) throw invalidArgument();
@@ -285,18 +275,7 @@ function parseEnvelope(text: string, id: string): Json {
 async function delay(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) throw aborted();
   if (ms === 0) return;
-  await new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      cancel();
-      signal?.removeEventListener('abort', onAbort);
-      reject(aborted());
-    };
-    const cancel = schedule(ms, () => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    });
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
+  await sharedDelay(ms, signal ?? new AbortController().signal, aborted);
 }
 
 type RpcParameter = string | number | boolean | { readonly addresses: readonly string[]; readonly chainInfo: true };

@@ -7,6 +7,7 @@ import type { Json } from '../json.js';
 import { JsonNumber, protocolError } from '../json.js';
 import { txId, blockHash } from '../primitives.js';
 import { getBlock } from './public-block-reads.js';
+import { hex } from '../hash.js';
 
 function checkAbort(signal?: AbortSignal): void {
   if (signal && signalAborted.call(signal)) throw failure('ABORTED', 'transport', 'none', 'Request aborted.');
@@ -68,9 +69,7 @@ function matchesDecoded(value: unknown, raw: Uint8Array, requested: TxId): void 
     || value.bytes.length !== raw.length || value.bytes.some((byte, i) => byte !== raw[i])
     || value.txid.length !== 32 || value.display !== requested
 
-    || Array.from(value.txid).reverse().map(
-      byte => byte.toString(16).padStart(2, '0'),
-    ).join('') !== requested) {
+    || hex(Uint8Array.from(value.txid).reverse()) !== requested) {
     throw protocolError();
   }
 }

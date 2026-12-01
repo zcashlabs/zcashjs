@@ -1,7 +1,5 @@
 //! Execute an exact retained plan with worker-owned authority; never select or retry a spend.
 use super::accounts::{Failure, Result};
-use prost::Message;
-use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use zcash_client_backend::{
@@ -9,7 +7,6 @@ use zcash_client_backend::{
         Account, WalletRead,
         wallet::{SpendingKeys, create_proposed_transactions},
     },
-    proto::proposal as wire,
     wallet::OvkPolicy,
 };
 
@@ -45,12 +42,10 @@ pub fn fused_send_call(
         let p=active.wallet.params().clone();let parameters=active.bytes.clone();
         active.wallet.transactionally_with_extension(|db,ext|->Result<Value>{
             super::payment::require_active(ext,&operation)?;
-            let (encoded,policy,account,revision)=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END,CASE WHEN length(policy)<=16384 THEN policy END,account,revision FROM ext_wallet_proposals WHERE operation=?1",[&operation],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,String>(1)?,r.get::<_,uuid::Uuid>(2)?,r.get::<_,String>(3)?))).optional()?.ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
-            let wire=wire::Proposal::decode(&encoded[..]).map_err(|_|Failure::from("STORAGE_ERROR"))?;
-            if wire.steps.is_empty()||wire.steps.len()>16{return Err("RESOURCE_LIMIT".into());}
-            let policy:Value=serde_json::from_str(&policy).map_err(|_|Failure::from("STORAGE_ERROR"))?;
+            let stored=super::proposal::load(ext,&operation)?.ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+            let review=stored.bound_review(ext,&p,&parameters,operation_id)?;
+            let super::proposal::Stored{wire,account,revision,..}=stored;
             let genesis:Vec<u8>=ext.query_row("SELECT genesis FROM ext_wallet_storage WHERE id=1",[],|r|r.get(0))?;
-            let review=super::proposal::bind_review(super::proposal::review(&wire,&p,&account.to_string(),operation_id,&policy,&revision)?,&encoded,&parameters,&genesis,&policy);
             if review["proposalId"]!=proposal_id||review["reviewCommitment"]!=review_commitment{return Err("PCZT_ASSOCIATION_MISMATCH".into());}
             let branch=zcash_protocol::consensus::BranchId::for_height(&p,wire.min_target_height.into());
             let (count,size):(i64,i64)=ext.query_row("SELECT COUNT(*),COALESCE(SUM(length(bytes)),0) FROM ext_wallet_finalized WHERE operation=?1",[&operation],|r|Ok((r.get(0)?,r.get(1)?)))?;
@@ -72,7 +67,7 @@ pub fn fused_send_call(
                 let expiry=review["expiryHeight"].as_u64().ok_or(Failure::from("STORAGE_ERROR"))? as u32;
                 let (spend,output)=super::pczt_prove::sapling_parameters(spend,output)?;
                 let keys=SpendingKeys::from_unified_spending_key(key.clone());
-                let ids=create_proposed_transactions::<_,_,std::convert::Infallible,_,std::convert::Infallible,_>(db,&p,&spend,&output,&keys,OvkPolicy::Sender,&plan,Some(expiry.into())).map_err(|_|Failure::from("ROLE_PRECONDITION"))?;
+                let ids=create_proposed_transactions::<_,_,std::convert::Infallible,_,std::convert::Infallible,_>(db,&p,&spend,&output,&keys,OvkPolicy::Sender,&plan,Some(expiry.into())).map_err(super::accounts::build_failure)?;
                 let mut transactions=vec![];let mut size=0usize;
                 for (step,txid) in ids.iter().enumerate(){
                     let tx=db.get_transaction(*txid)?.ok_or(Failure::from("STORAGE_ERROR"))?;let mut bytes=vec![];tx.write(&mut bytes).map_err(|_|Failure::from("STORAGE_ERROR"))?;

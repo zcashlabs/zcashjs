@@ -3,6 +3,7 @@ import { networkPreset } from './network-presets.js';
 import { bindNetworkDefinition } from './network-parameters.js';
 import { ownBytes, snapshot } from './clients/owned-plumbing.js';
 import { failure, invalidArgument, isZcashError } from './errors.js';
+import { unsupportedSignalProxy } from './abort.js';
 
 type Codec = typeof import('./runtime/primitive-capsule.mjs');
 const networks = new WeakMap<
@@ -11,12 +12,6 @@ const networks = new WeakMap<
 >();
 let codec: Promise<Codec> | undefined;
 const aborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted')!.get!;
-const nodeProcess = (globalThis as {
-  process?: {
-    versions?: { node?: string };
-    getBuiltinModule(id: string): { types: { isProxy(value: unknown): boolean } };
-  };
-}).process;
 const cancelled = () => failure('ABORTED', 'validation', 'none', 'Network definition aborted.');
 const limit = () => failure('RESOURCE_LIMIT', 'validation', 'correct-input', 'Network definition exceeds limit.');
 
@@ -50,8 +45,8 @@ export async function defineNetwork(args: BuiltinNetwork | (NetworkDefinition & 
   const signal = input.signal;
   if (signal !== undefined) {
     try {
-      // getBuiltinModule is available throughout the declared Node engine range.
-      if (nodeProcess?.versions?.node && nodeProcess.getBuiltinModule('util').types.isProxy(signal)) throw 0;
+      // The shared proxy check, which also holds where `process` lacks Node's APIs (#124).
+      if (unsupportedSignalProxy(signal)) throw 0;
       if (aborted.call(signal)) throw cancelled();
     } catch (error) {
       throw isZcashError(error) ? error : invalidArgument();

@@ -9,6 +9,7 @@ import { invalidArgument, failure, isZcashError } from './errors.js';
 
 import { ownBytes } from './clients/owned-plumbing.js';
 import { anySignal } from './abort.js';
+import { waitFor } from './abort.js';
 
 const transports = new WeakMap<GrpcTransport, Readonly<{ url: string; options: TransportOptions }>>();
 
@@ -86,11 +87,7 @@ function checkpoint(signal: AbortSignal) {
 }
 function wait<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   checkpoint(signal);
-  return new Promise((resolve, reject) => {
-    const cancel = () => reject(aborted());
-    signal.addEventListener('abort', cancel, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
-  });
+  return waitFor(promise, signal, aborted); // the shared, listener-safe wait (#124)
 }
 
 /** Internal lazy platform bridge. Only unary reads are eligible for configured retries. */

@@ -17,6 +17,7 @@ export function failure(
   syncStatus?: SyncStatus,
   paymentState?: PaymentState,
   operationId: string | undefined = paymentState?.operationId,
+  detail?: string,
 ): ZcashError {
   const error: ZcashError = Object.assign(new Error(message), {
     name: 'ZcashError',
@@ -27,6 +28,7 @@ export function failure(
     ...(syncStatus === undefined ? {} : { syncStatus }),
     ...(operationId === undefined ? {} : { operationId }),
     ...(paymentState === undefined ? {} : { paymentState }),
+    ...(detail === undefined ? {} : { detail }),
   });
   errors.add(error);
   return Object.freeze(error);

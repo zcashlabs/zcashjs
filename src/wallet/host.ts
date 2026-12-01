@@ -343,7 +343,9 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
     }
     if (!data.outcome.ok) {
       const e = data.outcome.error;
-      if (!e || !walletErrorCodes.has(e.code) || e.retryable !== false || typeof e.message !== 'string'
+      if (!e || !walletErrorCodes.has(e.code) || typeof e.retryable !== 'boolean'
+        || (e.retryable && e.code !== 'STORAGE_BUSY') || typeof e.message !== 'string'
+        || (e.detail !== undefined && (typeof e.detail !== 'string' || !/^[A-Z][A-Z0-9_]{0,63}$/.test(e.detail)))
 
         || ![
           'validation',
@@ -397,7 +399,8 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
       const e = data.outcome.error;
       reject(
         job,
-        failure(e.code, e.stage, e.recovery, errorMessage(e.code), false),
+        failure(e.code, e.stage, e.recovery, errorMessage(e.code), e.retryable,
+          undefined, undefined, undefined, e.detail),
         { completion: data.completion },
       );
     }

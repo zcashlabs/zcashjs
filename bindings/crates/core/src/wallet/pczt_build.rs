@@ -1,11 +1,9 @@
 //! Atomic single-step construction from the retained native proposal.
 use super::accounts::{Failure, Result, fields, string};
-use prost::Message;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use zcash_client_backend::{
     data_api::{Account, WalletRead, wallet::create_pczt_from_proposal},
-    proto::proposal as wire,
     wallet::OvkPolicy,
 };
 use zcash_keys::{
@@ -345,11 +343,10 @@ fn execute(
         let p=active.wallet.params().clone();let parameters=active.bytes.clone();
         active.wallet.transactionally_with_extension(|db,ext|->Result<Value>{
             super::payment::require_active(ext,&operation_bytes)?;
-            let (encoded,policy,account,revision)=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END,CASE WHEN length(policy)<=16384 THEN policy END,account,revision FROM ext_wallet_proposals WHERE operation=?1",[&operation_bytes],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,String>(1)?,r.get::<_,uuid::Uuid>(2)?,r.get::<_,String>(3)?))).optional()?.ok_or(Failure::from(if operation=="pczt_import"{"OPERATION_NOT_FOUND"}else{"STALE_PROPOSAL"}))?;
-            let wire=wire::Proposal::decode(&encoded[..]).map_err(|_|Failure::from("STORAGE_ERROR"))?;
-            let policy:Value=serde_json::from_str(&policy).map_err(|_|Failure::from("STORAGE_ERROR"))?;
+            let stored=super::proposal::load(ext,&operation_bytes)?.ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+            let review=stored.bound_review(ext,&p,&parameters,id)?;
+            let super::proposal::Stored{wire,account,revision,..}=stored;
             let genesis:Vec<u8>=ext.query_row("SELECT genesis FROM ext_wallet_storage WHERE id=1",[],|r|r.get(0))?;
-            let review=super::proposal::bind_review(super::proposal::review(&wire,&p,&account.to_string(),id,&policy,&revision)?,&encoded,&parameters,&genesis,&policy);
             if operation=="pczt_build"&&(review["proposalId"]!=string(input,"proposalId")?||review["reviewCommitment"]!=string(input,"reviewCommitment")?){return Err(bad());}
             let mut retained=ext.query_row("SELECT artifact,CASE WHEN length(bytes)<=4194304 THEN bytes END FROM ext_wallet_pczt WHERE operation=?1",[&operation_bytes],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()?;
             if operation!="pczt_build" {
@@ -387,7 +384,7 @@ fn execute(
                 if super::revision::read(ext)?!=revision||db.chain_height()?.map(u32::from).and_then(|h|h.checked_add(1))!=Some(wire.min_target_height){return Err("STALE_PROPOSAL".into());}
                 let plan=wire.try_into_standard_proposal(&p,db).map_err(|_|Failure::from("STALE_PROPOSAL"))?;
                 let expiry=review["expiryHeight"].as_u64().ok_or_else(bad)? as u32;
-                let value=create_pczt_from_proposal::<_,_,std::convert::Infallible,_,std::convert::Infallible,_>(db,&p,account_id,OvkPolicy::Sender,&plan,Some(expiry.into()),zcash_primitives::transaction::builder::BundlePadding::DEFAULT).map_err(|_|Failure::from("ROLE_PRECONDITION"))?;
+                let value=create_pczt_from_proposal::<_,_,std::convert::Infallible,_,std::convert::Infallible,_>(db,&p,account_id,OvkPolicy::Sender,&plan,Some(expiry.into()),zcash_primitives::transaction::builder::BundlePadding::DEFAULT).map_err(super::accounts::build_failure)?;
                 let bytes=value.clone().serialize().map_err(|_|bad())?;if bytes.len()>4194304{return Err("RESOURCE_LIMIT".into());}
                 let artifact=super::proposal::digest(b"zakura-wallet-pczt/1",&[id.as_bytes(),&bytes]);
                 // Projection/association checks precede persistence; errors roll back backend construction too.

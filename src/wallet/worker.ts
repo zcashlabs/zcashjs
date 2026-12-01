@@ -92,7 +92,8 @@ const nativeCodes: Record<string, ErrorCode> = {
 };
 export const walletErrorCodes: ReadonlySet<string> = new Set([...Object.values(nativeCodes), 'RUNTIME_UNAVAILABLE']);
 
-function errorInfo(error: unknown, command: WalletCommand): { error: ErrorInfo; invalid: boolean } {
+/** @internal Exported for tests. */
+export function errorInfo(error: unknown, command: WalletCommand): { error: ErrorInfo; invalid: boolean } {
   const tag = isZcashError(error) ? undefined : errorTag(error);
   let code: ErrorCode | undefined;
   if (isZcashError(error)) code = error.code;
@@ -115,17 +116,26 @@ function errorInfo(error: unknown, command: WalletCommand): { error: ErrorInfo; 
       : code === 'INVALID_ARGUMENT'
         ? 'validation'
         : definition.stage;
+  // A busy store is a transient lock held elsewhere: retry, nothing to reopen (#125).
+  const busy = code === 'STORAGE_BUSY' && !invalid;
   const recovery: ErrorInfo['recovery'] = code === 'RESOURCE_LIMIT'
     ? 'configure'
-    : invalid || storage
-      ? 'reopen'
-      : code === 'SYNC_REQUIRED' || sync && ['CURSOR_STALE', 'PROTOCOL_MISMATCH'].includes(code)
-        ? 'sync'
+    : busy
+      ? 'none'
+      : invalid || storage
+        ? 'reopen'
+        : code === 'SYNC_REQUIRED' || sync && ['CURSOR_STALE', 'PROTOCOL_MISMATCH'].includes(code)
+          ? 'sync'
 
-        : code === 'STALE_PROPOSAL'
-          ? 'review-new-proposal'
-          : code === 'ABORTED' || code === 'CLOSED' ? 'none' : 'correct-input';
-  return { error: { code, stage, recovery, retryable: false, message: errorMessage(code) }, invalid };
+          : code === 'STALE_PROPOSAL'
+            ? 'review-new-proposal'
+            : code === 'ABORTED' || code === 'CLOSED' ? 'none' : 'correct-input';
+  // The runtime's own tag, when the public code groups several causes (#125).
+  const detail = typeof tag === 'string' && tag !== code && /^[A-Z][A-Z0-9_]{0,63}$/.test(tag) ? tag : undefined;
+  return {
+    error: { code, stage, recovery, retryable: busy, message: errorMessage(code), ...(detail ? { detail } : {}) },
+    invalid,
+  };
 }
 
 /** Called only after the packaged worker initializes its actual Rust storage owner. */

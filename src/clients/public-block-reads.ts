@@ -1,4 +1,4 @@
-import { bridgeSignal, signalAborted, unsupportedSignalProxy } from '../abort.js';
+import { admitSignal, bridgeSignal, signalAborted, unsupportedSignalProxy } from '../abort.js';
 import { copyRecord } from './owned-plumbing.js';
 import type { BlockSelector, HttpTransport, Op, PublicBlock } from '../types.js';
 import { readRpc, rpcErrorCode } from '../http.js';
@@ -7,24 +7,15 @@ import { JsonNumber, protocolError } from '../json.js';
 import { blockHash, txId } from '../primitives.js';
 import { getBlockHeader } from './public-chain-reads.js';
 
+/** The signal's real state first, so real cancellation wins even over a hostile own
+ * `aborted` property; then the shared validator (#124). */
 function checkSignal(signal?: AbortSignal): void {
-  if (signal === undefined) return;
-  let aborted: boolean;
+  let aborted = false;
   try {
-    if (unsupportedSignalProxy(signal)) throw invalidArgument();
-    aborted = Reflect.apply(signalAborted, signal, []);
-    if (typeof aborted !== 'boolean') throw invalidArgument();
-  } catch {
-    throw invalidArgument();
-  }
-  // Actual cancellation wins even over a hostile public getter.
+    aborted = signal !== undefined && !unsupportedSignalProxy(signal) && signalAborted.call(signal);
+  } catch { /* Not a real signal: admitSignal reports it. */ }
   if (aborted) throw failure('ABORTED', 'transport', 'none', 'Request aborted.');
-  try {
-    const shadow = Object.getOwnPropertyDescriptor(signal, 'aborted');
-    if (shadow && (!Object.hasOwn(shadow, 'value') || typeof shadow.value !== 'boolean')) throw invalidArgument();
-  } catch {
-    throw invalidArgument();
-  }
+  admitSignal(signal);
 }
 
 function integer(value: unknown, maximum: number): number {

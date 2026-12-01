@@ -45,6 +45,9 @@ static TICKETS: Mutex<Option<HashMap<u64, Arc<Ticket>>>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 const MAX_RUNTIMES: usize = 64;
 const MAX_TICKETS: usize = 4096;
+/// The ticket of a call refused because the ticket table is full: it never ran, and
+/// waiting or polling it reports a non-fatal RESOURCE_LIMIT the caller may retry (#125).
+pub const FULL: u64 = u64::MAX;
 /// Scanning, proving and SQLite recursion need more than the default 2 MiB stack.
 const OWNER_STACK: usize = 16 * 1024 * 1024;
 
@@ -156,6 +159,15 @@ pub fn destroy(id: u64) {
 
 /// Start a call. Runtime 0 runs stateless functions immediately on this thread.
 pub fn start(runtime: u64, name: String, args: Args) -> u64 {
+    // Admission comes first, so a refused call never runs with its result dropped.
+    if TICKETS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .is_some_and(|t| t.len() >= MAX_TICKETS)
+    {
+        return FULL;
+    }
     let ticket = Ticket::new();
     if runtime == 0 {
         ticket.finish(run_stateless(&name, &args));
@@ -181,12 +193,8 @@ pub fn start(runtime: u64, name: String, args: Args) -> u64 {
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let mut tickets = TICKETS.lock().unwrap_or_else(|p| p.into_inner());
-    let tickets = tickets.get_or_insert_with(HashMap::new);
-    if tickets.len() >= MAX_TICKETS {
-        // The call still runs; its result is dropped. Callers must wait/poll their tickets.
-        return 0;
-    }
-    tickets.insert(id, ticket);
+    // Admitted above; concurrent starts may overshoot the bound slightly, never drop a result.
+    tickets.get_or_insert_with(HashMap::new).insert(id, ticket);
     id
 }
 
@@ -203,6 +211,9 @@ fn retire(id: u64) {
 }
 
 pub fn wait(id: u64) -> Vec<u8> {
+    if id == FULL {
+        return wire::error("RESOURCE_LIMIT");
+    }
     let Some(ticket) = ticket(id) else {
         return wire::fatal("RESOURCE_LIMIT");
     };
@@ -217,6 +228,9 @@ pub fn wait(id: u64) -> Vec<u8> {
 }
 
 pub fn poll(id: u64) -> Vec<u8> {
+    if id == FULL {
+        return wire::error("RESOURCE_LIMIT");
+    }
     let Some(ticket) = ticket(id) else {
         return wire::fatal("RESOURCE_LIMIT");
     };

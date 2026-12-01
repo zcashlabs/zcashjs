@@ -59,6 +59,77 @@ pub(super) fn digest(domain: &[u8], parts: &[&[u8]]) -> String {
     }
     hex::encode(hash.finalize())
 }
+/// A retained proposal as stored. The one loader every command uses, so each applies
+/// the same size and step limits (#124).
+pub(super) struct Stored {
+    pub(super) encoded: Vec<u8>,
+    pub(super) wire: wire::Proposal,
+    pub(super) policy: Value,
+    pub(super) account: uuid::Uuid,
+    pub(super) revision: String,
+}
+
+/// The proposal retained for `operation`, or `None` if there is none.
+pub(super) fn load(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    operation: &[u8],
+) -> Result<Option<Stored>> {
+    let row = ext
+        .query_row(
+            "SELECT CASE WHEN length(plan)<=2097152 THEN plan END,CASE WHEN length(policy)<=16384 THEN policy END,account,revision FROM ext_wallet_proposals WHERE operation=?1",
+            [operation],
+            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?, r.get::<_, uuid::Uuid>(2)?, r.get::<_, String>(3)?)),
+        )
+        .optional()?;
+    let Some((encoded, policy, account, revision)) = row else {
+        return Ok(None);
+    };
+    let wire = wire::Proposal::decode(&encoded[..]).map_err(|_| Failure::from("STORAGE_ERROR"))?;
+    if wire.steps.is_empty() || wire.steps.len() > 16 {
+        return Err("RESOURCE_LIMIT".into());
+    }
+    let policy = serde_json::from_str(&policy).map_err(|_| Failure::from("STORAGE_ERROR"))?;
+    Ok(Some(Stored {
+        encoded,
+        wire,
+        policy,
+        account,
+        revision,
+    }))
+}
+
+impl Stored {
+    /// The review for `operation`, bound to the proposal bytes, network and policy.
+    pub(super) fn bound_review(
+        &self,
+        ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+        p: &crate::Document,
+        parameters: &[u8],
+        operation: &str,
+    ) -> Result<Value> {
+        let genesis: Vec<u8> = ext.query_row(
+            "SELECT genesis FROM ext_wallet_storage WHERE id=1",
+            [],
+            |r| r.get(0),
+        )?;
+        let review = review(
+            &self.wire,
+            p,
+            &self.account.to_string(),
+            operation,
+            &self.policy,
+            &self.revision,
+        )?;
+        Ok(bind_review(
+            review,
+            &self.encoded,
+            parameters,
+            &genesis,
+            &self.policy,
+        ))
+    }
+}
+
 pub(super) fn bind_review(
     mut review: Value,
     encoded: &[u8],
@@ -484,14 +555,9 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                 let bytes=hex::decode(id).map_err(|_|Failure::from("INVALID_ARGUMENT"))?;
                 if bytes.len()!=32||hex::encode(&bytes)!=id{return Err("INVALID_ARGUMENT".into());}
                 super::payment::require_active(ext,&bytes)?;
-                let row=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END,CASE WHEN length(policy)<=16384 THEN policy END,account,revision FROM ext_wallet_proposals WHERE operation=?1",[bytes],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,String>(1)?,r.get::<_,uuid::Uuid>(2)?,r.get::<_,String>(3)?))).optional()?;
-                return match row {None=>Ok(Value::Null),Some((plan,policy,account,revision))=>{
-                    let encoded=plan;
-                    let plan=wire::Proposal::decode(&encoded[..]).map_err(|_|Failure::from("STORAGE_ERROR"))?;
-                    plan.try_into_standard_proposal(&p,db).map_err(|_|Failure::from("STALE_PROPOSAL"))?;
-                    let policy=serde_json::from_str(&policy).map_err(|_|Failure::from("STORAGE_ERROR"))?;
-                    let genesis:Vec<u8>=ext.query_row("SELECT genesis FROM ext_wallet_storage WHERE id=1",[],|r|r.get(0))?;
-                    Ok(bind_review(review(&plan,&p,&account.to_string(),id,&policy,&revision)?,&encoded,&parameters,&genesis,&policy))
+                return match load(ext,&bytes)? {None=>Ok(Value::Null),Some(stored)=>{
+                    stored.wire.try_into_standard_proposal(&p,db).map_err(|_|Failure::from("STALE_PROPOSAL"))?;
+                    stored.bound_review(ext,&p,&parameters,id)
                 }};
             }
             let account_text=string(input,"accountId")?;

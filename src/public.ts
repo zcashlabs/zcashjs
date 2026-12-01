@@ -1,5 +1,5 @@
-import { delay, unsupportedSignalProxy } from './abort.js';
-import { addressInput, broadcastInput } from './clients/request-inputs.js';
+import { admitSignal, delay } from './abort.js';
+import { addressInput, broadcastInput, MAX_TRANSACTION_BYTES, subtreeRange } from './clients/request-inputs.js';
 import { observationOptions } from './options.js';
 import { ObserverBuffer } from './observer-buffer.js';
 import type {
@@ -27,6 +27,7 @@ import { broadcastOutcome } from './clients/broadcast-outcome.js';
 import { blockHash, txId } from './primitives.js';
 import { JsonNumber, protocolError } from './json.js';
 import { failure, invalidArgument } from './errors.js';
+import { hex } from './hash.js';
 
 const clients = new WeakMap<PublicClient, Readonly<{ network: Network; endpoint: string }>>();
 export const publicClientBinding = (client: PublicClient) => clients.get(client);
@@ -48,11 +49,6 @@ function bytes(value: unknown, max = 1024 * 1024): Uint8Array<ArrayBuffer> {
   for (let i = 0; i < result.length; i++) result[i] = parseInt(value.slice(i * 2, i * 2 + 2), 16);
   return result;
 }
-const hex = (value: Uint8Array) => {
-  let text = '';
-  for (const byte of value) text += byte.toString(16).padStart(2, '0');
-  return text;
-};
 const responseHash = (value: unknown) => {
   try {
     return blockHash(value as string);
@@ -284,14 +280,7 @@ export function createPublicClient(
     }),
     getSubtreeRoots(args) {
       const owned = snapshot(args, ['pool', 'startIndex', 'limit', 'signal']);
-      if (!['sapling', 'ironwood'].includes(owned.pool)
-        || typeof owned.startIndex !== 'bigint'
-        || owned.startIndex < 0n
-        || owned.startIndex > 65535n
-        || !Number.isInteger(owned.limit)
-        || owned.limit < 1
-        || owned.limit > 1024
-        || owned.startIndex + BigInt(owned.limit) > 65536n) throw invalidArgument();
+      if (!subtreeRange(owned.pool, owned.startIndex, owned.limit)) throw invalidArgument();
       return iterate(owned.signal, async function* (signal) {
         await ready(signal);
         const before = await chain.getTip(source, { signal });
@@ -328,7 +317,7 @@ export function createPublicClient(
     },
     broadcastTransaction: async args => unary(broadcastInput(args), ['bytes'], async (a) => {
       const raw = a.bytes;
-      if (!raw.length || raw.length > 2 * 1024 * 1024) throw invalidArgument();
+      if (!raw.length || raw.length > MAX_TRANSACTION_BYTES) throw invalidArgument();
       const decoded = decode(raw);
       if (decoded.bytes.length !== raw.length || decoded.bytes.some((v, i) => v !== raw[i])) throw invalidArgument();
       const id = txId(decoded.display);
@@ -485,19 +474,8 @@ export function createPublicClient(
 }
 const observationAborted = () => failure('ABORTED', 'query', 'none', 'Observation aborted.');
 
-function checkSignal(signal?: AbortSignal): void {
-  if (signal === undefined) return;
-  try {
-    // The shared check guards Node-only APIs: React Native defines `process` without them (#105).
-    if (unsupportedSignalProxy(signal)
-      || Object.getPrototypeOf(signal) !== AbortSignal.prototype
-      || Object.hasOwn(signal, 'aborted')
-      || Object.hasOwn(signal, 'reason')) throw 0;
-    Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted')!.get!.call(signal);
-  } catch {
-    throw invalidArgument();
-  }
-}
+// The shared validator; React Native defines `process` without Node's APIs (#105, #124).
+const checkSignal: (signal?: AbortSignal) => void = admitSignal;
 
 async function publicFromEndpoint(endpoint: string, options: PublicClientOptions = {}): Promise<PublicClient> {
   const input = snapshot(options, ['network', 'transportOptions', 'observation']);

@@ -115,23 +115,18 @@ fn review(
     operation: &str,
 ) -> Result<Option<Value>> {
     let raw = id(operation)?;
-    let row=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END,CASE WHEN length(policy)<=16384 THEN policy END,account,revision FROM ext_wallet_proposals WHERE operation=?1",[raw],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,String>(1)?,r.get::<_,uuid::Uuid>(2)?,r.get::<_,String>(3)?))).optional()?;
-    row.map(|(encoded, policy, account, revision)| {
-        let plan = zcash_client_backend::proto::proposal::Proposal::decode(&encoded[..])
-            .map_err(|_| Failure("STORAGE_ERROR".into()))?;
-        if plan.steps.is_empty() || plan.steps.len() > 16 {
-            return Err("RESOURCE_LIMIT".into());
-        }
-        super::proposal::review(
-            &plan,
-            p,
-            &account.to_string(),
-            operation,
-            &parse(&policy)?,
-            &revision,
-        )
-    })
-    .transpose()
+    super::proposal::load(ext, &raw)?
+        .map(|stored| {
+            super::proposal::review(
+                &stored.wire,
+                p,
+                &stored.account.to_string(),
+                operation,
+                &stored.policy,
+                &stored.revision,
+            )
+        })
+        .transpose()
 }
 fn attempts(ext: &ExtensionTransaction<'_>, operation: &[u8], index: usize) -> Result<Value> {
     let rows:String=ext.query_row("SELECT json_group_array(json_object('attemptId',lower(hex(attempt)),'outcome',outcome,'sourceId',source,'startedAt',started,'completedAt',completed,'diagnosticCode',diagnostic)) FROM (SELECT * FROM ext_wallet_attempts WHERE operation=?1 AND step=?2 ORDER BY sequence)",params![operation,index],|r|r.get(0))?;

@@ -16,7 +16,17 @@ export async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
 }
 
-export const hex = (bytes: Uint8Array): string => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+/** Lowercase hex, the one encoder every module shares (#124). Fast on multi-megabyte input. */
+export function hex(bytes: Uint8Array): string {
+  const text = new Uint8Array(bytes.length * 2);
+  for (let i = 0; i < bytes.length; i++) {
+    const high = bytes[i]! >>> 4,
+      low = bytes[i]! & 15;
+    text[2 * i] = high + (high < 10 ? 48 : 87);
+    text[2 * i + 1] = low + (low < 10 ? 48 : 87);
+  }
+  return new TextDecoder().decode(text);
+}
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return hex(await sha256(bytes));

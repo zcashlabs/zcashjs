@@ -8,6 +8,7 @@ import { signerCapabilities, signingRequest } from '../signer.js';
 import { failure, invalidArgument } from '../errors.js';
 import { pczt } from '../pczt.js';
 import type { createMnemonicAccount } from './mnemonic.js';
+import { hex } from '../hash.js';
 
 const authorities = new WeakMap<Signer, Authority>();
 export function memorySignerAuthority(signer: Signer) {
@@ -29,7 +30,6 @@ export async function memorySigner(network: Network, authority: Authority): Prom
   let description: Awaited<ReturnType<Authority['describe']>>;
   let capabilities: SignerCapabilities;
   let bound: ReturnType<typeof networkBinding>;
-  const hex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
   let genesis: Uint8Array;
   try {
     bound = networkBinding(network);

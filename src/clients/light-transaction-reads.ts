@@ -8,6 +8,8 @@ import { ownBytes } from './owned-plumbing.js';
 import { admit, operation } from './light-chain-reads.js';
 import { isGrpcNotFound } from './grpc-status.js';
 import { broadcastOutcome } from './broadcast-outcome.js';
+import { MAX_TRANSACTION_BYTES, subtreeRange } from './request-inputs.js';
+import { hex } from '../hash.js';
 
 export interface LightTransactionSource {
   readonly wire: {
@@ -25,16 +27,6 @@ export interface LightTransactionSource {
 const protocol = () => failure('PROTOCOL_MISMATCH', 'query', 'configure', 'Invalid light transaction response.');
 const resource = () => failure('RESOURCE_LIMIT', 'query', 'configure', 'Light transaction limit exceeded.');
 const transportError = () => failure('TRANSPORT_ERROR', 'transport', 'configure', 'Light request failed.');
-const hex = (bytes: Uint8Array) => {
-  const text = new Uint8Array(bytes.length * 2);
-  for (let i = 0; i < bytes.length; i++) {
-    const high = bytes[i]! >>> 4,
-      low = bytes[i]! & 15;
-    text[2 * i] = high + (high < 10 ? 48 : 87);
-    text[2 * i + 1] = low + (low < 10 ? 48 : 87);
-  }
-  return new TextDecoder().decode(text);
-};
 function bytes(value: unknown, size?: number): Uint8Array {
   if (typeof value !== 'string' || value.length > 8 * 1024 * 1024 || !/^(?:[0-9a-f]{2})*$/.test(value)
     || (size !== undefined && value.length !== size * 2)) throw protocol();
@@ -256,14 +248,7 @@ export function getSubtreeRoots(
 ): AsyncIterableIterator<SubtreeRoot> {
   const sourceId = admit(source.transport, args, ['pool', 'startIndex', 'limit', 'signal']);
   const { pool, startIndex, limit, signal } = args;
-  if (!['sapling', 'ironwood'].includes(pool) || typeof startIndex !== 'bigint'
-    || startIndex < 0n
-    || startIndex > 0xffffffffn
-
-    || !Number.isInteger(limit)
-    || limit < 1
-    || limit > 1024
-    || startIndex + BigInt(limit) > 0x100000000n) throw invalidArgument();
+  if (!subtreeRange(pool, startIndex, limit)) throw invalidArgument();
   let previous = -1;
   return stream(
     source,
@@ -329,7 +314,7 @@ export async function broadcastTransaction(
   args: { bytes: Uint8Array } & Op,
 ): Promise<BroadcastReport> {
   const sourceId = admit(source.transport, args, ['bytes', 'signal']);
-  const raw = ownBytes(args.bytes, invalidArgument, resource),
+  const raw = ownBytes(args.bytes, invalidArgument, resource, MAX_TRANSACTION_BYTES),
     pending = operation(args.signal);
   try {
     pending.check();

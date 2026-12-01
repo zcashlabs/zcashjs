@@ -1018,6 +1018,9 @@ export interface ErrorInfo {
   readonly recovery: 'correct-input' | 'configure' | 'sync' | 'reattach-signer' | 'review-new-proposal'
     | 'resume-operation' | 'reconcile-exact-bytes' | 'reopen' | 'restore' | 'none';
   readonly message: string; // sanitized, no raw foreign cause/payload/endpoint
+  /** The runtime's own failure tag when `code` groups several causes, such as SCAN_FAILED
+   * or CHAIN_MISMATCH under PROTOCOL_MISMATCH. A fixed vocabulary; never foreign text. */
+  readonly detail?: string;
 }
 export interface ZcashError extends Error, ErrorInfo {
   readonly message: string; // reconcile Error.message with the readonly diagnostic contract

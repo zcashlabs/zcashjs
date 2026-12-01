@@ -1,0 +1,24 @@
+// #125: distinct native failures keep a distinct, actionable public shape.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { errorInfo } from '../../dist/src/wallet/worker.js';
+
+test('a busy store is retryable with nothing to reopen (#125)', () => {
+  const { error, invalid } = errorInfo('STORAGE_BUSY', 'payment_get');
+  assert.equal(invalid, false);
+  assert.deepEqual([error.code, error.retryable, error.recovery], ['STORAGE_BUSY', true, 'none']);
+  const damaged = errorInfo('STORAGE_ERROR', 'payment_get').error;
+  assert.deepEqual([damaged.retryable, damaged.recovery], [false, 'reopen']);
+});
+
+test('grouped codes keep the runtime tag as a sanitized detail (#125)', () => {
+  const scan = errorInfo('SCAN_FAILED', 'scan_ingest_batch').error;
+  const chain = errorInfo('CHAIN_MISMATCH', 'scan_ingest_batch').error;
+  assert.equal(scan.code, 'PROTOCOL_MISMATCH');
+  assert.equal(chain.code, 'PROTOCOL_MISMATCH');
+  assert.deepEqual([scan.detail, chain.detail], ['SCAN_FAILED', 'CHAIN_MISMATCH']);
+  assert.equal(errorInfo('INSUFFICIENT_FUNDS', 'fused_send').error.detail, undefined, 'no detail when the code is the tag');
+  const unmapped = errorInfo('BACKEND_ERROR', 'payment_get');
+  assert.deepEqual([unmapped.error.code, unmapped.error.detail, unmapped.invalid], ['RUNTIME_UNAVAILABLE', 'BACKEND_ERROR', true]);
+  assert.equal(errorInfo('scan failed: /home/x', 'payment_get').error.detail, undefined, 'only the fixed vocabulary');
+});

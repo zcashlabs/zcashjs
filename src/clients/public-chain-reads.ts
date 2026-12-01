@@ -6,6 +6,7 @@ import { failure, invalidArgument } from '../errors.js';
 import { JsonNumber, protocolError } from '../json.js';
 import { blockHash } from '../primitives.js';
 import { sha256 } from '../hash.js';
+import { hex } from '../hash.js';
 
 type ChainReadSource = { readonly transport: HttpTransport; readonly sourceId: string };
 
@@ -121,7 +122,7 @@ function rawHeader(value: unknown): Uint8Array<ArrayBuffer> {
 
 // Hashes are SHA256d(serialized header), reversed for display, including parents.
 function display(bytes: Uint8Array): string {
-  return bytes.reverse().reduce((hex, byte) => hex + byte.toString(16).padStart(2, '0'), '');
+  return hex(bytes.reverse());
 }
 
 function checkAbort(signal?: AbortSignal): void {
