@@ -9,6 +9,7 @@
 // for shared memory. Pass the engine as `runtime.engine` to createWalletClient (storage
 // `native-filesystem`, paths inside the engine's directory) and as `engine` to createVoting.
 import { failureLatch } from './failure.js';
+import { declaredMemoryPages } from './abi.js';
 
 const worker = name => new Worker(new URL(name, import.meta.url), { type: 'module' });
 const once = (target, label) => new Promise((resolve, reject) => {
@@ -23,14 +24,19 @@ const once = (target, label) => new Promise((resolve, reject) => {
  * Starts the engine. `wasm`: the engine module (URL, Response or bytes); `directory`:
  * the OPFS directory the engine sees as `/`.
  */
-export async function createEngine({ wasm, directory = 'zcash-voting', maximumPages = 16384 }) {
+export async function createEngine({ wasm, directory = 'zcash-voting', maximumPages = 16384, initialPages }) {
   if (!globalThis.crossOriginIsolated) {
     throw new Error('The voting engine needs cross-origin isolation (COOP and COEP headers) for shared memory.');
   }
-  const module = wasm instanceof WebAssembly.Module ? wasm
-    : wasm instanceof Uint8Array || wasm instanceof ArrayBuffer ? await WebAssembly.compile(wasm)
-      : await WebAssembly.compileStreaming(wasm instanceof Response ? wasm : fetch(wasm));
-  const memory = new WebAssembly.Memory({ initial: 80, maximum: maximumPages, shared: true });
+  // Bytes, so the memory can meet the engine's own declared minimum (it grows as the engine
+  // does). A precompiled module carries no bytes: pass `initialPages` with it, or the host
+  // reserves a generous 1024 pages.
+  const bytes = wasm instanceof WebAssembly.Module ? undefined
+    : wasm instanceof Uint8Array || wasm instanceof ArrayBuffer ? wasm
+      : new Uint8Array(await (wasm instanceof Response ? wasm : await fetch(wasm)).arrayBuffer());
+  const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(bytes);
+  const initial = initialPages ?? (bytes ? declaredMemoryPages(bytes) : undefined) ?? 1024;
+  const memory = new WebAssembly.Memory({ initial, maximum: maximumPages, shared: true });
   const threads = new SharedArrayBuffer(4);
   const workers = new Set();
   const files = worker('./browser-fs.js');

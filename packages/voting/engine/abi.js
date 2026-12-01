@@ -63,3 +63,36 @@ export function initialize(x) {
   if (typeof x._initialize !== 'function') throw new Error('voting engine module is not a WASI reactor');
   x._initialize();
 }
+
+/**
+ * The initial page count the module's imported memory declares, read from its import
+ * section, so the host's shared memory always satisfies it however the engine grows.
+ * Returns undefined when the module imports no memory.
+ */
+export function declaredMemoryPages(bytes) {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let at = 8; // magic and version
+  const u32 = () => {
+    let result = 0, shift = 0, byte;
+    do { byte = view[at++]; result |= (byte & 0x7f) << shift; shift += 7; } while (byte & 0x80);
+    return result >>> 0;
+  };
+  const skipName = () => { const n = u32(); at += n; };
+  const limits = () => { const flags = u32(); const min = u32(); if (flags & 1) u32(); return min; };
+  while (at < view.length) {
+    const id = view[at++], size = u32(), end = at + size;
+    if (id !== 2) { at = end; continue; }
+    for (let count = u32(); count > 0; count--) {
+      skipName(); skipName();
+      const kind = view[at++];
+      if (kind === 0) u32(); // function: type index
+      else if (kind === 1) { at++; limits(); } // table: element type, limits
+      else if (kind === 2) return limits(); // memory
+      else if (kind === 3) at += 2; // global: value type, mutability
+      else if (kind === 4) { at++; u32(); } // tag
+      else throw new Error('voting engine: unknown import kind');
+    }
+    return undefined;
+  }
+  return undefined;
+}

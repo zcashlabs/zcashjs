@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { wasiImports, createShared } from './wasi.js';
-import { bindAbi, initialize } from './abi.js';
+import { bindAbi, declaredMemoryPages, initialize } from './abi.js';
 import { failureLatch } from './failure.js';
 
 const thread = new URL('./thread.js', import.meta.url);
@@ -33,8 +33,10 @@ export function instantiate({ module, memory, root, shared, threads }, spawn) {
  * directory the engine sees as `/`, holding its wallets and voting databases.
  */
 export function createEngine({ wasm, root, maximumPages = 16384 }) {
-  const module = new WebAssembly.Module(wasm instanceof Uint8Array ? wasm : readFileSync(wasm));
-  const memory = new WebAssembly.Memory({ initial: 80, maximum: maximumPages, shared: true });
+  const bytes = wasm instanceof Uint8Array ? wasm : readFileSync(wasm);
+  const module = new WebAssembly.Module(bytes);
+  // The engine's own declared minimum: it grows as the engine does.
+  const memory = new WebAssembly.Memory({ initial: declaredMemoryPages(bytes) ?? 80, maximum: maximumPages, shared: true });
   const workers = new Set();
   const latch = failureLatch();
   const context = { module, memory, root, shared: createShared(), threads: new SharedArrayBuffer(4) };
