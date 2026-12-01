@@ -16,6 +16,37 @@ Public address/UTXO requests reveal addresses and their grouping. Transaction fe
 
 Default unified receive addresses link all available supported receivers and allow transparent receipt. Shielded-only requests are explicit. Shielding cannot erase already public history. External PCZT handoff must minimize disclosed metadata while retaining enough for qualified independent review; returned effects and authorization are revalidated in Rust.
 
+## Private retrieval (PIR)
+
+Private information retrieval lets the wallet ask a server for chain data without the
+server learning what it asked about. It is opt-in, product by product, through the
+wallet's `pir` option; with it unset, the SDK sends no PIR traffic and never falls back
+silently between private and public lookups.
+
+```ts
+import type { NetworkDefinition, TxId, WalletStorage } from '@zcashlabs/zcash.js';
+import { createWalletClient } from '@zcashlabs/zcash.js';
+
+export async function checkPrivately(endpoint: string, storage: WalletStorage, txid: TxId) {
+  const wallet = await createWalletClient(endpoint, {
+    storage,
+    pir: { status: { origin: 'https://wallet-pir.valargroup.dev' } },
+  });
+  try {
+    return await wallet.privateStatus({ txid }); // { state: 'notFound' | 'mempool' | 'mined' | 'forked', height? }
+  } finally { await wallet.close(); }
+}
+```
+
+- **Status:** `wallet.privateStatus({ txid })` observes a transaction's chain status. The
+  server sees an encrypted query, never the txid. The server's snapshot must be anchored
+  to a block the wallet itself scanned (one of its last 1000), so sync first. A
+  manifest naming any other block is refused before a session is opened.
+- Requests go through `pir.fetch` (or the global `fetch`), all at once when a step has
+  several. Each response is bounded to the size the protocol allows.
+- Valar Group publishes production (mainnet) servers only. Testnet and Regtest wallets
+  have no public PIR server.
+
 ## Application responsibilities
 
 Pin the canonical artifact manifest digest through trusted application configuration and verify the complete executable closure before execution as required by [H1.1](host-contract.md#h1-1-negotiation-before-authority), choose endpoint and storage policy, keep credentials out of browser bundles and diagnostics, and protect the application against injected code. Parameter caches are integrity-checked on every retrieval. Runtime entropy must fail closed when unavailable; mnemonic generation remains outside zcash.js.

@@ -415,6 +415,20 @@ export interface WalletOptions extends Op {
   /** Omitted = bundled local proving assets, loaded on demand. A UFVK never grants spending authority. */
   readonly proving?: LocalProvingOptions;
   readonly observation: ObservationOptions;
+  /** Private retrieval over PIR (#88). Omitted = no PIR traffic. */
+  readonly pir?: PirOptions;
+}
+/** Private retrieval over PIR: each product is opt-in, with an HTTPS server origin. */
+export interface PirOptions {
+  /** Transaction status without telling the server which transaction. */
+  readonly status?: { readonly origin: string };
+  /** Performs every PIR request; defaults to the global fetch. */
+  readonly fetch?: typeof fetch;
+}
+/** A transaction's chain status, observed privately. */
+export interface PrivateStatus {
+  readonly state: 'notFound' | 'mempool' | 'mined' | 'forked';
+  readonly height?: number;
 }
 /** Connected wallet defaults; storage is always an explicit durability choice. */
 export interface WalletEndpointOptions extends
@@ -977,6 +991,16 @@ export interface WalletClient {
   watchSync(args?: Op): AsyncIterable<SyncStatus>; // shared continuous runner; plain status records
 
   getSyncStatus(args?: Op): Promise<SyncStatus>; // local read only
+
+  /**
+   * A transaction's chain status over Status PIR, without revealing the txid to the
+   * server. Needs `pir.status` in the wallet options and a synced wallet: the server's
+   * anchor must be a block the wallet scanned. `earliestInclusion`/`requiredThrough`
+   * bound which heights an answer must cover.
+   */
+  privateStatus(
+    args: { txid: TxId; earliestInclusion?: number; requiredThrough?: number } & Op,
+  ): Promise<PrivateStatus>;
 
   /**
    * Discards the wallet's blocks above `height`, after a chain rollback you know of (for

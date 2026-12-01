@@ -144,7 +144,8 @@ export function createStatelessBindings(transport) {
 // Owner-thread calls the glue awaits: scanning, proving and every JSON wallet entry.
 const asynchronous = new Set(['views_call', 'payment_call', 'scan_call', 'sync_call', 'query_call', 'enhancement_call',
   'proposal_call', 'pczt_build_call', 'account_lifecycle_call', 'views_seed_call', 'views_mnemonic_call',
-  'pczt_import_call', 'pczt_prove_call', 'pczt_finalize_call', 'finalized_get', 'fused_send_call', 'signer_create_account']);
+  'pczt_import_call', 'pczt_prove_call', 'pczt_finalize_call', 'finalized_get', 'fused_send_call', 'signer_create_account',
+  'pir_call']);
 const synchronous = ['storage_initialize_native', 'storage_initialize_memory', 'storage_binding', 'storage_close',
   'signer_describe', 'signer_capabilities', 'signer_release', 'signer_bind', 'signer_unbind', 'signer_authorize'];
 

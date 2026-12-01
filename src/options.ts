@@ -1,4 +1,4 @@
-import type { ConfirmationsPolicy, ObservationOptions, RecoveryPolicy } from './types.js';
+import type { ConfirmationsPolicy, ObservationOptions, PirOptions, RecoveryPolicy } from './types.js';
 import { snapshot } from './clients/owned-plumbing.js';
 import { invalidArgument } from './errors.js';
 
@@ -45,4 +45,18 @@ export function recoveryPolicy(
   return Object.freeze({
     mode: 'online', timeoutMs: input.timeoutMs, ...(retry ? { rebroadcast: Object.freeze(retry) } : {}),
   });
+}
+
+/** Private retrieval (#88): every product is opt-in and names an HTTPS origin. */
+export function pirOptions(value: PirOptions | undefined): PirOptions {
+  if (value === undefined) return Object.freeze({});
+  const input = snapshot(value, ['status', 'fetch']);
+  if (input.fetch !== undefined && typeof input.fetch !== 'function') throw invalidArgument();
+  let status: PirOptions['status'];
+  if (input.status !== undefined) {
+    const { origin } = snapshot(input.status, ['origin']);
+    if (typeof origin !== 'string' || !/^https:\/\/[^\s/?#]+(?:\/[^\s?#]*)?$/.test(origin) || origin.length > 2048) throw invalidArgument();
+    status = Object.freeze({ origin });
+  }
+  return Object.freeze({ ...(status ? { status } : {}), ...(input.fetch ? { fetch: input.fetch } : {}) });
 }

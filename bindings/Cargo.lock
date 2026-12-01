@@ -180,7 +180,7 @@ version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09dc0086e469182132244e9b8d313a0742e1132da43a08c24b9dd3c18e0faf3a"
 dependencies = [
- "thiserror",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -198,6 +198,12 @@ name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
+
+[[package]]
+name = "bytemuck"
+version = "1.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
 
 [[package]]
 name = "byteorder"
@@ -296,7 +302,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
- "thiserror",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -1046,6 +1052,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "inspiring"
+version = "0.1.0-rc.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe3c47b3ed60fef25d532e017ab3e53ebe13d6bec8821b54ed1449dce109b36e"
+dependencies = [
+ "bytemuck",
+ "memmap2",
+ "rand 0.8.8",
+ "rand_chacha 0.3.1",
+ "rayon",
+ "thiserror 1.0.69",
+ "valar-spiral-rs",
+]
+
+[[package]]
 name = "itertools"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1127,6 +1148,15 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "memmap2"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "memuse"
@@ -1489,6 +1519,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "reinspiring"
+version = "0.1.3-rc.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40e44e05ce528b6482bda9d9060123594e08933ad32b049bdbbec4df381de4b5"
+dependencies = [
+ "bytemuck",
+ "inspiring",
+ "memmap2",
+ "rand 0.8.8",
+ "rand_chacha 0.3.1",
+ "rayon",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "valar-spiral-rs",
+ "zeroize",
+]
+
+[[package]]
 name = "ripemd"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1546,7 +1594,7 @@ dependencies = [
  "daggy",
  "indexmap",
  "log",
- "thiserror",
+ "thiserror 2.0.20",
  "uuid",
 ]
 
@@ -1779,11 +1827,31 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
+dependencies = [
+ "thiserror-impl 1.0.69",
+]
+
+[[package]]
+name = "thiserror"
 version = "2.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec86235f5fcc2a73650310756d2ac5b138a5780bbbdfae3eeccec992c435ba4f"
 dependencies = [
- "thiserror-impl",
+ "thiserror-impl 2.0.20",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2085,7 +2153,7 @@ dependencies = [
  "hex",
  "serde",
  "serde_json",
- "thiserror",
+ "thiserror 2.0.20",
  "vote-commitment-tree",
  "voting-crypto-deps",
 ]
@@ -2608,6 +2676,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "zakura-pir-client"
+version = "0.0.1-rc7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b10b723c5f68708da6541f44db24e82f2a36021507eb1d0afdab3b2dbbd82b7"
+dependencies = [
+ "hex",
+ "rand 0.8.8",
+ "rand_chacha 0.3.1",
+ "reinspiring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.20",
+ "zakura-client-backend",
+ "zakura-pir-protocol",
+ "zakura-pir-publisher",
+ "zakura-pir-query-server",
+ "zakura-primitives",
+ "zakura-protocol",
+]
+
+[[package]]
 name = "zakura-pir-protocol"
 version = "0.0.1-rc7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2615,13 +2705,50 @@ checksum = "e897f0613fa8a1661dce823579352f9521dd385c1147a155e3f5dadd33d80405"
 dependencies = [
  "base64",
  "hex",
+ "http",
+ "rand 0.8.8",
+ "rand_chacha 0.3.1",
+ "reinspiring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "thiserror",
+ "thiserror 2.0.20",
  "zakura-filters",
  "zakura-protocol",
  "zakura-transparent",
+]
+
+[[package]]
+name = "zakura-pir-publisher"
+version = "0.0.1-rc7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bec423269e5311849eee61c1203c0dbea3c5ea268fb77daee42eb2ccfdf65da"
+dependencies = [
+ "zakura-pir-protocol",
+ "zakura-pir-server-core",
+]
+
+[[package]]
+name = "zakura-pir-query-server"
+version = "0.0.1-rc7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47f9f9dca489ec5a8edcc8f2430582815d46a5efc85ebc12c2c86b9386b15290"
+dependencies = [
+ "rayon",
+ "reinspiring",
+ "zakura-pir-protocol",
+ "zakura-pir-server-core",
+]
+
+[[package]]
+name = "zakura-pir-server-core"
+version = "0.0.1-rc7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3581f32312ba429eab636b3c8ffca9d5e518fad1d43ca6dea7b3bc4a0ed075d0"
+dependencies = [
+ "rayon",
+ "reinspiring",
+ "zakura-pir-protocol",
 ]
 
 [[package]]
@@ -2702,7 +2829,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3303a9709eec20ef34699f0ec7b0aa4a7ec0e0b52f6701407830af8af3d07592"
 dependencies = [
  "rand_core 0.10.1",
- "thiserror",
+ "thiserror 2.0.20",
  "zakura-jubjub",
  "zakura-reddsa",
 ]
@@ -2880,7 +3007,7 @@ dependencies = [
  "secp256k1",
  "sha1",
  "sha2 0.10.9",
- "thiserror",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -2941,7 +3068,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "subtle",
- "thiserror",
+ "thiserror 2.0.20",
  "tokio",
  "tower-service",
  "url",
@@ -2984,6 +3111,7 @@ dependencies = [
  "zakura-note-encryption",
  "zakura-orchard",
  "zakura-pczt",
+ "zakura-pir-client",
  "zakura-primitives",
  "zakura-protocol",
  "zakura-sapling-crypto",
@@ -3041,6 +3169,7 @@ name = "zcashjs-bindings-wasm"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "getrandom 0.2.17",
  "getrandom 0.4.3",
  "hkdf",
  "hmac 0.12.1",

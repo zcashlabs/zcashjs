@@ -1,6 +1,7 @@
 import { admitSignal, anySignal } from './abort.js';
 import { addressInput, broadcastInput } from './clients/request-inputs.js';
-import { confirmationsPolicy, observationOptions, recoveryPolicy } from './options.js';
+import { confirmationsPolicy, observationOptions, pirOptions, recoveryPolicy } from './options.js';
+import { runPirTask } from './wallet/pir.js';
 import { provingOptions } from './wallet/proving-assets.js';
 import { packageProving } from './runtime/package-proving.js';
 import type {
@@ -13,6 +14,7 @@ import type {
   Network,
   Op,
   SyncStatus,
+  PrivateStatus,
 } from './types.js';
 import { clearStorageKey, openWalletRuntime, runtimeOptions, walletStorage } from './runtime/wallet.js';
 import type { WalletStorage } from './types.js';
@@ -165,6 +167,7 @@ export async function createWalletClient(
       'proving',
       'observation',
       'recovery',
+      'pir',
       'signal',
     ],
   );
@@ -188,6 +191,7 @@ export async function createWalletClient(
           !== policy.confirmations[key as keyof typeof confirmations],
       )) throw invalidArgument();
     const observation = observationOptions(input.observation);
+    const pir = pirOptions(input.pir);
     const recovery = recoveryPolicy(input.recovery, Boolean(input.light), Boolean(input.broadcaster));
     const light = input.light === undefined ? undefined : capture(input.light, input.network, true);
     const broadcaster = input.broadcaster === undefined
@@ -326,6 +330,29 @@ export async function createWalletClient(
       sync: call(args => syncOwner.sync(args), true),
       getSyncStatus: call(args => syncOwner.getSyncStatus(args), true),
       rewind: call(args => syncOwner.rewind(args), true),
+      privateStatus: call(async (args) => {
+        const owned = snapshot(args, ['txid', 'earliestInclusion', 'requiredThrough', 'signal']) as
+          { txid: unknown; earliestInclusion?: unknown; requiredThrough?: unknown; signal?: AbortSignal };
+        if (!pir.status) {
+          throw failure('METHOD_NOT_SUPPORTED', 'observation', 'configure',
+            'Private status is not configured (pir.status).');
+        }
+        const height = (value: unknown) => value === undefined
+          || (Number.isInteger(value) && (value as number) >= 0 && (value as number) < 2 ** 32);
+        if (typeof owned.txid !== 'string' || !/^[0-9a-f]{64}$/.test(owned.txid)
+          || !height(owned.earliestInclusion) || !height(owned.requiredThrough)) throw invalidArgument();
+        const first = await runtimeOwner.session.pir.statusStart({
+          origin: pir.status.origin,
+          txid: owned.txid,
+          nowMs: Date.now(),
+          ...(owned.earliestInclusion === undefined ? {} : { earliestInclusion: owned.earliestInclusion as number }),
+          ...(owned.requiredThrough === undefined ? {} : { requiredThrough: owned.requiredThrough as number }),
+          ...(owned.signal ? { signal: owned.signal } : {}),
+        });
+        return await runPirTask(runtimeOwner.session, first, {
+          ...(pir.fetch ? { fetch: pir.fetch } : {}), ...(owned.signal ? { signal: owned.signal } : {}),
+        }) as PrivateStatus;
+      }),
       watchSync(args = {}): AsyncIterableIterator<SyncStatus> {
         check();
         const owned = snapshot(args, ['signal']);
@@ -417,7 +444,7 @@ export async function createWalletClient(
 async function walletFromEndpoint(endpoint: string, options: WalletEndpointOptions | undefined): Promise<WalletClient> {
   const input = snapshot(options, [
     'network', 'transportOptions', 'storage', 'runtime', 'confirmations', 'observation',
-    'transactionPolicy', 'proving', 'recovery', 'signal',
+    'transactionPolicy', 'proving', 'recovery', 'pir', 'signal',
   ]) as unknown as WalletEndpointOptions;
   admitSignal(input.signal);
   if (input.signal?.aborted) throw failure('ABORTED', 'runtime', 'none', 'Wallet startup aborted.');
@@ -468,6 +495,7 @@ async function walletFromEndpointWith(endpoint: string, input: WalletEndpointOpt
     recovery,
     transactionPolicy,
     ...(proving === undefined ? {} : { proving }),
+    ...(input.pir === undefined ? {} : { pir: input.pir }),
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   });
 }

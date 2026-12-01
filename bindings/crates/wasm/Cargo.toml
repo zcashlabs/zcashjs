@@ -15,7 +15,7 @@ default = ["viewing", "birthday", "standalone-pczt"]
 viewing = ["zcashjs-bindings-core/viewing"]
 birthday = ["zcashjs-bindings-core/birthday", "dep:getrandom"]
 standalone-pczt = ["zcashjs-bindings-core/standalone-pczt"]
-wallet-storage = ["zcashjs-bindings-core/wallet-storage", "standalone-pczt", "dep:rusqlite", "dep:getrandom", "dep:uuid", "dep:time", "dep:aes-gcm", "dep:hkdf", "dep:hmac", "dep:sha2"]
+wallet-storage = ["zcashjs-bindings-core/wallet-storage", "zcashjs-bindings-core/wallet-pir", "dep:getrandom_02", "standalone-pczt", "dep:rusqlite", "dep:getrandom", "dep:uuid", "dep:time", "dep:aes-gcm", "dep:hkdf", "dep:hmac", "dep:sha2"]
 wallet-threaded = ["wallet-storage", "zcashjs-bindings-core/wallet-threaded", "dep:rayon"]
 
 [dependencies]
@@ -35,3 +35,6 @@ rusqlite = { version = "=0.37.0", features = ["bundled", "array"], optional = tr
 time = { version = "=0.3.55", features = ["wasm-bindgen"], optional = true }
 getrandom = { version = "=0.4.3", features = ["wasm_js"], optional = true }
 uuid = { version = "=1.26.1", features = ["js"], optional = true }
+# The PIR clients (#88) take randomness through rand 0.8, i.e. getrandom 0.2. Its JS backend
+# would add imports and Node probing; it is routed to the getrandom 0.4 source instead (lib.rs).
+getrandom_02 = { package = "getrandom", version = "=0.2.17", features = ["custom"], optional = true }

@@ -19,6 +19,8 @@ pub use crate::birthday::validate_birthday;
 #[cfg(feature = "standalone-pczt")]
 pub use crate::standalone_pczt::{StandalonePczt, parse_standalone_pczt};
 
+#[cfg(feature = "wallet-pir")]
+pub use crate::wallet::pir_call;
 #[cfg(feature = "wallet-storage")]
 pub use crate::wallet::{
     account_lifecycle_call, enhancement_call, finalized_get, fused_send_call, payment_call,

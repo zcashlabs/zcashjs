@@ -350,6 +350,12 @@ mod pczt_build;
 mod pczt_finalize;
 mod pczt_import;
 mod pczt_prove;
+#[cfg(feature = "wallet-pir")]
+mod pir;
+#[cfg(feature = "wallet-pir")]
+pub mod pir_bridge;
+#[cfg(feature = "wallet-pir")]
+pub use pir::pir_call;
 mod proposal;
 mod scan;
 mod sync;

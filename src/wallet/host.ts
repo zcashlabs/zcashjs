@@ -19,7 +19,7 @@ import { saplingAssets } from './proving-assets.js';
 import { ownBytes, snapshot as fields } from '../clients/owned-plumbing.js';
 import { prepareCommand } from './command-inputs.js';
 import type { CopyBounds } from './command-inputs.js';
-import type { WalletInput, WalletResult } from './commands.js';
+import type { PirStatusStart, PirTaskStep, WalletInput, WalletResult } from './commands.js';
 import { operation } from '../clients/light-chain-reads.js';
 import type { ScanTarget, ScanBatch, ScanRewind, ScanCompletion, Completion } from './session.js';
 import type { EnhancementApply } from './session.js';
@@ -560,6 +560,11 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
     enhancement: {
       requests: (args?: Op) => call('enhancement_requests', args),
       apply: (args: EnhancementApply & Op) => call('enhancement_apply', args),
+    },
+    pir: {
+      statusStart: (args: PirStatusStart & Op) => call('pir_status_start', args),
+      step: (args: PirTaskStep & Op) => call('pir_task_step', args),
+      cancel: (args: { task: number } & Op) => call('pir_task_cancel', args),
     },
     completion: (error: object) => receipts.get(error),
     crashed,
