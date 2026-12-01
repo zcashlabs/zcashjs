@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { wasiImports, createShared } from './wasi.js';
 import { bindAbi, initialize } from './abi.js';
+import { failureLatch } from './failure.js';
 
 const thread = new URL('./thread.js', import.meta.url);
 
@@ -35,6 +36,7 @@ export function createEngine({ wasm, root, maximumPages = 16384 }) {
   const module = new WebAssembly.Module(wasm instanceof Uint8Array ? wasm : readFileSync(wasm));
   const memory = new WebAssembly.Memory({ initial: 80, maximum: maximumPages, shared: true });
   const workers = new Set();
+  const latch = failureLatch();
   const context = { module, memory, root, shared: createShared(), threads: new SharedArrayBuffer(4) };
   // Every engine thread is started here, on the main thread, which never blocks on the
   // engine. A worker started by another engine thread would not come up while that
@@ -44,18 +46,31 @@ export function createEngine({ wasm, root, maximumPages = 16384 }) {
     const worker = new Worker(thread, { workerData: { ...context, tid, arg } });
     worker.unref();
     worker.on('message', message => { if (message?.type === 'spawn') spawn(message.tid, message.arg); });
-    // An engine thread that fails leaves its callers waiting; report it.
-    worker.on('error', error => { console.error(`voting engine thread ${tid} failed:`, error); });
+    // A trapped engine thread (a panic aborts on WASI) fails the whole engine (#122).
+    worker.on('error', error => latch.trip(error));
     workers.add(worker);
   };
   const x = instantiate(context, spawn).exports;
   initialize(x);
   const abi = bindAbi(x, memory);
   let closed = false;
-  const open = () => { if (closed) throw new Error('voting engine closed'); };
+  const open = () => { if (closed) throw new Error('voting engine closed'); latch.check(); };
+  // A trap on this thread fails the engine the same way.
+  const trapped = error => {
+    if (error instanceof WebAssembly.RuntimeError) latch.trip(error);
+    throw latch.failure ?? error;
+  };
   return Object.freeze({
-    call(runtime, name, args) { open(); return abi.call(runtime, name, args); },
-    start(runtime, name, args) { open(); return abi.start(runtime, name, args); },
+    call(runtime, name, args) {
+      open();
+      try { return abi.call(runtime, name, args); } catch (error) { return trapped(error); }
+    },
+    start(runtime, name, args) {
+      open();
+      let started;
+      try { started = abi.start(runtime, name, args); } catch (error) { return trapped(error); }
+      return latch.guard(started.catch(trapped));
+    },
     createRuntime() { open(); return abi.createRuntime(); },
     destroyRuntime(runtime) { if (!closed) abi.destroyRuntime(runtime); },
     /** Stops every engine thread. Close wallets and voting first. */

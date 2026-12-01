@@ -20,7 +20,7 @@ Fresh verification in `zcash-worktrees/codex-takeover`:
 
 - TypeScript compilation passed; all six `session.test.js` tests passed.
 - `WALLET_TEST_ROOT=/tmp node tests/wallet/session-node.js
-  /home/jack/zakura-account-compose-scratch/fixes/r1/mnemonic-build-04/bundle`
+  $WORKSPACE/zakura-account-compose-scratch/fixes/r1/mnemonic-build-04/bundle`
   exited 0. Three accounts/eight addresses survived close, two observed worker
   destructions, and reopen at `/tmp/views-node-dksXU5`.
 - The initial Node invocation omitted `WALLET_TEST_ROOT` and exited 1 with
@@ -29,7 +29,7 @@ Fresh verification in `zcash-worktrees/codex-takeover`:
 - Candidate diff whitespace validation passed.
 
 The inherited Firefox report is
-`/home/jack/zcash-sdk-wallet-compose-logs/errors-1216-host/firefox-result-1789231009474.json`.
+`$WORKSPACE/zcash-sdk-wallet-compose-logs/errors-1216-host/firefox-result-1789231009474.json`.
 It records Firefox 155, `pass: true`, persisted account identity/eight addresses,
 precommit/committed cancellation assertions, and four created/destroyed worker
 realms. Its runner and browser assertions were read. This review adopts that

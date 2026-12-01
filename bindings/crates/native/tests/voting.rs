@@ -130,7 +130,10 @@ fn a_round_is_resolved_registered_balloted_and_driven_through_the_native_runtime
             let mut polls = 0u32;
             while polling.load(std::sync::atomic::Ordering::SeqCst) {
                 assert!(
-                    matches!(call(0, "voting_host_next", &[]).unwrap(), Value::None),
+                    matches!(
+                        call(0, "voting_host_next", &[s("native-test")]).unwrap(),
+                        Value::None
+                    ),
                     "a fresh round requests nothing"
                 );
                 polls += 1;
@@ -139,7 +142,14 @@ fn a_round_is_resolved_registered_balloted_and_driven_through_the_native_runtime
             polls
         })
     };
-    let report = json(call(runtime, "voting_advance", &round_args(s(""))).unwrap());
+    let report = json(
+        call(
+            runtime,
+            "voting_advance",
+            &round_args(s(r#"{"channel":"native-test"}"#)),
+        )
+        .unwrap(),
+    );
     polling.store(false, std::sync::atomic::Ordering::SeqCst);
     assert!(poller.join().unwrap() > 0);
     assert_eq!(
@@ -179,14 +189,14 @@ fn a_round_is_resolved_registered_balloted_and_driven_through_the_native_runtime
 #[test]
 fn host_replies_are_validated() {
     assert_eq!(
-        call(0, "voting_host_reply", &[s("x"), s("{}")]).unwrap_err(),
+        call(0, "voting_host_reply", &[s("c"), s("x"), s("{}")]).unwrap_err(),
         "INVALID_ARGUMENT"
     );
     assert_eq!(
         call(
             0,
             "voting_host_reply",
-            &[s("1"), s(r#"{"status":200,"failure":"after"}"#)]
+            &[s("c"), s("1"), s(r#"{"status":200,"failure":"after"}"#)]
         )
         .unwrap_err(),
         "INVALID_ARGUMENT"
@@ -196,7 +206,7 @@ fn host_replies_are_validated() {
         call(
             0,
             "voting_host_reply",
-            &[s("999999"), s(r#"{"status":200,"body":""}"#)]
+            &[s("c"), s("999999"), s(r#"{"status":200,"body":""}"#)]
         )
         .unwrap(),
         Value::Bool(false)

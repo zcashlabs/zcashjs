@@ -69,6 +69,12 @@ React Native's default `fetch` cannot stream. Queries work with it, but light-cl
 block streams need a streaming implementation such as `expo/fetch`, passed as
 `transportOptions.fetch`. Without one, streaming calls fail with `RUNTIME_UNAVAILABLE`.
 
+A fetch that cannot stream buffers each response in full before the SDK sees it. The
+SDK refuses a declared `Content-Length` over the transport's limit before reading, and
+checks the size after buffering. But a hostile server that omits the length can still
+make the platform buffer a large body. Use a streaming fetch when you connect to
+servers you do not trust.
+
 A [runnable Expo example](https://github.com/zcashlabs/zcashjs/tree/main/examples/react-native)
 runs offline checks on a device: viewing keys, memory and encrypted wallets, and reopening.
 

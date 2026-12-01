@@ -20,11 +20,18 @@ pub struct Source {
 }
 
 pub fn source(root: &Path) -> Result<Source> {
-    let git = |args: &[&str]| -> Result<String> { Ok(Runner::new().capture(root, "git", args)?.trim().into()) };
+    let git = |args: &[&str]| -> Result<String> {
+        Ok(Runner::new().capture(root, "git", args)?.trim().into())
+    };
     if !git(&["diff", "HEAD", "--", "."])?.is_empty() {
-        return Err("commit tracked source changes first so the build receipt identifies the source".into());
+        return Err(
+            "commit tracked source changes first so the build receipt identifies the source".into(),
+        );
     }
-    Ok(Source { revision: git(&["rev-parse", "HEAD:./"])?, commit: git(&["rev-parse", "HEAD"])? })
+    Ok(Source {
+        revision: git(&["rev-parse", "HEAD:./"])?,
+        commit: git(&["rev-parse", "HEAD"])?,
+    })
 }
 
 pub fn digest(bytes: &[u8]) -> String {

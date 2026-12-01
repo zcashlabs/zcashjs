@@ -2,6 +2,22 @@ use crate::{inputs, support::*};
 use serde_json::json;
 use std::{fs, path::Path};
 
+/// `value` with each directory's path replaced by its placeholder, longest path first.
+fn portable(value: &serde_json::Value, roots: &[(&Path, &str)]) -> Result<serde_json::Value> {
+    let mut roots: Vec<(String, &str)> = roots
+        .iter()
+        .map(|(path, name)| (text(path).trim_end_matches('/').to_owned(), *name))
+        .collect();
+    roots.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    let mut encoded = serde_json::to_string(value)?;
+    for (path, name) in roots {
+        if !path.is_empty() {
+            encoded = encoded.replace(&path, name);
+        }
+    }
+    Ok(serde_json::from_str(&encoded)?)
+}
+
 pub fn build(
     run: &Runner,
     source: &Path,
@@ -29,14 +45,15 @@ pub fn build(
     let mut tool_hashes = json!({});
     for tool in ["rustc", "cargo"] {
         let path = run.capture(source, "rustup", &["which", tool])?;
-        tool_hashes[path.trim()] = sha(Path::new(path.trim()))?.into();
+        // Keyed by tool, not by its machine-specific path, so receipts reproduce (#118).
+        tool_hashes[tool] = sha(Path::new(path.trim()))?.into();
     }
     receipt["tools"] = tool_hashes;
     let sysroot = run.capture(source, "rustc", &["--print", "sysroot"])?;
     let libraries = Path::new(sysroot.trim()).join("lib/rustlib/wasm32-unknown-unknown/lib");
     let mut hashes = json!({});
     for (name, hash) in inventory(&libraries)? {
-        hashes[text(&libraries.join(name))] = hash.into();
+        hashes[name.as_str()] = hash.into();
     }
     if hashes.as_object().unwrap().is_empty() {
         return Err("missing installed wasm target libraries".into());
@@ -72,8 +89,18 @@ pub fn build(
         }));
     }
     receipt["graph"] = graph.into();
-    receipt["metadata_sha256"] = sha(&output.join("metadata.log"))?.into();
-    receipt["graph_sha256"] = digest(&serde_json::to_vec(&metadata["resolve"])?).into();
+    // Cargo metadata names the checkout, target and registry directories; hash it with
+    // those replaced so the same commit hashes the same on every machine (#118).
+    let portable = portable(
+        &metadata,
+        &[
+            (target, "<target>"),
+            (cargo, "<cargo-home>"),
+            (source, "<source>"),
+        ],
+    )?;
+    receipt["metadata_sha256"] = digest(&serde_json::to_vec(&portable)?).into();
+    receipt["graph_sha256"] = digest(&serde_json::to_vec(&portable["resolve"])?).into();
     log("native", "cargo", &["test", "--locked", "--offline"])?;
     log(
         "wasm",

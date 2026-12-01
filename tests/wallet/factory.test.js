@@ -3,7 +3,7 @@ import test,{mock} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {MessageChannel} from 'node:worker_threads';
-import { runtimeOptions, walletStorage } from '../../dist/src/runtime/wallet.js';
+import { clearStorageKey, runtimeOptions, walletStorage } from '../../dist/src/runtime/wallet.js';
 import {defineNetwork} from '../../dist/src/network.js';
 import {networkDefinition} from '../sdk/light-client-fixture.js';
 import {attachWalletWorker} from '../../dist/src/wallet/host.js';
@@ -16,7 +16,7 @@ test('public wallet factory admission, ownership, recovery and close',async()=>{
   let opened=0,closed=0,releaseOpen,gate,received,callbacks=0,onAbort,reentrant,scanGate,scanEntered;const calls=[];
   const sessions=[];
   let scanFixture;
-  mock.module('../../dist/src/runtime/wallet.js',{namedExports:{runtimeOptions,walletStorage,openWalletRuntime:async options=>{
+  mock.module('../../dist/src/runtime/wallet.js',{namedExports:{clearStorageKey,runtimeOptions,walletStorage,openWalletRuntime:async options=>{
     opened++;received=options;if(gate)await gate;
     const channel=new MessageChannel();installWalletWorker({generation:1,instance:'factory',close(){closed++;},call(_g,_i,command,args){
       calls.push({command,args});

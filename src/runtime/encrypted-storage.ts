@@ -7,8 +7,13 @@
 //
 // wallet.db uses fixed 4096-byte plaintext blocks. Each block is stored as
 // nonce || ciphertext || tag (AES-256-GCM, random 96-bit nonce, block index as AAD).
-// Database writes are page-aligned and SQLite journals every page in a 4096-byte
-// sector, so a torn block write is always restored by hot-journal rollback.
+// Database writes are page-aligned, and SQLite journals the page it rewrites, so a torn
+// write *within* a block's frame is restored by hot-journal rollback. Frames are 4124
+// bytes after a 64-byte header, so they do not align with physical sectors: a write
+// that damaged bytes outside its own range could hit a neighbouring, unjournaled frame.
+// Like SQLite's own unix VFS (power-safe overwrite, its default), this relies on the
+// platform never corrupting bytes a write did not cover; the VFS only ever writes a
+// frame's own bytes (#121).
 //
 // wallet.db-journal is an append-only log of authenticated frames. A write never
 // rewrites bytes that an earlier write produced, so a torn append cannot damage
@@ -156,6 +161,11 @@ const CHECK_LABEL = new TextEncoder().encode('zcash.js wallet storage check v1')
 
 class Keys {
   constructor(private readonly crypto: StoragePrimitives, private readonly master: Uint8Array) {}
+  /** Zeroes the master key; file keys are zeroed by their files (#113). */
+  dispose() {
+    this.master.fill(0);
+  }
+
   check(kind: number, salt: Uint8Array) {
     const data = new Uint8Array(CHECK_LABEL.length + 1 + salt.length);
     data.set(CHECK_LABEL, 0);
@@ -353,6 +363,12 @@ class LogFile implements EncryptedFile {
     }
     const bytes = new Uint8Array(physical);
     if (readFully(backend, handle, bytes, 0) !== physical) throw ioError('short journal');
+    if (!equal(bytes.subarray(0, MAGIC.length), MAGIC)) {
+      // A header that was never synced: SQLite syncs the journal before touching the
+      // database, so nothing depends on it (#120).
+      if (!readOnly) backend.truncate(handle, 0);
+      return;
+    }
     try {
       this.key = keys.admit(KIND['wallet.db-journal'], bytes.subarray(0, HEADER));
       this.end = HEADER;
@@ -492,6 +508,16 @@ export function checkUnencryptedStorage(backend: StorageBackend) {
 export function encryptStorage(backend: StorageBackend, crypto: StoragePrimitives, master: Uint8Array): StorageBackend {
   if (!(master instanceof Uint8Array) || master.length !== ENCRYPTION_KEY_BYTES) throw Error('INVALID_ARGUMENT');
   const keys = new Keys(crypto, Uint8Array.from(master));
+  try {
+    admit(backend, keys);
+  } catch (error) {
+    keys.dispose();
+    throw error;
+  }
+  return wrap(backend, keys);
+}
+
+function admit(backend: StorageBackend, keys: Keys) {
   // Admission: wrong keys and plaintext databases fail before SQLite reads anything.
   for (const path of Object.keys(KIND) as Path[]) {
     const header = readHeader(backend, path);
@@ -502,8 +528,14 @@ export function encryptStorage(backend: StorageBackend, crypto: StoragePrimitive
       if (path === 'wallet.db') throw ioError('truncated header');
       continue;
     }
+    // An unsynced journal header (zeros or garbage after a power loss) is treated as
+    // empty; only a valid magic with a failing check is a wrong key (#120).
+    if (path === 'wallet.db-journal' && !equal(header.subarray(0, MAGIC.length), MAGIC)) continue;
     keys.admit(kindOf(path), header);
   }
+}
+
+function wrap(backend: StorageBackend, keys: Keys): StorageBackend {
   const files = new Map<Handle, EncryptedFile>();
   const file = (handle: Handle) => {
     const found = files.get(handle);
@@ -565,6 +597,7 @@ export function encryptStorage(backend: StorageBackend, crypto: StoragePrimitive
     release() {
       for (const found of files.values()) found.dispose();
       files.clear();
+      keys.dispose();
       backend.release();
     },
   };

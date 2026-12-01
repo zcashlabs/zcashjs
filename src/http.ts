@@ -239,7 +239,7 @@ async function attempt(
     });
     response = await bounded(fetching);
     const httpError = responseStatus(response, state.options.maxResponseBytes);
-    reader = bodyReader(response, false);
+    reader = bodyReader(response, false, state.options.maxResponseBytes);
     if (!reader) throw httpError ?? protocolError();
     const text = await readText(() => bounded(reader!.read()), state.options.maxResponseBytes);
     if (stopped) throw stopped;

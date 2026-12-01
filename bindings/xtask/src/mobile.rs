@@ -15,7 +15,11 @@ use std::{env, fs, path::Path};
 
 const ANDROID_API: u32 = 24;
 const ANDROID: &[(&str, &str, &str)] = &[
-    ("aarch64-linux-android", "arm64-v8a", "aarch64-linux-android"),
+    (
+        "aarch64-linux-android",
+        "arm64-v8a",
+        "aarch64-linux-android",
+    ),
     ("x86_64-linux-android", "x86_64", "x86_64-linux-android"),
 ];
 const IOS_DEVICE: &str = "aarch64-apple-ios";
@@ -63,7 +67,13 @@ impl Variant {
     }
 }
 
-pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String], variant: Variant) -> Result<()> {
+pub fn build(
+    root: &Path,
+    output: &Path,
+    cache: &Path,
+    targets: &[String],
+    variant: Variant,
+) -> Result<()> {
     let output = absolute(output)?;
     let cache = absolute(cache)?;
     if output.try_exists()? {
@@ -71,14 +81,28 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String], varia
     }
     let Source { revision, commit } = source(root)?;
     let toolchain: toml::Value = fs::read_to_string(root.join("rust-toolchain.toml"))?.parse()?;
-    let channel = toolchain["toolchain"]["channel"].as_str().ok_or("missing Rust toolchain channel")?;
+    let channel = toolchain["toolchain"]["channel"]
+        .as_str()
+        .ok_or("missing Rust toolchain channel")?;
     let mut run = Runner::new();
     run.set("RUSTUP_TOOLCHAIN", channel);
     run.set("CARGO_TARGET_DIR", cache.join(variant.target_dir()));
     run.set("ZAKURA_NATIVE_REVISION", &revision);
     // The graph digest covers exactly what the native library links.
-    let mut tree = vec!["tree", "--locked", "-p", "zcashjs-bindings-native", "-e", "normal,build",
-        "--target", "all", "--prefix", "none", "-f", "{p}"];
+    let mut tree = vec![
+        "tree",
+        "--locked",
+        "-p",
+        "zcashjs-bindings-native",
+        "-e",
+        "normal,build",
+        "--target",
+        "all",
+        "--prefix",
+        "none",
+        "-f",
+        "{p}",
+    ];
     tree.extend_from_slice(variant.features());
     let graph = run.capture(root, "cargo", &tree)?;
     let mut lines: Vec<&str> = graph.lines().map(|l| l.trim_end_matches(" (*)")).collect();
@@ -93,15 +117,26 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String], varia
         Ok(())
     }
     let cargo = |run: &Runner, target: Option<&str>, kind: &[&str]| -> Result<()> {
-        let mut args = vec!["build", "--locked", "--profile", "mobile", "-p", "zcashjs-bindings-native"];
+        let mut args = vec![
+            "build",
+            "--locked",
+            "--profile",
+            "mobile",
+            "-p",
+            "zcashjs-bindings-native",
+        ];
         args.extend_from_slice(variant.features());
         args.extend_from_slice(kind);
-        if let Some(target) = target { args.extend(["--target", target]); }
+        if let Some(target) = target {
+            args.extend(["--target", target]);
+        }
         run.run(root, "cargo", &args)
     };
     let built = |target: Option<&str>, file: &str| {
         let mut path = cache.join(variant.target_dir());
-        if let Some(target) = target { path = path.join(target); }
+        if let Some(target) = target {
+            path = path.join(target);
+        }
         path.join("mobile").join(file)
     };
     for target in targets {
@@ -110,27 +145,44 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String], varia
                 cargo(&run, None, &["--lib", "--bin", "zcashjs-native-bridge"])?;
                 let dir = output.join("host");
                 fs::create_dir_all(&dir)?;
-                let library = format!("{}zcashjs_bindings_native{}", env::consts::DLL_PREFIX, env::consts::DLL_SUFFIX);
+                let library = format!(
+                    "{}zcashjs_bindings_native{}",
+                    env::consts::DLL_PREFIX,
+                    env::consts::DLL_SUFFIX
+                );
                 for file in [library.as_str(), "zcashjs-native-bridge"] {
                     fs::copy(built(None, file), dir.join(file))?;
                     record(&mut artifacts, format!("host/{file}"), &dir.join(file))?;
                 }
             }
             "android" => {
-                let ndk = ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"].iter()
-                    .filter_map(env::var_os).find(|value| !value.is_empty())
+                let ndk = ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"]
+                    .iter()
+                    .filter_map(env::var_os)
+                    .find(|value| !value.is_empty())
                     .ok_or("android builds need ANDROID_NDK_HOME (Android NDK r26 or newer)")?;
                 if !Path::new(&ndk).is_dir() {
-                    return Err(format!("ANDROID_NDK_HOME is not a directory: {}", Path::new(&ndk).display()).into());
+                    return Err(format!(
+                        "ANDROID_NDK_HOME is not a directory: {}",
+                        Path::new(&ndk).display()
+                    )
+                    .into());
                 }
                 let host = match (env::consts::OS, env::consts::ARCH) {
                     ("linux", "x86_64") => "linux-x86_64",
                     ("macos", _) => "darwin-x86_64", // The NDK ships universal macOS binaries here.
                     other => return Err(format!("unsupported NDK host: {other:?}").into()),
                 };
-                let bin = Path::new(&ndk).join("toolchains/llvm/prebuilt").join(host).join("bin");
+                let bin = Path::new(&ndk)
+                    .join("toolchains/llvm/prebuilt")
+                    .join(host)
+                    .join("bin");
                 for (triple, abi, clang) in ANDROID {
-                    run.run(root, "rustup", &["target", "add", triple, "--toolchain", channel])?;
+                    run.run(
+                        root,
+                        "rustup",
+                        &["target", "add", triple, "--toolchain", channel],
+                    )?;
                     let mut android = Runner::new();
                     android.set("RUSTUP_TOOLCHAIN", channel);
                     // The variant's own target directory, as built() reads it (#106).
@@ -141,22 +193,40 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String], varia
                     let env_triple = triple.replace('-', "_");
                     android.set(&format!("CC_{env_triple}"), &cc);
                     android.set(&format!("AR_{env_triple}"), bin.join("llvm-ar"));
-                    android.set(&format!("CARGO_TARGET_{}_LINKER", env_triple.to_uppercase()), &cc);
+                    android.set(
+                        &format!("CARGO_TARGET_{}_LINKER", env_triple.to_uppercase()),
+                        &cc,
+                    );
                     // 16 KB page alignment is required for new Android apps (API 35+ devices).
-                    android.set(&format!("CARGO_TARGET_{}_RUSTFLAGS", env_triple.to_uppercase()),
-                        "-C link-arg=-Wl,-z,max-page-size=16384");
+                    android.set(
+                        &format!("CARGO_TARGET_{}_RUSTFLAGS", env_triple.to_uppercase()),
+                        "-C link-arg=-Wl,-z,max-page-size=16384",
+                    );
                     cargo(&android, Some(triple), &["--lib"])?;
                     let dir = output.join("android/jniLibs").join(abi);
                     fs::create_dir_all(&dir)?;
-                    fs::copy(built(Some(triple), "libzcashjs_bindings_native.so"), dir.join("libzcashjs_bindings_native.so"))?;
-                    record(&mut artifacts, format!("android/jniLibs/{abi}/libzcashjs_bindings_native.so"), &dir.join("libzcashjs_bindings_native.so"))?;
+                    fs::copy(
+                        built(Some(triple), "libzcashjs_bindings_native.so"),
+                        dir.join("libzcashjs_bindings_native.so"),
+                    )?;
+                    record(
+                        &mut artifacts,
+                        format!("android/jniLibs/{abi}/libzcashjs_bindings_native.so"),
+                        &dir.join("libzcashjs_bindings_native.so"),
+                    )?;
                 }
             }
             "ios" => {
-                if env::consts::OS != "macos" { return Err("ios builds need a macOS host with Xcode".into()); }
+                if env::consts::OS != "macos" {
+                    return Err("ios builds need a macOS host with Xcode".into());
+                }
                 let mut libraries = Vec::new();
                 for triple in std::iter::once(IOS_DEVICE).chain(IOS_SIMULATOR.iter().copied()) {
-                    run.run(root, "rustup", &["target", "add", triple, "--toolchain", channel])?;
+                    run.run(
+                        root,
+                        "rustup",
+                        &["target", "add", triple, "--toolchain", channel],
+                    )?;
                     cargo(&run, Some(triple), &["--lib"])?;
                     libraries.push((triple, built(Some(triple), "libzcashjs_bindings_native.a")));
                 }
@@ -164,14 +234,42 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String], varia
                 let staging = output.join("ios-staging");
                 fs::create_dir_all(staging.join("simulator"))?;
                 let simulator = staging.join("simulator/libzcashjs_bindings_native.a");
-                let mut lipo = vec!["-create".to_string(), "-output".into(), text(&simulator).into()];
-                lipo.extend(libraries.iter().filter(|(t, _)| *t != IOS_DEVICE).map(|(_, p)| text(p).to_string()));
-                run.run(root, "lipo", &lipo.iter().map(String::as_str).collect::<Vec<_>>())?;
+                let mut lipo = vec![
+                    "-create".to_string(),
+                    "-output".into(),
+                    text(&simulator).into(),
+                ];
+                lipo.extend(
+                    libraries
+                        .iter()
+                        .filter(|(t, _)| *t != IOS_DEVICE)
+                        .map(|(_, p)| text(p).to_string()),
+                );
+                run.run(
+                    root,
+                    "lipo",
+                    &lipo.iter().map(String::as_str).collect::<Vec<_>>(),
+                )?;
                 let device = &libraries.iter().find(|(t, _)| *t == IOS_DEVICE).unwrap().1;
                 let headers = root.join("crates/native/include");
                 let framework = output.join("ios/ZakuraNative.xcframework");
-                run.run(root, "xcodebuild", &["-create-xcframework", "-library", text(device), "-headers", text(&headers),
-                    "-library", text(&simulator), "-headers", text(&headers), "-output", text(&framework)])?;
+                run.run(
+                    root,
+                    "xcodebuild",
+                    &[
+                        "-create-xcframework",
+                        "-library",
+                        text(device),
+                        "-headers",
+                        text(&headers),
+                        "-library",
+                        text(&simulator),
+                        "-headers",
+                        text(&headers),
+                        "-output",
+                        text(&framework),
+                    ],
+                )?;
                 fs::remove_dir_all(&staging)?;
                 for (name, hash) in inventory(&framework)? {
                     artifacts[format!("ios/ZakuraNative.xcframework/{name}")] = hash.into();
@@ -185,7 +283,11 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String], varia
                 // pool off that cfg; RUSTC_BOOTSTRAP lets the pinned compiler report it.
                 const TRIPLE: &str = "wasm32-wasip1-threads";
                 let (sdk, _) = crate::tools::install(&run, root, &cache)?;
-                run.run(root, "rustup", &["target", "add", TRIPLE, "--toolchain", channel])?;
+                run.run(
+                    root,
+                    "rustup",
+                    &["target", "add", TRIPLE, "--toolchain", channel],
+                )?;
                 let mut wasi = Runner::new();
                 wasi.set("RUSTUP_TOOLCHAIN", channel);
                 wasi.set("RUSTC_BOOTSTRAP", "1");
@@ -194,46 +296,82 @@ pub fn build(root: &Path, output: &Path, cache: &Path, targets: &[String], varia
                 wasi.set("ZAKURA_NATIVE_GRAPH_SHA256", &graph_sha);
                 wasi.set("CC_wasm32_wasip1_threads", sdk.join("bin/clang"));
                 wasi.set("AR_wasm32_wasip1_threads", sdk.join("bin/llvm-ar"));
-                wasi.set("CFLAGS_wasm32_wasip1_threads", format!(
-                    "--target={TRIPLE} --sysroot={}/share/wasi-sysroot -pthread", sdk.display()));
-                wasi.set("CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS", format!(
-                    "--cfg tokio_unstable --remap-path-prefix={}=/source", root.display()));
+                wasi.set(
+                    "CFLAGS_wasm32_wasip1_threads",
+                    format!(
+                        "--target={TRIPLE} --sysroot={}/share/wasi-sysroot -pthread",
+                        sdk.display()
+                    ),
+                );
+                wasi.set(
+                    "CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS",
+                    format!(
+                        "--cfg tokio_unstable --remap-path-prefix={}=/source",
+                        root.display()
+                    ),
+                );
                 // The release profile (thin LTO): the same profile as the SDK's WASM builds.
-                let mut args = vec!["build", "--locked", "--release", "-p", "zcashjs-bindings-native", "--lib", "--target", TRIPLE];
+                let mut args = vec![
+                    "build",
+                    "--locked",
+                    "--release",
+                    "-p",
+                    "zcashjs-bindings-native",
+                    "--lib",
+                    "--target",
+                    TRIPLE,
+                ];
                 args.extend_from_slice(variant.features());
                 wasi.run(root, "cargo", &args)?;
                 let dir = output.join("wasi");
                 fs::create_dir_all(&dir)?;
-                let module = cache.join(variant.target_dir()).join(TRIPLE).join("release/zcashjs_bindings_native.wasm");
+                let module = cache
+                    .join(variant.target_dir())
+                    .join(TRIPLE)
+                    .join("release/zcashjs_bindings_native.wasm");
                 fs::copy(module, dir.join("engine.wasm"))?;
-                record(&mut artifacts, "wasi/engine.wasm".into(), &dir.join("engine.wasm"))?;
+                record(
+                    &mut artifacts,
+                    "wasi/engine.wasm".into(),
+                    &dir.join("engine.wasm"),
+                )?;
             }
-            other => return Err(format!("unknown mobile target: {other} (android, ios, host, wasi)").into()),
+            other => {
+                return Err(
+                    format!("unknown mobile target: {other} (android, ios, host, wasi)").into(),
+                )
+            }
         }
     }
     fs::create_dir_all(output.join("include"))?;
-    fs::copy(root.join("crates/native/include/zakura_native.h"), output.join("include/zakura_native.h"))?;
+    fs::copy(
+        root.join("crates/native/include/zakura_native.h"),
+        output.join("include/zakura_native.h"),
+    )?;
     copy_tree(&root.join("crates/native/js"), &output.join("js"))?;
     let tools: Value = json!({
         "rustc": run.capture(root, "rustc", &["-Vv"])?,
         "ndk": env::var("ANDROID_NDK_HOME").ok().and_then(|ndk| fs::read_to_string(Path::new(&ndk).join("source.properties")).ok()),
         "xcode": if env::consts::OS == "macos" { run.capture(root, "xcodebuild", &["-version"]).ok() } else { None },
     });
-    write_json(&output.join("native-build.json"), &json!({
-        "format": "zakura-native-build/1",
-        "variant": variant.name(),
-        "revision": revision,
-        "commit": commit,
-        "tree": revision,
-        "lockSha256": sha(&root.join("Cargo.lock"))?,
-        "dependencyGraphSha256": graph_sha,
-        "abiVersion": 1,
-        "targets": targets,
-        "androidApi": ANDROID_API,
-        "tools": tools,
-        "artifacts": artifacts,
-        "js": inventory(&output.join("js"))?,
-    }))?;
+    write_json(
+        &output.join("native-build.json"),
+        &json!({
+            "format": "zakura-native-build/1",
+            "variant": variant.name(),
+            "revision": revision,
+            "commit": commit,
+            "tree": revision,
+            "lockSha256": sha(&root.join("Cargo.lock"))?,
+            "dependencyGraphSha256": graph_sha,
+            "abiVersion": 1,
+            "targets": targets,
+            "androidApi": ANDROID_API,
+            "tools": tools,
+            "artifacts": artifacts,
+            "js": inventory(&output.join("js"))?,
+        }),
+    )?;
     println!("Native mobile build complete: {}", output.display());
     Ok(())
 }

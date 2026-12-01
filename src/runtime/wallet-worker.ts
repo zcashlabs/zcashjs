@@ -293,6 +293,8 @@ async function openStorage(request: OpenRequest): Promise<{ code: string; fatal:
     control.postMessage({ type: 'opened', id: request.id });
     return;
   } catch (error) {
+    // Whatever failed before storage acquisition consumed the key, it is zeroed here (#113).
+    if (request.storage.kind === 'persistent') request.storage.encryptionKey?.fill(0);
     const info = failureInfo(error, fallback);
     let cleanupFailed = false;
     try {

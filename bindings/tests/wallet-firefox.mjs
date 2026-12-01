@@ -2,10 +2,11 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { spawn } from 'node:child_process';
 const base = process.argv[2];
 if (!base) throw Error('bundle path required');
-const logs = '/home/jack/zakura-wallet-storage-logs';
+const logs = process.env.ZCASHJS_TEST_LOGS ?? fs.mkdtempSync(path.join(os.tmpdir(), 'zcashjs-firefox-'));
 const stamp = Date.now();
 const output = fs.openSync(`${logs}/firefox-driver-${stamp}.log`, 'wx');
 const port = Number(process.env.WALLET_DRIVER_PORT ?? 19485);

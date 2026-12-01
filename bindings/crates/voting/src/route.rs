@@ -128,14 +128,26 @@ impl HostFetch for Offline {
     }
 }
 
-/// A host reached by polling: requests wait in a process-wide queue until the
-/// host takes them ([`next_request`]) and answers ([`reply`]). Native front-ends
-/// use it while the round driver runs on the owner thread and JavaScript, on
-/// its own thread, performs each request with `fetch`. A request the host
-/// never answers is ended by the SDK's own deadline; a late answer finds no
-/// waiter and is dropped.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Queue;
+/// A host reached by polling: each run's requests wait in that run's own channel
+/// until the host takes them ([`next_request`]) and answers ([`reply`]). Native
+/// front-ends use it while the round driver runs on the owner thread and JavaScript,
+/// on its own thread, performs each request with `fetch`. Channels keep runs apart, so
+/// one voter's requests are never performed through another's `fetch` (#109). A
+/// request whose waiter is gone (its deadline passed, or its run ended) is dropped, not
+/// performed; a late answer finds no waiter and is dropped too.
+#[derive(Clone, Debug)]
+pub struct Queue {
+    channel: String,
+}
+
+impl Queue {
+    /// A queue on `channel`, which the host passes back to take and answer requests.
+    pub fn new(channel: impl Into<String>) -> Self {
+        Self {
+            channel: channel.into(),
+        }
+    }
+}
 
 type Reply = tokio::sync::oneshot::Sender<Result<RouteResponse, HostFailure>>;
 
@@ -146,14 +158,19 @@ struct Pending {
     replies: std::collections::BTreeMap<u64, Reply>,
 }
 
-static PENDING: std::sync::Mutex<Option<Pending>> = std::sync::Mutex::new(None);
+static PENDING: std::sync::Mutex<std::collections::BTreeMap<String, Pending>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn channels() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, Pending>> {
+    PENDING.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 impl HostFetch for Queue {
     fn fetch(&self, request: HostRequest) -> HostFuture {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         {
-            let mut pending = PENDING.lock().unwrap_or_else(|p| p.into_inner());
-            let pending = pending.get_or_insert_with(Pending::default);
+            let mut channels = channels();
+            let pending = channels.entry(self.channel.clone()).or_default();
             pending.next += 1;
             let id = pending.next;
             pending.waiting.push_back((id, request));
@@ -169,23 +186,32 @@ impl HostFetch for Queue {
     }
 }
 
-/// The next request for the host to perform, with the id to answer it by.
-pub fn next_request() -> Option<(u64, HostRequest)> {
-    PENDING
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .as_mut()?
-        .waiting
-        .pop_front()
+/// The next request on `channel` for the host to perform, with the id to answer it by.
+/// Requests nobody waits for any more are discarded on the way.
+pub fn next_request(channel: &str) -> Option<(u64, HostRequest)> {
+    let mut channels = channels();
+    let pending = channels.get_mut(channel)?;
+    while let Some((id, request)) = pending.waiting.pop_front() {
+        match pending.replies.get(&id) {
+            Some(reply) if !reply.is_closed() => return Some((id, request)),
+            _ => {
+                pending.replies.remove(&id);
+            }
+        }
+    }
+    None
 }
 
-/// The host's answer to request `id`. Returns `false` when nothing is waiting
-/// for it any more (its deadline passed).
-pub fn reply(id: u64, outcome: Result<RouteResponse, HostFailure>) -> bool {
-    let sender = PENDING
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .as_mut()
+/// The host's answer to request `id` on `channel`. Returns `false` when nothing is
+/// waiting for it any more (its deadline passed, or its run ended).
+pub fn reply(channel: &str, id: u64, outcome: Result<RouteResponse, HostFailure>) -> bool {
+    let sender = channels()
+        .get_mut(channel)
         .and_then(|p| p.replies.remove(&id));
     sender.is_some_and(|sender| sender.send(outcome).is_ok())
+}
+
+/// Ends `channel`: its unanswered requests are dropped and never performed.
+pub fn close(channel: &str) {
+    channels().remove(channel);
 }

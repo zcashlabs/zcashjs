@@ -8,6 +8,8 @@
 // Needs cross-origin isolation (COOP: same-origin, COEP: require-corp or credentialless)
 // for shared memory. Pass the engine as `runtime.engine` to createWalletClient (storage
 // `native-filesystem`, paths inside the engine's directory) and as `engine` to createVoting.
+import { failureLatch } from './failure.js';
+
 const worker = name => new Worker(new URL(name, import.meta.url), { type: 'module' });
 const once = (target, label) => new Promise((resolve, reject) => {
   target.onmessage = ({ data }) => {
@@ -43,9 +45,10 @@ export async function createEngine({ wasm, directory = 'zcash-voting', maximumPa
     files.postMessage({ type: 'connect', port: port1, cell }, [port1]);
     return { port: port2, cell };
   };
-  let failure;
+  const latch = failureLatch();
   const spawner = target => {
-    target.onerror = event => { failure ??= new Error(`voting engine thread failed: ${event.message ?? ''}`); };
+    // A trapped engine thread (a panic aborts on WASI) fails the whole engine (#122).
+    target.onerror = event => latch.trip(event.message ?? 'an engine thread failed');
     return ({ data }) => {
       if (data?.type !== 'spawn') return;
       const thread = worker('./browser-thread.js');
@@ -75,17 +78,17 @@ export async function createEngine({ wasm, directory = 'zcash-voting', maximumPa
   };
   const open = () => {
     if (closed) throw new Error('voting engine closed');
-    if (failure) throw failure;
+    latch.check();
   };
   return Object.freeze({
     /** Calls the engine: runtime 0 for stateless calls. Resolves with the encoded result. */
     start(runtime, name, args) {
       open();
       const id = ++nextId;
-      return new Promise((resolve, reject) => {
+      return latch.guard(new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
         host.postMessage({ type: 'start', id, runtime, name, args });
-      });
+      }));
     },
     /** For the SDK (runtime.engine): serves a wallet owner over `port` in the engine. */
     connect(walletPort) {

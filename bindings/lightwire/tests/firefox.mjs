@@ -5,8 +5,10 @@ async function runFirefox() {
   const { spawn } = await import('node:child_process');
   const { createHash } = await import('node:crypto');
   const assert = (await import('node:assert/strict')).default;
-  const logs = process.env.LIGHTWIRE_LOGS ?? '/home/jack/zakura-lightwire-logs';
-  const scratch = process.env.LIGHTWIRE_SCRATCH ?? '/home/jack/zakura-lightwire-scratch';
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const logs = process.env.LIGHTWIRE_LOGS ?? mkdtempSync(join(tmpdir(), 'lightwire-logs-'));
+  const scratch = process.env.LIGHTWIRE_SCRATCH ?? mkdtempSync(join(tmpdir(), 'lightwire-scratch-'));
   const report = { ok: false, started: new Date().toISOString(), runnerPid: process.pid,
     node: process.versions.node, cleanup: { errors: [] }, trace: [], identities: {} };
   let watcher, profile, sessionRequested = false;

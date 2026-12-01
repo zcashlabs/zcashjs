@@ -5,6 +5,8 @@ earlier revisions were built and accepted, not the current workflow. Current bui
 instructions are in [BUILDING.md](BUILDING.md). The Python build scripts it mentions
 (`build.py`, `build-wallet.py`, `build-views.py`, `lightwire/prepare-cache.py` and their
 guard tests) were replaced by `cargo xtask` and removed (#126); they remain in git history.
+Paths below are written relative to `$WORKSPACE`, the qualifying machine's workspace; the
+logs and scratch directories they name are not part of this repository.
 
 Rust bindings for the pinned Zakura wallet stack, consumed by zcash.js: one shared core
 (`crates/core`) with a WebAssembly front-end (`crates/wasm`, Node and browsers) and a
@@ -52,20 +54,21 @@ Use installed stable Rust with wasm32-unknown-unknown, Node, and the approved
 bindgen binary pinned by SHA-256 in `build.py`. No tool installation or download
 occurs. Seed an owned scratch Cargo registry with the 143 exact lock-checksummed
 crate archives and matching existing registry index (this run records that copy
-in `/home/jack/zakura-transaction-bindings-logs/cache-provenance.json`). Never write to
+in `$WORKSPACE/zakura-transaction-bindings-logs/cache-provenance.json`). Never write to
 another worker's or global cache. All output/cache/log paths must be external.
 
 ```sh
-REPRO=$(mktemp -d /home/jack/zakura-transaction-bindings-scratch/producer-repro.XXXXXX)
+# Historical (removed script); build today with `cargo xtask build` (BUILDING.md).
+REPRO=$(mktemp -d $WORKSPACE/zakura-transaction-bindings-scratch/producer-repro.XXXXXX)
 git worktree add --detach "$REPRO/source" acaf7069e466c82ce1be2c45ebafb75a92b59ee9
-python3 "$REPRO/source/build.py" /home/jack/zakura-transaction-bindings-scratch "$REPRO/packet"
+python3 "$REPRO/source/build.py" $WORKSPACE/zakura-transaction-bindings-scratch "$REPRO/packet"
 ```
 
 These commands reproduce the selected producing revision from a detached checkout,
 with a new, nonexistent packet destination. Later documentation commits do not
 produce the selected binaries. Exact reproduction requires the recorded installed
 tools, locked inputs and same Cargo cache root
-`/home/jack/zakura-transaction-bindings-scratch/cargo`: dependency panic paths embed
+`$WORKSPACE/zakura-transaction-bindings-scratch/cargo`: dependency panic paths embed
 that location in WASM. Moving the cache can change WASM bytes even with identical
 sources and tools (independent review S1). The selected normal/`-OO` equality is
 for this same cache root. Reuse it only within its authorized ownership.
@@ -126,7 +129,7 @@ V4 rejection. The 13 test-only vectors are exact copies of accepted SDK
 `26cb21c3733ff8a57b4c99310cfb73331d6376a80a065513932349b497cfbd74`.
 Common source is published 1.0.0 at `f4526b0fa86406589732c8fb3849855fb92c43a2`;
 the independent qualification report is
-`/home/jack/zcash-transaction-codec-logs/review/REPORT-r2.md`.
+`$WORKSPACE/zcash-transaction-codec-logs/review/REPORT-r2.md`.
 
 This is a byte/identity codec. It does not validate signatures, proofs, consensus,
 activation, fee/expiry policy or spendability. It does not construct/sign/edit
@@ -138,12 +141,12 @@ Input bounding is not a complete execution-time/memory or panic-recovery budget.
 Selected producing commit: `acaf7069e466c82ce1be2c45ebafb75a92b59ee9`;
 build metadata SHA256
 `09ae852de689eb47fba35dfefaae81397d280f5c2542bccdee9747954efad575`.
-The packets `/home/jack/zakura-transaction-bindings-scratch/packet-final` and
-`/home/jack/zakura-transaction-bindings-scratch/packet-final-OO` are byte-identical,
+The packets `$WORKSPACE/zakura-transaction-bindings-scratch/packet-final` and
+`$WORKSPACE/zakura-transaction-bindings-scratch/packet-final-OO` are byte-identical,
 including metadata. Native and actual generated Node checks pass.
 
 The selected consumer package is
-`/home/jack/zakura-transaction-bindings-scratch/coordinator-final-1`, produced from
+`$WORKSPACE/zakura-transaction-bindings-scratch/coordinator-final-1`, produced from
 SDK runtime source `2c6c9c23b954662750d664aed323d48c19174213`, with SHA256SUMS digest
 `dbf2c6891e73f69ae256f1e3ce6f756b7d7a68bb67c47123fc79a5e01cd89e18`.
 SDK Node and actual parent Firefox execution passed: 196 network cases,
@@ -153,20 +156,20 @@ transaction controls. Its nonisolated page did not expose SharedArrayBuffer;
 the six shared-store controls are Node evidence.
 
 Actual Firefox receipt:
-`/home/jack/zakura-transaction-bindings-logs/browser/firefox-1789157899032.json`;
-parent log: `/home/jack/zakura-transaction-bindings-logs/coordinator-browser-final.log`.
+`$WORKSPACE/zakura-transaction-bindings-logs/browser/firefox-1789157899032.json`;
+parent log: `$WORKSPACE/zakura-transaction-bindings-logs/coordinator-browser-final.log`.
 Session deletion, driver-group disappearance and server closure are all recorded
 true, with no cleanup error and `acceptInsecureCerts: false`.
 The SDK consumer README's fresh `mktemp` verification/preparation commands select
 `packet-final`; parent verified them in `coordinator-doc-repro.log`.
 
 Final coordinator R1 documentation closure and command record:
-`/home/jack/zakura-transaction-bindings-logs/fixes/REPORT.md` and
-`/home/jack/zakura-transaction-bindings-logs/fixes/CLIresult.md`.
+`$WORKSPACE/zakura-transaction-bindings-logs/fixes/REPORT.md` and
+`$WORKSPACE/zakura-transaction-bindings-logs/fixes/CLIresult.md`.
 The original worker `REPORT.md` and `checkpoint.md`, obsolete packets and failed
 browser attempt remain immutable historical evidence; its final `CLIresult.md`
 is absent and its exit status is unknown. No worker restart is inferred or needed.
-Independent review under `/home/jack/zakura-transaction-bindings-logs/review/`
+Independent review under `$WORKSPACE/zakura-transaction-bindings-logs/review/`
 qualified the bounded runtime checks but held final acceptance for R1.
 This documentation fix still requires fresh independent review for R1 acceptance.
 No push, merge, publication or deployment.
@@ -192,10 +195,11 @@ Close errors remain errors, including VFS close errors SQLite itself may ignore.
 Build from committed sources, with the existing cache copied into the assigned scratch `cargo` directory:
 
 ```sh
-python3 -O build-wallet.py /home/jack/zakura-wallet-storage-scratch/NEW_BUILD
+# Historical (removed script); build today with `cargo xtask build` (BUILDING.md).
+python3 -O build-wallet.py $WORKSPACE/zakura-wallet-storage-scratch/NEW_BUILD
 ```
 
-The builder runs actual native migrations, unchanged primitive Node tests, actual generated wallet WASM lifecycle/fault tests, process-crash recovery and an import/memory audit. It preserves failed stages and complete provenance. Browser execution requires the ordinary host command `node tests/wallet-firefox.mjs NEW_BUILD/bundle` with the existing packaged Firefox/geckodriver. Workspace loopback denial is not browser evidence; see the external `REPORT.md` and `checkpoint.md` in `/home/jack/zakura-wallet-storage-logs` for exact run status and the hash-pinned parent command. Injected I/O/quota faults, native quota exhaustion and UA eviction are separate claims; the latter two are not established here.
+The builder runs actual native migrations, unchanged primitive Node tests, actual generated wallet WASM lifecycle/fault tests, process-crash recovery and an import/memory audit. It preserves failed stages and complete provenance. Browser execution requires the ordinary host command `node tests/wallet-firefox.mjs NEW_BUILD/bundle` with the existing packaged Firefox/geckodriver. Workspace loopback denial is not browser evidence; see the external `REPORT.md` and `checkpoint.md` in `$WORKSPACE/zakura-wallet-storage-logs` for exact run status and the hash-pinned parent command. Injected I/O/quota faults, native quota exhaustion and UA eviction are separate claims; the latter two are not established here.
 
 [Source/backend/VFS provenance](wallet-host/PROVENANCE.md). This bounded candidate stops for independent review, without claiming acceptance of issues #2, #4 or #5.
 

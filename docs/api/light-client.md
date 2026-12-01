@@ -53,6 +53,12 @@ export function connectLight(network: Network, endpoint: string) {
 }
 ```
 
+`timeoutMs` bounds each unary request as a whole. For streams it bounds each wait for
+the server's next message, so a long block range completes as long as messages keep
+arriving, and time your code spends between pulls is never counted. `streamMempool`
+is timed only until its response opens. After that it stays open until the server ends
+it at the next block, which can be minutes; cancel it with `signal` when you're done.
+
 Creation is lazy; the first use performs the handshake. Server identity and network evidence must match your configured network.
 
 Handshake errors identify a chain-name/address-encoding disagreement, a Sapling

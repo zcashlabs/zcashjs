@@ -16,7 +16,7 @@ PR #178 merged the fixes at `8aa6e41ecf3d2e7971635189f80e1b8afb920f84`.
 GitHub PR checks, explicit workflow checks, and post-merge main checks passed.
 
 Exact post-merge artifact:
-`/home/jack/zcash-package-consumer-TFjoGs/zcashlabs-zcash.js-0.1.0-rc.2.tgz`
+`$WORKSPACE/zcash-package-consumer-TFjoGs/zcashlabs-zcash.js-0.1.0-rc.2.tgz`
 
 SHA-256: `f6ae0df7944d4362759c165af044558e68121bcb34ca1fea2599bb4c833b17fd`.
 Size: 59,863,855 bytes packed / 86,321,467 unpacked.
@@ -33,7 +33,7 @@ observation-only polling, and defers unspent enhancement when the source view
 moves beyond the finite scan target. Permanent evidence conflicts remain errors.
 The fresh post-merge Node acceptance passed in one uninterrupted process from
 2026-09-20 22:19:00 UTC to 22:22:28 UTC. Its independent application is retained at
-`/home/jack/zcash-rc2-testnet.dLZ6EN`; `result.json` records the audit. It installed
+`$WORKSPACE/zcash-rc2-testnet.dLZ6EN`; `result.json` records the audit. It installed
 the exact tarball above, not a source link or the published rc.1.
 
 - Fresh Ironwood-only A/B wallets; 300,000 zat funding from the authorized existing
@@ -67,7 +67,7 @@ instructions agree; `private` is removed and publishConfig defaults to public
 access on npm with the `next` tag. No publication was performed.
 
 Exact tested artifact:
-`/home/jack/zcash-package-consumer-IL8mxE/zcashlabs-zcash.js-0.1.0-rc.1.tgz`
+`$WORKSPACE/zcash-package-consumer-IL8mxE/zcashlabs-zcash.js-0.1.0-rc.1.tgz`
 
 SHA-256: `bd47e04bcd2c1dd5b9ed75df83684790720c10a8a4027690c50df6b6479f358e`.
 Size: 59,863,523 bytes packed / 86,318,679 unpacked.
@@ -97,7 +97,7 @@ See [owner handoff](single-import-handoff.md) for the exact publication command.
 Owner asked to set aside the live endpoint blocker and finish package assembly.
 The latest installable development tarball is:
 
-`/home/jack/zcash-package-consumer-ZvkClr/zcashlabs-zcash.js-0.0.0.tgz`
+`$WORKSPACE/zcash-package-consumer-ZvkClr/zcashlabs-zcash.js-0.0.0.tgz`
 
 SHA-256: `2dc77d28d8d9444acef6d1b71cfb3d1fc9c6378f6f432f982fac2a0b983892a3`.
 Size: 59,863,396 bytes packed / 86,318,270 unpacked.
@@ -165,7 +165,7 @@ authoritative absence as `NOT_FOUND` (5), while retaining genuine backend errors
 No server deployment/change or validation bypass was performed.
 
 Private retained application/profile and receipts:
-`/home/jack/zcash-testnet-acceptance-20260920/` (`browser-roundtrip.mjs`,
+`$WORKSPACE/zcash-testnet-acceptance-20260920/` (`browser-roundtrip.mjs`,
 `browser-app.mjs`, `browser-funding.mjs`, `private/browser-*`). Run
 `node browser-roundtrip.mjs --inspect-only` for local retained-operation inspection;
 it does not submit funds. After endpoint correction, inspect expiry and resume the
@@ -219,7 +219,7 @@ hash comparison alone cannot prove its cause. Unexplained native rejections rema
 errors, not an excuse to bypass validation or claim every provider failure fixed.
 
 Final documentation/notice candidate:
-`/home/jack/zcash-package-consumer-mebHQF/zcashlabs-zcash.js-0.0.0.tgz`, SHA-256
+`$WORKSPACE/zcash-package-consumer-mebHQF/zcashlabs-zcash.js-0.0.0.tgz`, SHA-256
 `30c9f1682047f8b530b213300ccb7de74a951adc0e45ab668b07e69918bf4587`;
 59,870,216 bytes packed / 86,336,861 unpacked. Clean installed Node checks passed.
 Its distributed `dist` tree is byte-identical to the live runtime-fix candidate;
@@ -267,7 +267,7 @@ The owner publication checklist is [the handoff](single-import-handoff.md).
   SHA-256 `be375d498d52fc64e12056139dca86aa6d4087fe73c5d6fc8154ae1f7ebbd145`.
   This supersedes the earlier candidates documented below; final-candidate
   installed Node verification passed. No npm release has been published.
-- Fresh normal npm installation: `/home/jack/zcash-package-consumer-9G2LwO`.
+- Fresh normal npm installation: `$WORKSPACE/zcash-package-consumer-9G2LwO`.
   Candidate tarball SHA-256:
   `942854df5de6c6499efba909325e720dc579823ba50d662886232fb095979700`.
   Size: 59,866,516 bytes packed / 86,326,298 unpacked. No browser run in this pass.
@@ -307,9 +307,9 @@ The owner publication checklist is [the handoff](single-import-handoff.md).
   Both used identical manifest/engine bytes and default runtime/proving settings.
   These forced-GC snapshots do not measure peak/proving memory or browser memory,
   and are not a general performance/no-regression guarantee. Evidence:
-  `/home/jack/zcash-package-consumer-xM3aRA/memory-comparison.json`.
+  `$WORKSPACE/zcash-package-consumer-xM3aRA/memory-comparison.json`.
 - Latest metadata/notice candidate was packed with the normal prepack checks and
-  installed successfully in `/home/jack/zcash-package-consumer-DorthF`.
+  installed successfully in `$WORKSPACE/zcash-package-consumer-DorthF`.
   Tarball SHA-256 `fe366c180cc273111b27daa0ab78f21724c98dab5753cad3e9c5017af8a554fe`;
   59,868,747 packed bytes / 86,330,213 unpacked bytes. Regression: 576 passed,
   one optional TLS skip, zero failures (577 total). The current package remains
@@ -317,7 +317,7 @@ The owner publication checklist is [the handoff](single-import-handoff.md).
 - The same-engine comparison was repeated against this exact latest tarball:
   median open-wallet RSS was 353,755,136 bundled versus 359,567,360 HTTPS bytes,
   again with zero versus six runtime-asset requests. Full paired observations:
-  `/home/jack/zcash-package-consumer-DorthF/memory-comparison.json`.
+  `$WORKSPACE/zcash-package-consumer-DorthF/memory-comparison.json`.
 - This exact tarball was also installed into the independent testnet project.
   Its public-API `confirm` command reopened the existing owner-directed payment
   and reached `complete` at 47 confirmations, retaining the original exact-byte
@@ -467,13 +467,13 @@ the distributions' MIT/Apache notices are retained in `licenses/SAPLING-PARAMETE
   runs public wallet import/address/balance/OPFS reopen in real Firefox 156.
   It passed without runtime overrides. No wallet/proving files were fetched on
   initial import; no proving parameters were fetched by the read-only workflow.
-  Evidence: `/home/jack/zcash-package-consumer-Coach3/result.json`.
+  Evidence: `$WORKSPACE/zcash-package-consumer-Coach3/result.json`.
 - That candidate measured 59,814,757 packed bytes / 86,210,062 unpacked bytes.
   Unminified application JS: 651,145 bytes; lazy codec JS: 3,989,094 bytes;
   wallet WASM: 21,149,840 bytes; proving parameters: 51,551,256 bytes.
   These are measured sizes, not a before/after memory or performance comparison.
 - The latest verified-receipt candidate passed another independent Node/Firefox
-  installation at `/home/jack/zcash-package-consumer-8wbK1V/result.json`.
+  installation at `$WORKSPACE/zcash-package-consumer-8wbK1V/result.json`.
   Tarball SHA-256: `e4a08344a66b7d01d8686737c479d7beb2352885cac7ded99e998934169a1da2`;
   packed 59,866,659 bytes, unpacked 86,329,500 bytes. Browser asset sizes are
   unchanged. Forced-GC Node 26.8.1/Linux x64 RSS snapshots were 47,190,016 bytes
@@ -483,7 +483,7 @@ the distributions' MIT/Apache notices are retained in `licenses/SAPLING-PARAMETE
 - Bundled proving loads passed offline integrity verification, corrupted proving
   bytes were rejected, and the existing canonical memory/persistent-cache test
   passed with actual parameters (4 targeted tests, no skips).
-- Fresh installed testnet project: `/home/jack/zcash-testnet-acceptance-20260920`.
+- Fresh installed testnet project: `$WORKSPACE/zcash-testnet-acceptance-20260920`.
   Its public SDK handshake reached testnet tip 4,370,653. Two fresh independently
   keyed persistent wallets were created and subsequently synced to 4,370,664/665,
   with zero balances. Recovery material is private and never copied into this repo.

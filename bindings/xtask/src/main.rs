@@ -46,7 +46,9 @@ fn run() -> Result<()> {
             let mut targets = vec!["android".to_string(), "ios".to_string()];
             let mut variant = mobile::Variant::Wallet;
             while let Some(option) = args.next() {
-                let value = args.next().ok_or_else(|| format!("missing value for {option}"))?;
+                let value = args
+                    .next()
+                    .ok_or_else(|| format!("missing value for {option}"))?;
                 match option.as_str() {
                     "--output" => output = value.into(),
                     "--cache" => cache = value.into(),

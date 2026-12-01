@@ -180,8 +180,23 @@ function engineTransport(value: unknown): NativeTransport | EngineHost {
     },
   }));
 }
+// Storage records walletStorage produced. They own their key copy, so normalizing one
+// again returns it as-is instead of copying the key once more (#113).
+const normalized = new WeakSet<object>();
+const owned = (storage: WalletStorage): WalletStorage => {
+  if (storage.kind !== 'memory' && storage.encryptionKey) normalized.add(storage);
+  return storage;
+};
+/** Zeroes the SDK's own copy of a storage key; a no-op for caller records or no key. */
+export function clearStorageKey(storage: WalletStorage | undefined) {
+  if (!storage || !normalized.has(storage) || storage.kind === 'memory') return;
+  const key = storage.encryptionKey;
+  // A key moved to the worker is detached here: nothing is left to clear.
+  if (key && key.buffer.byteLength !== 0) key.fill(0);
+}
 /** `native`: the wallet runs on a native engine (React Native, or `runtime.engine`). */
 export function walletStorage(value: unknown, native = reactNative): WalletStorage {
+  if (typeof value === 'object' && value !== null && normalized.has(value)) return value as WalletStorage;
   const storage = record(value, ['kind', 'path', 'name', 'encryptionKey']);
   if (native && storage.kind !== 'memory') {
     if (storage.kind !== 'native-filesystem') throw unavailable();
@@ -191,7 +206,7 @@ export function walletStorage(value: unknown, native = reactNative): WalletStora
       || !path.startsWith('/') || path.length > 4096 || path.includes('\0')) throw invalidArgument();
     return key === undefined
       ? { kind: 'native-filesystem', path }
-      : { kind: 'native-filesystem', path, encryptionKey: Uint8Array.from(key) };
+      : owned({ kind: 'native-filesystem', path, encryptionKey: Uint8Array.from(key) });
   }
   if (storage.kind !== 'memory' && storage.kind !== (node ? 'node-filesystem' : 'browser-opfs')) throw unavailable();
   if (storage.kind === 'memory') {
@@ -207,11 +222,11 @@ export function walletStorage(value: unknown, native = reactNative): WalletStora
   if (!node) {
     return key === undefined
       ? { kind: 'browser-opfs', name }
-      : { kind: 'browser-opfs', name, encryptionKey: Uint8Array.from(key) };
+      : owned({ kind: 'browser-opfs', name, encryptionKey: Uint8Array.from(key) });
   }
   return key === undefined
     ? { kind: 'node-filesystem', path: name }
-    : { kind: 'node-filesystem', path: name, encryptionKey: Uint8Array.from(key) };
+    : owned({ kind: 'node-filesystem', path: name, encryptionKey: Uint8Array.from(key) });
 }
 
 /** Browser capabilities only; this does not qualify a threaded artifact. */
@@ -415,6 +430,8 @@ export async function openWalletRuntime(
   } finally {
     clearTimeout(deadline);
     pending.close();
+    // The worker owns (and zeroes) the key now; this copy is moved or no longer needed.
+    clearStorageKey(storage);
   }
 }
 
@@ -643,6 +660,12 @@ async function createOwner(
           : undefined;
         if (ledger) ledgers.add(ledger);
         try {
+          // The key's own buffer moves to the worker instead of being copied (#113).
+          const key = storage.kind === 'memory' ? undefined : storage.encryptionKey;
+          const moved = key && normalized.has(storage) && key.byteOffset === 0
+            && key.buffer instanceof ArrayBuffer && key.buffer.byteLength === key.length
+            ? [key.buffer]
+            : [];
           const opened = await request({
             type: 'open',
             storage,
@@ -654,7 +677,7 @@ async function createOwner(
             parameters,
             genesis,
             port: channel.port2,
-          }, [channel.port2]);
+          }, [channel.port2, ...moved]);
           check();
           if (opened?.type !== 'opened') {
             stop(mismatch());

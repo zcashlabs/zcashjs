@@ -186,7 +186,7 @@ where
     }
     Ok((value, known))
 }
-fn state<D: WalletRead>(
+pub(super) fn state<D: WalletRead>(
     db: &D,
     ext: &ExtensionTransaction<'_>,
     p: &crate::Document,
@@ -458,9 +458,18 @@ fn adopt_policy(
     max: i64,
     interval: i64,
 ) -> Result<()> {
-    ext.execute("INSERT INTO ext_wallet_submission(operation,step) VALUES(?1,?2) ON CONFLICT(operation,step) DO NOTHING",params![operation,index])?;
+    // Advance the revision only when the stored policy changes: the automatic retry loop
+    // adopts the same policy on every call, and proposals, scan plans and cursors depend on
+    // the revision (#108).
+    let policy = |ext: &ExtensionTransaction<'_>| -> rusqlite::Result<(Option<i64>, Option<i64>, Option<i64>)> {
+        ext.query_row("SELECT max_attempts,min_interval,next_eligible FROM ext_wallet_submission WHERE operation=?1 AND step=?2", params![operation, index], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    };
+    let inserted = ext.execute("INSERT INTO ext_wallet_submission(operation,step) VALUES(?1,?2) ON CONFLICT(operation,step) DO NOTHING",params![operation,index])? == 1;
+    let before = policy(ext)?;
     ext.execute("UPDATE ext_wallet_submission SET max_attempts=CASE WHEN max_attempts IS NULL THEN ?3 ELSE min(max_attempts,?3) END,min_interval=CASE WHEN min_interval IS NULL THEN ?4 ELSE max(min_interval,?4) END,next_eligible=CASE WHEN last_start IS NULL THEN NULL ELSE last_start+max(COALESCE(min_interval,0),?4) END WHERE operation=?1 AND step=?2",params![operation,index,max,interval])?;
-    super::revision::advance(ext)?;
+    if inserted || policy(ext)? != before {
+        super::revision::advance(ext)?;
+    }
     Ok(())
 }
 fn begin<D: WalletRead>(
@@ -730,7 +739,7 @@ pub fn payment_call(
                     let position=sequence(&input,"afterSequence")?;
                     let high:i64=ext.query_row("SELECT COALESCE(MAX(sequence),0) FROM ext_wallet_proposals",[],|r|r.get(0))?;
                     if position>high{return Err("INVALID_ARGUMENT".into());}
-                    ext.execute("UPDATE ext_wallet_submission_meta SET position=?1 WHERE id=1",[position])?;super::revision::advance(ext)?;
+                    if ext.execute("UPDATE ext_wallet_submission_meta SET position=?1 WHERE id=1 AND position!=?1",[position])?>0{super::revision::advance(ext)?;}
                     return Ok(json!({"revision":super::revision::read(ext)?,"observationPosition":position.to_string()}));
                 }
                 let operation=string(&input,"operationId")?;let raw=id(operation)?;
@@ -765,15 +774,18 @@ pub fn payment_call(
                         let index=step(&input)?;
                         let finalized=super::pczt_finalize::read_step(ext,&p,operation,index)?;if finalized.is_null(){return Err("NOT_FINALIZED".into());}
                         let mut observed=observation(&input,&finalized["txid"])?;
-                        let prior:Option<String>=ext.query_row("SELECT CASE WHEN length(observation)<=8192 THEN observation END FROM ext_wallet_submission WHERE operation=?1 AND step=?2",params![raw,index],|r|r.get(0)).optional()?.flatten();
-                        if let Some(prior)=prior {
-                            let prior=parse(&prior)?;
+                        let prior_text:Option<String>=ext.query_row("SELECT CASE WHEN length(observation)<=8192 THEN observation END FROM ext_wallet_submission WHERE operation=?1 AND step=?2",params![raw,index],|r|r.get(0)).optional()?.flatten();
+                        if let Some(prior)=&prior_text {
+                            let prior=parse(prior)?;
                             let inclusion=if !prior["inclusion"].is_null(){&prior["inclusion"]}else{&prior["priorInclusion"]};
                             if !inclusion.is_null(){observed["priorInclusion"]=inclusion.clone();}
                         }
                         let(observed,_)=checked_observation(db,&observed)?;
-                        if ext.execute("INSERT INTO ext_wallet_submission(operation,step,observation,observation_sequence) VALUES(?1,?3,?2,1) ON CONFLICT(operation,step) DO UPDATE SET observation=excluded.observation,observation_sequence=observation_sequence+1 WHERE observation_sequence<9223372036854775807",params![raw,observed.to_string(),index])?!=1{return Err("RESOURCE_LIMIT".into());}
-                        super::revision::advance(ext)?;
+                        let text=observed.to_string();
+                        if ext.execute("INSERT INTO ext_wallet_submission(operation,step,observation,observation_sequence) VALUES(?1,?3,?2,1) ON CONFLICT(operation,step) DO UPDATE SET observation=excluded.observation,observation_sequence=observation_sequence+1 WHERE observation_sequence<9223372036854775807",params![raw,text,index])?!=1{return Err("RESOURCE_LIMIT".into());}
+                        // The sequence always moves (retries need a fresh observation); the
+                        // revision only when what was observed changed (#108).
+                        if prior_text.as_deref()!=Some(text.as_str()){super::revision::advance(ext)?;}
                     },
                     "payment_attempt_finish"=>{
                         let attempt=id(string(&input,"attemptId")?)?;let outcome=string(&input,"outcome")?;

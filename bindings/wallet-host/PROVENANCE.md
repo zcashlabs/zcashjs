@@ -1,6 +1,6 @@
 # Private storage source provenance
 
-Adapted from read-only `/home/jack/zcash.js/qualification/storage` at SDK commit `37cd3ca56dd639f127074136c3b5129706a0415d`. This identifies inspected source, not acceptance of this production adaptation.
+Adapted from the zcash.js repository's read-only `qualification/storage` at SDK commit `37cd3ca56dd639f127074136c3b5129706a0415d`. This identifies inspected source, not acceptance of this production adaptation.
 
 | Input | SHA-256 |
 |---|---|

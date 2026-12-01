@@ -14,8 +14,20 @@ export function streamingUnavailable() {
     'Streaming responses require a fetch implementation with ReadableStream bodies (transportOptions.fetch).');
 }
 
-/** Returns undefined when the response carries no body at all. */
-export function bodyReader(response: Response, streaming: boolean): BodyReader | undefined {
+function overLimit() {
+  return failure('RESOURCE_LIMIT', 'transport', 'configure', 'Response exceeds the configured byte limit.');
+}
+
+// Buffered bodies are delivered in slices, so per-chunk caps meant for streams do not
+// reject a large buffered response that the total limits allow (#116).
+const SLICE = 64 * 1024;
+
+/** Returns undefined when the response carries no body at all. `maxBytes` bounds a body
+ * that must be buffered: a declared Content-Length over it is refused before reading.
+ * A buffered body without one is held by the platform's fetch before it reaches the
+ * SDK, so only a streaming fetch bounds memory against an untrusted server (#116).
+ */
+export function bodyReader(response: Response, streaming: boolean, maxBytes: number): BodyReader | undefined {
   const body = response.body as ReadableStream<Uint8Array> | null | undefined;
   if (body && typeof body.getReader === 'function') {
     const reader = body.getReader();
@@ -31,18 +43,39 @@ export function bodyReader(response: Response, streaming: boolean): BodyReader |
   }
   if (streaming) throw streamingUnavailable();
   if (typeof response.arrayBuffer !== 'function') return undefined;
+  let declared: string | null | undefined;
+  try {
+    declared = response.headers?.get('content-length');
+  } catch { /* No usable headers: rely on the checks after buffering. */ }
+  if (declared != null && /^\d+$/.test(declared.trim()) && Number(declared.trim()) > maxBytes) throw overLimit();
   let pending: Promise<ArrayBuffer> | undefined;
-  let done = false;
+  let bytes: Uint8Array | undefined;
+  let offset = 0,
+    done = false;
   return {
     async read() {
       if (done) return { done: true, value: undefined };
-      pending ??= response.arrayBuffer();
-      const buffer = await pending;
-      done = true;
-      return buffer.byteLength ? { done: false, value: new Uint8Array(buffer) } : { done: true, value: undefined };
+      if (!bytes) {
+        pending ??= response.arrayBuffer();
+        const buffer = await pending;
+        if (done) return { done: true, value: undefined };
+        if (buffer.byteLength > maxBytes) {
+          done = true;
+          throw overLimit();
+        }
+        bytes = new Uint8Array(buffer);
+      }
+      if (offset >= bytes.length) {
+        done = true;
+        return { done: true, value: undefined };
+      }
+      const value = bytes.subarray(offset, offset + SLICE);
+      offset += value.length;
+      return { done: false, value };
     },
     cancel() {
       done = true;
+      bytes = undefined;
     },
   };
 }

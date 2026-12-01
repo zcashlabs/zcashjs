@@ -222,3 +222,33 @@ for (const [status, code, recovery, retryable] of [
     return true;
   });
 });
+
+// #115: streams time each wait for the server, not the whole stream.
+test('streams time each message, not the stream or the consumer (#115)', async t => {
+  const create = await fixture(t, async (method, call) => {
+    if (method === 'GetBlockRange') {
+      for (let i = 0; i < 6; i++) { call.write(Buffer.from([i])); await delay(30); }
+      call.end();
+    } else if (method === 'GetSubtreeRoots') {
+      call.write(Buffer.from([1])); call.write(Buffer.from([2])); call.end();
+    } else if (method === 'GetMempoolStream') {
+      call.sendMetadata(new Metadata());
+      await delay(150);
+      call.write(Buffer.from([9])); call.end();
+    }
+  });
+  const steady = [];
+  for await (const message of create({ timeoutMs: 80 }).stream(args('GetBlockRange'))) steady.push(message[0]);
+  assert.deepEqual(steady, [0, 1, 2, 3, 4, 5], 'a stream longer than timeoutMs completes');
+  const slow = [];
+  for await (const message of create({ timeoutMs: 50 }).stream(args('GetSubtreeRoots'))) { slow.push(message[0]); await delay(80); }
+  assert.deepEqual(slow, [1, 2], 'consumer time between pulls is not counted');
+  const mempool = [];
+  for await (const message of create({ timeoutMs: 50 }).stream(args('GetMempoolStream'))) mempool.push(message[0]);
+  assert.deepEqual(mempool, [9], 'an open mempool stream waits for the next block');
+});
+
+test('a mempool stream that never opens still times out (#115)', async t => {
+  const create = await fixture(t, () => {});
+  await assert.rejects(create({ timeoutMs: 50 }).stream(args('GetMempoolStream')).next(), code('TIMEOUT'));
+});

@@ -263,7 +263,22 @@ function messages(url: string, args: Args<LightUnaryMethod | LightStreamMethod>,
   let reader: BodyReader | undefined;
   let response: Response | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let started: number | undefined;
+  let started = false,
+    deadline: number | undefined;
+  // Unary calls have one deadline. Streams time each wait for the server's next message,
+  // not the consumer's time between pulls; the mempool stream, which stays silent until
+  // the next block by design, is timed only until its response opens (#115).
+  const streaming = streamMethods.has(args.method as LightStreamMethod);
+  let watched = true;
+  function arm() {
+    clearTimeout(timer);
+    deadline = performance.now() + options.timeoutMs;
+    timer = setTimeout(() => stop(timeout()), options.timeoutMs);
+  }
+  function disarm() {
+    clearTimeout(timer);
+    deadline = undefined;
+  }
   let finished = false,
     busy = false,
     cleaned = false;
@@ -287,7 +302,7 @@ function messages(url: string, args: Args<LightUnaryMethod | LightStreamMethod>,
     void iterator.return(undefined).catch(() => { });
   }
   function check() {
-    if (!stopped && started !== undefined && performance.now() - started >= options.timeoutMs) stop(timeout());
+    if (!stopped && deadline !== undefined && performance.now() >= deadline) stop(timeout());
     if (stopped) throw stopped;
   }
   async function bounded<T>(promise: Promise<T>): Promise<T> {
@@ -330,15 +345,20 @@ function messages(url: string, args: Args<LightUnaryMethod | LightStreamMethod>,
         if (stopped || finished) void value.body?.cancel().catch(() => { });
         return value;
       }));
+      if (args.method === 'GetMempoolStream') {
+        watched = false;
+        disarm();
+      }
       const headersOnly = responseStatus(current, limits);
       if (!current.body && headersOnly) return;
-      reader = bodyReader(current, streamMethods.has(args.method as LightStreamMethod));
+      reader = bodyReader(current, streamMethods.has(args.method as LightStreamMethod), limits.wireBytes);
       if (!reader) {
         if (headersOnly) return;
         throw protocol();
       }
       for await (const payload of decodeFrames(responseChunks(), limits, headersOnly)) {
         check();
+        if (streaming) disarm(); // the consumer holds the stream until its next pull
         yield payload;
         check();
       }
@@ -357,14 +377,15 @@ function messages(url: string, args: Args<LightUnaryMethod | LightStreamMethod>,
       if (busy) throw invalidArgument();
       busy = true;
       try {
-        if (started === undefined) {
-          started = performance.now();
+        const first = !started;
+        if (first) {
+          started = true;
           if (args.signal) {
             currentAddListener.call(args.signal, 'abort', onAbort, { once: true });
             if (signalAborted.call(args.signal)) stop(aborted());
           }
-          if (!stopped) timer = setTimeout(() => stop(timeout()), options.timeoutMs);
         }
+        if (!stopped && (first || streaming && watched)) arm();
         check();
         const result = await iterator.next();
         if (result.done) {

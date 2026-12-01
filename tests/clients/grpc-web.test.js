@@ -258,10 +258,12 @@ test('abort/deadline cancel a paused iterator and pre-abort prevents dispatch; c
   await iterator.next(); controller.abort('private-secret'); await delay(10);
   assert.equal(cancelled, 1);
   await assert.rejects(iterator.next(), { code: 'ABORTED' });
+  // A consumer's pause is not timed (#115); its next pull times out waiting on the server.
   const expired = stream(create(undefined, { timeoutMs: 15 }));
   await expired.next(); await delay(40);
-  assert.equal(cancelled, 2);
+  assert.equal(cancelled, 1);
   await assert.rejects(expired.next(), { code: 'TIMEOUT' });
+  assert.equal(cancelled, 2);
   const blocked = stream(create(undefined, { timeoutMs: 20 }));
   await blocked.next();
   const pending = blocked.next();
@@ -546,4 +548,36 @@ test('every byte is classified as a base64 symbol, pad or invalid, and nonzero p
       else await assert.rejects(collect(stream(create())), { code: 'PROTOCOL_MISMATCH' }, quartet);
     }
   }
+});
+
+// #115: streams time each wait for the server, not the whole stream.
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+function paced(messages, gapMs, firstMs = 0) {
+  const encoder = new TextEncoder();
+  let index = 0;
+  return new ReadableStream({
+    async pull(controller) {
+      await pause(index === 0 ? firstMs : gapMs);
+      if (index < messages.length) controller.enqueue(encoder.encode(base64(frame(new Uint8Array(messages[index++])))));
+      else { controller.enqueue(encoder.encode(base64(trailer('grpc-status: 0')))); controller.close(); }
+    },
+  });
+}
+const pacedFetch = (...shape) => async () => new Response(paced(...shape), { headers: { 'content-type': media } });
+
+test('streams time each message, not the stream or the consumer (#115)', async () => {
+  const steady = create(undefined, { timeoutMs: 80, fetch: pacedFetch([[0], [1], [2], [3], [4], [5]], 30) });
+  assert.deepEqual(await collect(stream(steady)), [[0], [1], [2], [3], [4], [5]], 'longer than timeoutMs');
+  const slow = [];
+  for await (const value of stream(create(undefined, { timeoutMs: 50, fetch: pacedFetch([[1], [2]], 0) }))) {
+    slow.push([...value]); await pause(80);
+  }
+  assert.deepEqual(slow, [[1], [2]], 'consumer time between pulls is not counted');
+  const mempool = create(undefined, { timeoutMs: 50, fetch: pacedFetch([[9]], 0, 150) });
+  assert.deepEqual(await collect(mempool.stream({ method: 'GetMempoolStream', request: new Uint8Array() })), [[9]],
+    'an open mempool stream waits for the next block');
+  const stalled = create(undefined, { timeoutMs: 50, fetch: pacedFetch([[1]], 0, 200) });
+  await assert.rejects(collect(stream(stalled)), { code: 'TIMEOUT' }, 'a silent block stream still times out');
+  const neverOpens = create(undefined, { timeoutMs: 50, fetch: () => new Promise(() => {}) });
+  await assert.rejects(neverOpens.stream({ method: 'GetMempoolStream', request: new Uint8Array() }).next(), { code: 'TIMEOUT' });
 });
