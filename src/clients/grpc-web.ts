@@ -351,7 +351,7 @@ function messages(url: string, args: Args<LightUnaryMethod | LightStreamMethod>,
       }
       const headersOnly = responseStatus(current, limits);
       if (!current.body && headersOnly) return;
-      reader = bodyReader(current, streamMethods.has(args.method as LightStreamMethod));
+      reader = bodyReader(current, streamMethods.has(args.method as LightStreamMethod), limits.wireBytes);
       if (!reader) {
         if (headersOnly) return;
         throw protocol();

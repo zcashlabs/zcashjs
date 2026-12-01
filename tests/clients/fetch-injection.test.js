@@ -78,3 +78,23 @@ test('the light endpoint shorthand accepts and uses transportOptions.fetch (#104
   await assert.rejects(light.getTip());
   assert.ok(calls.length > 0 && calls.every(url => url.startsWith('https://lightwallet.invalid')), 'requests go through the injected fetch');
 });
+
+// #116: buffered (non-streaming) bodies.
+test('gRPC-Web unary reads a large buffered response that the limits allow (#116)', async () => {
+  const { base64, frame, trailer } = await import('./grpc-web-fixtures.js');
+  const message = new Uint8Array(900 * 1024).map((_, i) => i & 0xff); // ~1.2 MB as base64, over the 1 MB chunk cap
+  const text = base64(frame(message)) + base64(trailer('grpc-status: 0'));
+  const { fetcher } = bufferedFetch(text, { 'content-type': media });
+  const transport = grpcWeb.createGrpcWebByteTransport('https://light.invalid', { timeoutMs: 5000, fetch: fetcher });
+  assert.deepEqual(await transport.unary({ method: 'GetTransaction', request: new Uint8Array([1]) }), message);
+});
+
+test('gRPC-Web refuses a declared oversized buffered body before reading it (#116)', async () => {
+  let read = false;
+  const fetcher = async () => ({ ok: true, status: 200, body: undefined,
+    headers: new Headers({ 'content-type': media, 'content-length': String(200 * 1024 * 1024) }),
+    arrayBuffer: async () => { read = true; return new ArrayBuffer(0); } });
+  const transport = grpcWeb.createGrpcWebByteTransport('https://light.invalid', { timeoutMs: 1000, fetch: fetcher });
+  await assert.rejects(transport.unary({ method: 'GetLatestBlock', request: new Uint8Array([1]) }), { code: 'RESOURCE_LIMIT' });
+  assert.equal(read, false, 'the body was never buffered');
+});
