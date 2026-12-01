@@ -1,0 +1,66 @@
+// #95: building a round. The engine calls (anchor, attestation) are tested in Rust
+// against zcash_voting's own verifier and the staging chain; this checks the JS steps.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRoundBuilder } from '../../packages/voting/index.js';
+
+const encoder = new TextEncoder();
+const frame = (status, text) => {
+  const bytes = encoder.encode(text);
+  const out = new Uint8Array(6 + bytes.length);
+  out[0] = status; out[1] = 2; new DataView(out.buffer).setUint32(2, bytes.length, true); out.set(bytes, 6);
+  return out;
+};
+const root = { zcash_network: 'test', nullifier_pool: 'ironwood', circuit_root: 'ab'.repeat(32), height: 4559950,
+  pir_layout: { pir_depth: 19, tier0_layers: 12, tier1_layers: 7, poly_len: 4096 } };
+const fetchRoot = body => async url => {
+  assert.equal(url, 'https://pir.example/root');
+  return { ok: true, status: 200, arrayBuffer: async () => encoder.encode(JSON.stringify(body)).buffer };
+};
+const engine = calls => ({ start: async (runtime, name) => {
+  calls.push(name);
+  if (name === 'voting_round_anchor') return frame(0, JSON.stringify({ height: 4559950, snapshotBlockhash: 'cd'.repeat(32), ncRoot: 'ef'.repeat(32) }));
+  throw Error(name);
+} });
+const light = { getTreeState: async ({ height }) => ({ height, encoded: new Uint8Array([1, 2, 3]) }) };
+
+test('resolveAnchor joins the PIR snapshot with the tree state at its height (#95)', async () => {
+  const calls = [];
+  const builder = createRoundBuilder({ engine: engine(calls), fetch: fetchRoot(root) });
+  const anchor = await builder.resolveAnchor({ pir: 'https://pir.example/', light, network: 'testnet' });
+  assert.deepEqual({ ...anchor }, { snapshotHeight: 4559950, snapshotBlockhash: 'cd'.repeat(32), ncRoot: 'ef'.repeat(32),
+    nullifierImtRoot: 'ab'.repeat(32), pirLayout: root.pir_layout });
+  assert.deepEqual(calls, ['voting_round_anchor']);
+  await assert.rejects(createRoundBuilder({ engine: engine([]), fetch: fetchRoot(root) })
+    .resolveAnchor({ pir: 'https://pir.example', light, network: 'mainnet' }), { code: 'NETWORK_MISMATCH' });
+  await assert.rejects(createRoundBuilder({ engine: engine([]), fetch: fetchRoot({ ...root, nullifier_pool: 'orchard' }) })
+    .resolveAnchor({ pir: 'https://pir.example', light, network: 'testnet' }), { code: 'PROTOCOL_MISMATCH' });
+  await assert.rejects(createRoundBuilder({ engine: engine([]), fetch: fetchRoot({ ...root, height: 1 }) })
+    .resolveAnchor({ pir: 'https://pir.example', light, network: 'testnet' }), { code: 'PROTOCOL_MISMATCH' }, 'tree state height mismatch');
+});
+
+test('describeRound enforces the ballot rules and hashes the proposals (#95)', async () => {
+  const builder = createRoundBuilder({ engine: engine([]), fetch: fetchRoot(root) });
+  const anchor = { snapshotHeight: 10, snapshotBlockhash: 'cd'.repeat(32), ncRoot: 'ef'.repeat(32), nullifierImtRoot: 'ab'.repeat(32) };
+  const proposals = [
+    { id: 1, title: 'Binary', options: [{ index: 0, label: 'Yes' }, { index: 1, label: 'No' }] },
+    { id: 2, title: 'Three', options: [{ index: 0, label: 'A' }, { index: 1, label: 'B' }, { index: 2, label: 'C' }] },
+  ];
+  const description = await builder.describeRound({ anchor, proposals, voteEndTime: 1_800_000_000 });
+  // sha256("1:0=Yes,1=No,|2:0=A,1=B,2=C,|"), computed independently.
+  assert.equal(description.proposals_hash, '4aa3f444855b0af255725ecc00af6067cc169881bbc0910fb21c9ed2c975763c');
+  assert.equal(description.snapshot_height, 10);
+  assert.equal(description.nc_root, 'ef'.repeat(32));
+  for (const bad of [
+    [{ ...proposals[0], id: 0 }],
+    [{ ...proposals[0], options: [{ index: 0, label: 'only' }] }],
+    [{ ...proposals[0], options: [{ index: 1, label: 'a' }, { index: 0, label: 'b' }] }],
+    [{ ...proposals[0], options: [{ index: 0, label: 'a,b' }, { index: 1, label: 'c' }] }],
+    Array.from({ length: 51 }, (_, i) => ({ ...proposals[0], id: i + 1 })),
+    [],
+  ]) await assert.rejects(builder.describeRound({ anchor, proposals: bad, voteEndTime: 1 }), { code: 'INVALID_ARGUMENT' });
+  assert.deepEqual(builder.proposeCommand({ descriptionPath: '/tmp/round.json', node: 'https://rpc.example:443', chainId: 'svote-1', from: 'zvote1abc' }).slice(0, 5),
+    ['svoted', 'tx', 'vote', 'create-voting-session', '/tmp/round.json']);
+  assert.ok(builder.proposeCommand({ descriptionPath: '/r.json', node: 'n', chainId: 'c', from: 'f' }).includes('--dry-run'));
+  assert.throws(() => builder.proposeCommand({ descriptionPath: '/r.json; rm', node: 'n', chainId: 'c', from: 'f' }), { code: 'INVALID_ARGUMENT' });
+});

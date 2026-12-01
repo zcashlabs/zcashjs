@@ -60,6 +60,37 @@ voting run in that engine. The engine then fails fast. Calls in flight and later
 `WORKER_CRASHED`, never waiting forever. Close it and create a new engine; wallet and voting databases are intact
 and reopen. On React Native, a panic is caught per runtime instead.
 
+## Building a round
+
+`createRoundBuilder({ engine, fetch })` covers what a round operator can do without keys:
+
+```js
+import { createRoundBuilder } from '@zcashlabs/zcash.js-voting';
+
+const builder = createRoundBuilder({ engine });
+// The snapshot the PIR fleet serves, joined with lightwalletd's tree state at that height.
+const anchor = await builder.resolveAnchor({ pir: 'https://stage.pir.valargroup.org', light, network: 'testnet' });
+const description = await builder.describeRound({ anchor, proposals, voteEndTime });
+// Write `description` to a file, then run the dry-run proposal:
+const command = builder.proposeCommand({ descriptionPath, node, chainId, from });
+// Once the ceremony has produced the round id and election key:
+const { entry, publicKey } = await builder.attestRound({ roundId, eaPk, layout: anchor.pirLayout, keyId, secret });
+```
+
+- `resolveAnchor` refuses a PIR fleet that serves another network or a non-Ironwood pool. It
+  derives `nc_root` the way the wallet checks it.
+- `describeRound` applies the chain's ballot rules (one-based ids up to 50, two to eight
+  zero-based options). `proposals_hash` is provisioner-chosen, since the chain does not
+  recompute it; this builder hashes `id:index=label,…|` with SHA-256, as `zcash_voting`'s
+  provisioning code does.
+- `attestRound` signs `zcash_voting`'s `RoundAuthPayloadV2`. The entry goes in a dynamic
+  config's `rounds`, and the public key in the static config's `trusted_keys` for a
+  self-run deployment.
+
+Creating the round on the vote chain needs coordinator approval, and publishing it to
+wallets that pin Valar's static config needs one of Valar's keys. This package prints the
+dry-run command and never broadcasts.
+
 ## Trust
 
 - The static config is pinned by its SHA-256 checksum; each round's election key must be signed by a key it names.

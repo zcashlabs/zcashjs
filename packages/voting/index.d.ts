@@ -47,3 +47,30 @@ export interface Voting {
 }
 
 export function createVoting(wallet: WalletClient, options: VotingOptions): Promise<Voting>;
+
+/** PIR tree geometry the dynamic voting config advertises. */
+export interface PirLayout { pir_depth: number; tier0_layers: number; tier1_layers: number; poly_len: number }
+/** The snapshot a round is anchored to. */
+export interface RoundAnchor {
+  readonly snapshotHeight: number;
+  readonly snapshotBlockhash: string;
+  readonly ncRoot: string;
+  readonly nullifierImtRoot: string;
+  readonly pirLayout: PirLayout;
+}
+export interface BallotProposal {
+  id: number;
+  title: string;
+  description?: string;
+  options: { index: number; label: string; description?: string }[];
+}
+/** Building a round (#95): everything short of the coordinator-approved chain write. */
+export interface RoundBuilder {
+  resolveAnchor(args: { pir: string; light: { getTreeState(args: { height: number; signal?: AbortSignal }): Promise<{ encoded: Uint8Array }> };
+    network: 'mainnet' | 'testnet' | 'regtest'; signal?: AbortSignal }): Promise<RoundAnchor>;
+  describeRound(args: { anchor: RoundAnchor; proposals: BallotProposal[]; voteEndTime: number }): Promise<Record<string, unknown>>;
+  proposeCommand(args: { descriptionPath: string; node: string; chainId: string; from: string }): string[];
+  attestRound(args: { roundId: string; eaPk: Uint8Array; layout: PirLayout; keyId: string; secret: Uint8Array }):
+    Promise<{ entry: { auth_version: number; ea_pk: string; signatures: { key_id: string; alg: string; sig: string }[] }; publicKey: string }>;
+}
+export function createRoundBuilder(options?: { engine?: unknown; fetch?: typeof fetch }): RoundBuilder;
