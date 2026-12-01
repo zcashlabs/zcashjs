@@ -12,6 +12,18 @@
   verified by the native library.
 - `transportOptions.fetch` to supply a `fetch` implementation (for example a
   streaming `fetch` on React Native).
+- At-rest encryption for browser wallets: `browser-opfs` storage accepts
+  `encryptionKey`, in the same format as Node and React Native (#33).
+- `wallet.rewind({ height })` discards blocks after a rollback the app knows of, such as
+  a test harness's `rollback` (#29).
+- Private retrieval over PIR, opt-in with the wallet's `pir` option: `privateStatus`
+  (transaction status), `recoverReceivers` (payments to one-time Ironwood receivers), and
+  private Enhance during sync on native and WASI engines (#88). See
+  [Private retrieval](docs/api/private-retrieval.md).
+- `createRoundBuilder` in `@zcashlabs/zcash.js-voting`: resolve a round's snapshot anchor,
+  describe its ballot, and attest it, short of the coordinator-approved chain write (#95).
+- `ErrorInfo.detail`: the runtime's own failure tag when a public code groups several
+  causes, for example `SCAN_FAILED` or `CHAIN_MISMATCH` under `PROTOCOL_MISMATCH` (#125).
 
 ### Changed
 - The Rust core is part of this repository: zcash.js builds from `bindings/` (the
@@ -22,6 +34,32 @@
 - Cancellation and hashing no longer require `AbortSignal.any` or WebCrypto.
 - The native bindings were restructured into shared core, WebAssembly and native
   crates. Behavior is unchanged, and a native/WebAssembly parity suite checks this.
+- Node: any release line with the fix for the Brotli flaw CVE-2026-111497 is supported
+  (22.23.4+, 24.22.1+, 26.12.1+); the package previously required 22.x (#117).
+- Light-client streams are timed per message, not as one request, so `streamMempool` no
+  longer times out before the next block and the consumer's pauses are not counted (#115).
+- Buffered (non-streaming `fetch`) responses honor the transport's total limits, and a
+  declared oversized body is refused before it is read (#116).
+- A damaged wallet file reports `STORAGE_ERROR` (restore or rebuild), not
+  `MIGRATION_REQUIRED`, which now means only a newer schema (#97).
+- `accounts.remove` reports `ACCOUNT_BUSY` while an unresolved payment uses the account,
+  and payments that completed or were abandoned no longer block removal (#107).
+- `STORAGE_BUSY` and engine `TRANSPORT_ERROR`s are retryable. Building a transaction
+  reports `INSUFFICIENT_FUNDS`, `SYNC_REQUIRED` or `STALE_PROPOSAL` for those causes
+  instead of `ROLE_PRECONDITION` (#125).
+- Broadcasts are capped at the 2,000,000-byte consensus maximum by every client, and
+  subtree-root requests at 2^16 (#124).
+- Voting: each `advance()` run has its own request channel, and requests nobody waits for
+  are never sent (#109). A crashed WebAssembly voting engine fails fast with
+  `WORKER_CRASHED` instead of hanging (#122).
+
+### Fixed
+- An unsynced journal header no longer looks like a wrong key and locks the wallet
+  (#120).
+- Writes that change nothing no longer invalidate reviewed proposals or history cursors
+  (#108).
+- Storage keys: one SDK copy, moved to the worker and zeroed on every path (#113).
+- Reproducible builds no longer depend on the build machine's paths (#118).
 
 ## 0.1.4
 
