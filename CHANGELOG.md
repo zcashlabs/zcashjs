@@ -5,13 +5,9 @@
 Release candidate for 1.0. Install with `npm install @zcashlabs/zcash.js@next` (and the
 `-native` and `-voting` companions at the same version).
 
-The last npm release is 0.1.3. 0.1.4 was tagged but never published, so upgrading from
-0.1.3 also brings the [0.1.4](#014) changes below, including its NU7 preset change,
-which is breaking for stored wallets.
-
 ### Breaking
 - Stored wallets created with a pre-NU7 preset fail to open with `NETWORK_MISMATCH`; restore
-  them from the mnemonic (from 0.1.4, see there).
+  them from the mnemonic. See [0.1.4](#014).
 - Node: requires a release line with the CVE-2026-111497 Brotli fix (22.23.4+, 24.22.1+,
   26.12.1+).
 - Error codes: a damaged wallet file is `STORAGE_ERROR`, not `MIGRATION_REQUIRED`;
@@ -95,8 +91,6 @@ which is breaking for stored wallets.
 - Reproducible builds no longer depend on the build machine's paths (#118).
 
 ## 0.1.4
-
-Tagged but never published to npm; these changes first ship in 1.0.0-rc.1.
 
 
 - Native components are built from zakura-wasm-bindings v0.1.4, which no longer patches any
