@@ -499,9 +499,13 @@ impl LogFile {
             return Err(IOERR);
         }
         if bytes[..MAGIC.len()] != MAGIC[..] {
-            // A header that was never synced (zeros or garbage after a power loss): SQLite
-            // syncs the journal before touching the database, so nothing depends on it.
-            // Only a valid magic with a failing check is a wrong key (#120).
+            // A header that was never synced (still zeros after a power loss): SQLite syncs
+            // the journal before touching the database, so nothing depends on it (#120).
+            // Anything else in its place is damage and fails closed: truncating it could
+            // drop a rollback the database needs.
+            if bytes[..HEADER].iter().any(|b| *b != 0) {
+                return Err(IOERR);
+            }
             if !read_only {
                 real.truncate(0)?;
             }

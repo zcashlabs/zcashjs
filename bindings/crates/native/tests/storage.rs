@@ -299,8 +299,9 @@ fn encrypted_connections_see_each_others_growth() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// #120: a journal whose header was never synced (zeros or garbage after a power loss)
-/// is treated as empty. Only a valid magic with a failing check is a wrong key.
+/// #120: a journal whose header was never synced (still zeros after a power loss) is
+/// treated as empty. A damaged header fails closed and is kept: truncating it could drop
+/// a rollback. Only a valid magic with a failing check is a wrong key.
 #[test]
 fn unsynced_journal_header_is_empty_not_a_wrong_key() {
     let root = scratch("unsynced-journal");
@@ -308,10 +309,15 @@ fn unsynced_journal_header_is_empty_not_a_wrong_key() {
     let runtime = zcashjs_bindings_native::runtime_create().unwrap();
     let key = [9u8; 32];
     close(runtime, open(runtime, &dir, Some(key)).unwrap());
-    for junk in [
-        vec![0u8; 4096],
-        (0..200u32).map(|i| (i * 7 + 1) as u8).collect(),
-    ] {
+    let garbage: Vec<u8> = (0..200u32).map(|i| (i * 7 + 1) as u8).collect();
+    std::fs::write(dir.join("wallet.db-journal"), &garbage).unwrap();
+    assert_eq!(open(runtime, &dir, Some(key)), Err("STORAGE_ERROR".into()));
+    assert_eq!(
+        std::fs::read(dir.join("wallet.db-journal")).unwrap(),
+        garbage,
+        "damage is kept"
+    );
+    for junk in [vec![0u8; 4096], vec![0u8; 64]] {
         std::fs::write(dir.join("wallet.db-journal"), &junk).unwrap();
         let generation = open(runtime, &dir, Some(key))
             .unwrap_or_else(|e| panic!("unsynced journal of {} bytes: {e}", junk.len()));

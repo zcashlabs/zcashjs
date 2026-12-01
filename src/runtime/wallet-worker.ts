@@ -349,6 +349,13 @@ async function handle(raw: unknown) {
       }
     }
   } catch (error) {
+    // An open refused before storage acquisition still holds the key it was sent (#113).
+    if (data.type === 'open') {
+      try {
+        const key = (data.storage as { encryptionKey?: unknown } | undefined)?.encryptionKey;
+        if (key instanceof Uint8Array && key.buffer.byteLength !== 0) key.fill(0);
+      } catch { /* Report the original failure. */ }
+    }
     // Invalid open inputs can be corrected; all other control failures invalidate startup.
     const fatal = data.type !== 'open' || phase !== 'ready' || runtime?.invalid === true;
     reportFailure(data, failureInfo(error, 'RUNTIME_UNAVAILABLE').code, fatal);

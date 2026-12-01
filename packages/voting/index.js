@@ -94,7 +94,10 @@ async function perform(fetchImpl, request) {
  * from `@zcashlabs/zcash.js-voting/engine`, passed as the wallet's `runtime.engine`
  * and here as `options.engine`.
  */
-// Per-process count of advance() runs; each run's request channel is named after it.
+// Each advance() run's request channel: this copy of the package's random prefix, then a
+// count. The prefix keeps two copies sharing one engine apart (#109); it needs to be
+// unique, not secret, so Math.random serves where Web Crypto is missing (Hermes).
+const instance = `${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`;
 let runs = 0;
 
 export async function createVoting(wallet, options) {
@@ -184,7 +187,7 @@ export async function createVoting(wallet, options) {
       // This run's own request channel: another voter's advance() never performs its
       // requests through its own fetch, and the reverse (#109). It only has to be unique in
       // this process, so a counter does; Hermes has no Web Crypto to draw on.
-      const channel = `run-${++runs}`;
+      const channel = `${instance}-${++runs}`;
       const context = JSON.stringify({
         channel,
         ...(nowSeconds === undefined ? {} : { nowSeconds }),
@@ -249,6 +252,12 @@ export function createRoundBuilder({ engine, fetch: fetchImpl = globalThis.fetch
       if (!Number.isSafeInteger(root.height) || !/^[0-9a-f]{64}$/.test(root.circuit_root ?? '')) {
         throw failure('PROTOCOL_MISMATCH', 'Malformed PIR snapshot.');
       }
+      // Wallets refuse any other dataset version (pir-types DATASET_VERSION) and an unknown
+      // layout at connect, so a round built on them could never be voted in.
+      if (root.dataset_version !== 2) throw failure('PROTOCOL_MISMATCH', 'The PIR fleet serves an unsupported dataset version.');
+      const layout = root.pir_layout;
+      if (!layout || ['pir_depth', 'tier0_layers', 'tier1_layers'].some(k => !Number.isSafeInteger(layout[k]) || layout[k] < 1)
+        || ![2048, 4096].includes(layout.poly_len)) throw failure('PROTOCOL_MISMATCH', 'The PIR fleet advertises no valid layout.');
       const state = await light.getTreeState({ height: root.height, ...(signal ? { signal } : {}) });
       const anchor = json(await call('voting_round_anchor', [state.encoded]));
       if (anchor.height !== root.height) throw failure('PROTOCOL_MISMATCH', 'Tree state is for another height.');
@@ -272,10 +281,10 @@ export function createRoundBuilder({ engine, fetch: fetchImpl = globalThis.fetch
             || /[:=,|]/.test(o.label))) throw failure('INVALID_ARGUMENT', `Invalid proposal ${i + 1}.`);
       });
       const encoded = proposals.map(p => `${p.id}:${p.options.map(o => `${o.index}=${o.label},`).join('')}|`).join('');
-      const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(encoded)));
+      // Hashed in the engine: Hermes has no Web Crypto.
       return Object.freeze({
         snapshot_height: anchor.snapshotHeight, snapshot_blockhash: anchor.snapshotBlockhash,
-        proposals_hash: hex(digest), vote_end_time: voteEndTime,
+        proposals_hash: await call('voting_round_proposals_hash', [encoded]), vote_end_time: voteEndTime,
         nullifier_imt_root: anchor.nullifierImtRoot, nc_root: anchor.ncRoot,
         proposals: proposals.map(p => ({ id: p.id, title: p.title, ...(p.description ? { description: p.description } : {}),
           options: p.options.map(o => ({ index: o.index, label: o.label, ...(o.description ? { description: o.description } : {}) })) })),

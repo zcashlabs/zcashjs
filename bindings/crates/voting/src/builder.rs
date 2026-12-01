@@ -87,3 +87,11 @@ pub fn attest_round(
     })
     .to_string())
 }
+
+/// SHA-256 (hex) of a round's encoded proposals, as `describeRound` encodes them. Kept in
+/// the engine so the hash is the same on every platform, including Hermes, which has no
+/// Web Crypto.
+pub fn proposals_hash(encoded: &str) -> String {
+    use sha2::Digest as _;
+    hex::encode(sha2::Sha256::digest(encoded.as_bytes()))
+}

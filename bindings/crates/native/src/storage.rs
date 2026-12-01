@@ -194,8 +194,12 @@ fn admit(directory: &Path, keys: Option<&crate::vfs::Keys>) -> Result<(), String
                     continue;
                 }
                 if kind == 2 && !encrypted {
-                    // An unsynced journal header; the VFS treats it as empty (#120).
-                    continue;
+                    // A never-synced (all-zero) header is an empty journal; other damage is
+                    // refused as storage damage, not as a wrong key (#120).
+                    if bytes[..crate::vfs::HEADER].iter().all(|b| *b == 0) {
+                        continue;
+                    }
+                    return Err("STORAGE_ERROR".into());
                 }
                 keys.admit(kind, &bytes).map_err(|e| e.to_string())?;
             }
@@ -349,8 +353,11 @@ pub fn voting_database(generation: Option<u32>, path: &str) -> Result<VotingData
             continue;
         }
         if kind != crate::vfs::VOTING && !sealed {
-            // An unsynced journal header; the VFS treats it as empty (#120).
-            continue;
+            // A never-synced (all-zero) header is an empty journal; other damage is refused.
+            if bytes[..crate::vfs::HEADER].iter().all(|b| *b == 0) {
+                continue;
+            }
+            return Err("STORAGE_ERROR".into());
         }
         crate::vfs::admit(parent, kind, &bytes).map_err(|e| e.to_string())?;
     }

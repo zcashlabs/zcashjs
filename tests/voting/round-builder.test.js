@@ -2,6 +2,7 @@
 // against zcash_voting's own verifier and the staging chain; this checks the JS steps.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import crypto from 'node:crypto';
 import { createRoundBuilder } from '../../packages/voting/index.js';
 
 const encoder = new TextEncoder();
@@ -11,14 +12,17 @@ const frame = (status, text) => {
   out[0] = status; out[1] = 2; new DataView(out.buffer).setUint32(2, bytes.length, true); out.set(bytes, 6);
   return out;
 };
-const root = { zcash_network: 'test', nullifier_pool: 'ironwood', circuit_root: 'ab'.repeat(32), height: 4559950,
+const root = { zcash_network: 'test', nullifier_pool: 'ironwood', dataset_version: 2, circuit_root: 'ab'.repeat(32), height: 4559950,
   pir_layout: { pir_depth: 19, tier0_layers: 12, tier1_layers: 7, poly_len: 4096 } };
 const fetchRoot = body => async url => {
   assert.equal(url, 'https://pir.example/root');
   return { ok: true, status: 200, arrayBuffer: async () => encoder.encode(JSON.stringify(body)).buffer };
 };
-const engine = calls => ({ start: async (runtime, name) => {
+// The one string argument of an engine call (see packages/voting encodeArgs).
+const arg = bytes => new TextDecoder().decode(bytes.subarray(5, 5 + new DataView(bytes.buffer, bytes.byteOffset).getUint32(1, true)));
+const engine = calls => ({ start: async (runtime, name, args) => {
   calls.push(name);
+  if (name === 'voting_round_proposals_hash') return frame(0, crypto.createHash('sha256').update(arg(args)).digest('hex'));
   if (name === 'voting_round_anchor') return frame(0, JSON.stringify({ height: 4559950, snapshotBlockhash: 'cd'.repeat(32), ncRoot: 'ef'.repeat(32) }));
   throw Error(name);
 } });
@@ -35,6 +39,10 @@ test('resolveAnchor joins the PIR snapshot with the tree state at its height (#9
     .resolveAnchor({ pir: 'https://pir.example', light, network: 'mainnet' }), { code: 'NETWORK_MISMATCH' });
   await assert.rejects(createRoundBuilder({ engine: engine([]), fetch: fetchRoot({ ...root, nullifier_pool: 'orchard' }) })
     .resolveAnchor({ pir: 'https://pir.example', light, network: 'testnet' }), { code: 'PROTOCOL_MISMATCH' });
+  for (const bad of [{ dataset_version: 1 }, { pir_layout: { ...root.pir_layout, poly_len: 0 } }, { pir_layout: undefined }]) {
+    await assert.rejects(createRoundBuilder({ engine: engine([]), fetch: fetchRoot({ ...root, ...bad }) })
+      .resolveAnchor({ pir: 'https://pir.example', light, network: 'testnet' }), { code: 'PROTOCOL_MISMATCH' }, JSON.stringify(bad));
+  }
   await assert.rejects(createRoundBuilder({ engine: engine([]), fetch: fetchRoot({ ...root, height: 1 }) })
     .resolveAnchor({ pir: 'https://pir.example', light, network: 'testnet' }), { code: 'PROTOCOL_MISMATCH' }, 'tree state height mismatch');
 });

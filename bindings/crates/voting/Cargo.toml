@@ -16,6 +16,8 @@ serde_json = "1"
 zeroize = "1"
 # Round attestations (#95): the same ed25519 implementation zcash_voting verifies with.
 ed25519-dalek = "2"
+# The proposals hash a round description carries (#95): SHA-256 on every platform, Hermes included.
+sha2 = "0.10"
 zcashjs-bindings-core = { path = "../core", default-features = false, features = ["voting"] }
 # Network-free build: the host (zcash.js) supplies every transport.
 zcash_voting = { git = "https://github.com/jp4g/zcash_voting", branch = "feat/optional-builtin-network", default-features = false, features = ["zakura-backend"] }
@@ -36,5 +38,4 @@ prost = "0.14"
 hex = "0.4"
 http = "1"
 serde_json = "1"
-sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }

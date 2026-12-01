@@ -35,10 +35,13 @@ export function bindAbi(x, memory) {
       return take();
     },
     /** Resolves when the call finishes, polling without blocking. */
-    start(runtime, name, args) {
+    start(runtime, name, args, stopped = () => undefined) {
       const ticket = begin(runtime, name, args);
       return new Promise((resolve, reject) => {
         const poll = () => {
+          // A failed or closed engine never answers: stop polling instead of spinning (#122).
+          const reason = stopped();
+          if (reason) return reject(reason);
           try {
             x.zb_call_poll(result, ticket);
             const bytes = take();

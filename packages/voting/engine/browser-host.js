@@ -16,7 +16,9 @@ self.onmessage = ({ data }) => {
   } else if (data.type === 'start') {
     abi.start(data.runtime, data.name, data.args).then(
       bytes => self.postMessage({ type: 'result', id: data.id, bytes }, [bytes.buffer]),
-      error => self.postMessage({ type: 'result', id: data.id, error: String(error?.message ?? error) }),
+      // A trap here (a panic aborts on WASI) fails the whole engine, not just this call (#122).
+      error => self.postMessage({ type: 'result', id: data.id, error: String(error?.message ?? error),
+        trap: error instanceof WebAssembly.RuntimeError }),
     );
   } else if (data.type === 'wallet') {
     serveNativeWallet(data.port, abi);

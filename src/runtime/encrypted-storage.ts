@@ -364,8 +364,9 @@ class LogFile implements EncryptedFile {
     const bytes = new Uint8Array(physical);
     if (readFully(backend, handle, bytes, 0) !== physical) throw ioError('short journal');
     if (!equal(bytes.subarray(0, MAGIC.length), MAGIC)) {
-      // A header that was never synced: SQLite syncs the journal before touching the
-      // database, so nothing depends on it (#120).
+      // A header that was never synced (still zeros): SQLite syncs the journal before
+      // touching the database, so nothing depends on it (#120). Other damage fails closed.
+      if (!bytes.subarray(0, HEADER).every(b => b === 0)) throw ioError('damaged journal header');
       if (!readOnly) backend.truncate(handle, 0);
       return;
     }
@@ -530,7 +531,12 @@ function admit(backend: StorageBackend, keys: Keys) {
     }
     // An unsynced journal header (zeros or garbage after a power loss) is treated as
     // empty; only a valid magic with a failing check is a wrong key (#120).
-    if (path === 'wallet.db-journal' && !equal(header.subarray(0, MAGIC.length), MAGIC)) continue;
+    if (path === 'wallet.db-journal' && !equal(header.subarray(0, MAGIC.length), MAGIC)) {
+      // Never synced: a header that is still zeros is an empty journal. Anything else in
+      // its place is damage, which must fail closed rather than drop a rollback (#120).
+      if (header.subarray(0, HEADER).every(b => b === 0)) continue;
+      throw ioError('damaged journal header');
+    }
     keys.admit(kindOf(path), header);
   }
 }

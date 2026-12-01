@@ -1,5 +1,5 @@
 import { admitSignal, delay } from './abort.js';
-import { addressInput, broadcastInput, MAX_TRANSACTION_BYTES, subtreeRange } from './clients/request-inputs.js';
+import { addressInput, broadcastInput, subtreeRange } from './clients/request-inputs.js';
 import { observationOptions } from './options.js';
 import { ObserverBuffer } from './observer-buffer.js';
 import type {
@@ -317,7 +317,8 @@ export function createPublicClient(
     },
     broadcastTransaction: async args => unary(broadcastInput(args), ['bytes'], async (a) => {
       const raw = a.bytes;
-      if (!raw.length || raw.length > MAX_TRANSACTION_BYTES) throw invalidArgument();
+      // broadcastInput already bounds the size at MAX_TRANSACTION_BYTES.
+      if (!raw.length) throw invalidArgument();
       const decoded = decode(raw);
       if (decoded.bytes.length !== raw.length || decoded.bytes.some((v, i) => v !== raw[i])) throw invalidArgument();
       const id = txId(decoded.display);

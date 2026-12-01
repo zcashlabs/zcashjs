@@ -67,7 +67,7 @@ impl From<rusqlite::Error> for Failure {
         // A lock held by another connection is transient; everything else is storage (#125).
         let busy = matches!(
             e.sqlite_error_code(),
-            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            Some(rusqlite::ErrorCode::DatabaseBusy)
         );
         Self(
             if busy {
@@ -847,7 +847,8 @@ mod failure_codes {
         );
         assert_eq!(
             Failure::from(sqlite(rusqlite::ffi::SQLITE_LOCKED)).0,
-            "STORAGE_BUSY"
+            "STORAGE_ERROR",
+            "LOCKED is a same-connection conflict, not a transient lock"
         );
         assert_eq!(
             Failure::from(sqlite(rusqlite::ffi::SQLITE_CORRUPT)).0,
