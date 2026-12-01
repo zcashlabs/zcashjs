@@ -7,7 +7,7 @@ Parent: #165. Evidence/history: [release qualification](single-import-release.md
 The current source version is `0.1.0-rc.2`, addressing observation lag (#176) and
 enhancement scan races (#177), merged by PR #178 at
 `8aa6e41ecf3d2e7971635189f80e1b8afb920f84`. The exact post-merge artifact is
-`/home/jack/zcash-package-consumer-TFjoGs/zcashlabs-zcash.js-0.1.0-rc.2.tgz`, SHA-256
+`$WORKSPACE/zcash-package-consumer-TFjoGs/zcashlabs-zcash.js-0.1.0-rc.2.tgz`, SHA-256
 `f6ae0df7944d4362759c165af044558e68121bcb34ca1fea2599bb4c833b17fd`.
 It passed fresh Node/Firefox installation and persistence checks. The earlier rc.1 registry
 artifact matched its tested tarball, but its live Node example needed manual
@@ -91,8 +91,8 @@ Publish tested bytes, not a newly packed working directory. After qualification,
 these are the **owner-only** commands for the pinned rc.2 artifact:
 
 ```sh
-sha256sum /home/jack/zcash-package-consumer-TFjoGs/zcashlabs-zcash.js-0.1.0-rc.2.tgz
-npm publish /home/jack/zcash-package-consumer-TFjoGs/zcashlabs-zcash.js-0.1.0-rc.2.tgz --ignore-scripts --access public --tag next
+sha256sum $WORKSPACE/zcash-package-consumer-TFjoGs/zcashlabs-zcash.js-0.1.0-rc.2.tgz
+npm publish $WORKSPACE/zcash-package-consumer-TFjoGs/zcashlabs-zcash.js-0.1.0-rc.2.tgz --ignore-scripts --access public --tag next
 ```
 
 Full live browser acceptance remains outstanding; do not describe it as qualified.

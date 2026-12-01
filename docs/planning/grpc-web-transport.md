@@ -9,7 +9,7 @@ interpretation. Native Node gRPC and platform selection remain separate.
 
 ## Source selection
 
-Verified local wallet checkout `/home/jack/zcash-qualification-scratch/wallet`
+Verified local wallet checkout `$WORKSPACE/zcash-qualification-scratch/wallet`
 at `a9142ee100b3a563b7d9ba7a8e94201d00ad8154`, file
 `librustzcash/zcash_client_backend/lightwallet-protocol/walletrpc/service.proto`,
 SHA-256 `80575dbe59a9bf2e6b79e2391eb78679c453f1a0477292eb97ea3b58bb6c8b10`.
@@ -148,8 +148,8 @@ node tests/clients/grpc-web-browser.js
 The standalone Firefox runner uses installed `/snap/bin/geckodriver`, ephemeral
 loopback ports and a unique explicit profile per run. Set `GRPC_WEB_SCRATCH`
 and `GRPC_WEB_LOGS` to owned writable directories (defaults are
-`/home/jack/zcash-grpc-web-scratch/fixes/lifecycle` and
-`/home/jack/zcash-grpc-web-logs/fixes/lifecycle`). Each invocation writes
+`$WORKSPACE/zcash-grpc-web-scratch/fixes/lifecycle` and
+`$WORKSPACE/zcash-grpc-web-logs/fixes/lifecycle`). Each invocation writes
 `$GRPC_WEB_LOGS/firefox-*/receipt.json`, including failed invocations. It imports only this
 worktree's built transport and errors modules, and reuses Firefox launch options
 read-only. It does not invoke the old source-pinned SDK browser runner. Cleanup

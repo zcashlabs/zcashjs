@@ -78,7 +78,7 @@ await fetch('/result',{method:'POST',body:JSON.stringify(outcome)});
 '''
 (output/'tests/wallet-browser.mjs').write_text(page)
 driver = (source_dir/'wallet-firefox.mjs').read_text()
-needle = "const logs = '/home/jack/zakura-wallet-storage-logs';"
+needle = "const logs = process.env.ZCASHJS_TEST_LOGS ?? fs.mkdtempSync(path.join(os.tmpdir(), 'zcashjs-firefox-'));"
 assert driver.count(needle) == 1
 driver = driver.replace(needle,'const logs = '+json.dumps(str(logs))+';')
 (output/'schema-firefox.mjs').write_text(driver)

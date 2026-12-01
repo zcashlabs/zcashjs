@@ -4,7 +4,13 @@ import { dirname, resolve, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { rolldown, VERSION } from '/home/jack/zcash.js/node_modules/rolldown/dist/index.mjs';
+import { rolldown, VERSION } from 'rolldown';
+
+// The node_modules directory rolldown resolved from, not a developer's checkout (#126).
+const modules = (() => {
+  const entry = fileURLToPath(import.meta.resolve('rolldown'));
+  return entry.slice(0, entry.lastIndexOf('/node_modules/') + '/node_modules'.length);
+})();
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const acceptedBuilds = {
@@ -64,7 +70,7 @@ export async function buildWalletPackage({ nativeBuild, output, workerPath }) {
   const graphBytes = Buffer.from(canonical(graph));
   const compilerFiles = {};
   for (const directory of ['rolldown', '@rolldown/binding-linux-x64-gnu']) {
-    const base = `/home/jack/zcash.js/node_modules/${directory}`;
+    const base = `${modules}/${directory}`;
     for (const name of readdirSync(base, { recursive: true }).sort()) {
       if (name.endsWith('.mjs') || name.endsWith('.node') || name === 'package.json') {
         compilerFiles[`${directory}/${name}`] = sha(readFileSync(resolve(base, name)));

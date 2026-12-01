@@ -86,9 +86,9 @@ server cleanup. It never changes browser security settings.
 Build command (all emitted files outside the worktree):
 
 ```sh
-node node_modules/typescript/bin/tsc -p tsconfig.json --outDir /home/jack/zcash-public-block-scratch/dist
+node node_modules/typescript/bin/tsc -p tsconfig.json --outDir $WORKSPACE/zcash-public-block-scratch/dist
 node --test --test-isolation=none --test-reporter=tap tests/clients/public-block-reads.test.js
-PUBLIC_CHAIN_READS_BUILD=/home/jack/zcash-public-block-scratch/dist node --test --test-isolation=none --test-reporter=tap tests/clients/public-chain-reads.test.js
+PUBLIC_CHAIN_READS_BUILD=$WORKSPACE/zcash-public-block-scratch/dist node --test --test-isolation=none --test-reporter=tap tests/clients/public-chain-reads.test.js
 node tests/clients/public-block-reads-browser.js
 ```
 
@@ -104,7 +104,7 @@ invalid-input test before implementation. Network-dependent red/green execution
 is **blocked**, not claimed successful; tests remain failing until the parent can
 run them. Node-only checks do not qualify browser support.
 
-The external `/home/jack/zcash-public-block-logs/REPORT.md` and `checkpoint.md`
+The external `$WORKSPACE/zcash-public-block-logs/REPORT.md` and `checkpoint.md`
 record the scoped commit, commands, actual outcomes, and the hash-pinned runnable
 package in owned scratch. `CLIresult.md` is the final worker summary. Parent runs
 Node/installed Firefox outside this worker restriction, reviews independently,
@@ -146,7 +146,7 @@ this new combined candidate.
 The worker's real HTTP/Firefox attempts still fail at loopback `listen EPERM`.
 Parent must freshly build the combined candidate and run all Node and actual
 Firefox checks, then execute the real SIGINT/SIGTERM interruption helper at
-`/home/jack/zcash-public-block-scratch/fixes/boundary/interrupted-browser.mjs`.
+`$WORKSPACE/zcash-public-block-scratch/fixes/boundary/interrupted-browser.mjs`.
 The helper is syntax-checked only, **not executed** in this worker. It waits for
 an actual browser session/page, signals only the recorded runner identity, and
 requires session/group/browser/server cleanup receipts and disappearance checks.
@@ -179,7 +179,7 @@ gaps. This block-only event-state fix does not repair suppressed event delivery,
 change A/HTTP, or bypass that dependency gate. No whole PublicClient or #6
 acceptance follows. No third automatic block fixer will be launched.
 Fresh exact-commit ordinary Firefox and real SIGINT/SIGTERM coordinator commands,
-source hashes and outcomes are in `/home/jack/zcash-public-block-logs/fixes/r2/REPORT.md`.
+source hashes and outcomes are in `$WORKSPACE/zcash-public-block-logs/fixes/r2/REPORT.md`.
 
 
 ## Owner-approved R3-B1 correction

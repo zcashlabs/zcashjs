@@ -13,7 +13,7 @@ remain separate unfinished work.
 Shared packed Node and Firefox ESM/bundle fixtures cover V5/V6 material, exact
 redaction, bounds, context mismatch, cancellation and independent disposal. This
 matrix passed against the completed native capsule in Node and Firefox. The
-Firefox receipt is `/home/jack/zcash-public-pczt-logs/real-firefox-CSleHK.json`;
+Firefox receipt is `$WORKSPACE/zcash-public-pczt-logs/real-firefox-CSleHK.json`;
 the SDK suite passed 94 tests.
 
 ## Current custom signer adapter

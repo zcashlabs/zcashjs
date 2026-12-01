@@ -13,7 +13,7 @@ implementation or runtime registry.
 ## Source profile and decisions
 
 Accepted private source: `84585f25f7fed6a897891f5fb5bc509c76dddd05` at
-`/home/jack/zakura-lightwire-codec`. Its `lightwire/README.md`, `src/messages.rs`,
+`$WORKSPACE/zakura-lightwire-codec`. Its `lightwire/README.md`, `src/messages.rs`,
 `vendor/service.proto`, `vendor/compact_formats.proto`, and `vendor/SHA256.json`
 are authoritative for method/DTO fields. The private facade accepts primitive
 JSON text; all uint64 fields decode as canonical decimal strings and bytes decode
@@ -34,7 +34,7 @@ pair. It is NOT the server-advertised `LightdInfo.lightwalletProtocolVersion`
 (`v0.5.0`), a server identity, or a claim that a server advertises a source digest.
 Unknown/mismatching revisions reject before codec or transport use.
 
-The source research at `/home/jack/.hermes/zcash-client-source-research.md`
+The source research at `$WORKSPACE/.hermes/zcash-client-source-research.md`
 records lightwalletd `09593edbee4ee68d47e5a53f8ce1c83514c4e8e6`,
 `frontend/service.go:83–86`: latest-block hash bytes reverse the display hash.
 Wallet source `a9142ee100b3a563b7d9ba7a8e94201d00ad8154`,
@@ -105,10 +105,10 @@ the reviewed parent host, with a fresh external output directory:
 
 ```sh
 set -eu
-cd /home/jack/zcash-worktrees/light-chain-reads
-CHAIN_RUN=$(mktemp -d /home/jack/zcash-light-chain-scratch/parent.XXXXXX)
-CHAIN_LOG=$(mktemp -d /home/jack/zcash-light-chain-logs/parent.XXXXXX)
-node /home/jack/zcash.js/node_modules/typescript/bin/tsc -p tsconfig.json --outDir "$CHAIN_RUN/build" > "$CHAIN_LOG/tsc.log" 2>&1
+cd $WORKSPACE/zcash-worktrees/light-chain-reads
+CHAIN_RUN=$(mktemp -d $WORKSPACE/zcash-light-chain-scratch/parent.XXXXXX)
+CHAIN_LOG=$(mktemp -d $WORKSPACE/zcash-light-chain-logs/parent.XXXXXX)
+node $WORKSPACE/zcash.js/node_modules/typescript/bin/tsc -p tsconfig.json --outDir "$CHAIN_RUN/build" > "$CHAIN_LOG/tsc.log" 2>&1
 printf '{"type":"module"}\n' > "$CHAIN_RUN/build/package.json"
 LIGHT_CHAIN_BUILD="$CHAIN_RUN/build" node tests/clients/light-chain-reads.test.js > "$CHAIN_LOG/unit.log" 2>&1
 LIGHT_CHAIN_BUILD="$CHAIN_RUN/build" LIGHT_CHAIN_LOGS="$CHAIN_LOG" node tests/clients/light-chain-reads-network.js > "$CHAIN_LOG/node-network.log" 2>&1
@@ -126,7 +126,7 @@ independent review and full SDK acceptance remain gated. No loader, wallet,
 full-node adapter, private binding, deployment or live-chain work is included.
 
 The final worker report, CLI result, test exits and retained receipts are under
-`/home/jack/zcash-light-chain-logs/`. RED→GREEN evidence is retained separately;
+`$WORKSPACE/zcash-light-chain-logs/`. RED→GREEN evidence is retained separately;
 repeated runs and overlapping case matrices must not be summed as independent
 coverage.
 
@@ -149,8 +149,8 @@ cancellation sites. The copied independent required-contract diagnostic failed
 including all original 22 and a distinct-iterator acquisition cleanup control.
 Local compiler/tests used installed Node 26.8.1; fresh corrected-head ordinary
 Node HTTP/Firefox host qualification remained coordinator gates. Logs and retained
-RED output are under `/home/jack/zcash-light-chain-logs/fixes/r1` and external
-builds/helper under `/home/jack/zcash-light-chain-scratch/fixes/r1`.
+RED output are under `$WORKSPACE/zcash-light-chain-logs/fixes/r1` and external
+builds/helper under `$WORKSPACE/zcash-light-chain-scratch/fixes/r1`.
 
 The earlier pending-parent statement above records the original worker handoff.
 Subsequent parent-01 exact-original-source Node 26.8.1 unit and ordinary Node/Firefox

@@ -81,7 +81,7 @@ passes all 13 independently derived DTO vectors without rebuilding the mission.
 Worker loopback Node and ordinary Firefox runner attempts both exit 1 at
 `listen EPERM` before HTTP/browser execution. No browser version or pass is
 claimed. The parent-host packet under
-`/home/jack/zcash-light-server-observation-scratch` pins final Git head, source,
+`$WORKSPACE/zcash-light-server-observation-scratch` pins final Git head, source,
 compiled modules, accepted receipt inventory and executable assets. It runs Node
 loopback composition, ordinary Firefox, and actual SIGINT/SIGTERM acquisition
 and session diagnostics with bounded identity-safe cleanup. The Firefox runner
@@ -91,6 +91,6 @@ execute the tests. Served inventory and actual runtime versions are recorded.
 Parent execution and independent HIGH review are outstanding acceptance gates.
 
 Full evidence and exact commands are separate external `REPORT.md` and
-`COMMANDS.md` in `/home/jack/zcash-light-server-observation-logs`. This slice makes
+`COMMANDS.md` in `$WORKSPACE/zcash-light-server-observation-logs`. This slice makes
 no native Node gRPC, public handshake, registered Network, network schedule,
 authentication, consensus, deployment, wallet, or whole-issue acceptance claim.
