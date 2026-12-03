@@ -19,7 +19,8 @@ export interface VotingOptions {
   engine?: Pick<EngineTransport, 'start'>;
 }
 
-export interface Proposal { id: number; title: string; options: readonly unknown[] }
+export interface ProposalOption { index: number; label: string; description?: string }
+export interface Proposal { id: number; title: string; options: readonly ProposalOption[] }
 export interface Round {
   roundParams: unknown;
   title: string;
@@ -30,7 +31,35 @@ export interface Round {
 }
 export interface Choice { proposalId: number; option: number | null }
 export interface Delegation { accountId: string; signerToken: number; treeState: Uint8Array; roundName?: string }
-export interface RoundReport { quiescence: { kind: string; [key: string]: unknown }; [key: string]: unknown }
+/** Why a round run stopped: what the app does next (zcash_voting's RoundQuiescenceKind). */
+export type QuiescenceKind =
+  | 'no_work_left' | 'needs_bundle_setup' | 'persisted_chain_terminal' | 'needs_ballot'
+  | 'needs_delegation_signatures' | 'background_share_work_only' | 'cancelled' | 'chain_terminal'
+  | 'chain_recovery_stalled' | 'failures' | 'pass_budget_exhausted';
+export interface RoundReport { quiescence: { kind: QuiescenceKind; [key: string]: unknown }; [key: string]: unknown }
+/** The account at the round's snapshot. `generation` overrides the wallet's engine generation. */
+export interface PipelineInput { accountId: string; treeState: Uint8Array; generation?: number }
+export interface Eligibility {
+  distinctNotes: number;
+  eligibleWeightZatoshi: number;
+  eligible: boolean;
+  /** Trailing bundles a persisted earlier layout leaves out of this round. */
+  skippedSuffixBundles: number;
+  skippedSuffixNotes: number;
+  skippedSuffixValueZatoshi: number;
+}
+/** The round's delegation bundles (zcash_voting's BundleLayout). */
+export interface BundleLayout {
+  bundle_count: number;
+  eligible_weight_zatoshi: number;
+  dropped_count: number;
+  privacy_trim_dropped_bundles: number;
+  privacy_trim_dropped_notes: number;
+  privacy_trim_dropped_value_zatoshi: number;
+  skipped_suffix_bundles: number;
+  skipped_suffix_notes: number;
+  skipped_suffix_value_zatoshi: number;
+}
 
 export interface Voting {
   rounds(): readonly { roundId: string; eaPk: string }[];
@@ -38,10 +67,8 @@ export interface Voting {
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
   ballot(roundId: string, choices: readonly Choice[]): Promise<void>;
   /** Splits the account's eligible notes at the snapshot into the round's bundles; the driver then delegates them. */
-  setupBundles(roundId: string, input: { accountId: string; treeState: Uint8Array }): Promise<unknown>;
-  eligibility(roundId: string, input: { accountId: string; treeState: Uint8Array }): Promise<{
-    distinctNotes: number; eligibleWeightZatoshi: number; eligible: boolean;
-  }>;
+  setupBundles(roundId: string, input: PipelineInput): Promise<BundleLayout>;
+  eligibility(roundId: string, input: PipelineInput): Promise<Eligibility>;
   signer(accountId: string, mnemonic: string, passphrase?: string): Promise<number>;
   /**
    * Rejects with `ABORTED` when `signal` aborts (or `CLOSED` when close() is called),
@@ -72,13 +99,23 @@ export interface BallotProposal {
   description?: string;
   options: { index: number; label: string; description?: string }[];
 }
+/** The round description `svoted tx vote create-voting-session` consumes. */
+export interface RoundDescription {
+  readonly snapshot_height: number;
+  readonly snapshot_blockhash: string;
+  readonly proposals_hash: string;
+  readonly vote_end_time: number;
+  readonly nullifier_imt_root: string;
+  readonly nc_root: string;
+  readonly proposals: readonly BallotProposal[];
+}
 /** Building a round (#95): everything short of the coordinator-approved chain write. */
 export interface RoundBuilder {
   resolveAnchor(args: { pir: string; light: { getTreeState(args: { height: number; signal?: AbortSignal }): Promise<{ encoded: Uint8Array }> };
     network: 'mainnet' | 'testnet' | 'regtest'; signal?: AbortSignal }): Promise<RoundAnchor>;
-  describeRound(args: { anchor: RoundAnchor; proposals: BallotProposal[]; voteEndTime: number }): Promise<Record<string, unknown>>;
+  describeRound(args: { anchor: RoundAnchor; proposals: BallotProposal[]; voteEndTime: number }): Promise<RoundDescription>;
   proposeCommand(args: { descriptionPath: string; node: string; chainId: string; from: string }): string[];
   attestRound(args: { roundId: string; eaPk: Uint8Array; layout: PirLayout; keyId: string; secret: Uint8Array }):
     Promise<{ entry: { auth_version: number; ea_pk: string; signatures: { key_id: string; alg: string; sig: string }[] }; publicKey: string }>;
 }
-export function createRoundBuilder(options?: { engine?: unknown; fetch?: typeof fetch }): RoundBuilder;
+export function createRoundBuilder(options?: { engine?: Pick<EngineTransport, 'start'>; fetch?: typeof fetch }): RoundBuilder;
