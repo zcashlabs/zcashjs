@@ -76,6 +76,42 @@ export function buildNative() {
 }
 
 /**
+ * Verifies a `cargo xtask build-mobile` output against its native-build.json receipt:
+ * format, ABI, the expected bindings/ revision and variant (`wallet` or `voting`), and
+ * every listed artifact's SHA-256. Returns the receipt.
+ */
+export function verifyMobileBuild(output, { revision, variant }) {
+  const receipt = JSON.parse(readFileSync(join(output, 'native-build.json'), 'utf8'));
+  assert.equal(receipt.format, 'zakura-native-build/1', `${output}: native build receipt format`);
+  assert.equal(receipt.abiVersion, 1, `${output}: native ABI version`);
+  assert.equal(receipt.revision, revision, `${output}: native build revision ${receipt.revision} is not the committed bindings/ ${revision}`);
+  // Receipts from before the voting variant carry none: those are wallet builds.
+  assert.equal(receipt.variant ?? 'wallet', variant, `${output}: native build variant`);
+  assert.ok(receipt.artifacts && Object.keys(receipt.artifacts).length, `${output}: missing native artifact inventory`);
+  for (const [name, hash] of Object.entries(receipt.artifacts)) {
+    assert.ok(!name.split('/').includes('..') && !name.startsWith('/'), `${output}: invalid native artifact path ${name}`);
+    assert.equal(sha(readFileSync(join(output, name))), hash, `${output}: native artifact checksum: ${name}`);
+  }
+  return receipt;
+}
+
+/**
+ * The companion packages publish in lockstep with the SDK: same version and exact
+ * peer pins on it. Returns the SDK version.
+ */
+export function checkCompanionPackages(base = root) {
+  const read = path => JSON.parse(readFileSync(join(base, path, 'package.json'), 'utf8'));
+  const sdk = read('.');
+  for (const [path, peers] of [['packages/react-native', ['@zcashlabs/zcash.js']],
+    ['packages/voting', ['@zcashlabs/zcash.js', '@zcashlabs/zcash.js-native']]]) {
+    const companion = read(path);
+    assert.equal(companion.version, sdk.version, `${path} version must match the SDK`);
+    for (const peer of peers) assert.equal(companion.peerDependencies?.[peer], sdk.version, `${path} peer pin on ${peer}`);
+  }
+  return sdk.version;
+}
+
+/**
  * The host build of the native front-end React Native links (tests and the Hermes run),
  * cached per bindings/ tree. `voting: true` builds the voting engine instead
  * (`build-mobile --variant voting`), cached apart.
@@ -88,9 +124,7 @@ export function buildMobileHost({ voting = false } = {}) {
     execFileSync('cargo', ['xtask', 'build-mobile', '--targets', 'host', '--output', mobileHost, '--cache', cargoCache,
       ...(voting ? ['--variant', 'voting'] : [])], { cwd: source, stdio: ['ignore', 2, 2] });
   }
-  const receipt = JSON.parse(readFileSync(join(mobileHost, 'native-build.json'), 'utf8'));
-  assert.equal(receipt.revision, revision, 'stale native host build');
-  assert.equal(receipt.variant ?? 'wallet', voting ? 'voting' : 'wallet', 'native host build variant');
+  verifyMobileBuild(mobileHost, { revision, variant: voting ? 'voting' : 'wallet' });
   return mobileHost;
 }
 
@@ -103,9 +137,8 @@ export function buildVotingEngine() {
     execFileSync('cargo', ['xtask', 'build-mobile', '--targets', 'wasi', '--variant', 'voting', '--output', output,
       '--cache', cargoCache], { cwd: source, stdio: ['ignore', 2, 2] });
   }
-  const receipt = JSON.parse(readFileSync(join(output, 'native-build.json'), 'utf8'));
-  assert.equal(receipt.revision, revision, 'stale voting engine build');
-  assert.equal(receipt.variant, 'voting', 'voting engine build variant');
+  const receipt = verifyMobileBuild(output, { revision, variant: 'voting' });
+  assert.ok(receipt.artifacts['wasi/engine.wasm'], 'voting engine build has no wasi/engine.wasm');
   return join(output, 'wasi/engine.wasm');
 }
 
