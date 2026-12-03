@@ -192,6 +192,46 @@ Voting on React Native needs a voting build of the native library
 of the wallet build and set up the same way; see
 [Coin-holder voting](voting.md#react-native).
 
+### Storage directories, file protection and background work
+
+The SDK creates a storage directory that does not exist yet with mode `0700`. An existing
+directory must belong to the app's user, must not be a symlink, and must be closed to
+group and other users: the wallet database is plaintext unless you pass a key. Otherwise
+opening fails with `STORAGE_ERROR` and `detail: 'STORAGE_DIRECTORY_UNSAFE'`. Directories
+made with `NSFileManager` or `expo-file-system` are usually `0755`, so pass a path that
+does not exist yet (for example a `wallet` subdirectory) and let the SDK create it.
+
+iOS data protection decides when the wallet's files can be read. Files of the class
+`NSFileProtectionComplete` cannot be opened while the device is locked, so a sync, query
+or proof that runs in the background after the user locks the device fails with
+`STORAGE_ERROR`. App files default to `NSFileProtectionCompleteUntilFirstUserAuthentication`,
+which allows background access after the first unlock. If the app raises its default to
+`NSFileProtectionComplete` (the Data Protection entitlement), set the wallet directory and
+the proving-parameter directory to `completeUntilFirstUserAuthentication` (for example
+with `FileManager.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ...)`)
+before the wallet creates its files, or stop wallet work when
+`UIApplication.protectedDataWillBecomeUnavailableNotification` arrives.
+
+iOS suspends an app a few seconds after it moves to the background, and with it a sync or
+proof in progress. To let one finish, start a background task
+(`UIApplication.beginBackgroundTask(withName:expirationHandler:)`) from native code before
+the work, and end it when the work settles. When the task expires, abort the work through
+its `AbortSignal`; React Native has no JavaScript API for this, so it takes a small native
+module. Work still in progress when the app is suspended continues when it returns,
+though its network calls may by then fail with `TIMEOUT` or a transport error.
+
+While a wallet is open it holds a `flock` on `owner.lock`, and SQLite holds file locks
+during a write. iOS terminates a suspended app (exception `0xdead10cc`) that holds a file
+lock in a shared App Group container. Keep the wallet directory in the app's own
+container (Application Support or Documents). If it must live in an App Group container,
+close the wallet (`await wallet.close()`) when `AppState` reports `background`, within a
+background task, and open it again on `active`.
+
+The native library keeps the Sapling proving parameters (about 51 MB) in memory only while
+proofs use them: it releases them a minute after the last proof ends, or at once on
+React Native's `AppState` `memoryWarning` event (deferred to the end of a proof in
+progress). The next proof loads and verifies them again.
+
 ### Light-client transports
 
 The native library speaks gRPC over HTTP/2 itself, so React Native connects to standard
