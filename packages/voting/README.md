@@ -31,47 +31,53 @@ native package per platform, never two. With a wallet build, `createVoting` fail
 
 ## Flow
 
-```js
+```ts
 import { createWalletClient, createLightClient } from '@zcashlabs/zcash.js';
 import { createVoting } from '@zcashlabs/zcash.js-voting';
 
-// React Native: an absolute path in app storage. On Node and browsers, see "Engines" below.
-const wallet = await createWalletClient(endpoint, {
-  network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
-});
-const light = await createLightClient(endpoint, { network: 'testnet' });
-const voting = await createVoting(wallet, {
-  // A pinned static config: the checksum authenticates it, and it names the keys that sign each round.
-  config: 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f',
-  network: 'testnet',
-  walletId: 'main',
-  // No `path`: the voting database is `voting.db` in the wallet's directory. An encrypted wallet requires
-  // this (its voting data is encrypted with the wallet's key), and refuses a `path` with INVALID_ARGUMENT.
-});
+export async function vote(endpoint: string, directory: string, key: Uint8Array, mnemonic: string) {
+  // React Native: an absolute path in app storage. On Node and browsers, see "Engines" below.
+  const wallet = await createWalletClient(endpoint, {
+    network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
+  });
+  const light = await createLightClient(endpoint, { network: 'testnet' });
+  const voting = await createVoting(wallet, {
+    // A pinned static config: the checksum authenticates it, and it names the keys that sign each round.
+    config: 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f',
+    network: 'testnet',
+    walletId: 'main',
+    // No `path`: the voting database is `voting.db` in the wallet's directory. An encrypted wallet requires
+    // this (its voting data is encrypted with the wallet's key), and refuses a `path` with INVALID_ARGUMENT.
+  });
 
-const [{ roundId }] = voting.rounds();          // rounds the signed config authenticates
-const round = await voting.round(roundId);       // proposals and timing, bound to the signed config
-const hotkey = await voting.generateHotkey();    // keep hotkey.secret in secure storage
+  const roundId = voting.rounds()[0]?.roundId;     // rounds the signed config authenticates
+  if (!roundId) throw Error('No round to vote in');
+  const round = await voting.round(roundId);       // proposals and timing, bound to the signed config
+  const hotkey = await voting.generateHotkey();    // keep hotkey.secret in secure storage
 
-await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
-let report = await voting.advance(roundId, { hotkeySecret: hotkey.secret });
-// report.quiescence.kind says what the round needs next, e.g. 'needs_bundle_setup'.
+  await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
+  let report = await voting.advance(roundId, { hotkeySecret: hotkey.secret });
+  // report.quiescence.kind says what the round needs next, e.g. 'needs_bundle_setup'.
 
-// The account to delegate, and the tree state at the round's snapshot height: the SDK TreeState's
-// `.encoded` bytes (the lightwallet TreeState protobuf), not the TreeState object.
-const [{ id: accountId }] = await wallet.accounts.list();
-const state = await light.getTreeState({ height: round.roundParams.snapshot_height });
-await wallet.sync({ target: state.point });   // eligibility and setupBundles need the wallet scanned to the snapshot
-const treeState = state.encoded;
+  // The account to delegate, and the tree state at the round's snapshot height: the SDK TreeState's
+  // `.encoded` bytes (the lightwallet TreeState protobuf), not the TreeState object.
+  const [account] = await wallet.accounts.list();
+  if (!account) throw Error('The wallet has no account');
+  const accountId = account.id;
+  const state = await light.getTreeState({ height: round.roundParams.snapshot_height });
+  await wallet.sync({ target: state.point });   // eligibility and setupBundles need the wallet scanned to the snapshot
+  const treeState = state.encoded;
 
-const signerToken = await voting.signer(accountId, mnemonic);
-await voting.setupBundles(roundId, { accountId, treeState });  // the account's notes at the snapshot, in bundles
-report = await voting.advance(roundId, {
-  hotkeySecret: hotkey.secret,
-  delegation: { accountId, signerToken, treeState },   // roundName defaults to the round title
-});
+  const signerToken = await voting.signer(accountId, mnemonic);
+  await voting.setupBundles(roundId, { accountId, treeState });  // the account's notes at the snapshot, in bundles
+  report = await voting.advance(roundId, {
+    hotkeySecret: hotkey.secret,
+    delegation: { accountId, signerToken, treeState },   // roundName defaults to the round title
+  });
 
-await voting.close();
+  await voting.close();
+  return report;
+}
 ```
 
 A round entry in the config that does not decode, or that no trusted key signed, is left out of `rounds()` and
