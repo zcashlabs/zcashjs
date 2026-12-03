@@ -22,6 +22,11 @@ Pod::Spec.new do |s|
   s.public_header_files = "ios/ZakuraModuleProvider.h"
   # Built by `cargo xtask build-mobile` in bindings/ (device + simulator).
   s.vendored_frameworks = "ios/ZakuraNative.xcframework"
+  # The library's privacy manifest (#289), in a bundle of its own so it never clashes
+  # with the app's PrivacyInfo.xcprivacy: no tracking, no collected data, and the
+  # required-reason APIs its bundled SQLite calls (stat/fstat/lstat: FileTimestamp
+  # C617.1; statfs/fstatfs: DiskSpace E174.1). See docs/api/platforms.md.
+  s.resource_bundles = { "ZakuraNativePrivacy" => ["ios/PrivacyInfo.xcprivacy"] }
   s.pod_target_xcconfig = {
     "CLANG_CXX_LANGUAGE_STANDARD" => "c++20",
     "HEADER_SEARCH_PATHS" => "\"$(PODS_TARGET_SRCROOT)/include\" \"$(PODS_TARGET_SRCROOT)/cpp\""

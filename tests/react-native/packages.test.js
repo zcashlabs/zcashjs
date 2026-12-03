@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { checkCompanionPackages, verifyMobileBuild } from '../../scripts/build-native-wallet.js';
 import { buildReactNativePackage as build, stripCommands, systemStrip } from '../../scripts/build-react-native-package.js';
-import { NATIVE_PACKAGES, checkReactNativePackage, elfUnstripped, machoArchiveExports } from '../../scripts/check-react-native-package.js';
+import { NATIVE_PACKAGES, checkPrivacyManifest, checkReactNativePackage, elfUnstripped, machoArchiveExports, parsePlist }
+  from '../../scripts/check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const manifest = path => JSON.parse(readFileSync(join(root, path, 'package.json'), 'utf8'));
@@ -437,6 +438,64 @@ test('an Android library with its symbol table or debug sections is unstripped',
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+test('the iOS packages carry a privacy manifest for the required-reason APIs the library calls (#289)', () => {
+  // What `plutil -convert json` makes of the committed manifest.
+  assert.deepEqual(checkPrivacyManifest(join(root, 'packages/react-native')), {
+    NSPrivacyTracking: false, NSPrivacyTrackingDomains: [], NSPrivacyCollectedDataTypes: [],
+    NSPrivacyAccessedAPITypes: [
+      { NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryFileTimestamp', NSPrivacyAccessedAPITypeReasons: ['C617.1'] },
+      { NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryDiskSpace', NSPrivacyAccessedAPITypeReasons: ['E174.1'] },
+    ],
+  });
+  const { base, android, ios, wallet, voting, dir, cleanup } = packagingFixture();
+  try {
+    buildReactNativePackage({ base, outputs: [android('android-wallet', 'wallet'), ios('ios-wallet', 'wallet')] });
+    buildReactNativePackage({ base, outputs: [ios('ios-voting', 'voting')], variant: 'voting' });
+    // Every iOS-capable package packs it.
+    for (const pkg of [wallet, dir('react-native-ios'), voting, dir('react-native-voting-ios')]) {
+      assert.ok(packed(pkg).includes('ios/PrivacyInfo.xcprivacy'), pkg);
+    }
+    const manifest = join(wallet, 'ios/PrivacyInfo.xcprivacy'), original = readFileSync(manifest, 'utf8');
+    const refused = (change, pattern) => {
+      writeFileSync(manifest, change(original));
+      assert.throws(() => checkReactNativePackage({ base }), pattern);
+      writeFileSync(manifest, original);
+    };
+    refused(text => text.replace('<false/>', '<true/>'), /NSPrivacyTracking must be false/);
+    refused(text => text.replace('E174.1', 'C617.1'), /C617\.1 is not a reason for NSPrivacyAccessedAPICategoryDiskSpace/);
+    refused(text => text.replace('NSPrivacyAccessedAPICategoryDiskSpace', 'NSPrivacyAccessedAPICategoryUserDefaults'),
+      /E174\.1 is not a reason for NSPrivacyAccessedAPICategoryUserDefaults/);
+    refused(text => text.replace(/\t\t<dict>\n(?:(?!<\/dict>)[\s\S])*DiskSpace[\s\S]*?<\/dict>\n/, ''),
+      /does not declare NSPrivacyAccessedAPICategoryDiskSpace/);
+    refused(text => text.replace('<array/>\n\t<key>NSPrivacyCollectedDataTypes</key>', '<array/>\n\t<key>NSPrivacyCollectedDataTypes</key>\n\t<array><dict/></array>\n\t<key>Other</key>'),
+      /NSPrivacyCollectedDataTypes must be empty/);
+    refused(text => text.replace('</dict>\n</plist>', '</plist>'), /is not a valid property list/);
+    rmSync(manifest);
+    assert.throws(() => checkReactNativePackage({ base }), /packages\/react-native has no ios\/PrivacyInfo\.xcprivacy/);
+    writeFileSync(manifest, original);
+    const podspec = join(wallet, 'ZakuraNative.podspec'), spec = readFileSync(podspec, 'utf8');
+    writeFileSync(podspec, spec.replace(/^\s*s\.resource_bundles.*\n/m, ''));
+    assert.throws(() => checkReactNativePackage({ base }), /podspec does not ship ios\/PrivacyInfo\.xcprivacy as the ZakuraNativePrivacy resource bundle/);
+    writeFileSync(podspec, spec);
+    assert.doesNotThrow(() => checkReactNativePackage({ base }));
+  } finally {
+    cleanup();
+  }
+});
+
+test('property lists are parsed strictly', () => {
+  const plist = body => `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">${body}</plist>\n`;
+  assert.deepEqual(parsePlist(plist('<dict><key>a &amp; b</key><array><string>x</string><integer>-2</integer><true/><string/></array><key>c</key><dict/></dict>')),
+    { 'a & b': ['x', -2, true, ''], c: {} });
+  for (const [body, pattern] of [['<dict><key>a</key></dict>', /unsupported property list element <\/dict>/],
+    ['<dict><string>a</string></dict>', /expected <key>/], ['<dict><key>a</key><true/><key>a</key><false/></dict>', /duplicate key a/],
+    ['<date>2024-01-01T00:00:00Z</date>', /unsupported property list element <date>/], ['<true/><true/>', /one value in <plist>/],
+    ['<array><string>a</array>', /unterminated <string>/]]) {
+    assert.throws(() => parsePlist(plist(body)), pattern, body);
+  }
+  assert.throws(() => parsePlist('{"NSPrivacyTracking": false}'), /not an XML property list/);
 });
 
 function hasTools(...tools) {

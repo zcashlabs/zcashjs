@@ -176,6 +176,117 @@ function machoExports(object) {
   return symbols;
 }
 
+// Apple's required-reason API categories and the reasons each accepts
+// (https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype).
+export const PRIVACY_REASONS = {
+  NSPrivacyAccessedAPICategoryFileTimestamp: ['DDA9.1', 'C617.1', '3B52.1', '0A2A.1'],
+  NSPrivacyAccessedAPICategorySystemBootTime: ['35F9.1', '8FFB.1', '3D61.1'],
+  NSPrivacyAccessedAPICategoryDiskSpace: ['85F4.1', 'E174.1', '7D9E.1', 'B728.1'],
+  NSPrivacyAccessedAPICategoryActiveKeyboards: ['3EC4.1', '54BD.1'],
+  NSPrivacyAccessedAPICategoryUserDefaults: ['CA92.1', '1C8F.1', 'C56D.1', 'AC6B.1'],
+};
+// The categories the iOS library uses (#289), all through its bundled SQLite: stat, fstat
+// and lstat (FileTimestamp) on the wallet database and its journals, and statfs and
+// fstatfs (DiskSpace), which SQLite calls to read the database volume's file system type
+// and read-only flag before it writes there. Nothing else in the library or its
+// Objective-C++ glue calls a required-reason API.
+export const PRIVACY_CATEGORIES = ['NSPrivacyAccessedAPICategoryFileTimestamp', 'NSPrivacyAccessedAPICategoryDiskSpace'];
+export const PRIVACY_MANIFEST = 'ios/PrivacyInfo.xcprivacy';
+
+/**
+ * An XML property list's value: dict, array, string, integer, real, true and false.
+ * Throws on anything else or on malformed XML, so a manifest Xcode would not read is
+ * refused here.
+ */
+export function parsePlist(text) {
+  const body = text.replace(/^﻿?<\?xml[^>]*\?>\s*/, '').replace(/^<!DOCTYPE plist[^>]*>\s*/, '');
+  const tokens = body.replace(/<!--[\s\S]*?-->/g, '').match(/<[^>]+>|[^<]+/g) ?? [];
+  let index = 0;
+  const unescape = value => value.replace(/&(lt|gt|amp|quot|apos);/g, (_, name) => ({ lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" })[name]);
+  const next = () => {
+    while (index < tokens.length && !tokens[index].startsWith('<') && !tokens[index].trim()) index++;
+    return tokens[index++];
+  };
+  const inner = tag => {
+    let value = '';
+    if (!tokens[index]?.startsWith('<')) value = unescape(tokens[index++]);
+    assert.equal(tokens[index++], `</${tag}>`, `unterminated <${tag}>`);
+    return value;
+  };
+  const value = tag => {
+    assert.ok(tag, 'unexpected end of the property list');
+    if (tag === '<true/>') return true;
+    if (tag === '<false/>') return false;
+    if (tag === '<array/>') return [];
+    if (tag === '<dict/>') return {};
+    if (tag === '<string/>') return '';
+    if (tag === '<string>') return inner('string');
+    if (tag === '<integer>' || tag === '<real>') {
+      const number = Number(inner(tag.slice(1, -1)));
+      assert.ok(Number.isFinite(number), `not a number in ${tag}`);
+      return number;
+    }
+    if (tag === '<array>') {
+      const items = [];
+      for (let item = next(); item !== '</array>'; item = next()) items.push(value(item));
+      return items;
+    }
+    if (tag === '<dict>') {
+      const entries = {};
+      for (let key = next(); key !== '</dict>'; key = next()) {
+        assert.equal(key, '<key>', `expected <key> in <dict>, found ${key}`);
+        const name = inner('key');
+        assert.ok(!Object.hasOwn(entries, name), `duplicate key ${name}`);
+        entries[name] = value(next());
+      }
+      return entries;
+    }
+    throw new Error(`unsupported property list element ${tag}`);
+  };
+  assert.match(next() ?? '', /^<plist( version="1\.0")?>$/, 'not an XML property list');
+  const result = value(next());
+  assert.equal(next(), '</plist>', 'one value in <plist>');
+  assert.equal(next(), undefined, 'content after </plist>');
+  return result;
+}
+
+/**
+ * Checks an iOS package's privacy manifest (#289): a property list that declares no
+ * tracking and no collected data, and a valid reason for each required-reason API
+ * category the library uses (and only valid reasons), shipped by the podspec as a
+ * resource bundle.
+ */
+export function checkPrivacyManifest(pkg, label = pkg) {
+  const path = join(pkg, PRIVACY_MANIFEST);
+  assert.ok(existsSync(path), `${label} has no ${PRIVACY_MANIFEST}, which App Store review requires of an iOS library that calls required-reason APIs`);
+  let manifest;
+  try { manifest = parsePlist(readFileSync(path, 'utf8')); }
+  catch (error) { throw new Error(`${label}/${PRIVACY_MANIFEST} is not a valid property list: ${error.message}`); }
+  const where = `${label}/${PRIVACY_MANIFEST}`;
+  assert.ok(manifest && typeof manifest === 'object' && !Array.isArray(manifest), `${where} is not a dictionary`);
+  assert.equal(manifest.NSPrivacyTracking, false, `${where}: NSPrivacyTracking must be false`);
+  assert.deepEqual(manifest.NSPrivacyTrackingDomains, [], `${where}: NSPrivacyTrackingDomains must be empty`);
+  assert.deepEqual(manifest.NSPrivacyCollectedDataTypes, [], `${where}: NSPrivacyCollectedDataTypes must be empty`);
+  const types = manifest.NSPrivacyAccessedAPITypes;
+  assert.ok(Array.isArray(types), `${where}: no NSPrivacyAccessedAPITypes array`);
+  const declared = new Set();
+  for (const entry of types) {
+    const category = entry?.NSPrivacyAccessedAPIType, reasons = entry?.NSPrivacyAccessedAPITypeReasons;
+    assert.ok(Object.hasOwn(PRIVACY_REASONS, category), `${where}: unknown required-reason API category ${category}`);
+    assert.ok(!declared.has(category), `${where}: ${category} is declared twice`);
+    declared.add(category);
+    assert.ok(Array.isArray(reasons) && reasons.length, `${where}: ${category} has no reasons`);
+    for (const reason of reasons) {
+      assert.ok(PRIVACY_REASONS[category].includes(reason), `${where}: ${reason} is not a reason for ${category}`);
+    }
+  }
+  for (const category of PRIVACY_CATEGORIES) assert.ok(declared.has(category), `${where} does not declare ${category}`);
+  const podspec = readFileSync(join(pkg, 'ZakuraNative.podspec'), 'utf8');
+  assert.match(podspec, /^\s*s\.resource_bundles\s*=\s*\{\s*"ZakuraNativePrivacy"\s*=>\s*\["ios\/PrivacyInfo\.xcprivacy"\]\s*\}/m,
+    `${label}/ZakuraNative.podspec does not ship ${PRIVACY_MANIFEST} as the ZakuraNativePrivacy resource bundle`);
+  return manifest;
+}
+
 /**
  * Checks one native package (see the table above). `require` lists the platforms it must
  * ship (default: all of its own); `unstripped` accepts unstripped libraries, which only
@@ -205,6 +316,8 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
   for (const name of receipt.targets ?? []) {
     assert.ok(target.platforms.includes(name), `${dir} ships only ${target.platforms.join(' and ')}, not ${name}; ${hint}`);
   }
+  // An iOS-capable package carries the library's privacy manifest (#289).
+  if (target.platforms.includes('ios')) checkPrivacyManifest(pkg, dir);
   const expected = new Map();
   for (const [name, hash] of Object.entries(receipt.artifacts ?? {})) {
     const entry = Object.entries(PLATFORMS).find(([, { output }]) => name.startsWith(output));
