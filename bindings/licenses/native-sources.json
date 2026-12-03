@@ -3197,12 +3197,12 @@
     },
     {
       "name": "pin-project-lite",
-      "version": "0.2.17",
+      "version": "0.2.19",
       "declaredLicense": "Apache-2.0 OR MIT",
       "selectedLicense": "MIT",
       "authors": [],
       "source": "https://github.com/taiki-e/pin-project-lite",
-      "archiveSha256": "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd",
+      "archiveSha256": "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe",
       "notices": [
         {
           "path": "LICENSE-APACHE",
