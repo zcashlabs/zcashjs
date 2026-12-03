@@ -94,6 +94,13 @@ try {
   assert.equal(results.example.length, 4);
   writeFileSync(join(out, 'results.json'), JSON.stringify(results, null, 2));
   console.log(JSON.stringify(results));
+  // 4. A JS reload with a wallet open and calls in flight (#279, #280): the old JS
+  // runtime is destroyed, and the new one reopens the wallet.
+  const reload = execFileSync(host, ['--reload', join(here, 'reload.js'), scratch],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 120000 });
+  const reloaded = JSON.parse(reload.trim().split('\n').at(-1));
+  assert.equal(reloaded.reload, true);
+  console.log(JSON.stringify(reloaded));
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

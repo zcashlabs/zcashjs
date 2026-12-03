@@ -177,6 +177,13 @@ only on React Native. On Node and in browsers `downloadProvingParameters` fails 
 proof made with them fails. Node and browser wallets use the bundled proving parameters; omit
 `proving` there.
 
+Reloading the JavaScript bundle (Fast Refresh, `DevSettings.reload()`, `Updates.reloadAsync()`
+or an over-the-air update) destroys the native runtimes the old JavaScript runtime created.
+Each closes its wallets, releasing their directories, as soon as the call it is running
+finishes; results still on their way are dropped. The reloaded app then reopens the same
+wallet. If the old runtime is still in a long call, such as a proof, opening waits for it,
+up to 30 seconds, before failing with `STORAGE_BUSY`.
+
 Cancellation works with React Native's own `AbortController` and `AbortSignal` (checked on
 React Native 0.88). On Node, an `AbortSignal` wrapped in a `Proxy` is refused with
 `INVALID_ARGUMENT` (detail `SIGNAL_PROXY`); pass the signal itself.

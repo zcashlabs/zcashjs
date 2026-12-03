@@ -1,5 +1,6 @@
 //! Native storage through the public call path: ownership, encryption admission,
 //! tamper detection and reopen.
+use zcashjs_bindings_native::ffi;
 use zcashjs_bindings_native::wire::{self, Value};
 
 const PARAMS: &str = r#"{"encoding":"regtest","Overwinter":10,"Sapling":20,"Blossom":30,"Heartwood":40,"Canopy":50,"Nu5":60,"Nu6":70,"Nu6_1":80,"Nu6_2":90,"Nu6_3":100}"#;
@@ -121,6 +122,54 @@ fn encrypted_storage_admission_ownership_and_reopen() {
     );
     zcashjs_bindings_native::runtime_destroy(runtime);
     zcashjs_bindings_native::runtime_destroy(other);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Start a call through the C ABI's completion callback and drop its result.
+fn discard(runtime: u64, name: &str, args: &[u8]) {
+    unsafe extern "C" fn free(_: *mut std::ffi::c_void, result: ffi::ZbBuffer) {
+        unsafe { ffi::zb_buffer_free(result) }
+    }
+    let (ptr, len) = (args.as_ptr(), args.len());
+    unsafe {
+        ffi::zb_call_start_cb(
+            runtime,
+            name.as_ptr(),
+            name.len(),
+            ptr,
+            len,
+            Some(free),
+            std::ptr::null_mut(),
+        )
+    };
+}
+
+/// A JS reload destroys the old runtime while its calls may still be running: the
+/// reloaded app's new runtime must reopen the wallet, not fail with STORAGE_BUSY,
+/// once the old one has finished them (#279).
+#[test]
+fn reopen_after_destroy_with_calls_in_flight() {
+    let root = scratch("reload");
+    let dir = root.join("wallet");
+    let key = [5u8; 32];
+    for _ in 0..3 {
+        let old = zcashjs_bindings_native::runtime_create().unwrap();
+        let generation = open(old, &dir, Some(key)).unwrap();
+        // Keep the old owner thread busy past its destruction.
+        let binding = args(&[Value::U32(generation)]);
+        for _ in 0..1000 {
+            discard(old, "storage_binding", &binding);
+        }
+        zcashjs_bindings_native::runtime_destroy(old);
+        let new = zcashjs_bindings_native::runtime_create().unwrap();
+        let again = open(new, &dir, Some(key)).expect("reopen after destroy");
+        // And the wallet is owned again: a third runtime is refused.
+        let other = zcashjs_bindings_native::runtime_create().unwrap();
+        assert_eq!(open(other, &dir, Some(key)), Err("STORAGE_BUSY".into()));
+        close(new, again);
+        zcashjs_bindings_native::runtime_destroy(new);
+        zcashjs_bindings_native::runtime_destroy(other);
+    }
     std::fs::remove_dir_all(&root).unwrap();
 }
 
