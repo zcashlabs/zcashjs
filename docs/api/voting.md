@@ -42,20 +42,23 @@ whose paths are inside the engine's own file system.
 and `createEngine` loads it by default. The package's `engine/build.json` records its
 SHA-256 and the `bindings/` revision it was built from.
 
-```js
+```ts
 import { createWalletClient } from '@zcashlabs/zcash.js';
 import { createEngine } from '@zcashlabs/zcash.js-voting/engine';
 import { createVoting } from '@zcashlabs/zcash.js-voting';
 
-const engine = await createEngine({
-  root: '/var/lib/my-app/zcash', // an existing directory; the engine sees it as `/`
-});
-const wallet = await createWalletClient(endpoint, {
-  network: 'testnet',
-  runtime: { engine },
-  storage: { kind: 'native-filesystem', path: '/wallet', encryptionKey: key }, // `<root>/wallet`
-});
-const voting = await createVoting(wallet, { engine, config, network: 'testnet', walletId: 'main' });
+export async function openOnNode(endpoint: string, key: Uint8Array, config: string) {
+  const engine = await createEngine({
+    root: '/var/lib/my-app/zcash', // an existing directory; the engine sees it as `/`
+  });
+  const wallet = await createWalletClient(endpoint, {
+    network: 'testnet',
+    runtime: { engine },
+    storage: { kind: 'native-filesystem', path: '/wallet', encryptionKey: key }, // `<root>/wallet`
+  });
+  const voting = await createVoting(wallet, { engine, config, network: 'testnet', walletId: 'main' });
+  return { engine, wallet, voting };
+}
 ```
 
 `createEngine` returns a promise on Node and in browsers; await it. `root` must be an
@@ -72,12 +75,14 @@ its own root.
 
 ## Start the engine in a browser
 
-```js
+```ts
 import { createEngine } from '@zcashlabs/zcash.js-voting/engine';
 
-const engine = await createEngine({
-  directory: 'zcash-voting', // the OPFS directory the engine sees as `/` (the default)
-});
+export async function startInBrowser() {
+  return createEngine({
+    directory: 'zcash-voting', // the OPFS directory the engine sees as `/` (the default)
+  });
+}
 ```
 
 The browser engine needs:
@@ -146,14 +151,19 @@ no packaged voting build of `-native` yet.
 
 ## Open voting
 
-```js
-const voting = await createVoting(wallet, {
-  // A pinned static config: the checksum authenticates it, and it names the keys that sign each round.
-  config: 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:…',
-  network: 'testnet',
-  walletId: 'main',
-  // engine,  // Node and browsers: the engine the wallet runs on
-});
+```ts
+import type { WalletClient } from '@zcashlabs/zcash.js';
+import { createVoting } from '@zcashlabs/zcash.js-voting';
+
+export async function openVoting(wallet: WalletClient) {
+  return createVoting(wallet, {
+    // A pinned static config: the checksum authenticates it, and it names the keys that sign each round.
+    config: 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:…',
+    network: 'testnet',
+    walletId: 'main',
+    // engine,  // Node and browsers: the engine the wallet runs on
+  });
+}
 ```
 
 - `config` must be an absolute `http(s)` URL of a static config pinned by its SHA-256
@@ -184,20 +194,26 @@ same way.
 
 ## Vote
 
-```js
-const [{ roundId }] = voting.rounds();        // rounds the signed config authenticates
-const round = await voting.round(roundId);     // proposals and timing from the vote chain, refetched on every call
-const hotkey = await voting.generateHotkey();  // keep hotkey.secret in secure storage, like a mnemonic
+```ts
+import type { Voting } from '@zcashlabs/zcash.js-voting';
 
-await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
-let report = await voting.advance(roundId, { hotkeySecret: hotkey.secret });
-// report.quiescence.kind says what the round needs next, for example 'needs_bundle_setup'.
+export async function vote(voting: Voting) {
+  const roundId = voting.rounds()[0]?.roundId;   // rounds the signed config authenticates
+  if (!roundId) return undefined;
+  const round = await voting.round(roundId);     // proposals and timing from the vote chain, refetched on every call
+  const hotkey = await voting.generateHotkey();  // keep hotkey.secret in secure storage, like a mnemonic
+
+  await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
+  const report = await voting.advance(roundId, { hotkeySecret: hotkey.secret });
+  return report.quiescence.kind; // what the round needs next, for example 'needs_bundle_setup'
+}
 ```
 
 Delegating the account's notes needs the account's ID, a signer token from its mnemonic,
 and the tree state at the round's snapshot height:
 
 ```js
+// With voting, roundId, round and hotkey as in the example above.
 const [account] = await wallet.accounts.list();
 const accountId = account.id;                                  // the wallet's account UUID
 const height = round.roundParams.snapshot_height;              // the round's snapshot
@@ -206,7 +222,7 @@ const treeState = (await light.getTreeState({ height })).encoded; // TreeState p
 const signerToken = await voting.signer(accountId, mnemonic);
 const eligibility = await voting.eligibility(roundId, { accountId, treeState });
 await voting.setupBundles(roundId, { accountId, treeState }); // the account's notes at the snapshot, in bundles
-report = await voting.advance(roundId, {
+const report = await voting.advance(roundId, {
   hotkeySecret: hotkey.secret,
   delegation: { accountId, signerToken, treeState },
 });
@@ -237,10 +253,14 @@ it otherwise.
 
 Pass `signal` to stop a run:
 
-```js
-const controller = new AbortController();
-const run = voting.advance(roundId, { hotkeySecret: hotkey.secret, signal: controller.signal });
-controller.abort(); // run rejects with ABORTED once the driver has stopped
+```ts
+import type { Voting } from '@zcashlabs/zcash.js-voting';
+
+export function advanceUntilStopped(voting: Voting, roundId: string, hotkeySecret: Uint8Array) {
+  const controller = new AbortController();
+  const run = voting.advance(roundId, { hotkeySecret, signal: controller.signal });
+  return { run, stop: () => controller.abort() }; // run rejects with ABORTED once the driver has stopped
+}
 ```
 
 `voting.close()` stops every running `advance()`; those calls reject with `CLOSED`. It

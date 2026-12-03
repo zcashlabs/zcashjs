@@ -10,7 +10,9 @@
     "exactOptionalPropertyTypes": true,
     "noUncheckedIndexedAccess": true,
     "paths": {
-      "@zcashlabs/zcash.js": ["../public-api.ts"]
+      "@zcashlabs/zcash.js": ["../public-api.ts"],
+      "@zcashlabs/zcash.js-voting": ["../../../packages/voting/index.d.ts"],
+      "@zcashlabs/zcash.js-voting/engine": ["../../../packages/voting/engine/index.d.ts"]
     }
   },
   "include": ["./*.ts", "../public-api.ts"]
