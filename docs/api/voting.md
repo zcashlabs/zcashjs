@@ -299,7 +299,9 @@ export function advanceUntilStopped(voting: Voting, roundId: string, hotkeySecre
 ```
 
 `voting.close()` stops every running `advance()`; those calls reject with `CLOSED`. It
-waits for their drivers to end, then closes the voting database.
+waits for every call in flight to end, then closes the voting database. Calls still
+waiting (on a round fetch, say) when it runs, and later calls, reject with `CLOSED`.
+Calling `close()` again returns the first call's promise.
 
 ## Errors
 
@@ -319,7 +321,6 @@ Failures are `Error`s with a `code`:
 | `CLOSED` | Voting, the wallet or the engine was closed. |
 | `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked during the call. Later calls on that wallet's runtime fail with `DOMAIN_INVALID`; close voting and the wallet, then open both again. |
-| `STALE_HANDLE` | A call reached the engine after `close()` had closed the voting database. |
 | `VOTING_FAILED` | Any other engine failure, for example from the voting database or the round driver. The message is the engine's text. |
 
 `signer()` runs on the wallet's key authority, so it can also reject with the wallet's
