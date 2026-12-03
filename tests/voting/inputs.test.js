@@ -107,3 +107,42 @@ test('eligibility input is checked (#150)', async () => {
   await assert.rejects(voting.eligibility(roundId, { accountId: 'a', treeState: Uint8Array.of(1), generation: -1 }),
     { code: 'INVALID_ARGUMENT', message: /u32/ });
 });
+
+test('inputs that used to reach the engine unchecked, or fail with a TypeError, are refused with INVALID_ARGUMENT (#198)', async () => {
+  const invalid = field => ({ code: 'INVALID_ARGUMENT', message: new RegExp(field) });
+  const engine = scripted();
+  globalThis.__zakuraNative = engine;
+  try {
+    await assert.rejects(createVoting(wallet), invalid('options'));
+  } finally { delete globalThis.__zakuraNative; }
+  const voting = await createVoting(wallet, options(engine));
+  await assert.rejects(voting.advance(roundId, null), invalid('input'));
+  await assert.rejects(voting.advance(roundId, { nowSeconds: 'soon' }), invalid('nowSeconds'));
+  const delegation = { accountId: 'a', signerToken: 1, treeState: Uint8Array.of(1) };
+  await assert.rejects(voting.advance(roundId, { delegation: { ...delegation, accountId: undefined } }), invalid('delegation\\.accountId'));
+  await assert.rejects(voting.advance(roundId, { delegation: { ...delegation, signerToken: '1' } }), invalid('delegation\\.signerToken'));
+  await assert.rejects(voting.advance(roundId, { delegation: { ...delegation, roundName: 7 } }), invalid('delegation\\.roundName'));
+  for (const choices of [undefined, {}, [null], [{ proposalId: '1', option: 0 }], [{ proposalId: 1 }], [{ proposalId: 1, option: -1 }]]) {
+    await assert.rejects(voting.ballot(roundId, choices), invalid('choices'), JSON.stringify(choices));
+  }
+  await assert.rejects(voting.round(roundId, null), invalid('options'));
+  await assert.rejects(voting.signer(undefined, 'words'), invalid('accountId'));
+  await assert.rejects(voting.signer('a', undefined), invalid('mnemonic'));
+  await assert.rejects(voting.signer('a', 'words', 1), invalid('passphrase'));
+  assert.ok(!engine.calls.some(name => ['voting_advance', 'voting_ballot', 'signer_create_account'].includes(name)), engine.calls.join());
+});
+
+test('malformed engine JSON, a refused path and a closed instance say what happened (#198)', async () => {
+  await assert.rejects(createVoting(wallet, options(scripted({ identity: () => ok('not json') }))),
+    { code: 'PROTOCOL_MISMATCH', message: /engine result/ });
+  const refused = () => { const out = ok('INVALID_ARGUMENT: the path leaves the engine root'); out[0] = 1; return out; };
+  await assert.rejects(createVoting(wallet, { ...options(scripted({ voting_open: refused })), path: '/tmp/v.db' }), error => {
+    assert.equal(error.code, 'INVALID_ARGUMENT');
+    assert.match(error.message, /options\.path.*the path leaves the engine root/);
+    assert.equal(error.cause?.message, 'the path leaves the engine root');
+    return true;
+  });
+  const voting = await createVoting(wallet, options(scripted()));
+  await voting.close();
+  assert.throws(() => voting.rounds(), { code: 'CLOSED', message: /closed.*createVoting/ });
+});

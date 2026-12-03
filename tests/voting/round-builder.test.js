@@ -88,3 +88,22 @@ test('proposeCommand refuses values svoted would read as flags (#158)', () => {
     assert.throws(() => builder.proposeCommand({ ...args, [field]: '--help' }), { code: 'INVALID_ARGUMENT', message: new RegExp(field) });
   }
 });
+
+test('the round builder refuses malformed arguments and PIR answers with codes (#198)', async () => {
+  const invalid = field => ({ code: 'INVALID_ARGUMENT', message: new RegExp(field) });
+  assert.throws(() => createRoundBuilder(null), invalid('options'));
+  const html = async () => ({ ok: true, status: 200, arrayBuffer: async () => encoder.encode('<html>busy</html>').buffer });
+  await assert.rejects(createRoundBuilder({ engine: engine([]), fetch: html }).resolveAnchor({ pir: 'https://pir.example', light, network: 'testnet' }),
+    { code: 'PROTOCOL_MISMATCH', message: /PIR/ });
+  const calls = [];
+  const builder = createRoundBuilder({ engine: engine(calls), fetch: fetchRoot(root) });
+  await assert.rejects(builder.resolveAnchor(null), invalid('args'));
+  await assert.rejects(builder.describeRound(null), invalid('args'));
+  assert.throws(() => builder.proposeCommand(null), invalid('args'));
+  const args = { roundId: 'ab'.repeat(32), eaPk: new Uint8Array(32), layout: root.pir_layout, keyId: 'k', secret: new Uint8Array(32) };
+  for (const [field, value] of [['roundId', 7], ['roundId', 'AB'.repeat(32)], ['eaPk', new Uint8Array(31)], ['secret', new Uint8Array(64)],
+    ['keyId', ''], ['keyId', 'k'.repeat(129)], ['layout', { pir_depth: 19 }]]) {
+    await assert.rejects(builder.attestRound({ ...args, [field]: value }), invalid(field), `${field}: ${value}`);
+  }
+  assert.deepEqual(calls, []);
+});
