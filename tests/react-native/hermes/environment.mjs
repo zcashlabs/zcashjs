@@ -4,7 +4,7 @@
 // up to 0.86 the abort-controller polyfill,
 //   polyfillGlobal('AbortController', () => require('abort-controller/dist/abort-controller').AbortController);
 // from 0.87 its own src/private/webapis/dom/abort-api.
-import { AbortController, AbortSignal } from 'zakura-test:abort-api';
+import { AbortController, AbortSignal, Event } from 'zakura-test:abort-api';
 
 const print = (...args) => globalThis.__hostPrint(args.map(String).join(' '));
 globalThis.console = {
@@ -12,6 +12,8 @@ globalThis.console = {
   assert: (condition, ...args) => { if (!condition) print('Assertion failed:', ...args); },
 };
 globalThis.navigator = { product: 'ReactNative' };
+// Metro's prelude defines `global` (React Native's own modules, such as the abort-api, use it).
+if (typeof globalThis.global === 'undefined') globalThis.global = globalThis;
 if (typeof globalThis.queueMicrotask !== 'function') globalThis.queueMicrotask = callback => Promise.resolve().then(callback);
 globalThis.AbortController = AbortController;
 globalThis.AbortSignal = AbortSignal;
@@ -45,6 +47,8 @@ for (const name of ['hostname', 'pathname', 'port', 'protocol', 'username', 'pas
 globalThis.URL = ReactNativeURL;
 globalThis.URLSearchParams = class URLSearchParams {};
 
+// React Native 0.87+'s EventTarget dispatches only its own Event class.
+if (Event) globalThis.Event = Event;
 // Test-only: the shared signer checks dispatch a synthetic `new Event('abort')`.
 // React Native has no global Event; event-target-shim accepts any { type } object.
 if (typeof globalThis.Event !== 'function') {

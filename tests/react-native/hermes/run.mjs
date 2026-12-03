@@ -53,8 +53,9 @@ const bundle = await rolldown({
     load: id => id === '\0companion' ? 'export {};'
       : id === '\0abort-api' ? (rnAbortApi
         ? `export { AbortController } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/abort-api/AbortController.js'))};
-export { AbortSignal_public as AbortSignal } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/abort-api/AbortSignal.js'))};`
-        : "export { AbortController, AbortSignal } from 'abort-controller/dist/abort-controller.mjs';")
+export { AbortSignal_public as AbortSignal } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/abort-api/AbortSignal.js'))};
+export { default as Event } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/events/Event.js'))};`
+        : "export { AbortController, AbortSignal } from 'abort-controller/dist/abort-controller.mjs'; export const Event = undefined;")
       // What react-native-url-polyfill reads from React Native (Android values).
       : id === '\0react-native' ? "export const Platform = { OS: 'android', Version: 34 }; export const NativeModules = {};"
         : undefined,
@@ -86,7 +87,7 @@ writeFileSync(join(out, 'bundle.js'), transformed.code);
 const host = join(out, 'zakura-hermes-host');
 execFileSync('g++', ['-std=c++20', '-O1', join(here, 'host.cpp'), join(root, 'packages/react-native/cpp/ZakuraJsi.cpp'),
   '-I', join(hermesSrc, 'API'), '-I', join(hermesSrc, 'API/jsi'), '-I', join(hermesSrc, 'public'),
-  '-I', join(rnRoot, 'ReactCommon/callinvoker'), '-I', join(root, 'packages/react-native/cpp'),
+  '-I', join(rnRoot, 'ReactCommon/callinvoker'), '-I', join(rnRoot, 'ReactCommon'), '-I', join(root, 'packages/react-native/cpp'),
   '-I', join(root, 'packages/react-native/include'),
   hermesLib, '-L', join(hermesBuild, 'jsi'), '-ljsi',
   '-L', join(native, 'host'), '-lzcashjs_bindings_native',
