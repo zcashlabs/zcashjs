@@ -2,6 +2,7 @@
 // INVALID_ARGUMENT before any engine work, never passed on in another form.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { driverCalls } from './driver.js';
 import { createVoting } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
@@ -29,11 +30,11 @@ function scripted(overrides = {}) {
     voting_eligibility: () => ok({ eligible: true }),
     voting_setup_bundles: () => ok({}),
     voting_host_next: () => ok(),
-    voting_advance: () => ok({ quiescence: { kind: 'idle' } }),
+    ...driverCalls(() => ok({ quiescence: { kind: 'idle' } })),
     voting_close: () => ok(),
     ...overrides,
   };
-  return { calls, start: async (_runtime, name) => { calls.push(name); return answers[name](); } };
+  return { calls, start: async (_runtime, name, args) => { calls.push(name); return answers[name](args); } };
 }
 const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
 const wallet = { [ENGINE]: { runtime: 1, generation: 1 }, network: TESTNET };

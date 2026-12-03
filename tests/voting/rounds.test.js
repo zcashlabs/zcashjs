@@ -1,6 +1,7 @@
 // Round responses against a scripted engine: shared while in flight, refreshed by round().
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { driverCalls } from './driver.js';
 import { createVoting } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
@@ -21,6 +22,7 @@ const roundId = 'aa'.repeat(32);
 // with `kind`; records engine calls and fetched URLs.
 async function scripted({ round = () => ({ status: 1 }), kind = 'no_work_left', engineCalls = {}, runtimes } = {}) {
   const calls = [], fetched = [], onRuntime = [];
+  const driver = driverCalls(() => ok({ quiescence: { kind } }));
   const engine = { start: async (runtime, name, args) => {
     calls.push(name);
     onRuntime.push([name, runtime]);
@@ -34,9 +36,9 @@ async function scripted({ round = () => ({ status: 1 }), kind = 'no_work_left', 
       voting_round_ensure: () => ok(),
       voting_ballot: () => ok(),
       voting_host_next: () => ok(),
-      voting_advance: () => ok({ quiescence: { kind } }),
+      ...driver,
       voting_close: () => ok(),
-    })[name]();
+    })[name](args);
   }, ...runtimes };
   const fetch = async url => {
     fetched.push(url);

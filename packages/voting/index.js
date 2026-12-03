@@ -1,7 +1,7 @@
 // Shielded coin-holder voting over Valar Group's zcash_voting, run inside the
 // wallet's own native engine (the voting build of @zcashlabs/zcash.js-native).
 // The engine opens no connections: every request it makes is performed here
-// with fetch, on this thread, while the round driver runs on the owner thread.
+// with fetch, on this thread, while the round driver runs on a thread of its own.
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
 // Made on first use, not at import: on React Native the SDK installs TextEncoder, and an
 // app may import this package before the SDK (#300).
@@ -254,6 +254,86 @@ async function perform(fetchImpl, request, signal) {
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', abort);
+  }
+}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * Serves the round driver running on `channel` until it ends, and returns its report.
+ *
+ * Each turn takes the request the engine has queued, if any, and answers it once it
+ * settles; when nothing new was queued, it asks whether the driver has ended (#296), then
+ * sleeps until the request settles or a timer fires, polling fast while requests flow and
+ * backing off to 200 ms while the driver works.
+ *
+ * Once `stop` aborts, the request in flight is aborted through its signal, requests
+ * still queued are refused unperformed, so the driver ends, and this keeps serving until
+ * it has, so it never outlives advance().
+ *
+ * `onTurn`, when given, runs at the start of every turn (advance() takes the driver's
+ * progress events there, #295).
+ */
+async function serveDriver({ call, fetchImpl, channel, stop, onTurn }) {
+  const limit = 1;
+  // Aborts what is in flight when `stop` does, or once the driver has ended.
+  const local = new AbortController();
+  const active = new Set();
+  // Resolved when a request settles or `stop` aborts, then re-armed: a turn that finds it
+  // already resolved does not sleep.
+  let wake, woken;
+  const arm = () => { woken = new Promise(resolve => { wake = resolve; }); };
+  arm();
+  let hostError, ended = false;
+  const onStop = () => { local.abort(); wake(); };
+  if (stop.aborted) onStop();
+  else stop.addEventListener('abort', onStop);
+  const answer = async request => {
+    const reply = local.signal.aborted
+      ? { failure: 'before', message: 'advance() stopped' }
+      : await perform(fetchImpl, request, local.signal);
+    await call('voting_host_reply', [channel, String(request.id), JSON.stringify(reply)]);
+  };
+  // The driver's outcome: its report, undefined while it runs; a driver failure throws.
+  const outcome = async () => {
+    try {
+      const result = await call('voting_advance_result', [channel]);
+      if (result !== undefined) ended = true;
+      return result;
+    } catch (error) { ended = true; throw error; }
+  };
+  try {
+    for (let delay = 10; ;) {
+      await onTurn?.();
+      let took = 0;
+      // A stopped run refuses one queued request per turn.
+      while (local.signal.aborted ? !took : active.size < limit) {
+        const next = await call('voting_host_next', [channel]);
+        if (next === undefined) break;
+        took++;
+        const task = answer(json(next)).catch(error => { hostError ??= error; })
+          .finally(() => { active.delete(task); wake(); });
+        active.add(task);
+      }
+      if (hostError) throw hostError;
+      if (took && !local.signal.aborted) { delay = 10; continue; }
+      const report = await outcome();
+      if (report !== undefined) return json(report);
+      // Once stopped, every turn waits on a timer: the engine's calls can settle through
+      // microtasks alone, and the driver ending needs timers to run (#194).
+      const settled = await Promise.race([sleep(delay).then(() => false), ...(local.signal.aborted ? [] : [woken.then(() => true)])]);
+      arm();
+      delay = took || settled ? 10 : Math.min(delay * 2, 200);
+    }
+  } finally {
+    stop.removeEventListener('abort', onStop);
+    local.abort();
+    // A host failure leaves the driver running: wait for it to end (its requests now go
+    // unanswered until their deadlines), unless the engine itself has stopped answering.
+    if (!ended) {
+      try { while (await outcome() === undefined) await sleep(10); } catch {}
+    }
+    await Promise.all(active);
   }
 }
 
@@ -619,7 +699,6 @@ export async function createVoting(wallet, options) {
       if (cancel?.aborted) onCancel();
       if (stopReason) throw stopReason;
       cancel?.addEventListener('abort', onCancel);
-      const stopped = new Promise(resolve => stop.signal.addEventListener('abort', resolve));
       // The app's progress callback (#295): the driver's events as it reports them, then the run's end.
       // A callback that throws does not stop the run.
       const notify = event => { try { onProgress?.(event); } catch { /* the app's own failure */ } };
@@ -652,43 +731,16 @@ export async function createVoting(wallet, options) {
           } } : {}),
         });
         const args = await roundArgs(roundId, context, stop.signal).catch(error => { throw stopReason ?? error; });
-        const run = owned(track ? 'voting_track_shares' : 'voting_advance', [...args.slice(0, -1), secret, args.at(-1)]);
-        // Handled at once: a driver failure while the loop below sleeps or fetches must
-        // reject advance(), not surface as an unhandled rejection that ends the process (#101).
-        let done = false;
-        const finished = run.then(() => { done = true; }, () => { done = true; });
-        let hostError;
-        // Polls fast while requests flow, backing off to 200 ms while the driver works. Once
-        // stopped, every turn waits on a timer: the engine's calls can settle through
-        // microtasks alone, and the driver ending needs timers to run (#194).
-        for (let delay = 10; !done;) {
-          let next;
-          await drainProgress();
-          try {
-            next = await call('voting_host_next', [channel]);
-          } catch (error) { hostError = error; break; }
-          if (next !== undefined) {
-            delay = 10;
-            const request = json(next);
-            const reply = stop.signal.aborted
-              ? { failure: 'before', message: 'advance() stopped' }
-              : await perform(fetchImpl, request, stop.signal);
-            try {
-              await call('voting_host_reply', [channel, String(request.id), JSON.stringify(reply)]);
-            } catch (error) { hostError = error; break; }
-            if (!stop.signal.aborted) continue;
-          }
-          // `stopped` wakes a sleeping run once; after that it has resolved and would end every wait at once.
-          await Promise.race([new Promise(resolve => setTimeout(resolve, delay)), finished,
-            ...(stop.signal.aborted ? [] : [stopped])]);
-          if (next === undefined) delay = Math.min(delay * 2, 200);
-        }
-        // Never leave the driver running on the owner thread: later calls would queue behind it.
-        await finished;
-        await drainProgress();
-        if (hostError) throw hostError;
+        // Starts the driver (or the tracking pass) on a thread of its own and returns: the
+        // wallet's other calls never queue behind its proofs (#296).
+        await owned(track ? 'voting_track_shares' : 'voting_advance', [...args.slice(0, -1), secret, args.at(-1)])
+          .catch(error => { throw stopReason ?? error; });
+        let report;
+        try {
+          report = await serveDriver({ call, fetchImpl, channel, stop: stop.signal,
+            onTurn: drainProgress });
+        } catch (error) { throw stopReason ?? error; } finally { await drainProgress(); }
         if (stopReason) throw stopReason;
-        const report = json(await run);
         // Once voting has ended, the driver may still reveal shares, but the app can no longer act (#212).
         const result = APP_ACTIONS.includes(report.quiescence?.kind) && votingEnded(round, nowSeconds)
           ? { ...report, quiescence: { kind: 'round_closed', status: round.status, unmet: report.quiescence } }

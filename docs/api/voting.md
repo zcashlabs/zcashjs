@@ -404,6 +404,10 @@ longer act: `advance` returns `{ quiescence: { kind: 'round_closed', status, unm
 with the round's `status` and, in `unmet`, what the driver would otherwise have asked
 for. A finalized or failed round is not driven at all.
 
+The driver runs on a thread of its own, not on the wallet's: `sync`, balances and sends
+go on while it proves. It reads the wallet through read-only connections. Closing the
+wallet while a run is in progress waits for the driver to stop.
+
 The driver judges the round's phase by the system clock. `nowSeconds` (Unix seconds)
 replaces that clock for one run, for tests that drive a round through its phases; omit
 it otherwise.

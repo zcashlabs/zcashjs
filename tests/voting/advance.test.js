@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createVoting } from '../../packages/voting/index.js';
+import { driverCalls } from './driver.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
 // The wallet's network: the SDK's testnet preset, known by its genesis block (#211).
@@ -27,9 +28,9 @@ function scriptedEngine({ advance }) {
     voting_round_trusted: () => ok({ title: 'round', proposals: [] }),
     voting_round_ensure: () => ok(),
     voting_host_next: () => ok(),
-    voting_advance: advance,
+    ...driverCalls(advance),
   };
-  return { start: async (_runtime, name) => answers[name]() };
+  return { start: async (_runtime, name, args) => answers[name](args) };
 }
 
 test('a driver failure between host requests rejects advance (#101)', async () => {
@@ -232,3 +233,4 @@ for (const requests of [false, true]) {
     assert.ok(polls.after <= 15, `${polls.after} polls in the 100 ms after the stop`);
   });
 }
+

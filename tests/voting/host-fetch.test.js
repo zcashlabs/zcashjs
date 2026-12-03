@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createVoting } from '../../packages/voting/index.js';
+import { driverCalls } from './driver.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
 // The wallet's network: the SDK's testnet preset, known by its genesis block (#211).
@@ -43,7 +44,7 @@ async function serve(answer, request = {}) {
     voting_round_ensure: () => ok(),
     voting_host_next: () => { const next = pending; pending = undefined; return ok(next); },
     voting_host_reply: args => { replied(JSON.parse(strings(args)[2])); return Uint8Array.of(0, 4, 1); },
-    voting_advance: async () => { await settled; return ok({ quiescence: { kind: 'idle' } }); },
+    ...driverCalls(async () => { await settled; return ok({ quiescence: { kind: 'idle' } }); }),
   };
   const engine = { start: async (_runtime, name, args) => answers[name](args) };
   const fetch = async (url, init) => url.startsWith('https://helper.invalid')

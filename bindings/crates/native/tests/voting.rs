@@ -28,6 +28,22 @@ fn s(text: &str) -> Value {
 fn b(bytes: &[u8]) -> Value {
     Value::Bytes(bytes.to_vec())
 }
+/// Polls the driver on `channel` until it ends, as JavaScript does (#296).
+fn finish(channel: &str) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        match call(0, "voting_advance_result", &[s(channel)]).unwrap() {
+            Value::None => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the driver never ended"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            report => return report,
+        }
+    }
+}
 fn json(value: Value) -> serde_json::Value {
     match value {
         Value::Str(text) => serde_json::from_str(&text).unwrap(),
@@ -161,14 +177,17 @@ fn a_round_is_resolved_registered_balloted_and_driven_through_the_native_runtime
         .unwrap_err(),
         "INVALID_ARGUMENT"
     );
-    let report = json(
+    // The driver starts on its own thread (#296); its report is polled on runtime 0.
+    assert!(matches!(
         call(
             runtime,
             "voting_advance",
             &advance_args(r#"{"channel":"native-test"}"#),
         )
         .unwrap(),
-    );
+        Value::None
+    ));
+    let report = json(finish("native-test"));
     polling.store(false, std::sync::atomic::Ordering::SeqCst);
     assert!(poller.join().unwrap() > 0);
     assert_eq!(
@@ -201,6 +220,102 @@ fn a_round_is_resolved_registered_balloted_and_driven_through_the_native_runtime
         call(runtime, "voting_close", &[Value::U32(database)]).unwrap_err(),
         "STALE_HANDLE"
     );
+    zcashjs_bindings_native::runtime_destroy(runtime);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// #296: the driver runs off the owner thread. Here the owner thread is kept busy by
+/// another call (registering a round in a second voting database, whose write waits on a
+/// lock another connection holds), and the driver still runs to its end meanwhile; a
+/// wallet call made while the driver runs is served at once.
+#[test]
+fn the_driver_runs_while_the_owner_thread_is_busy() {
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
+    let root =
+        std::env::temp_dir().join(format!("zcashjs-native-voting-busy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let open = |name: &str| match call(
+        runtime,
+        "voting_open",
+        &[
+            s(root.join(name).to_str().unwrap()),
+            s("wallet-1"),
+            Value::None,
+        ],
+    )
+    .unwrap()
+    {
+        Value::U32(handle) => handle,
+        other => panic!("{other:?}"),
+    };
+    let (database, other) = (open("voting.db"), open("other.db"));
+    register_and_ballot(runtime, database);
+    let generation = wallet(runtime, &root.join("wallet"), None);
+    let args = |database: u32, last: &str| {
+        vec![
+            Value::U32(database),
+            s("testnet"),
+            s(SOURCE),
+            b(STATIC),
+            b(DYNAMIC),
+            s(ROUND_ID),
+            b(ROUND),
+            Value::None,
+            s(last),
+        ]
+    };
+    assert!(matches!(
+        call(
+            runtime,
+            "voting_advance",
+            &args(database, r#"{"channel":"busy-test"}"#)
+        )
+        .unwrap(),
+        Value::None
+    ));
+    // A wallet call while the driver runs is not queued behind it.
+    let started = std::time::Instant::now();
+    call(runtime, "storage_binding", &[Value::U32(generation)]).unwrap();
+    let served = started.elapsed();
+    assert!(served < std::time::Duration::from_secs(1), "{served:?}");
+    let report = finish("busy-test");
+    assert!(matches!(report, Value::Str(_)), "{report:?}");
+
+    // The owner thread busy (its write waits on the lock), a new driver still ends.
+    let lock = rusqlite::Connection::open(root.join("other.db")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE; CREATE TABLE busy_probe (x INTEGER);")
+        .unwrap();
+    assert!(matches!(
+        call(
+            runtime,
+            "voting_advance",
+            &args(database, r#"{"channel":"busy-test-2"}"#)
+        )
+        .unwrap(),
+        Value::None
+    ));
+    let mut ensure_args = args(other, "other round");
+    ensure_args.remove(7);
+    let busy = std::thread::spawn(move || call(runtime, "voting_round_ensure", &ensure_args));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let report = finish("busy-test-2");
+    assert!(matches!(report, Value::Str(_)), "{report:?}");
+    assert!(
+        !busy.is_finished(),
+        "the driver ended while the owner thread was still busy"
+    );
+    lock.execute_batch("ROLLBACK").unwrap();
+    drop(lock);
+    busy.join().unwrap().unwrap();
+    assert_eq!(
+        call(0, "voting_advance_result", &[s("busy-test")]).unwrap_err(),
+        "STALE_HANDLE",
+        "an outcome is taken once"
+    );
+    call(runtime, "voting_close", &[Value::U32(database)]).unwrap();
+    call(runtime, "voting_close", &[Value::U32(other)]).unwrap();
+    call(runtime, "storage_close", &[Value::U32(generation)]).unwrap();
     zcashjs_bindings_native::runtime_destroy(runtime);
     std::fs::remove_dir_all(&root).unwrap();
 }
