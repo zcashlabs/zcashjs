@@ -215,7 +215,10 @@ up to 30 seconds, before failing with `STORAGE_BUSY`.
 
 Cancellation works with React Native's own `AbortController` and `AbortSignal` (checked on
 React Native 0.88). On Node, an `AbortSignal` wrapped in a `Proxy` is refused with
-`INVALID_ARGUMENT` (detail `SIGNAL_PROXY`); pass the signal itself.
+`INVALID_ARGUMENT` (detail `SIGNAL_PROXY`); pass the signal itself. On React Native the
+SDK combines signals itself instead of calling `AbortSignal.any`: React Native 0.87 and
+later implement it in JavaScript and keep every combined signal reachable from its
+sources until one aborts, so each wallet call would stay in memory until `close()`.
 
 The repository's [Expo example](https://github.com/zcashlabs/zcashjs/tree/main/examples/react-native)
 runs offline checks on a device: viewing keys, memory and encrypted wallets, and reopening.

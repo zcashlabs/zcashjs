@@ -13,6 +13,7 @@ import { verifiedPacket } from '../clients/public-transaction-reads-packet.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const { buildMobileHost } = await import('../../scripts/build-native-wallet.js');
+const { rnAbortApi } = await import('./rn-abort-api.mjs');
 
 test('the React Native build runs the shared checks and native wallets without WebAssembly', { timeout: 1800000 }, () => {
   assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
@@ -42,6 +43,19 @@ test('storage, signer and proving-file calls never block the JavaScript thread (
       ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs') },
   });
   assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), { owner: true, files: true });
+});
+
+test('wallet calls stay bounded under React Native 0.88\'s own AbortSignal.any (#301)', { timeout: 1800000 }, () => {
+  assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
+  const mobile = buildMobileHost();
+  const output = execFileSync(process.execPath, ['--expose-gc', '--import', './register.mjs', 'abort-scenario.mjs'], {
+    cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 600000,
+    env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zcashjs-native-bridge'),
+      ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs'), ZAKURA_RN_ABORT_API: rnAbortApi() },
+  });
+  const results = JSON.parse(output.trim().split('\n').at(-1));
+  assert.equal(results.bounded, true, `retained bytes per call: ${JSON.stringify(results.retainedBytesPerCall)}`);
+  assert.equal(results.aborted, true);
 });
 
 test('the React Native light client reaches a standard gRPC server through the native library (#217)', { timeout: 1800000 }, async t => {
