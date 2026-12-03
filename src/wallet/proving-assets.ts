@@ -89,7 +89,7 @@ export function provingOptions(options: LocalProvingOptions): LocalProvingOption
 
 /** React Native: parameter files read and verified by the native library, which
  * returns short tokens the native prover resolves, so ~50 MB never passes through JS. */
-export type NativeProvingLoader = (path: string, sha256: string, byteLength: number) => Uint8Array;
+export type NativeProvingLoader = (path: string, sha256: string, byteLength: number) => Promise<Uint8Array>;
 /** Holds natively loaded parameters resident: `acquire` before a load, `release` once the
  * proof that used its tokens has ended. */
 export interface NativeProvingResidency { acquire(): void; release(): void }
@@ -207,7 +207,7 @@ export class ProvingAssets {
       this.check();
       pending.check();
       if (this.requirements.length !== 2) throw fail('ASSET_UNAVAILABLE');
-      if (this.nativeDirectory !== undefined) return this.loadNative(this.nativeDirectory);
+      if (this.nativeDirectory !== undefined) return await this.loadNative(this.nativeDirectory);
       if (this.cache.maxBytes < total) throw fail('RESOURCE_LIMIT');
       const bytes: Uint8Array[] = [];
       for (const expected of saplingAssets) {
@@ -255,20 +255,22 @@ export class ProvingAssets {
     }
   }
 
-  private loadNative(directory: string): { spend: Uint8Array; output: Uint8Array } {
+  private async loadNative(directory: string): Promise<{ spend: Uint8Array; output: Uint8Array }> {
     if (!nativeLoader) throw fail('ASSET_UNAVAILABLE');
     // Held from before the load until `release`, so no unload falls between loading the
     // parameters and the proof resolving their tokens.
     nativeResidency?.acquire();
     this.nativeHeld++;
     try {
-      const tokens = saplingAssets.map((asset) => {
+      // The native library reads and hashes each file off the JavaScript thread (#281).
+      const tokens: Uint8Array[] = [];
+      for (const asset of saplingAssets) {
         try {
-          return nativeLoader!(`${directory}/${asset.assetId}`, asset.sha256, asset.byteLength);
+          tokens.push(await nativeLoader(`${directory}/${asset.assetId}`, asset.sha256, asset.byteLength));
         } catch (error) {
           throw fail(error === 'ASSET_INTEGRITY' ? 'ASSET_INTEGRITY' : 'ASSET_UNAVAILABLE');
         }
-      });
+      }
       return { spend: tokens[0]!, output: tokens[1]! };
     } catch (error) {
       this.release();

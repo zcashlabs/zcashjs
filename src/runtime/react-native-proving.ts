@@ -5,11 +5,12 @@ import { registerNativeProving, saplingAssets } from '../wallet/proving-assets.j
 import { nativeTransport } from './platform.js';
 import { createStatelessBindings } from './native-glue.mjs';
 
+// Each answers on the native file thread, off the JavaScript thread (#281).
 type Files = ReturnType<typeof createStatelessBindings> & {
-  file_append(path: string, bytes: Uint8Array): void;
-  file_size(path: string): number | undefined;
-  file_remove(path: string): void;
-  file_commit(from: string, to: string): void;
+  file_append(path: string, bytes: Uint8Array): Promise<void>;
+  file_size(path: string): Promise<number | undefined>;
+  file_remove(path: string): Promise<void>;
+  file_commit(from: string, to: string): Promise<void>;
 };
 let files: Files | undefined;
 const native = () => files ??= createStatelessBindings(nativeTransport()) as Files;
@@ -74,7 +75,7 @@ export async function downloadProvingParameters(
     options.signal?.throwIfAborted();
     const target = `${directory}/${asset.assetId}`;
     const partial = `${target}.part`;
-    if (api.file_size(target) === asset.byteLength && api.file_sha256(target) === asset.sha256) continue;
+    if (await api.file_size(target) === asset.byteLength && await api.file_sha256(target) === asset.sha256) continue;
     const get = (offset: number) => fetcher(base + asset.assetId, {
       credentials: 'omit',
       redirect: 'follow',
@@ -82,16 +83,16 @@ export async function downloadProvingParameters(
       ...(options.signal ? { signal: options.signal } : {}),
     });
     let written = 0;
-    const write = (chunk: Uint8Array) => {
+    const write = async (chunk: Uint8Array) => {
       written += chunk.length;
       if (written > asset.byteLength) throw integrity('Proving parameter size mismatch.');
-      api.file_append(partial, chunk);
+      await api.file_append(partial, chunk);
     };
     try {
       // Resume an interrupted download (#285); anything that is not a strict prefix goes.
-      let offset = api.file_size(partial) ?? 0;
+      let offset = await api.file_size(partial) ?? 0;
       if (offset >= asset.byteLength) {
-        api.file_remove(partial);
+        await api.file_remove(partial);
         offset = 0;
       }
       const unavailable = () => failure('ASSET_UNAVAILABLE', 'proving', 'configure',
@@ -100,7 +101,7 @@ export async function downloadProvingParameters(
       if (offset && !resumes(response, offset, asset.byteLength)) {
         if (!response.ok && response.status !== 416) throw unavailable();
         // The server ignored or refused the range: start over, from this body if it is whole.
-        api.file_remove(partial);
+        await api.file_remove(partial);
         offset = 0;
         if (response.status !== 200) {
           discard(response);
@@ -117,24 +118,24 @@ export async function downloadProvingParameters(
             options.signal?.throwIfAborted();
             const { done, value } = await reader.read();
             if (done) break;
-            write(value);
+            await write(value);
           }
         } finally {
           void reader.cancel().catch(() => { });
         }
       } else {
         const bytes = new Uint8Array(await response.arrayBuffer());
-        for (let at = 0; at < bytes.length; at += 1 << 20) write(bytes.subarray(at, at + (1 << 20)));
+        for (let at = 0; at < bytes.length; at += 1 << 20) await write(bytes.subarray(at, at + (1 << 20)));
       }
-      if (written !== asset.byteLength || api.file_sha256(partial) !== asset.sha256) {
+      if (written !== asset.byteLength || await api.file_sha256(partial) !== asset.sha256) {
         throw integrity('Proving parameter integrity check failed.');
       }
-      api.file_commit(partial, target);
+      await api.file_commit(partial, target);
     } catch (error) {
       // Bytes that failed verification never stay; an interrupted transfer stays to resume.
       if (isZcashError(error) && error.code === 'ASSET_INTEGRITY') {
         try {
-          api.file_remove(partial);
+          await api.file_remove(partial);
         } catch { /* Report the download failure. */ }
       }
       throw error;

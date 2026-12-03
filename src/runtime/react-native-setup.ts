@@ -16,7 +16,7 @@ void bindings().catch(() => { /* Reported when first used. */ });
 // on the app's memory warning (raised by the native package), not kept for the life of
 // the process (#285). The next proof loads and verifies them again.
 const residency = nativeResidencyPolicy(() => native?.proving_unload());
-installNativeProving((path, sha256, length) => {
+installNativeProving(async (path, sha256, length) => {
   if (!native) throw 'ASSET_UNAVAILABLE';
   return native.proving_load(path, sha256, length);
 }, residency);
