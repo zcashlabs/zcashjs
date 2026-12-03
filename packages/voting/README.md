@@ -208,7 +208,7 @@ export function propose(engine: VotingEngine, descriptionPath: string, node: str
 
 // Once the ceremony has produced the round id and election key:
 export async function attest(engine: VotingEngine, anchor: RoundAnchor,
-  roundId: string, eaPk: Uint8Array, keyId: string, secret: Uint8Array) {
+  roundId: string, eaPk: Uint8Array | string, keyId: string, secret: Uint8Array) {
   const { entry, publicKey } = await createRoundBuilder({ engine })
     .attestRound({ roundId, eaPk, layout: anchor.pirLayout, keyId, secret });
   return { entry, publicKey };
@@ -226,7 +226,8 @@ export async function attest(engine: VotingEngine, anchor: RoundAnchor,
   future.
 - `attestRound` signs `zcash_voting`'s `RoundAuthPayloadV2` with the operator's own key:
   `secret` is a 32-byte ed25519 secret key. `eaPk` is the election key, either base64 (as
-  `voting.rounds()` returns it) or a `Uint8Array`. The entry goes in a dynamic
+  `voting.rounds()` returns it) or a `Uint8Array`. `keyId` names the key in the static config's
+  `trusted_keys` (1 to 128 characters). The entry goes in a dynamic
   config's `rounds`, and the public key in the static config's `trusted_keys` for a
   self-run deployment.
 
