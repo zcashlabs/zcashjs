@@ -2,11 +2,22 @@
  *   cargo build --release -p zcashjs-bindings-native
  *   cc crates/native/tests/abi.c -Icrates/native/include -Ltarget/release -lzcashjs_bindings_native -o abi
  *   LD_LIBRARY_PATH=target/release ./abi        (DYLD_LIBRARY_PATH on macOS) */
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include "zakura_native.h"
 
 #define CHECK(cond, label) do { if (!(cond)) { fprintf(stderr, "FAIL: %s\n", label); return 1; } } while (0)
+
+/* A zb_call_start_cb completion: records the result's status byte and frees it. */
+struct completion { atomic_int calls; int status; };
+static void complete(void *context, ZbBuffer result) {
+  struct completion *c = context;
+  c->status = result.len ? result.ptr[0] : -1;
+  zb_buffer_free(result);
+  atomic_fetch_add(&c->calls, 1);
+}
 
 int main(void) {
   CHECK(zb_abi_version() == 1, "abi version");
@@ -40,7 +51,14 @@ int main(void) {
   }
   CHECK(polled.ptr[0] == 1 && memmem(polled.ptr, polled.len, "STALE_HANDLE", 12) != NULL, "owner call result");
   zb_buffer_free(polled);
+  /* Completion callbacks: once per call, from the owner thread or synchronously. */
+  struct completion owner = {0, -1}, stateless = {0, -1};
+  zb_call_start_cb(runtime, (const uint8_t *)"storage_binding", 15, (const uint8_t[]){1, 1, 0, 0, 0}, 5, complete, &owner);
+  zb_call_start_cb(0, (const uint8_t *)"identity", 8, NULL, 0, complete, &stateless);
+  while (atomic_load(&owner.calls) == 0 || atomic_load(&stateless.calls) == 0) sched_yield();
+  CHECK(owner.status == 1 && stateless.status == 0, "completion results");
   zb_runtime_destroy(runtime);
+  CHECK(atomic_load(&owner.calls) == 1 && atomic_load(&stateless.calls) == 1, "one completion per call");
   ZbBuffer closed = zb_call(runtime, (const uint8_t *)"storage_binding", 15, (const uint8_t[]){1, 1, 0, 0, 0}, 5);
   CHECK(closed.ptr[0] == 2, "destroyed runtime refuses calls");
   zb_buffer_free(closed);

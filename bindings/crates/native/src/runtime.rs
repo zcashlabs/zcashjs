@@ -6,27 +6,49 @@
 //! DOMAIN_INVALID), matching a trapped WASM instance.
 //!
 //! Every call returns a ticket. `wait` blocks until its result; `poll` does not.
+//! A call started with a completion (`start_with`) has no ticket to wait on: its
+//! completion runs exactly once with the result, on the thread that finishes it.
 use crate::wire::{self, Args, Value};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
+
+/// Receives the result of a call started with `start_with` (#284).
+pub type Completion = Box<dyn FnOnce(Vec<u8>) + Send>;
 
 pub struct Ticket {
     result: Mutex<Option<Vec<u8>>>,
     ready: Condvar,
+    /// A completion call: `finish` hands the result to it instead of storing it.
+    done: Mutex<Option<Completion>>,
 }
 impl Ticket {
-    fn new() -> Arc<Self> {
+    fn new(done: Option<Completion>) -> Arc<Self> {
         Arc::new(Self {
             result: Mutex::new(None),
             ready: Condvar::new(),
+            done: Mutex::new(done),
         })
     }
     fn finish(&self, bytes: Vec<u8>) {
+        let done = self.done.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(done) = done {
+            COMPLETIONS.fetch_sub(1, Ordering::AcqRel);
+            done(bytes);
+            return;
+        }
         *self.result.lock().unwrap_or_else(|p| p.into_inner()) = Some(bytes);
         self.ready.notify_all();
+    }
+}
+impl Drop for Ticket {
+    // A completion call whose work was dropped unfinished still completes, once.
+    fn drop(&mut self) {
+        if self.done.get_mut().is_ok_and(|done| done.is_some()) {
+            self.finish(wire::fatal("RUNTIME_PANIC"));
+        }
     }
 }
 
@@ -43,6 +65,8 @@ struct Runtime {
 static RUNTIMES: Mutex<Option<HashMap<u64, Arc<Runtime>>>> = Mutex::new(None);
 static TICKETS: Mutex<Option<HashMap<u64, Arc<Ticket>>>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
+/// Completion calls not finished yet; they count against MAX_TICKETS with the tickets.
+static COMPLETIONS: AtomicUsize = AtomicUsize::new(0);
 const MAX_RUNTIMES: usize = 64;
 const MAX_TICKETS: usize = 4096;
 /// The ticket of a call refused because the ticket table is full: it never ran, and
@@ -184,16 +208,33 @@ pub fn destroy(id: u64) {
 
 /// Start a call. Runtime 0 runs stateless functions immediately on this thread.
 pub fn start(runtime: u64, name: String, args: Args) -> u64 {
+    start_with(runtime, name, args, None)
+}
+
+/// Start a call, as `start`. With `done`, the call has no ticket (0 is returned) and
+/// `done` runs exactly once with the result: on the thread that finishes the call,
+/// which may be this one before `start_with` returns.
+pub fn start_with(runtime: u64, name: String, args: Args, done: Option<Completion>) -> u64 {
     // Admission comes first, so a refused call never runs with its result dropped.
-    if TICKETS
+    let tickets = TICKETS
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
-        .is_some_and(|t| t.len() >= MAX_TICKETS)
-    {
-        return FULL;
+        .map_or(0, HashMap::len);
+    if tickets + COMPLETIONS.load(Ordering::Acquire) >= MAX_TICKETS {
+        return match done {
+            Some(done) => {
+                done(wire::error("RESOURCE_LIMIT"));
+                0
+            }
+            None => FULL,
+        };
     }
-    let ticket = Ticket::new();
+    let completion = done.is_some();
+    if completion {
+        COMPLETIONS.fetch_add(1, Ordering::AcqRel);
+    }
+    let ticket = Ticket::new(done);
     if runtime == 0 {
         // Network calls finish their ticket from the gRPC thread; the caller never blocks.
         // A panic there (or here) drops `finish`, which then fails the ticket (#285).
@@ -229,6 +270,9 @@ pub fn start(runtime: u64, name: String, args: Args) -> u64 {
         if sent != Some(true) {
             ticket.finish(wire::fatal("CLOSED"));
         }
+    }
+    if completion {
+        return 0;
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let mut tickets = TICKETS.lock().unwrap_or_else(|p| p.into_inner());

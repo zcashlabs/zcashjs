@@ -90,7 +90,7 @@ cargo xtask deps
 | --- | --- |
 | `crates/core` | `zcashjs-bindings-core`: all wallet and codec logic, target-neutral. `api.rs` lists the exported surface; `host.rs` is what a front-end supplies (clock, SQLite open/policy, thread-pool readiness). |
 | `crates/wasm` | `zcashjs-bindings-wasm`: `#[wasm_bindgen]` wrappers with the generated `bindings.js` names, the SQLite VFS adapter (`wallet-host/adapter.c`) and the WASM thread pool. |
-| `crates/native` | `zcashjs-bindings-native`: a C ABI (`include/zakura_native.h`) for iOS, Android and host tests, with owner-thread runtimes, native storage (owner lock, `zakura-enc` encryption VFS), natively verified proving parameters and native HTTP/2 gRPC to lightwalletd (`src/grpc.rs`, feature `grpc`, native targets only). `js/bindings.mjs` presents the `bindings.js` interface over it. |
+| `crates/native` | `zcashjs-bindings-native`: a C ABI (`include/zakura_native.h`) for iOS, Android and host tests, with owner-thread runtimes (a call completes through a ticket, `zb_call_wait`/`zb_call_poll`, or a completion callback, `zb_call_start_cb`, which the React Native module uses so no thread waits per call), native storage (owner lock, `zakura-enc` encryption VFS), natively verified proving parameters and native HTTP/2 gRPC to lightwalletd (`src/grpc.rs`, feature `grpc`, native targets only). `js/bindings.mjs` presents the `bindings.js` interface over it. |
 | `lightwire`, `transparent-address` | Separately locked codec crates for the WASM codec builds. |
 | `*.mjs`, `wallet-host/*.mjs` | JS glue shared by both front-ends. |
 

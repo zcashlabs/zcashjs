@@ -21,6 +21,16 @@ ZbBuffer zb_call_wait(uint64_t ticket);
 ZbBuffer zb_call_poll(uint64_t ticket);
 ZbBuffer zb_call(uint64_t runtime, const uint8_t *name, size_t name_len, const uint8_t *args, size_t args_len);
 void zb_buffer_free(ZbBuffer buffer);
+/* Receives a zb_call_start_cb result; the callee owns `result` and frees it. */
+typedef void (*ZbCompletion)(void *context, ZbBuffer result);
+/* Starts a call that completes through `done` instead of a ticket, so no thread waits
+ * for it. `done` runs exactly once per call with `context`, on whichever thread
+ * finishes it: a runtime's owner thread, a gRPC thread, or the calling thread before
+ * zb_call_start_cb returns. It also runs for a call queued before zb_runtime_destroy.
+ * `done` must return promptly and must not wait for another call. A NULL `done`
+ * starts nothing. */
+void zb_call_start_cb(uint64_t runtime, const uint8_t *name, size_t name_len, const uint8_t *args, size_t args_len,
+                      ZbCompletion done, void *context);
 #ifdef __cplusplus
 }
 #endif

@@ -3,7 +3,6 @@
 
 #include <cmath>
 #include <string>
-#include <thread>
 #include <vector>
 
 using namespace facebook;
@@ -53,6 +52,21 @@ jsi::Value toUint8Array(jsi::Runtime &rt, ZbBuffer result) {
   return rt.global().getPropertyAsFunction(rt, "Uint8Array").callAsConstructor(rt, buffer);
 }
 
+// One asynchronous call: where its result goes. The library completes it on its own
+// thread; the result is handed to the JS thread through the CallInvoker.
+struct Completion {
+  std::shared_ptr<react::CallInvoker> invoker;
+  std::shared_ptr<jsi::Function> resolve;
+
+  static void complete(void *context, ZbBuffer result) noexcept {
+    std::unique_ptr<Completion> completion(static_cast<Completion *>(context));
+    // Only the JS thread touches (and releases) the resolve function.
+    completion->invoker->invokeAsync([resolve = std::move(completion->resolve), result](jsi::Runtime &rt) {
+      resolve->call(rt, toUint8Array(rt, result));
+    });
+  }
+};
+
 jsi::Function method(jsi::Runtime &rt, const char *name, unsigned arity, jsi::HostFunctionType body) {
   return jsi::Function::createFromHostFunction(rt, jsi::PropNameID::forAscii(rt, name), arity, std::move(body));
 }
@@ -73,29 +87,24 @@ void install(jsi::Runtime &rt, std::shared_ptr<react::CallInvoker> invoker) {
                                         bytes.data(), bytes.size()));
       }));
 
-  // Owner-thread calls: the Rust runtime does the work; a waiter thread hands the
-  // result back to the JS thread through the CallInvoker.
+  // Owner-thread and network calls: the library does the work on its own threads and
+  // completes through Completion::complete; no thread waits per call (#284).
   native.setProperty(rt, "start", method(rt, "start", 3,
       [invoker](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
         if (count != 3 || !args[1].isString()) throw jsi::JSError(rt, "INVALID_ARGUMENT");
         const uint64_t runtime = idOf(rt, args[0]);
         const std::string name = args[1].asString(rt).utf8(rt);
         const std::vector<uint8_t> bytes = bytesOf(rt, args[2]);
-        const uint64_t ticket = zb_call_start(runtime, reinterpret_cast<const uint8_t *>(name.data()), name.size(),
-                                              bytes.data(), bytes.size());
+        std::shared_ptr<jsi::Function> resolve;
         jsi::Function promise = rt.global().getPropertyAsFunction(rt, "Promise");
-        return promise.callAsConstructor(rt, method(rt, "executor", 2,
-            [invoker, ticket](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *executor, size_t) -> jsi::Value {
-              auto resolve = std::make_shared<jsi::Function>(executor[0].asObject(rt).asFunction(rt));
-              std::thread([invoker, ticket, resolve = std::move(resolve)]() mutable {
-                ZbBuffer result = zb_call_wait(ticket);
-                // Only the JS thread touches (and releases) the resolve function.
-                invoker->invokeAsync([resolve = std::move(resolve), result](jsi::Runtime &rt) {
-                  resolve->call(rt, toUint8Array(rt, result));
-                });
-              }).detach();
+        jsi::Value result = promise.callAsConstructor(rt, method(rt, "executor", 2,
+            [&resolve](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *executor, size_t) -> jsi::Value {
+              resolve = std::make_shared<jsi::Function>(executor[0].asObject(rt).asFunction(rt));
               return jsi::Value::undefined();
             }));
+        zb_call_start_cb(runtime, reinterpret_cast<const uint8_t *>(name.data()), name.size(), bytes.data(),
+                         bytes.size(), &Completion::complete, new Completion{invoker, std::move(resolve)});
+        return result;
       }));
 
   native.setProperty(rt, "createRuntime", method(rt, "createRuntime", 0,

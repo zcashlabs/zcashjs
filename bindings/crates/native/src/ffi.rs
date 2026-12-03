@@ -1,5 +1,6 @@
 //! C ABI. All buffers returned to the caller must be released with `zb_buffer_free`.
 use crate::{runtime, wire};
+use std::ffi::c_void;
 use std::slice;
 
 #[repr(C)]
@@ -62,15 +63,6 @@ unsafe fn input<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
     }
 }
 
-/// A call refused for its input: the caller's error, not a lost call (#125).
-fn refused(code: &str) -> u64 {
-    runtime::start(
-        0,
-        "__invalid".into(),
-        wire::Args(vec![wire::Value::Str(code.into())]),
-    )
-}
-
 /// Start a call. `runtime` 0 runs stateless functions synchronously. Returns a ticket
 /// (0 if the ticket table is full, in which case the result is unavailable). A null
 /// `name` or `args` with a nonzero length is refused with INVALID_ARGUMENT.
@@ -86,17 +78,80 @@ pub unsafe extern "C" fn zb_call_start(
     args: *const u8,
     args_len: usize,
 ) -> u64 {
+    let (runtime, name, args) = unsafe { request(runtime, name, name_len, args, args_len) };
+    runtime::start(runtime, name, args)
+}
+
+/// Receives the result of a `zb_call_start_cb` call; the callee owns `result`.
+pub type ZbCompletion = unsafe extern "C" fn(context: *mut c_void, result: ZbBuffer);
+
+/// The caller's completion context, handed back on whichever thread finishes the call.
+struct Context(*mut c_void);
+// The caller promises (see `zb_call_start_cb`) that its context may be used from any thread.
+unsafe impl Send for Context {}
+impl Context {
+    fn get(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+/// Start a call that completes through `done` instead of a ticket (#284): `done` runs
+/// exactly once with `context` and the result, on the thread that finishes the call
+/// (an owner thread, a gRPC thread, or the caller's own thread before this returns),
+/// also when the runtime is destroyed first. No thread waits for the result. A null
+/// `done` starts nothing.
+///
+/// # Safety
+/// As for `zb_call_start`; `done` must be safe to call from any thread with `context`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zb_call_start_cb(
+    runtime: u64,
+    name: *const u8,
+    name_len: usize,
+    args: *const u8,
+    args_len: usize,
+    done: Option<ZbCompletion>,
+    context: *mut c_void,
+) {
+    let Some(done) = done else { return };
+    let context = Context(context);
+    let completion: runtime::Completion =
+        Box::new(move |bytes| unsafe { done(context.get(), buffer(bytes)) });
+    let (runtime, name, args) = unsafe { request(runtime, name, name_len, args, args_len) };
+    runtime::start_with(runtime, name, args, Some(completion));
+}
+
+/// Decode a call request. A null or oversized pointer, a bad name or a bad argument
+/// encoding is the caller's input error, not a lost call (#125, #285): it becomes a
+/// stateless call that reports it.
+///
+/// # Safety
+/// As for `zb_call_start`.
+unsafe fn request(
+    runtime: u64,
+    name: *const u8,
+    name_len: usize,
+    args: *const u8,
+    args_len: usize,
+) -> (u64, String, wire::Args) {
+    let invalid = |code: &str| {
+        (
+            0,
+            "__invalid".into(),
+            wire::Args(vec![wire::Value::Str(code.into())]),
+        )
+    };
     let (Some(name), Some(bytes)) = (unsafe { input(name, name_len) }, unsafe {
         input(args, args_len)
     }) else {
-        return refused("INVALID_ARGUMENT");
+        return invalid("INVALID_ARGUMENT");
     };
     let Ok(name) = std::str::from_utf8(name) else {
-        return refused("INVALID_ARGUMENT");
+        return invalid("INVALID_ARGUMENT");
     };
     match wire::decode_args(bytes) {
-        Ok(values) => runtime::start(runtime, name.to_owned(), wire::Args(values)),
-        Err(code) => refused(code),
+        Ok(values) => (runtime, name.to_owned(), wire::Args(values)),
+        Err(code) => invalid(code),
     }
 }
 

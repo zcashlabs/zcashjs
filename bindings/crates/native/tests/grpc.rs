@@ -32,7 +32,7 @@ fn result(bytes: Vec<u8>) -> Result<Value, String> {
     }
 }
 
-/// `zb_call_wait`, as the JSI module's waiter thread calls it.
+/// `zb_call_wait` on a ticket.
 fn wait(ticket: u64) -> Vec<u8> {
     let buffer = zcashjs_bindings_native::ffi::zb_call_wait(ticket);
     let bytes = unsafe { std::slice::from_raw_parts(buffer.ptr, buffer.len) }.to_vec();
@@ -70,10 +70,37 @@ fn open_with(
 fn open(url: &str, method: &str, request: &[u8], kind: u32, timeout_ms: u32) -> u32 {
     open_with(url, method, request, kind, timeout_ms, Value::None).unwrap()
 }
-/// One `grpc_next`, started like JSI `start` does and waited for: Some(messages), None at the end.
+/// A call started as JSI `start` does (#284): the gRPC thread hands the result to a
+/// completion callback.
+fn complete(name: &str, args: &[u8]) -> Vec<u8> {
+    unsafe extern "C" fn done(
+        context: *mut std::ffi::c_void,
+        buffer: zcashjs_bindings_native::ffi::ZbBuffer,
+    ) {
+        let sender = unsafe { Box::from_raw(context as *mut std::sync::mpsc::Sender<Vec<u8>>) };
+        let bytes = unsafe { std::slice::from_raw_parts(buffer.ptr, buffer.len) }.to_vec();
+        unsafe { zcashjs_bindings_native::ffi::zb_buffer_free(buffer) };
+        sender.send(bytes).unwrap();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let context = Box::into_raw(Box::new(tx));
+    unsafe {
+        zcashjs_bindings_native::ffi::zb_call_start_cb(
+            0,
+            name.as_ptr(),
+            name.len(),
+            args.as_ptr(),
+            args.len(),
+            Some(done),
+            context.cast(),
+        )
+    };
+    rx.recv().expect("completion")
+}
+
+/// One `grpc_next`, started like JSI `start` does: Some(messages), None at the end.
 fn next(id: u32) -> Result<Option<Vec<Vec<u8>>>, String> {
-    let ticket = zcashjs_bindings_native::start(0, "grpc_next", &encode(&[Value::U32(id)]));
-    match result(wait(ticket))? {
+    match result(complete("grpc_next", &encode(&[Value::U32(id)])))? {
         Value::None => Ok(None),
         Value::Bytes(batch) => {
             let mut messages = Vec::new();
