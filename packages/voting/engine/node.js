@@ -2,7 +2,7 @@
 // wasm32-wasip1-threads, with WASI over node:fs and engine threads as worker_threads.
 // Pass the returned transport as `runtime.engine` to createWalletClient and as
 // `engine` to createVoting.
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
 import { wasiImports, createShared } from './wasi.js';
 import { bindAbi, declaredMemoryPages, initialize } from './abi.js';
@@ -32,9 +32,9 @@ export function instantiate({ module, memory, root, shared, threads }, spawn) {
  * Starts the engine. `wasm`: the engine module (path, URL or bytes); `root`: the
  * directory the engine sees as `/`, holding its wallets and voting databases.
  */
-export function createEngine({ wasm, root, maximumPages = 16384 }) {
-  const bytes = wasm instanceof Uint8Array ? wasm : readFileSync(wasm);
-  const module = new WebAssembly.Module(bytes);
+export async function createEngine({ wasm, root, maximumPages = 16384 }) {
+  const bytes = wasm instanceof Uint8Array ? wasm : await readFile(wasm);
+  const module = await WebAssembly.compile(bytes);
   // The engine's own declared minimum: it grows as the engine does.
   const memory = new WebAssembly.Memory({ initial: declaredMemoryPages(bytes) ?? 80, maximum: maximumPages, shared: true });
   const workers = new Set();
