@@ -91,7 +91,9 @@ Run one build at a time per checkout. Remove the relevant cache and retry:
 | Checksum mismatch | The cached file named in the error |
 | Reset all SDK build caches | `.cache/native/`, `.cache/proving/`, `dist/` |
 
-Failed builds remove `dist/`. Rustup and Cargo also retain their own toolchain caches.
+Failed builds remove `dist/`. Concurrent builds of one checkout wait for each other,
+naming the lock file; a lock left by an exited process is taken over. Rustup and Cargo
+also retain their own toolchain caches.
 
 ## Local package
 

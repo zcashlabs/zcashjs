@@ -1,19 +1,54 @@
 use crate::{codec, generate, inputs, support::*, tools};
 use serde_json::{json, Value};
 use std::{env, fs, path::Path};
+use tempfile::TempDir;
+
+fn occupied(output: &Path, reason: &dyn std::fmt::Display) -> String {
+    format!(
+        "output {} {reason}; another build may own it: wait for that build, or remove the directory or choose a new --output",
+        output.display()
+    )
+}
 
 fn validate_paths(output: &Path, cache: &Path) -> Result<()> {
     if output.try_exists()? || output.is_symlink() {
-        return Err(format!(
-            "output already exists: {}; choose a new --output directory",
-            output.display()
-        )
-        .into());
+        return Err(occupied(output, &"already exists").into());
     }
     if output.starts_with(cache) || cache.starts_with(output) {
         return Err("output and cache must be separate directories".into());
     }
     Ok(())
+}
+
+/// A private directory beside `output` (same filesystem) that the build fills; dropping it
+/// removes a failed build, so `output` never holds a partial one.
+fn stage(output: &Path) -> Result<TempDir> {
+    let parent = output.parent().ok_or("output has no parent")?;
+    fs::create_dir_all(parent)?;
+    let name = output
+        .file_name()
+        .ok_or("output has no name")?
+        .to_string_lossy();
+    let staging = tempfile::Builder::new()
+        .prefix(&format!(".{name}.partial-"))
+        .tempdir_in(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(staging.path(), fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(staging)
+}
+
+/// Moves a finished build into place with one rename. A concurrent build that finished
+/// first keeps its output; this one fails naming the path.
+fn publish(staging: TempDir, output: &Path) -> Result<()> {
+    if output.try_exists()? || output.is_symlink() {
+        return Err(occupied(output, &"appeared during this build").into());
+    }
+    fs::rename(staging.path(), output)
+        .map_err(|error| occupied(output, &format_args!("could not be replaced ({error})")))?;
+    Ok(()) // Dropping `staging` finds nothing left to remove.
 }
 
 pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
@@ -64,8 +99,9 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
     }
     let (sdk, bindgen) = tools::install(&run, root, &cache)?;
     run.run(root, "cargo", &["fetch", "--locked"])?;
-    fs::create_dir_all(output.parent().ok_or("output has no parent")?)?;
-    fs::create_dir(&output)?;
+    let final_output = output;
+    let staging = stage(&final_output)?;
+    let output = staging.path();
     let metadata: Value = serde_json::from_str(&run.capture(
         root,
         "cargo",
@@ -255,7 +291,8 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
             "codecs": codecs
         }),
     )?;
-    println!("Native SDK build complete: {}", output.display());
+    publish(staging, &final_output)?;
+    println!("Native SDK build complete: {}", final_output.display());
     Ok(())
 }
 
@@ -328,11 +365,45 @@ mod tests {
         assert!(validate_paths(&cache.join("inside"), &cache).is_err());
         assert!(validate_paths(&cache, &cache.join("inside")).is_err());
         assert!(validate_paths(&temp.path().join("fresh"), &cache).is_ok());
+        let error = validate_paths(&output, &cache).unwrap_err().to_string();
+        assert!(error.contains(&output.display().to_string()) && error.contains("another build"));
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(temp.path(), temp.path().join("alias"))?;
             assert_eq!(absolute(&temp.path().join("alias/cache"))?, cache);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn publishes_a_finished_build_once_and_removes_a_losing_one() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let output = temp.path().join("rev/sdk");
+        let first = stage(&output)?;
+        let second = stage(&output)?;
+        assert_eq!(first.path().parent(), output.parent());
+        assert!(!output.exists());
+        fs::write(first.path().join("build.json"), "first")?;
+        fs::write(second.path().join("build.json"), "second")?;
+        let losing = second.path().to_owned();
+        publish(first, &output)?;
+        assert_eq!(fs::read_to_string(output.join("build.json"))?, "first");
+        let error = publish(second, &output).unwrap_err().to_string();
+        assert!(error.contains(&output.display().to_string()) && error.contains("another build"));
+        assert_eq!(fs::read_to_string(output.join("build.json"))?, "first");
+        assert!(!losing.exists());
+        assert_eq!(fs::read_dir(output.parent().unwrap())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_build_leaves_no_output() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let output = temp.path().join("sdk");
+        let staging = stage(&output)?;
+        fs::write(staging.path().join("partial"), "")?;
+        drop(staging);
+        assert_eq!(fs::read_dir(temp.path())?.count(), 0);
         Ok(())
     }
 }

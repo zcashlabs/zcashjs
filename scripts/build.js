@@ -4,14 +4,20 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { acquireLock } from './build-lock.js';
 import { buildNative } from './build-native-wallet.js';
 
 const root = resolve(import.meta.dirname, '..');
 // Keep npm pack --json stdout machine-readable during its prepack hook.
 const node = (script, ...args) => execFileSync(process.execPath, [script, ...args], { cwd: root, stdio: ['inherit', 2, 2] });
 
+// One build at a time: bundles name their inputs by path, so dist/ is assembled in place,
+// and a concurrent build must not remove it midway. A killed build's lock is taken over.
+const build = join(root, 'build'), dist = join(root, 'dist');
+let release;
 try {
-  rmSync(join(root, 'dist'), { recursive: true, force: true });
+  release = acquireLock(join(build, 'dist.lock'), 'dist/');
+  rmSync(dist, { recursive: true, force: true });
   node('node_modules/typescript/bin/tsc', '-p', 'tsconfig.json');
   const native = buildNative();
   const proving = join(root, '.cache/proving');
@@ -36,8 +42,6 @@ try {
     }
     verify(path);
   }
-  const build = join(root, 'build');
-  mkdirSync(build, { recursive: true });
   const staging = mkdtempSync(join(build, 'package-'));
   try {
     const worker = join(staging, 'worker.mjs'), runtime = join(staging, 'runtime');
@@ -59,8 +63,9 @@ try {
   } finally { rmSync(staging, { recursive: true, force: true }); }
   console.error('SDK build complete: dist/');
 } catch (error) {
-  // Never leave an earlier or partially assembled distribution after a failed build.
-  rmSync(join(root, 'dist'), { recursive: true, force: true });
+  // Never leave an earlier or partially assembled distribution after a failed build,
+  // but leave alone a dist/ that another build owns.
+  if (release) rmSync(dist, { recursive: true, force: true });
   console.error(`SDK build failed: ${error.message}\nSee docs/api/building-locally.md for prerequisites and cache recovery.`);
   process.exitCode = 1;
-}
+} finally { release?.(); }
