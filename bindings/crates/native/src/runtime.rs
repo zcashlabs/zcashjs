@@ -58,6 +58,10 @@ fn panic_message(_payload: &(dyn std::any::Any + Send)) -> String {
 
 /// Run a stateless function on the calling thread.
 pub fn run_stateless(name: &str, args: &Args) -> Vec<u8> {
+    #[cfg(all(feature = "grpc", not(target_family = "wasm")))]
+    if let Some(result) = crate::grpc::stateless(name, args) {
+        return result;
+    }
     #[cfg(feature = "voting")]
     if let Ok(Some(outcome)) =
         catch_unwind(AssertUnwindSafe(|| crate::voting::stateless(name, args)))
@@ -170,7 +174,17 @@ pub fn start(runtime: u64, name: String, args: Args) -> u64 {
     }
     let ticket = Ticket::new();
     if runtime == 0 {
-        ticket.finish(run_stateless(&name, &args));
+        // Network calls finish their ticket from the gRPC thread; the caller never blocks.
+        #[cfg(all(feature = "grpc", not(target_family = "wasm")))]
+        let deferred = {
+            let pending = ticket.clone();
+            crate::grpc::deferred(&name, &args, move |bytes| pending.finish(bytes)).is_ok()
+        };
+        #[cfg(not(all(feature = "grpc", not(target_family = "wasm"))))]
+        let deferred = false;
+        if !deferred {
+            ticket.finish(run_stateless(&name, &args));
+        }
     } else {
         let target = RUNTIMES
             .lock()

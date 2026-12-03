@@ -25,7 +25,7 @@ current limits](platforms.md#current-limits) before choosing a deployment.
 ## Three clients, different jobs
 
 - `createPublicClient`: stateless JSON-RPC queries and transaction observation.
-- `createLightClient`: lightwallet queries and streams over native gRPC in Node, or gRPC-Web in a browser and on React Native (streams there need a streaming `fetch`).
+- `createLightClient`: lightwallet queries and streams over native gRPC in Node and on React Native, or gRPC-Web in a browser (or wherever a `fetch` is supplied).
 - `createWalletClient`: a local database, scanning, accounts, proposals, signing, and recorded payment operations.
 
 `createWalletClient(endpoint, { network, storage })` configures its light client

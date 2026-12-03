@@ -33,6 +33,10 @@ allow = [
   "Apache-2.0 WITH LLVM-exception",
   "BSD-3-Clause",
   "CC0-1.0",
+  # Mozilla's root certificates (webpki-roots) for the native gRPC transport's TLS (#217).
+  "CDLA-Permissive-2.0",
+  # rustls's certificate verifier, and ring with untrusted, its cryptography (#217).
+  "ISC",
   "Unicode-3.0",
   "Unlicense",
   "Zlib",

@@ -40,12 +40,26 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
 - The Expo plugin checks the iOS deployment target set through `expo-build-properties`
   (#156).
 - Both companion tarballs include the LICENSE (#158).
+- The native library speaks gRPC over HTTP/2 (rustls with Mozilla's root certificates),
+  and light-client calls on React Native use it: standard lightwalletd servers such as
+  `https://testnet.zec.rocks:443` work directly, with no gRPC-Web proxy or streaming
+  `fetch`. Passing `transportOptions.fetch` still selects gRPC-Web. A native request that a
+  gRPC-Web-only server answers fails with `PROTOCOL_MISMATCH`, detail `GRPC_WEB_ENDPOINT`
+  (#217).
+
+### Light client
+- A gRPC-Web request that a native gRPC server answers (content-type `application/grpc`)
+  fails with `PROTOCOL_MISMATCH`, detail `NATIVE_GRPC_ENDPOINT`, and a hint, instead of
+  `Invalid gRPC-Web response.` (#217).
 
 ### Documentation
 - A [coin-holder voting](docs/api/voting.md) chapter; `@next` install commands; React
   Native 0.77+ / Expo SDK 53+ minimums; `file://` paths on Expo; building both native
   platforms and the voting variant; `test:hermes`, `test:voting` and `docs:validate`
   prerequisites (#143).
+- The React Native wallet example no longer passes a `fetch` to a native gRPC endpoint;
+  the React Native pages describe both light-client transports and a streaming `fetch`
+  for bare React Native apps (#217).
 
 ## 1.0.0-rc.2
 

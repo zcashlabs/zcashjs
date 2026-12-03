@@ -5,7 +5,7 @@
 | Package imports | Node 22.23.4+, 24.22.1+ or 26.12.1+ | ESM bundler with modern WebAssembly support | Metro, React Native 0.77+ or Expo SDK 53+ (New Architecture), Hermes |
 | Zakura core | WebAssembly | WebAssembly | Native library (`@zcashlabs/zcash.js-native`) |
 | Public queries | HTTP JSON-RPC | HTTP JSON-RPC with CORS | HTTP JSON-RPC |
-| Light queries | Native gRPC | gRPC-Web endpoint with CORS | gRPC-Web; streams need a streaming `fetch` |
+| Light queries | Native gRPC | gRPC-Web endpoint with CORS | Native gRPC (HTTP/2, in the native library); gRPC-Web with a supplied `fetch` |
 | Durable wallet storage | `node-filesystem` on Linux with `/usr/bin/flock` | `browser-opfs` in a secure context | `native-filesystem` in app storage |
 | At-rest encryption | Yes | Yes (`browser-opfs`) | Yes |
 | Disposable wallet | `memory` | `memory` | `memory` |
@@ -85,16 +85,6 @@ only on React Native. On Node and in browsers `downloadProvingParameters` fails 
 proof made with them fails. Node and browser wallets use the bundled proving parameters; omit
 `proving` there.
 
-React Native's default `fetch` cannot stream. Queries work with it, but light-client
-block streams need a streaming implementation such as `expo/fetch`, passed as
-`transportOptions.fetch`. Without one, streaming calls fail with `RUNTIME_UNAVAILABLE`.
-
-A fetch that cannot stream buffers each response in full before the SDK sees it. The
-SDK refuses a declared `Content-Length` over the transport's limit before reading, and
-checks the size after buffering. But a hostile server that omits the length can still
-make the platform buffer a large body. Use a streaming fetch when you connect to
-servers you do not trust.
-
 The repository's [Expo example](https://github.com/zcashlabs/zcashjs/tree/main/examples/react-native)
 runs offline checks on a device: viewing keys, memory and encrypted wallets, and reopening.
 It builds against the repository checkout (`file:` dependencies and a locally built native
@@ -103,6 +93,42 @@ package), so run it from a clone rather than copying it into another project. It
 
 Voting on React Native needs the voting build of the native library; see
 [Coin-holder voting](voting.md#react-native).
+
+### Light-client transports
+
+The native library speaks gRPC over HTTP/2 itself, so React Native connects to standard
+lightwalletd servers (for example `https://testnet.zec.rocks:443` or
+`https://zec.rocks:443`) directly, like Node: no gRPC-Web proxy and no special `fetch`.
+Queries and block streams both work. The SDK encodes the messages; the native library
+carries them. It reuses one connection per server, closes it after 30 seconds unused, and
+applies the same deadlines, limits and cancellation as the other transports.
+
+TLS uses Mozilla's root certificates, built into the native library (`webpki-roots`), not
+the device's trust store. They are the same on every device and app. A certificate from a
+private CA, or one a user installed on the device, is not trusted by this transport; use
+gRPC-Web with a `fetch` for such a server. A plain `http://` endpoint uses HTTP/2 without
+TLS, as gRPC clients do; mobile platforms may block cleartext traffic.
+
+gRPC-Web endpoints keep working: passing `transportOptions.fetch` selects gRPC-Web on
+every platform, including React Native. React Native's default `fetch` cannot stream.
+Queries work with it, but block streams need a streaming implementation such as
+`expo/fetch`. Without one, streaming calls fail with `RUNTIME_UNAVAILABLE`.
+
+`expo/fetch` also works in a bare React Native app once Expo modules are installed
+(`npx install-expo-modules@latest`, then `npx expo install expo`). Any `fetch` works whose
+responses have a `ReadableStream` `body` that yields `Uint8Array` chunks.
+
+A fetch that cannot stream buffers each response in full before the SDK sees it. The
+SDK refuses a declared `Content-Length` over the transport's limit before reading, and
+checks the size after buffering. But a hostile server that omits the length can still
+make the platform buffer a large body. Use a streaming fetch when you connect to
+servers you do not trust.
+
+The two transports name a mismatched endpoint. A gRPC-Web request that a standard
+lightwalletd answers fails with `PROTOCOL_MISMATCH` and `detail: 'NATIVE_GRPC_ENDPOINT'`:
+remove `transportOptions.fetch`. A native request that a gRPC-Web-only server answers
+fails with `PROTOCOL_MISMATCH` and `detail: 'GRPC_WEB_ENDPOINT'`: pass a streaming
+`fetch`.
 
 ## Current limits
 
@@ -120,7 +146,8 @@ tests are not evidence of upgrade compatibility for an older wallet database.
 The complete live-browser send/receive round trip is not yet qualified.
 
 On React Native, the device checks cover viewing, storage, encryption and reopening. A
-live testnet sync and send on a device is not yet qualified. The legacy (bridge)
-architecture and Expo Go are not supported.
+live testnet sync and send on a device is not yet qualified. The native gRPC transport is
+tested on Linux hosts, against local servers and a public testnet lightwalletd, but not yet
+on iOS or Android devices. The legacy (bridge) architecture and Expo Go are not supported.
 
 The GitHub Pages workflow checks documentation only. Run `npm run check` locally for linting and the Node test suite. Actual Firefox SDK and wallet-host checks are separate runnable checks; a passing bundle build is not a browser execution test. The [test guide](https://github.com/zcashlabs/zcashjs/blob/main/tests/README.md) describes which checks execute real native fixtures and which need external runtime/proving packages.

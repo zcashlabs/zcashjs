@@ -11,10 +11,13 @@ license = "MIT"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-default = ["wallet"]
+default = ["wallet", "grpc"]
 wallet = ["zcashjs-bindings-core/wallet-storage", "zcashjs-bindings-core/wallet-pir", "zcashjs-bindings-core/wallet-threaded", "dep:rusqlite", "dep:libc"]
 # Shielded voting over zcash_voting (the voting build of the engine; crates/voting).
 voting = ["wallet", "zcashjs-bindings-core/voting", "dep:zcashjs-bindings-voting", "dep:hex", "dep:tokio", "dep:serde"]
+# Native HTTP/2 gRPC to lightwalletd for React Native (#217; src/grpc.rs). Its
+# dependencies are declared for native targets only, so WebAssembly builds never link them.
+grpc = ["dep:h2", "dep:http", "dep:bytes", "dep:tokio", "dep:tokio-rustls", "dep:webpki-roots"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"], optional = true }
@@ -32,6 +35,25 @@ hkdf = "0.12"
 hmac = "0.12"
 getrandom = { version = "=0.4.3", features = ["sys_rng"] }
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+h2 = { version = "0.4.21", optional = true }
+http = { version = "1", optional = true }
+bytes = { version = "1", optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "io-util"], optional = true }
+# ring, not aws-lc-rs: no CMake/NASM in the Android and iOS cross builds.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"], optional = true }
+webpki-roots = { version = "1.0.12", optional = true }
+
+[dev-dependencies]
+# tests/grpc.rs: a local tonic server, and a raw h2 one for malformed responses.
+tonic = { version = "0.14.9", default-features = false, features = ["server"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+h2 = "0.4.21"
+http = "1"
+bytes = "1"
+
 [[bin]]
 name = "zcashjs-native-bridge"
 path = "src/bin/zcashjs-native-bridge.rs"
@@ -39,3 +61,7 @@ path = "src/bin/zcashjs-native-bridge.rs"
 [[test]]
 name = "voting"
 required-features = ["voting"]
+
+[[test]]
+name = "grpc"
+required-features = ["grpc"]

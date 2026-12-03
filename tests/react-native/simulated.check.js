@@ -2,9 +2,14 @@
 // no WebAssembly, workers or WebCrypto, against the actual native library.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { Server, ServerCredentials } from '@grpc/grpc-js';
+import { fixtureResponses, methods } from '../sdk/light-client-fixture.js';
+import { verifiedPacket } from '../clients/public-transaction-reads-packet.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const { buildMobileHost } = await import('../../scripts/build-native-wallet.js');
@@ -24,4 +29,50 @@ test('the React Native build runs the shared checks and native wallets without W
   assert.deepEqual(results.durable, { reopenedAccounts: 1 });
   assert.equal(results.restoreSigner, true, 'mnemonic signer restoration on the native engine (#110)');
   assert.equal(results.example, 4);
+});
+
+test('the React Native light client reaches a standard gRPC server through the native library (#217)', { timeout: 1800000 }, async t => {
+  assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
+  const mobile = buildMobileHost();
+  // A native gRPC (HTTP/2, application/grpc) server, as lightwalletd is: gRPC-Web cannot reach it.
+  const { vectors } = await verifiedPacket();
+  const fixture = fixtureResponses(vectors.find(v => v.branch === 0x76b809bb));
+  const scratch = mkdtempSync(join(tmpdir(), 'zcash-rn-grpc-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const callsFile = join(scratch, 'calls');
+  writeFileSync(callsFile, '');
+  const server = new Server(), service = {}, handlers = {}, closed = new Set();
+  const streaming = new Set(['GetBlockRange', 'GetSubtreeRoots', 'GetTaddressTransactions', 'GetMempoolStream']);
+  const stalled = { 'read-stall': 'GetLatestBlock', 'stream-stall': 'GetBlockRange', 'send-stall': 'SendTransaction' };
+  for (const method of methods) {
+    service[method] = { path: '/cash.z.wallet.sdk.rpc.CompactTxStreamer/' + method, requestStream: false,
+      responseStream: streaming.has(method), requestSerialize: Buffer.from, requestDeserialize: Buffer.from,
+      responseSerialize: Buffer.from, responseDeserialize: Buffer.from };
+    handlers[method] = (call, callback) => {
+      const mode = call.metadata.get('x-fixture-mode')[0] ?? 'good';
+      const handshake = method === 'GetBlockRange' && call.request.toString('hex') === '0a02080112020801';
+      const key = `${method}:${mode}${handshake ? ':handshake' : ''}`;
+      appendFileSync(callsFile, key + '\n');
+      if (stalled[mode] === method && !handshake) return void call.on('cancelled', () => closed.add(key));
+      const response = fixture.response(method, call.request);
+      if (callback) callback(null, response); else { call.write(response); call.end(); }
+    };
+  }
+  server.addService(service, handlers);
+  t.after(() => server.forceShutdown());
+  const port = await new Promise((resolve, reject) => server.bindAsync('127.0.0.1:0', ServerCredentials.createInsecure(),
+    (error, port) => error ? reject(error) : resolve(port)));
+  // Asynchronous, so this process keeps serving while the scenario runs.
+  const { stdout } = await promisify(execFile)(process.execPath, ['--import', './register.mjs', 'grpc-scenario.mjs'], {
+    cwd: import.meta.dirname, encoding: 'utf8', timeout: 300000,
+    env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zcashjs-native-bridge'),
+      ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs'),
+      ZAKURA_GRPC_FIXTURE: `http://127.0.0.1:${port}`, ZAKURA_GRPC_CALLS: callsFile },
+  });
+  const results = JSON.parse(stdout.trim().split('\n').at(-1));
+  assert.deepEqual(results, { light: { methods: 11, cancelled: 2, broadcastUnknown: 1 }, webWithFetch: true });
+  // Cancelled native calls reset their streams on the server.
+  const deadline = Date.now() + 3000;
+  while (closed.size < 3 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual([...closed].sort(), ['GetBlockRange:stream-stall', 'GetLatestBlock:read-stall', 'SendTransaction:send-stall']);
 });

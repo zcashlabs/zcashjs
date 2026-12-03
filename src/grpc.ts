@@ -10,6 +10,8 @@ import { invalidArgument, failure, isZcashError } from './errors.js';
 import { ownBytes } from './clients/owned-plumbing.js';
 import { anySignal, refuseSignalProxy } from './abort.js';
 import { waitFor } from './abort.js';
+import { nativeTransport, platformName } from './runtime/platform.js';
+import type { PlatformName } from './runtime/platform.js';
 
 const transports = new WeakMap<GrpcTransport, Readonly<{ url: string; options: TransportOptions }>>();
 
@@ -89,6 +91,18 @@ function wait<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return waitFor(promise, signal, aborted); // the shared, listener-safe wait (#124)
 }
 
+/**
+ * The wire a gRPC descriptor uses. An explicitly supplied fetch selects gRPC-Web on every
+ * platform. Otherwise Node uses native gRPC, React Native the native library's HTTP/2
+ * gRPC when it carries one (#217), and browsers (or an older native library) gRPC-Web.
+ */
+export function grpcWire(platform: PlatformName, fetchSupplied: boolean,
+  nativeGrpc: () => boolean): 'node' | 'native' | 'grpc-web' {
+  if (fetchSupplied) return 'grpc-web';
+  if (platform === 'node') return 'node';
+  return platform === 'react-native' && nativeGrpc() ? 'native' : 'grpc-web';
+}
+
 /** Internal lazy platform bridge. Only unary reads are eligible for configured retries. */
 export function grpcAdapter(transport: GrpcTransport): CustomLightTransport {
   const { url, options } = grpcBinding(transport);
@@ -99,8 +113,23 @@ export function grpcAdapter(transport: GrpcTransport): CustomLightTransport {
       timeoutMs: options.timeoutMs,
       ...(options.headers === undefined ? {} : { headers: options.headers }),
     };
-    // An explicitly supplied fetch selects gRPC-Web on every platform.
-    if (nodeProcess?.versions?.node && options.fetch === undefined) {
+    const native = platformName === 'react-native' && options.fetch === undefined
+      ? await import('./clients/grpc-native.js')
+      : undefined;
+    const wire = grpcWire(platformName, options.fetch !== undefined, () => {
+      try {
+        return native!.nativeGrpcAvailable(nativeTransport());
+      } catch {
+        return false; // No native module: gRPC-Web over the platform fetch, as before.
+      }
+    });
+    if (wire === 'native') {
+      return native!.createGrpcNativeTransport(nativeTransport(), url, {
+        ...common,
+        limits: { ...limits, totalBytes: Math.min(options.maxResponseBytes, 64 * 1024 * 1024) },
+      });
+    }
+    if (wire === 'node') {
       // Keep the Node-only dependency out of browser bundles.
       const path = './clients/grpc-node.js';
       const { createGrpcNodeTransport } = await import(/* webpackIgnore: true */ /* @vite-ignore */ path) as
