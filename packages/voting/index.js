@@ -236,6 +236,10 @@ export async function createVoting(wallet, options) {
   // sees the round's current phase, and later calls use what it fetched.
   function roundResponse(roundId, fresh = false) {
     open();
+    // The id goes into the vote server's URL: only a round id, never a path the caller picks (#196).
+    if (typeof roundId !== 'string' || !/^[0-9a-f]{64}$/.test(roundId)) {
+      throw invalid('roundId must be a round id: 64 lowercase hex characters.');
+    }
     const cached = rounds.get(roundId);
     if (cached && (!fresh || cached.pending)) return cached.promise;
     const entry = { pending: true };
@@ -250,7 +254,7 @@ export async function createVoting(wallet, options) {
     let lastFailure;
     for (const server of config.vote_servers) {
       try {
-        const response = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/round/${roundId}`);
+        const response = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/round/${encodeURIComponent(roundId)}`);
         const round = json(await call('voting_round_trusted', [source, staticBytes, dynamicBytes, roundId, response]));
         await owned('voting_round_ensure', [database, network, source, staticBytes, dynamicBytes, roundId, response, round.title || roundId]);
         return { response, round };

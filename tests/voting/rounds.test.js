@@ -15,9 +15,9 @@ const ok = value => {
 };
 const roundId = 'aa'.repeat(32);
 
-test('round() refreshes the round; concurrent calls share one fetch (#147)', async () => {
-  const calls = [];
-  let status = 1;
+// A voting instance on a scripted engine whose round status is `status()`; records engine calls and fetched URLs.
+async function scripted(status = () => 1) {
+  const calls = [], fetched = [];
   const engine = { start: async (_runtime, name) => {
     calls.push(name);
     return ({
@@ -25,14 +25,13 @@ test('round() refreshes the round; concurrent calls share one fetch (#147)', asy
       voting_config_static: () => ok({ dynamic_config_urls: ['https://config.invalid/dynamic.json'] }),
       voting_config_resolve: () => ok({ authenticated_rounds: [], vote_servers: [{ url: 'https://vote.invalid' }] }),
       voting_open: () => Uint8Array.of(0, 1, 1, 0, 0, 0),
-      voting_round_trusted: () => ok({ title: 'round', proposals: [], status }),
+      voting_round_trusted: () => ok({ title: 'round', proposals: [], status: status() }),
       voting_round_ensure: () => ok(),
       voting_ballot: () => ok(),
       voting_host_next: () => ok(),
       voting_advance: () => ok({ quiescence: { kind: 'no_work_left' } }),
     })[name]();
   } };
-  const fetched = [];
   const fetch = async url => {
     fetched.push(url);
     await new Promise(resolve => setTimeout(resolve, 5));
@@ -40,6 +39,12 @@ test('round() refreshes the round; concurrent calls share one fetch (#147)', asy
   };
   const voting = await createVoting({ [ENGINE]: { runtime: 1, generation: 1 } }, { engine,
     config: CONFIG, network: 'testnet', walletId: 'w', fetch });
+  return { voting, calls, fetched };
+}
+
+test('round() refreshes the round; concurrent calls share one fetch (#147)', async () => {
+  let status = 1;
+  const { voting, calls, fetched } = await scripted(() => status);
   const roundFetches = () => fetched.filter(url => url.includes('/round/')).length;
   const ensures = () => calls.filter(name => name === 'voting_round_ensure').length;
 
@@ -53,4 +58,21 @@ test('round() refreshes the round; concurrent calls share one fetch (#147)', asy
   status = 2;
   assert.equal((await voting.round(roundId)).status, 2, 'round() sees the new phase');
   assert.equal(roundFetches(), 2);
+});
+
+test('a round id is 64 lowercase hex characters before it reaches the vote server (#196)', async () => {
+  const { voting, fetched } = await scripted();
+  const before = fetched.length;
+  const input = { accountId: 'a', treeState: Uint8Array.of(1) };
+  for (const bad of ['../../admin?x=1', 'AA'.repeat(32), 'aa'.repeat(31), `${'aa'.repeat(32)}/x`, 7, undefined]) {
+    const invalid = { code: 'INVALID_ARGUMENT', message: /roundId/ };
+    await assert.rejects(voting.round(bad), invalid, String(bad));
+    await assert.rejects(voting.ballot(bad, []), invalid);
+    await assert.rejects(voting.eligibility(bad, input), invalid);
+    await assert.rejects(voting.setupBundles(bad, input), invalid);
+    await assert.rejects(voting.advance(bad), invalid);
+  }
+  assert.equal(fetched.length, before, 'no request went out');
+  await voting.round(roundId);
+  assert.equal(fetched.at(-1), `https://vote.invalid/shielded-vote/v1/round/${roundId}`);
 });
