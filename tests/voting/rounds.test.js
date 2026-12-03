@@ -4,6 +4,8 @@ import test from 'node:test';
 import { createVoting } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+// A static config source pinned by its checksum (#189); the scripted engines never check it.
+const CONFIG = `https://config.invalid/static.json?checksum=sha256:${'0'.repeat(64)}`;
 const encoder = new TextEncoder();
 const ok = value => {
   if (value === undefined) return Uint8Array.of(0, 0);
@@ -37,7 +39,7 @@ test('round() refreshes the round; concurrent calls share one fetch (#147)', asy
     return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) };
   };
   const voting = await createVoting({ [ENGINE]: { runtime: 1, generation: 1 } }, { engine,
-    config: 'https://config.invalid/static.json', network: 'testnet', walletId: 'w', fetch });
+    config: CONFIG, network: 'testnet', walletId: 'w', fetch });
   const roundFetches = () => fetched.filter(url => url.includes('/round/')).length;
   const ensures = () => calls.filter(name => name === 'voting_round_ensure').length;
 

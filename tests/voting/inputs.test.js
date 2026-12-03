@@ -5,6 +5,8 @@ import test from 'node:test';
 import { createVoting } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+// A static config source pinned by its checksum (#189); the scripted engines never check it.
+const CONFIG = `https://config.invalid/static.json?checksum=sha256:${'0'.repeat(64)}`;
 const encoder = new TextEncoder();
 const ok = value => {
   if (value === undefined) return Uint8Array.of(0, 0);
@@ -33,7 +35,7 @@ function scripted(overrides = {}) {
 }
 const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
 const wallet = { [ENGINE]: { runtime: 1, generation: 1 } };
-const options = engine => ({ engine, config: 'https://config.invalid/static.json', network: 'testnet', walletId: 'w', fetch });
+const options = engine => ({ engine, config: CONFIG, network: 'testnet', walletId: 'w', fetch });
 const roundId = 'aa'.repeat(32);
 
 test('byte inputs must be Uint8Arrays of the right length (#149)', async () => {
@@ -64,6 +66,20 @@ test('createVoting names the bad option before any engine call (#150)', async ()
   await assert.rejects(createVoting({}, options(engine)), { code: 'RUNTIME_UNAVAILABLE', message: /runtime\.engine/ });
   await assert.rejects(createVoting(wallet, { ...options(engine), engine: undefined }),
     { code: 'RUNTIME_UNAVAILABLE', message: /options\.engine/ });
+});
+
+test('options.config must be pinned by its checksum unless allowUnpinnedConfig (#189)', async () => {
+  const engine = scripted();
+  const unpinned = 'https://config.invalid/static.json';
+  for (const config of [unpinned, `${unpinned}?checksum=sha256:${'A'.repeat(64)}`, `${unpinned}?checksum=sha256:${'0'.repeat(63)}`,
+    `${unpinned}?checksum=${'0'.repeat(64)}`, `${unpinned}#?checksum=sha256:${'0'.repeat(64)}`]) {
+    await assert.rejects(createVoting(wallet, { ...options(engine), config }), { code: 'INVALID_ARGUMENT', message: /options\.config/ }, config);
+  }
+  await assert.rejects(createVoting(wallet, { ...options(engine), config: unpinned, allowUnpinnedConfig: 'yes' }),
+    { code: 'INVALID_ARGUMENT', message: /allowUnpinnedConfig/ });
+  assert.deepEqual(engine.calls, []);
+  await createVoting(wallet, { ...options(engine), config: unpinned, allowUnpinnedConfig: true });
+  await createVoting(wallet, { ...options(engine), config: `${unpinned}?v=2&checksum=sha256:${'ab'.repeat(32)}` });
 });
 
 test('createVoting failures carry codes (#150)', async () => {
