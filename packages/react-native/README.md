@@ -61,7 +61,8 @@ limits the Android build to the 64-bit ABIs this package ships. Bare React Nativ
 ## Use
 
 Storage and proving parameters live in app directories, given as absolute paths starting with `/`. Expo's
-`FileSystem.documentDirectory` is a `file://` URI: strip the scheme first.
+document directory (`Paths.document.uri` in current `expo-file-system`) is a `file://` URI: strip the scheme
+first.
 
 ```js
 import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
@@ -72,6 +73,11 @@ const wallet = await createWalletClient(endpoint, {
   proving: nativeProving({ directory: `${directory}/zcash-params` }),
 });
 ```
+
+Hermes has no `crypto.getRandomValues`: generate a new mnemonic from native entropy, for example
+`entropyToMnemonic(Crypto.getRandomBytes(32), wordlist)` with `expo-crypto` and `@scure/bip39`, or install
+`react-native-get-random-values` in a bare app. See
+[Create a new mnemonic account](https://zcashlabs.github.io/zcashjs/api/accounts-signers.html#create-a-new-mnemonic-account).
 
 React Native's default `fetch` cannot stream: light-client block streams need a streaming `fetch` such as
 `expo/fetch`, passed as `transportOptions.fetch`.

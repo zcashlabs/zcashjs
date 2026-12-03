@@ -46,7 +46,9 @@ New Architecture and iOS 15.1+ / Android API 24+. The minimum is React Native 0.
 the first version that registers the iOS module through its module provider. With Expo
 that means SDK 53 or newer (React Native 0.79); SDK 52 ships React Native 0.76. Both
 packages must have the same version. With Expo, add `@zcashlabs/zcash.js-native` to
-`plugins` and use a development build; Expo Go cannot load native modules. The plugin also
+`plugins` and use a development build; Expo Go cannot load native modules. Expo SDK 53
+and newer already target iOS 15.1 or later, so the app needs no `deploymentTarget`
+setting; the plugin only refuses one set below 15.1. The plugin also
 limits the Android build to the 64-bit ABIs. Bare React Native apps set
 `reactNativeArchitectures=arm64-v8a,x86_64` in `android/gradle.properties`. 32-bit Android
 devices are not supported.
@@ -59,8 +61,10 @@ suite checks this. Scanning and proving run on native threads off the JavaScript
 
 Storage is a directory in app storage, given as an absolute path (for example under
 the documents directory): `{ kind: 'native-filesystem', path, encryptionKey? }`.
-Paths for storage and proving must start with `/`. Expo's `FileSystem.documentDirectory`
-is a `file://` URI, which is refused with `INVALID_ARGUMENT`; strip the scheme first:
+Paths for storage and proving must start with `/`. Expo's document directory,
+`Paths.document.uri` in current `expo-file-system` (`FileSystem.documentDirectory` in
+older versions), is a `file://` URI, which is refused with `INVALID_ARGUMENT`; strip the
+scheme first:
 
 ```ts
 export function appDirectory(documentDirectory: string): string {

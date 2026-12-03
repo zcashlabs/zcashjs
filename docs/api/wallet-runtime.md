@@ -119,7 +119,8 @@ files move between Node, browsers and devices.
 
 On React Native, storage and proving parameters live in app directories. Give both as
 absolute paths starting with `/`, for example derived from the documents directory.
-Expo's `FileSystem.documentDirectory` is a `file://` URI: strip the scheme first (see
+Expo's document directory (`Paths.document.uri` in current `expo-file-system`) is a
+`file://` URI: strip the scheme first (see
 [platforms](platforms.md#react-native)), or the path is refused with `INVALID_ARGUMENT`.
 
 ```ts
