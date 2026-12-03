@@ -5,7 +5,7 @@ import { engineError } from './failure.js';
 const PENDING = 3;
 
 export function bindAbi(x, memory) {
-  if (x.zb_abi_version() !== 1) throw new Error('voting engine ABI mismatch');
+  if (x.zb_abi_version() !== 1) throw engineError('RUNTIME_UNAVAILABLE', 'voting engine ABI mismatch');
   const u8 = () => new Uint8Array(memory.buffer);
   const encoder = new TextEncoder();
   // ZbBuffer { ptr, len } comes back through an out-pointer and is freed by pointer.
@@ -65,7 +65,9 @@ export function bindAbi(x, memory) {
 
 /** Runs the reactor's initialization (see crates/native/src/lib.rs `_initialize`). */
 export function initialize(x) {
-  if (typeof x._initialize !== 'function') throw new Error('voting engine module is not a WASI reactor');
+  if (typeof x._initialize !== 'function') {
+    throw engineError('RUNTIME_UNAVAILABLE', 'voting engine module is not a WASI reactor: `wasm` is not the voting engine');
+  }
   x._initialize();
 }
 
@@ -102,17 +104,18 @@ export function declaredMemory(bytes) {
   return undefined;
 }
 
+/** Whether `maximumPages` is a memory size the hosts accept, checked before compiling. */
+export const validPages = pages => Number.isInteger(pages) && pages >= 1 && pages <= 65536;
+
 /**
  * The engine's shared memory: `initial` pages, growing to `maximumPages` or the module's
  * declared maximum, whichever is lower (an import can promise no more than it declares).
+ * The hosts check `maximumPages` with validPages first.
  */
 export function sharedMemory(initial, declaredMaximum, maximumPages) {
-  if (!Number.isInteger(maximumPages) || maximumPages < 1 || maximumPages > 65536) {
-    throw engineError('INVALID_ARGUMENT', 'maximumPages must be an integer from 1 to 65536');
-  }
   const maximum = Math.min(maximumPages, declaredMaximum ?? maximumPages);
   if (initial > maximum) {
-    throw engineError('INVALID_ARGUMENT', `the engine needs ${initial} memory pages, more than its maximum of ${maximum}`);
+    throw engineError('INVALID_ARGUMENT', `createEngine: the engine needs ${initial} memory pages, more than its maximum of ${maximum}`);
   }
   return new WebAssembly.Memory({ initial, maximum, shared: true });
 }

@@ -5,7 +5,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
 import { wasiImports, createShared } from './wasi.js';
-import { bindAbi, declaredMemory, initialize, sharedMemory } from './abi.js';
+import { bindAbi, declaredMemory, initialize, validPages, sharedMemory } from './abi.js';
 import { engineError, failureLatch } from './failure.js';
 
 const closedError = () => engineError('CLOSED', 'voting engine closed');
@@ -41,6 +41,10 @@ export async function createEngine(options) {
   const { wasm = new URL('./engine.wasm', import.meta.url), root, maximumPages = 16384 } = options;
   if (typeof root !== 'string' || root === '') throw invalid('`root`, the directory the engine sees as /, is required');
   if (!(await stat(root).catch(() => undefined))?.isDirectory()) throw invalid(`\`root\` ${root} is not a directory`);
+  if (!validPages(maximumPages)) throw invalid('`maximumPages` must be an integer from 1 to 65536');
+  if (wasm instanceof URL ? wasm.protocol !== 'file:' : /^https?:/i.test(wasm)) {
+    throw invalid(`\`wasm\` ${wasm} is not a path or file URL: fetch it and pass the bytes`);
+  }
   const bytes = wasm instanceof Uint8Array ? wasm : wasm instanceof ArrayBuffer ? new Uint8Array(wasm)
     : typeof wasm === 'string' || wasm instanceof URL ? await readFile(wasm)
       : undefined;
@@ -90,11 +94,12 @@ export async function createEngine(options) {
       open();
       try { return abi.call(runtime, name, args); } catch (error) { return trapped(error); }
     },
-    start(runtime, name, args) {
+    // Async, so a closed or failed engine rejects rather than throws, like every call that waits.
+    async start(runtime, name, args) {
       open();
       let started;
       const stopped = () => (closed ? closedError() : latch.failure);
-      try { started = abi.start(runtime, name, args, stopped); } catch (error) { return trapped(error); }
+      try { started = abi.start(runtime, name, args, stopped); } catch (error) { trapped(error); }
       return latch.guard(started.catch(trapped));
     },
     createRuntime() { open(); return abi.createRuntime(); },

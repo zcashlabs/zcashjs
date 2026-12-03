@@ -1,5 +1,5 @@
 // Node createEngine: coded input errors, the module's declared memory limits, and no
-// engine threads left behind by a failed start (#153).
+// engine threads left behind by a failed start (#153, #199).
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -40,9 +40,13 @@ test('createEngine refuses bad options with INVALID_ARGUMENT (#153)', async t =>
   writeFileSync(file, '');
   const wasm = module();
   for (const options of [undefined, null, { wasm }, { wasm, root: '' }, { wasm, root: file }, { wasm, root: join(root, 'missing') },
-    { wasm: null, root }, { wasm: 42, root }, { wasm, root, maximumPages: 0 }, { wasm, root, maximumPages: 1.5 }]) {
-    await assert.rejects(createEngine(options), { code: 'INVALID_ARGUMENT' }, JSON.stringify(options));
+    { wasm: null, root }, { wasm: 42, root }, { wasm, root, maximumPages: 0 }, { wasm, root, maximumPages: 1.5 },
+    { wasm: new URL('https://app.test/engine.wasm'), root }, { wasm: 'https://app.test/engine.wasm', root }]) {
+    await assert.rejects(createEngine(options), { code: 'INVALID_ARGUMENT', message: /^createEngine: / }, JSON.stringify(options));
   }
+  // maximumPages is checked before the module is compiled (#199).
+  await assert.rejects(createEngine({ wasm: Uint8Array.of(1, 2, 3), root, maximumPages: 65537 }),
+    { code: 'INVALID_ARGUMENT', message: /^createEngine: `maximumPages`/ });
 });
 
 test('wasm defaults to the engine/engine.wasm the package ships (#144)', async t => {
@@ -58,7 +62,7 @@ test('createEngine takes ArrayBuffer bytes and keeps memory within the declared 
   const root = mkdtempSync(join(tmpdir(), 'voting-engine-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   // Instantiated (no LinkError over a maximum above the declared 2 pages), then refused as no engine.
-  await assert.rejects(createEngine({ wasm: module().buffer, root }), /not a WASI reactor/);
+  await assert.rejects(createEngine({ wasm: module().buffer, root }), { code: 'RUNTIME_UNAVAILABLE', message: /not a WASI reactor/ });
 });
 
 test('a failed start terminates the engine threads it started (#153)', async t => {
@@ -72,12 +76,13 @@ test('a failed start terminates the engine threads it started (#153)', async t =
   assert.equal(terminated, 1);
 });
 
-test('a closed engine refuses calls with CLOSED (#150)', async t => {
+test('a closed engine refuses calls with CLOSED, start() as a rejection (#150, #199)', async t => {
   const root = mkdtempSync(join(tmpdir(), 'voting-engine-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const engine = await createEngine({ wasm: module({ abi: true }), root });
   await engine.close();
   assert.throws(() => engine.createRuntime(), { code: 'CLOSED' });
   assert.throws(() => engine.call(0, 'version', new Uint8Array()), { code: 'CLOSED' });
-  assert.throws(() => engine.start(0, 'version', new Uint8Array()), { code: 'CLOSED' });
+  const started = engine.start(0, 'version', new Uint8Array());
+  await assert.rejects(started, { code: 'CLOSED' });
 });
