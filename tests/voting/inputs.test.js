@@ -164,3 +164,20 @@ test('createVoting refuses options.network for a wallet on another network (#211
   await createVoting(mainnet, { ...options(engine), network: 'mainnet' });
   await createVoting(custom, { ...options(engine), network: 'regtest' });
 });
+
+test('eligibility() reports an account without notes as not eligible; signer() takes a string or UTF-8 bytes (#213)', async () => {
+  const failed = message => () => { const out = ok(message); out[0] = 1; return out; };
+  const none = await createVoting(wallet, options(scripted({ voting_eligibility: failed('no spendable voting notes at snapshot height 7') })));
+  assert.deepEqual(await none.eligibility(roundId, { accountId: 'a', treeState: Uint8Array.of(1) }), { distinctNotes: 0,
+    eligibleWeightZatoshi: 0, eligible: false, skippedSuffixBundles: 0, skippedSuffixNotes: 0, skippedSuffixValueZatoshi: 0 });
+  const other = await createVoting(wallet, options(scripted({ voting_eligibility: failed('wallet is not synced to voting snapshot height 7') })));
+  await assert.rejects(other.eligibility(roundId, { accountId: 'a', treeState: Uint8Array.of(1) }), { code: 'VOTING_FAILED', message: /not synced/ });
+
+  const engine = scripted({ signer_create_account: () => ok({ signerToken: 5 }), signer_bind: () => ok() });
+  const voting = await createVoting(wallet, options(engine));
+  assert.equal(await voting.signer('a', 'abandon art'), 5);
+  assert.equal(await voting.signer('a', new TextEncoder().encode('abandon art'), new TextEncoder().encode('pass')), 5);
+  for (const [mnemonic, type] of [[7, 'number'], [[1], 'an array'], [new ArrayBuffer(1), 'ArrayBuffer'], [null, 'null'], ['', '']]) {
+    await assert.rejects(voting.signer('a', mnemonic), { code: 'INVALID_ARGUMENT', message: new RegExp(`mnemonic.*${type}`) }, type);
+  }
+});
