@@ -18,7 +18,7 @@
 - [Operations and recovery](operations.md)
 - [Errors and cleanup](errors-lifecycle.md)
 - [Wallet walkthrough](walkthrough.md)
-- [Platforms and limits](platforms.md)
+- [Platforms, React Native and limits](platforms.md)
 - [API reference](reference.md)
 - [Native Regtest tests](testing.md)
 - [Build from source](building-locally.md)

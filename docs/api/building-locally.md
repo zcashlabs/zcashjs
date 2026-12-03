@@ -72,7 +72,7 @@ Android builds need `ANDROID_NDK_HOME` (NDK r26+); iOS builds need macOS with Xc
 A change to `bindings/` and the JavaScript that depends on it land in the same pull
 request: the SDK build always uses the committed `bindings/` tree of its own commit.
 
-Releases up to v1.0.0-rc.2 were built from the separate `jp4g/zakura-wasm-bindings` repository
+Versions before 1.0.0-rc.1 were built from the separate `jp4g/zakura-wasm-bindings` repository
 (later `jp4g/zakura-bindings`), which was imported into `bindings/` with its history.
 
 Sapling parameters come from `https://download.z.cash/downloads/`, checked against
@@ -87,6 +87,8 @@ Run one build at a time per checkout. Remove the relevant cache and retry:
 | --- | --- |
 | Rebuild native output | `.cache/native/<bindings tree>/sdk/` |
 | Rebuild the native host library (React Native tests) | `.cache/native/<bindings tree>/mobile-host/` |
+| Rebuild the host voting library (React Native voting tests) | `.cache/native/<bindings tree>/mobile-host-voting/` |
+| Rebuild the WASI voting engine (`engine.wasm`) | `.cache/native/<bindings tree>/mobile-host-voting-wasi/` |
 | Rust build cache | `.cache/native/cache/` |
 | Checksum mismatch | The cached file named in the error |
 | Reset all SDK build caches | `.cache/native/`, `.cache/proving/`, `dist/` |
@@ -141,9 +143,10 @@ Node and the native library. Device runs use the
 [example app](https://github.com/zcashlabs/zcashjs/tree/main/examples/react-native).
 
 `npm run test:hermes` runs `dist/react-native` on the Hermes engine React Native pins,
-through the real JSI module. It needs `npm run build`, cmake, make, g++, git, ICU
-(`libicu-dev` on Debian/Ubuntu) and network access: the first run clones and builds
-Hermes and installs React Native's Babel preset under `build/hermes-check/`.
+through the real JSI module. It needs `npm run build`, the Rust toolchain (it builds the
+native host library with `cargo xtask build-mobile --targets host`), cmake, make, g++,
+git, ICU (`libicu-dev` on Debian/Ubuntu) and network access: the first run clones and
+builds Hermes and installs React Native's Babel preset under `build/hermes-check/`.
 
 ## Voting
 

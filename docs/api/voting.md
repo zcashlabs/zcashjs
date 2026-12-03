@@ -224,6 +224,10 @@ more to do, performing its network requests meanwhile. It returns a report;
 `needs_bundle_setup`, `needs_delegation_signatures`, `no_work_left` or `chain_terminal`.
 Call it again later to make progress, for example when the round enters a new phase.
 
+The driver judges the round's phase by the system clock. `nowSeconds` (Unix seconds)
+replaces that clock for one run, for tests that drive a round through its phases; omit
+it otherwise.
+
 Pass `signal` to stop a run:
 
 ```js
