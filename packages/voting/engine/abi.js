@@ -26,6 +26,9 @@ export function bindAbi(x, memory) {
     try {
       return x.zb_call_start(BigInt(runtime), namePtr, nameBytes.length, argsPtr, args.length);
     } finally {
+      // Arguments may carry a hotkey secret, mnemonic or passphrase: clear the engine's
+      // copy before its memory is reused (#300).
+      u8().fill(0, argsPtr, argsPtr + args.length);
       x.__wbindgen_free(namePtr, n, 1);
       x.__wbindgen_free(argsPtr, a, 1);
     }

@@ -248,13 +248,14 @@ pub fn open_rounds_json(
 pub fn binding(
     trusted: &TrustedRound,
     network: zcash_voting::Network,
-    hotkey_secret: Option<Vec<u8>>,
+    hotkey_secret: Option<&[u8]>,
 ) -> RoundBinding {
     RoundBinding {
         round_id: trusted.params.vote_round_id.clone(),
         network,
         proposals: trusted.roster.clone(),
-        hotkey_secret: hotkey_secret.map(zeroize::Zeroizing::new),
+        // Copied straight into memory that is zeroed when the binding drops (#300).
+        hotkey_secret: hotkey_secret.map(|secret| zeroize::Zeroizing::new(secret.to_vec())),
     }
 }
 

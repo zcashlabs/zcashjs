@@ -330,7 +330,8 @@ Byte inputs must be `Uint8Array`s: `hotkeySecret` (64 bytes) and `treeState` for
 type fails with `INVALID_ARGUMENT` naming the field.
 
 `eligibility` resolves `{ eligible: false }` with zero counts for an account with no
-spendable notes at the snapshot. `signer(accountId, mnemonic, passphrase?)` takes the
+spendable notes at the snapshot, or whose notes do not reach the minimum voting weight;
+`setupBundles` rejects with `NOT_ELIGIBLE` for it. `signer(accountId, mnemonic, passphrase?)` takes the
 mnemonic and passphrase as strings or UTF-8 `Uint8Array`s, as `accounts.import` does;
 with bytes, clear them after the call.
 
@@ -368,7 +369,9 @@ export function advanceUntilStopped(voting: Voting, roundId: string, hotkeySecre
 `voting.close()` stops every running `advance()`; those calls reject with `CLOSED`. It
 waits for every call in flight to end, then closes the voting database. Calls still
 waiting (on a round fetch, say) when it runs, and later calls, reject with `CLOSED`.
-Calling `close()` again returns the first call's promise.
+Calling `close()` again returns the first call's promise. Closing the wallet closes its
+voting database too; `voting.close()` after that (or after the engine closed) still
+resolves.
 
 ## Errors
 
@@ -383,12 +386,20 @@ Failures are `Error`s with a `code`:
 | `NETWORK_MISMATCH` | `options.network` is not the wallet's network; or, from `resolveAnchor`, the PIR fleet serves another network. |
 | `RUNTIME_UNAVAILABLE` | The wallet does not run on a voting engine, the engine was built without voting, or `options.engine` is missing on Node or in a browser. From `createEngine`: no cross-origin isolation, an unbundled worker, a module that is not the voting engine, or an ABI mismatch. |
 | `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error; the message names the URL and status. |
-| `STORAGE_ERROR` | From `createEngine` in a browser: the OPFS directory could not be opened. |
 | `ABORTED` | A `signal` aborted the call. |
-| `CLOSED` | Voting, the wallet or the engine was closed. |
+| `CLOSED` | Voting, the wallet or the engine was closed, including a call that reached the voting database after its wallet closed it. |
+| `NOT_ELIGIBLE` | From `setupBundles`: the account has no spendable notes at the snapshot, or not enough to reach the minimum voting weight. (`eligibility` resolves `{ eligible: false }` instead.) |
+| `STORAGE_ERROR` | The voting database is encrypted with another key than the wallet's. From `createEngine` in a browser: the OPFS directory could not be opened. |
+| `STORAGE_BUSY` | The voting database is open in another owner (another engine or process). |
+| `RESOURCE_LIMIT` | The engine has too many calls or runtimes open; retry once some have finished. |
 | `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked during the call. Later calls on that wallet's runtime fail with `DOMAIN_INVALID`; close voting and the wallet, then open both again. |
+| `DOMAIN_INVALID` | React Native: a call on a runtime that panicked earlier (see `RUNTIME_PANIC`). |
 | `VOTING_FAILED` | Any other engine failure, for example from the voting database or the round driver. The message is the engine's text. |
+
+The codes are the same on every platform. An engine failure with a code of its own that
+is not in this table rejects with the documented code it means (or `VOTING_FAILED`), and
+keeps the engine's code as `error.engineCode`, for diagnostics only.
 
 `signer()` runs on the wallet's key authority, so it can also reject with the wallet's
 own codes (see [Errors and cleanup](errors-lifecycle.md)).
@@ -417,4 +428,30 @@ dry-run command and never broadcasts.
   must be signed by a key it names.
 - Vote-chain round metadata supplies the snapshot height and roots. A server
   advertising an election key the config did not sign is refused.
-- The hotkey secret is application-owned, like a mnemonic.
+- A round's `status` and `voteEndTime` come from the vote server and are not signed by
+  the config. A dishonest or faulty vote server can show an open round as closed, or a
+  closed one as open (the chain itself still refuses a ballot after the round ends).
+  `openRounds`, `ballot` and `advance`'s `round_closed` all rely on them. To be
+  independent of one server, compare what several vote servers report.
+- The hotkey secret is application-owned, like a mnemonic. It goes to the engine as bytes,
+  and the package clears its own copies after each call; clear yours when done.
+- Requests carry no cookies or referrer. See [Network privacy](#network-privacy) for
+  what servers can still link.
+
+## Network privacy
+
+Voting protects what a ballot says, not who sends it:
+
+- Every server sees the device's IP address and the timing of its requests: the config
+  host, the vote servers (the round, the round list, chain submissions), the helpers that
+  receive vote shares, and the PIR servers. Requests from one address at one time can be
+  linked to each other, and to the wallet's lightwalletd traffic from that address.
+- Every request is sent with `credentials: 'omit'` and `referrerPolicy: 'no-referrer'`:
+  no cookies or HTTP authentication are sent or stored, so a cookie jar cannot link a
+  device's helper posts to each other or to its other traffic. A `fetch` you pass must
+  not add them back (on React Native, a client sharing the app's cookie store would).
+- The engine spreads helper shares over time on purpose; they are easier to link by
+  timing when sent all at once or right after the vote is cast.
+- To hide the address, pass a `fetch` that goes through Tor or a proxy you trust, and do
+  the same for the wallet's lightwalletd and PIR traffic. A proxy sees what the servers
+  see; it hides the address only from them. zcash.js has no built-in Tor support.

@@ -3,8 +3,10 @@
 // The engine opens no connections: every request it makes is performed here
 // with fetch, on this thread, while the round driver runs on the owner thread.
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
-const encoder = new TextEncoder();
-let decoder;
+// Made on first use, not at import: on React Native the SDK installs TextEncoder, and an
+// app may import this package before the SDK (#300).
+let encoder, decoder;
+const utf8 = text => (encoder ??= new TextEncoder()).encode(text);
 
 // Argument and result encoding of the native call transport.
 function encodeArgs(args) {
@@ -15,8 +17,8 @@ function encodeArgs(args) {
     else if (typeof v === 'number') {
       if (!Number.isInteger(v) || v < 0 || v > 0xffffffff) throw failure('INVALID_ARGUMENT', `Engine argument ${i} is not a u32: ${v}.`);
       u32(1, v);
-    } else if (typeof v === 'string') { const s = encoder.encode(v); u32(2, s.length); chunks.push(s); }
-    else if (v instanceof Uint8Array) { u32(3, v.length); chunks.push(v.slice()); }
+    } else if (typeof v === 'string') { const s = utf8(v); u32(2, s.length); chunks.push(s); }
+    else if (v instanceof Uint8Array) { u32(3, v.length); chunks.push(v); } // concat copies it
     else throw failure('INVALID_ARGUMENT', `Engine argument ${i} is not a number, string or Uint8Array.`);
   });
   return concat(chunks);
@@ -27,7 +29,7 @@ function concat(chunks) {
   for (const c of chunks) { out.set(c, at); at += c.length; }
   return out;
 }
-function decodeResult(bytes) {
+function decodeResult(bytes, passthrough = false) {
   const malformed = () => failure('PROTOCOL_MISMATCH', 'Malformed engine result.');
   if (!(bytes instanceof Uint8Array) || bytes.length < 2) throw malformed();
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -46,7 +48,7 @@ function decodeResult(bytes) {
     default: throw malformed();
   }
   if (bytes[0] === 0) return value;
-  throw failure(typeof value === 'string' ? value : 'RUNTIME_PANIC');
+  throw engineFailure(typeof value === 'string' ? value : 'RUNTIME_PANIC', passthrough);
 }
 
 // A code, `CODE: detail` (as the engine reports CONFIG_INVALID), or VOTING_FAILED with the text.
@@ -54,6 +56,30 @@ function failure(code, message = code, cause) {
   const [, known, detail] = /^([A-Z_]+)(?:: ([\s\S]*))?$/.exec(code) ?? [];
   return Object.assign(new Error(known ? detail ?? message : code, cause === undefined ? undefined : { cause }),
     { code: known ?? 'VOTING_FAILED' });
+}
+// The codes voting rejects with (docs/api/voting.md#errors), the same on every platform (#300).
+const CODES = new Set(['INVALID_ARGUMENT', 'TRANSPORT_ERROR', 'CONFIG_INVALID', 'PROTOCOL_MISMATCH', 'NETWORK_MISMATCH',
+  'RUNTIME_UNAVAILABLE', 'ASSET_UNAVAILABLE', 'STORAGE_ERROR', 'STORAGE_BUSY', 'RESOURCE_LIMIT', 'ABORTED', 'CLOSED',
+  'WORKER_CRASHED', 'RUNTIME_PANIC', 'DOMAIN_INVALID', 'NOT_ELIGIBLE', 'VOTING_FAILED']);
+// Engine codes with a documented meaning under another name.
+const ALIASES = {
+  // A handle the engine closed: the voting database, closed with its wallet, or the wallet itself.
+  STALE_HANDLE: 'CLOSED',
+  // The voting database is encrypted with another key than the wallet's.
+  KEY_MISMATCH: 'STORAGE_ERROR',
+};
+/**
+ * An engine failure as a documented code. Any other engine code becomes VOTING_FAILED, the engine's
+ * own code kept as `engineCode` and in the message. `passthrough` keeps the wallet's codes (signer()).
+ */
+function engineFailure(text, passthrough = false) {
+  const error = failure(text);
+  if (passthrough || CODES.has(error.code)) return error;
+  const engineCode = /^[A-Z_]+$/.test(text.split(':')[0]) ? error.code : undefined;
+  if (engineCode && ALIASES[engineCode]) return Object.assign(error, { code: ALIASES[engineCode], engineCode });
+  if (!engineCode) return error;
+  return Object.assign(error, { code: 'VOTING_FAILED', engineCode,
+    message: error.message === engineCode ? engineCode : `${engineCode}: ${error.message}` });
 }
 const invalid = message => failure('INVALID_ARGUMENT', message);
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
@@ -78,7 +104,7 @@ function optionsOf(field, value) {
 }
 /** A string or UTF-8 Uint8Array secret (as the SDK's accounts.import takes) as bytes, or INVALID_ARGUMENT naming its type (#213). */
 function secretBytes(field, value, required = false) {
-  const bytes = typeof value === 'string' ? encoder.encode(value) : value instanceof Uint8Array ? value : undefined;
+  const bytes = typeof value === 'string' ? utf8(value) : value instanceof Uint8Array ? value : undefined;
   if (!bytes) {
     const type = value === null ? 'null' : Array.isArray(value) ? 'an array' : typeof value === 'object' ? value.constructor?.name ?? 'an object' : typeof value;
     throw invalid(`${field} must be a string or a UTF-8 Uint8Array, not ${type}.`);
@@ -111,6 +137,12 @@ function entries(list, field) {
   return list;
 }
 
+/**
+ * Options on every request: no cookies or HTTP authentication sent or stored (a shared cookie jar would
+ * link a device's helper posts to each other and to its other traffic), and no referrer (#300).
+ */
+const PRIVATE = Object.freeze({ credentials: 'omit', referrerPolicy: 'no-referrer' });
+
 /** How long one config, round or PIR request may take, body included, before it fails (#197). */
 const FETCH_TIMEOUT_MS = 30_000;
 
@@ -142,7 +174,7 @@ async function bytesFrom(fetchImpl, url, signal) {
   try {
     let response;
     try {
-      response = await Promise.race([fetchImpl(url, { signal: controller.signal, redirect: 'error' }), aborted]);
+      response = await Promise.race([fetchImpl(url, { ...PRIVATE, signal: controller.signal, redirect: 'error' }), aborted]);
     } catch (error) { throw failed(error); }
     if (redirected(response, url)) throw failure('TRANSPORT_ERROR', `${url}: redirected.`);
     if (!response.ok) throw failure('TRANSPORT_ERROR', `${url}: HTTP ${response.status}`);
@@ -194,6 +226,7 @@ async function perform(fetchImpl, request, signal) {
     let response;
     try {
       response = await fetchImpl(request.url, {
+        ...PRIVATE,
         method: request.method,
         headers: request.headers,
         ...(request.body ? { body: unhex(request.body) } : {}),
@@ -313,9 +346,12 @@ export async function createVoting(wallet, options) {
   const open = () => { if (closed) throw failure('CLOSED', 'This voting instance is closed: create another with createVoting().'); };
   // Calls on the owner runtime, refused once close() has begun: a call that was waiting
   // (on a round fetch, say) when close() ran never reaches the closed database (#195).
-  const owned = async (name, args) => {
+  // `wallet`: a call on the wallet's key authority, which rejects with the wallet's own codes.
+  const owned = async (name, args, wallet = false) => {
     open();
-    return decodeResult(await transport.start(engine.runtime, name, encodeArgs(args)));
+    const encoded = encodeArgs(args);
+    // Cleared once the call is over: arguments may carry a hotkey secret, mnemonic or passphrase (#300).
+    try { return decodeResult(await transport.start(engine.runtime, name, encoded), wallet); } finally { encoded.fill(0); }
   };
   // Authenticating the config and binding rounds to it are pure, but the first takes about
   // a second for a large config (#298). They run on a runtime of their own, off the
@@ -521,9 +557,9 @@ export async function createVoting(wallet, options) {
       try {
         return json(await owned('voting_eligibility', args));
       } catch (error) {
-        // An account without notes at the snapshot is not eligible, not a failure (#213). The engine
-        // reports it only as zcash_voting's NoSpendableNotes message.
-        if (error.code !== 'VOTING_FAILED' || !/^no spendable voting notes at snapshot height \d+$/.test(error.message)) throw error;
+        // An account without notes at the snapshot is not eligible, not a failure (#213): the engine
+        // reports it as NOT_ELIGIBLE, as setupBundles() rejects for it (#300).
+        if (error.code !== 'NOT_ELIGIBLE') throw error;
         return { distinctNotes: 0, eligibleWeightZatoshi: 0, eligible: false,
           skippedSuffixBundles: 0, skippedSuffixNotes: 0, skippedSuffixValueZatoshi: 0 };
       }
@@ -554,7 +590,9 @@ export async function createVoting(wallet, options) {
       // requests through its own fetch, and the reverse (#109). It only has to be unique in
       // this process, so a counter does; Hermes has no Web Crypto to draw on.
       const channel = `${instance}-${++runCount}`;
-      const secret = hotkeySecret == null ? undefined : hexOf('hotkeySecret', hotkeySecret, 64);
+      // Passed as bytes, apart from the context, so every copy of it can be cleared (#300).
+      if (hotkeySecret != null) hexOf('hotkeySecret', hotkeySecret, 64);
+      const secret = hotkeySecret ?? null;
       const anchorTreeState = delegation && hexOf('delegation.treeState', delegation.treeState);
       // Stopped by `cancel` or close(): requests still pending are refused, so the
       // driver ends, and advance() rejects once it has.
@@ -576,14 +614,13 @@ export async function createVoting(wallet, options) {
         const context = JSON.stringify({
           channel,
           ...(nowSeconds === undefined ? {} : { nowSeconds }),
-          ...(secret === undefined ? {} : { hotkeySecret: secret }),
           ...(delegation ? { delegation: {
             generation: engine.generation, accountUuid: delegation.accountId, signerToken: delegation.signerToken,
             roundName: delegation.roundName ?? (round.title || roundId), anchorTreeState,
           } } : {}),
         });
         const args = await roundArgs(roundId, context, stop.signal).catch(error => { throw stopReason ?? error; });
-        const run = owned('voting_advance', args);
+        const run = owned('voting_advance', [...args.slice(0, -1), secret, args.at(-1)]);
         // Handled at once: a driver failure while the loop below sleeps or fetches must
         // reject advance(), not surface as an unhandled rejection that ends the process (#101).
         let done = false;
@@ -635,10 +672,16 @@ export async function createVoting(wallet, options) {
      */
     signer: tracked(async (accountId, mnemonic, passphrase = '') => {
       text('accountId', accountId);
-      const restored = json(await owned('signer_create_account', [engine.generation, 'account_restore_signer',
-        JSON.stringify({ accountId }), secretBytes('mnemonic', mnemonic, true), secretBytes('passphrase', passphrase)]));
-      await owned('signer_bind', [restored.signerToken, engine.generation, accountId]);
-      return restored.signerToken;
+      const secrets = [secretBytes('mnemonic', mnemonic, true), secretBytes('passphrase', passphrase)];
+      try {
+        const restored = json(await owned('signer_create_account', [engine.generation, 'account_restore_signer',
+          JSON.stringify({ accountId }), ...secrets], true));
+        await owned('signer_bind', [restored.signerToken, engine.generation, accountId], true);
+        return restored.signerToken;
+      } finally {
+        // Bytes made here from strings; the app's own Uint8Arrays are the app's to clear (#300).
+        secrets.forEach((bytes, i) => { if (bytes !== [mnemonic, passphrase][i]) bytes.fill(0); });
+      }
     }),
     /**
      * Stops any running advance(), waits for every call in flight to end, then closes the
@@ -652,6 +695,9 @@ export async function createVoting(wallet, options) {
       await Promise.all(inFlight);
       try {
         decodeResult(await transport.start(engine.runtime, 'voting_close', encodeArgs([database])));
+      } catch (error) {
+        // Closing the wallet (or the engine) closed the voting database with it: closed either way (#300).
+        if (error?.code !== 'CLOSED') throw error;
       } finally { release(); }
     })(),
   });

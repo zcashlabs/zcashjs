@@ -113,8 +113,8 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
             summary["bundle"] = bundle.into();
             Ok(Value::Str(summary.to_string()))
         }),
-        // (database, network, source, staticConfig, dynamicConfig, roundId, roundResponse, contextJson)
-        "voting_advance" => a.check(8).and_then(|()| advance(a)),
+        // (database, network, source, staticConfig, dynamicConfig, roundId, roundResponse, hotkeySecret, contextJson)
+        "voting_advance" => a.check(9).and_then(|()| advance(a)),
         _ => return None,
     };
     Some(r)
@@ -126,9 +126,6 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
 struct Context {
     #[serde(default)]
     now_seconds: Option<u64>,
-    /// The app's hotkey secret (hex), once votes may be cast.
-    #[serde(default)]
-    hotkey_secret: Option<String>,
     #[serde(default)]
     delegation: Option<Delegation>,
     /// This run's request channel, which the host polls with `voting_host_next` (#109).
@@ -156,7 +153,7 @@ fn advance(a: &Args) -> Outcome {
     let (source, static_bytes, dynamic_bytes) = (a.str(2)?, a.bytes(3)?, a.bytes(4)?);
     let trusted =
         round::trusted_round(source, static_bytes, dynamic_bytes, a.str(5)?, a.bytes(6)?)?;
-    let context: Context = match a.str(7)? {
+    let context: Context = match a.str(8)? {
         "" => Context::default(),
         json => serde_json::from_str(json).map_err(|_| "INVALID_ARGUMENT")?,
     };
@@ -178,12 +175,9 @@ fn advance(a: &Args) -> Outcome {
     }
     let _close = Close(channel.clone());
     let route = Arc::new(route::HostRoute::new(route::Queue::new(channel)));
-    let hotkey = context
-        .hotkey_secret
-        .as_deref()
-        .map(hex::decode)
-        .transpose()
-        .map_err(|_| "INVALID_ARGUMENT")?;
+    // The app's hotkey secret, once votes may be cast: bytes, never text, so the argument
+    // (zeroed when the call's arguments drop) is its only copy outside the driver's (#300).
+    let hotkey = a.opt_bytes(7)?;
     let delegation = match &context.delegation {
         Some(d) => Some(session::delegation_step_inputs(
             d.generation,
@@ -194,7 +188,7 @@ fn advance(a: &Args) -> Outcome {
             &d.anchor_tree_state,
             &d.account_uuid,
             d.signer_token,
-            hotkey.as_deref(),
+            hotkey,
             &config,
             Arc::clone(&route),
         )?),

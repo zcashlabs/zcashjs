@@ -16,6 +16,29 @@ Public address/UTXO requests reveal addresses and their grouping. Transaction fe
 
 Default unified receive addresses link all available supported receivers and allow transparent receipt. Shielded-only requests are explicit. Shielding cannot erase already public history. External PCZT handoff must minimize disclosed metadata while retaining enough for qualified independent review; returned effects and authorization are revalidated in Rust.
 
+## Network privacy for voting and PIR
+
+Voting and private retrieval protect *what* is asked or sent, not *who* is asking:
+
+- Every server sees the device's IP address and the timing of its requests. Voting
+  contacts the config host, the vote servers (the round, the round list, chain
+  submissions), the helpers that receive vote shares, and the PIR servers. Requests from
+  one address at one time can be linked to each other, and to the wallet's
+  lightwalletd traffic from the same address.
+- `@zcashlabs/zcash.js-voting` sends every request with `credentials: 'omit'` and
+  `referrerPolicy: 'no-referrer'`: no cookies or HTTP authentication are sent or stored,
+  so a cookie jar cannot link a device's helper posts to each other or to its other
+  traffic. A `fetch` you pass must do the same: a cookie-sharing HTTP client defeats it.
+- The engine spreads helper shares over time on purpose; they are easier to link by
+  timing when sent all at once or right after the vote is cast.
+- To hide the address, route the traffic through Tor or a proxy you trust: pass a `fetch`
+  that does (voting's `fetch` option, PIR's `pir.fetch`, and the wallet's own transport for
+  lightwalletd). A proxy sees everything the servers see; it hides the address only from
+  the servers. zcash.js has no built-in Tor support.
+- Round status and end time come from the vote server unsigned (see
+  [Voting trust](voting.md#trust)). The voting guide's
+  [Network privacy](voting.md#network-privacy) repeats this for app developers.
+
 ## Private retrieval (PIR)
 
 See [Private retrieval](private-retrieval.md): what each PIR product hides, what it

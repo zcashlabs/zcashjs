@@ -146,9 +146,12 @@ export interface Voting {
    * a round that no longer takes ballots (status past `ACTIVE`, or `voteEndTime` reached).
    */
   ballot(roundId: string, choices: readonly Choice[], options?: CallOptions): Promise<void>;
-  /** Splits the account's eligible notes at the snapshot into the round's bundles; the driver then delegates them. */
+  /**
+   * Splits the account's eligible notes at the snapshot into the round's bundles; the driver then delegates them.
+   * Rejects with `NOT_ELIGIBLE` for an account with no spendable notes there, or too few for the minimum weight.
+   */
   setupBundles(roundId: string, input: PipelineInput): Promise<BundleLayout>;
-  /** An account with no spendable notes at the snapshot resolves `{ eligible: false }` with zero counts. */
+  /** An account `setupBundles` would refuse with `NOT_ELIGIBLE` resolves `{ eligible: false }` with zero counts. */
   eligibility(roundId: string, input: PipelineInput): Promise<Eligibility>;
   /**
    * The signer token for `accountId`. `mnemonic` and `passphrase` are strings or UTF-8 bytes (as the
@@ -165,7 +168,8 @@ export interface Voting {
   /**
    * Stops any running advance(), waits for every call in flight to end, then closes the voting
    * database. Calls waiting when close() runs, and later calls, reject with `CLOSED`.
-   * Every close() returns the first one's promise.
+   * Every close() returns the first one's promise. Resolves also when the wallet or engine
+   * closed first (closing the wallet closes its voting database).
    */
   close(): Promise<void>;
 }
