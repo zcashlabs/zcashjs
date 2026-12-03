@@ -33,7 +33,7 @@ native package per platform, never two. With a wallet build, `createVoting` fail
 
 ```ts
 import { createWalletClient, createLightClient } from '@zcashlabs/zcash.js';
-import { createVoting, RoundStatus } from '@zcashlabs/zcash.js-voting';
+import { createVoting } from '@zcashlabs/zcash.js-voting';
 
 export async function vote(endpoint: string, directory: string, key: Uint8Array, mnemonic: string) {
   // React Native: an absolute path in app storage. On Node and browsers, see "Engines" below.
@@ -50,12 +50,9 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
     // this (its voting data is encrypted with the wallet's key), and refuses a `path` with INVALID_ARGUMENT.
   });
 
-  // An open round: ACTIVE on the vote chain, and its end (Unix seconds) still ahead.
-  let open;
-  for (const { roundId } of voting.rounds()) {     // rounds the signed config authenticates
-    const round = await voting.round(roundId);     // proposals and timing, bound to the signed config
-    if (round.status === RoundStatus.ACTIVE && round.voteEndTime > Date.now() / 1000) { open = { roundId, round }; break; }
-  }
+  // An open round: ACTIVE on the vote chain, and its end (Unix seconds) still ahead. One request for the
+  // chain's round list; each round comes bound to the signed config.
+  const [open] = await voting.openRounds();
   if (!open) throw Error('No open round');
   const { roundId, round } = open;
   const hotkey = await voting.generateHotkey();    // keep hotkey.secret in secure storage
@@ -102,6 +99,12 @@ empty `choices` (skip a proposal with `option: null`) or a closed round. After v
 
 `eligibility` resolves `{ eligible: false }` with zero counts when the account has no spendable notes at the snapshot.
 `signer(accountId, mnemonic, passphrase?)` takes the mnemonic and passphrase as strings or UTF-8 `Uint8Array`s.
+
+`openRounds({ signal?, nowSeconds? })` fetches the vote chain's round list (`/shielded-vote/v1/rounds`) once and returns
+the rounds open for ballots, `[{ roundId, round }]`, each bound to the signed config; it writes nothing to the voting
+database. `round(roundId)` fetches one round and registers it. The engine authenticates the config once (in
+`createVoting`, on a runtime of its own, off the JavaScript thread on React Native and Node) and reuses that for the
+same bytes. `refresh()` fetches the dynamic config again, for rounds published since `createVoting`.
 
 Round ids are 64 hex digits, as `rounds()` returns them; any other `roundId` fails with `INVALID_ARGUMENT`.
 
