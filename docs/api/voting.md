@@ -154,10 +154,12 @@ wallets first. Calls on a closed engine, and calls the close interrupts, fail wi
 ## React Native
 
 On React Native, voting needs `@zcashlabs/zcash.js-native-voting`, the **voting build**
-of the native library, installed instead of `@zcashlabs/zcash.js-native`. Both are
-built from the same source and set up the same way (see
+of the native library, installed instead of `@zcashlabs/zcash.js-native`. Never install
+both: the Expo plugin and the package's JavaScript refuse an app that has both. The two
+are built from the same source and set up the same way (see
 [Platforms](platforms.md#react-native)); in the Expo `plugins`, name
-`@zcashlabs/zcash.js-native-voting`. The wallet runs on it directly, so `createVoting`
+`@zcashlabs/zcash.js-native-voting`. After switching from one to the other, rebuild the
+native app. The wallet runs on it directly, so `createVoting`
 needs no `engine` option. Wallet-only apps keep `@zcashlabs/zcash.js-native`; with it,
 `createVoting` fails with `RUNTIME_UNAVAILABLE` ("The native engine was built without
 voting").

@@ -177,10 +177,17 @@ cd -
 npm run build
 node scripts/build-react-native-package.js --variant voting --require android,ios \
   /tmp/native-voting-android /tmp/native-voting-ios
+cd packages/react-native-voting && npm pack
 ```
 
-Every output must then be a voting build; the wallet build goes into
-`packages/react-native` as before.
+The script's usage is
+`build-react-native-package.js [--variant voting] [--require android,ios] OUTPUT...`.
+With `--variant voting`, every output must be a voting build; without it, every output
+must be a wallet build, which goes into `packages/react-native` as before. Only
+`package.json` is committed in `packages/react-native-voting`; the script copies the rest
+from `packages/react-native`. `npm pack` there runs
+`check-react-native-package.js --variant voting` first, which refuses a package without
+both platforms or with libraries from another build.
 
 `npm run test:voting` runs voting against the voting builds: the React Native build on
 the host library, Node, and headless Firefox. It needs `npm run build`, the Rust

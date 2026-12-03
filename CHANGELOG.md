@@ -33,6 +33,12 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
   version is `PROTOCOL_MISMATCH` (#160).
 
 ### React Native (`@zcashlabs/zcash.js-native`)
+- A new package, `@zcashlabs/zcash.js-native-voting`: the voting build of the native
+  core, generated from the same source as `-native` and installed instead of it, never
+  together. `build-react-native-package.js --variant voting` assembles it in
+  `packages/react-native-voting`, and its `npm pack` checks it with
+  `check-react-native-package.js --variant voting`. `@zcashlabs/zcash.js-voting`'s
+  optional peer is now `-native-voting` (#190).
 - `scripts/build-react-native-package.js` merges Android and iOS `build-mobile` outputs
   into one package, and `npm pack` refuses a package without both platforms or with
   stale libraries (#162). It refuses a voting build, and the companion peer pins are
