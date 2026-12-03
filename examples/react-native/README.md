@@ -55,3 +55,36 @@ native package's prepack check included), points the example at the `.tgz` files
 `scripts/example-from-packs.js`, and runs it on the pinned Expo SDK 53 and on Expo SDK
 58 (React Native 0.88), moved to with `--expo 58` and `npx expo install --fix`. Expo Go cannot load the native
 module; use a development build.
+
+## Voting variant
+
+The example runs with the wallet build of the native core (`@zcashlabs/zcash.js-native`).
+With the voting build instead, it also shows a voting screen from
+`@zcashlabs/zcash.js-voting`: the rounds Valar's staging config signs, the ones still open
+on the vote chain, an account's eligibility at a round's snapshot, and a vote for a funded
+testnet account. Build the voting packages and set the example up with them:
+
+```sh
+# From the repository root, after npm run build.
+cd bindings
+cargo xtask build-mobile --targets android --variant voting --output /tmp/native-voting-android
+cargo xtask build-mobile --targets ios --variant voting --output /tmp/native-voting-ios     # macOS with Xcode
+cd ..
+node scripts/build-react-native-package.js --variant voting --require android,ios /tmp/native-voting-android /tmp/native-voting-ios
+
+cd examples/react-native
+npm run setup:voting   # instead of npm run setup
+npm run android        # or: npm run ios
+```
+
+`setup:voting` installs `packages/react-native-voting` in place of `packages/react-native`
+(under the same dependency name, so the app's imports and its config plugin stay as they
+are), plus `@zcashlabs/zcash.js-voting` and `expo-secure-store`, without changing
+`package.json`. Run `npm run setup` to go back to the wallet build. The config and
+lightwalletd endpoint are in `app.json` (`expo.extra.voting`). The screen needs the
+network; the voting hotkey is kept with `expo-secure-store` before the first delegation, so
+a vote resumes after a restart. The mnemonic you type is used for the eligibility check and
+the signer only, and is not stored.
+
+CI builds and packs the voting libraries for both platforms but runs only the wallet build
+of the example on its emulator and simulator.

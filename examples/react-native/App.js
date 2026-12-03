@@ -8,6 +8,8 @@ import { ScrollView, Text } from 'react-native';
 import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
 import * as zcash from '@zcashlabs/zcash.js';
 import { checks } from './checks';
+import { votingPackage } from './voting';
+import VotingScreen from './VotingScreen';
 
 export default function App() {
   const [lines, setLines] = useState(['Running…']);
@@ -30,6 +32,8 @@ export default function App() {
     <ScrollView contentContainerStyle={{ padding: 24, paddingTop: 64 }}>
       {lines.map((line, index) => <Text key={index}>{line}</Text>)}
       {result && <Text testID="result">{result}</Text>}
+      {/* With the voting build of the native core (npm run setup:voting). */}
+      {result && votingPackage() && <VotingScreen zcash={zcash} directory={noBackupDirectory()} />}
     </ScrollView>
   );
 }

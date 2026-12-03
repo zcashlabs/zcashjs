@@ -139,9 +139,10 @@ jobs:
           path: .cache/native
       - run: npm run test:hermes -- --rn 0.88.1
 
-  # Native libraries built from bindings/.
+  # Native libraries built from bindings/: the wallet build (@zcashlabs/zcash.js-native)
+  # and the voting build (@zcashlabs/zcash.js-native-voting, `--variant voting`).
   mobile:
-    name: Native ${{ matrix.target }}
+    name: Native ${{ matrix.target }}${{ matrix.variant == 'voting' && ' (voting)' || '' }}
     needs: [simulate, changes]
     if: needs.changes.outputs.device == 'true'
     strategy:
@@ -150,8 +151,16 @@ jobs:
         include:
           - target: android
             os: ubuntu-24.04
+            variant: wallet
           - target: ios
             os: macos-15
+            variant: wallet
+          - target: android
+            os: ubuntu-24.04
+            variant: voting
+          - target: ios
+            os: macos-15
+            variant: voting
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -161,9 +170,19 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci --ignore-scripts
+      # Crate sources only (the registry and git checkouts, zcash_voting's among them),
+      # shared by every variant on an OS; the build itself starts clean.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: rn-cargo-${{ runner.os }}-${{ hashFiles('bindings/Cargo.lock') }}
+          restore-keys: rn-cargo-${{ runner.os }}-
       - name: Build
         # The runner image provides ANDROID_NDK_LATEST_HOME as a shell variable.
-        run: ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-}" cargo xtask build-mobile --targets ${{ matrix.target }} --output "$RUNNER_TEMP/native" --cache "$RUNNER_TEMP/cache"
+        run: ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-}" cargo xtask build-mobile --targets ${{ matrix.target }} --variant ${{ matrix.variant }} --output "$RUNNER_TEMP/native" --cache "$RUNNER_TEMP/cache"
         working-directory: bindings
       - name: Size report
         run: |
@@ -177,7 +196,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: native-${{ matrix.target }}
+          name: native-${{ matrix.target }}${{ matrix.variant == 'voting' && '-voting' || '' }}
           path: ${{ runner.temp }}/native
           retention-days: 3
 
@@ -222,6 +241,41 @@ jobs:
           name: rn-packs
           path: ${{ runner.temp }}/packs
           retention-days: 3
+
+  # The voting build's packages, @zcashlabs/zcash.js-native-voting and its -android and
+  # -ios packages, assembled from both voting builds (stripped, receipts merged) and
+  # checked by each package's prepack guard.
+  voting-package:
+    name: Native voting packages
+    needs: [simulate, mobile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sdk-dist
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-android-voting
+          path: native-android
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-ios-voting
+          path: native-ios
+      # The runner image provides ANDROID_NDK_LATEST_HOME, whose llvm-strip strips both platforms.
+      - run: node scripts/build-react-native-package.js --variant voting --require android,ios native-android native-ios
+      - name: Prepack guards
+        run: |
+          for package in react-native-voting react-native-voting-android react-native-voting-ios; do
+            (cd "packages/$package" && npm run prepack)
+          done
 
   # The example app on an emulator/simulator: offline checks, memory and encrypted
   # durable wallets with reopen. It installs the packed SDK and native package from their
