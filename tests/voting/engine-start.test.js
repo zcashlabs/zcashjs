@@ -9,11 +9,20 @@ import { Worker } from 'node:worker_threads';
 import { createEngine } from '../../packages/voting/engine/node.js';
 
 // A minimal module importing shared memory of 1..2 pages: not an engine, so it fails
-// in startup after it is instantiated. With `spawns`, its _initialize starts one thread.
+// in startup after it is instantiated. With `spawns`, its _initialize starts one thread;
+// with `abi`, it has just enough of the engine ABI to start.
 const name = text => [text.length, ...new TextEncoder().encode(text)];
 const section = (id, bytes) => [id, bytes.length, ...bytes];
-function module({ spawns = false } = {}) {
+function module({ spawns = false, abi = false } = {}) {
   const memory = [...name('env'), ...name('memory'), 2, 3, 1, 2];
+  if (abi) {
+    return Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0,
+      ...section(1, [3, 0x60, 0, 0, 0x60, 0, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7f]),
+      ...section(2, [1, ...memory]),
+      ...section(3, [3, 0, 1, 2]),
+      ...section(7, [3, ...name('_initialize'), 0, 0, ...name('zb_abi_version'), 0, 1, ...name('__wbindgen_malloc'), 0, 2]),
+      ...section(10, [3, 2, 0, 0x0b, 4, 0, 0x41, 1, 0x0b, 4, 0, 0x41, 0, 0x0b]));
+  }
   if (!spawns) return Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, ...section(2, [1, ...memory]));
   return Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0,
     ...section(1, [3, 0x60, 0, 0, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0]),
@@ -51,4 +60,14 @@ test('a failed start terminates the engine threads it started (#153)', async t =
   // _initialize spawns a thread, then the missing ABI fails startup.
   await assert.rejects(createEngine({ wasm: module({ spawns: true }), root }));
   assert.equal(terminated, 1);
+});
+
+test('a closed engine refuses calls with CLOSED (#150)', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'voting-engine-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const engine = await createEngine({ wasm: module({ abi: true }), root });
+  await engine.close();
+  assert.throws(() => engine.createRuntime(), { code: 'CLOSED' });
+  assert.throws(() => engine.call(0, 'version', new Uint8Array()), { code: 'CLOSED' });
+  assert.throws(() => engine.start(0, 'version', new Uint8Array()), { code: 'CLOSED' });
 });

@@ -8,6 +8,8 @@ import { wasiImports, createShared } from './wasi.js';
 import { bindAbi, declaredMemory, initialize, sharedMemory } from './abi.js';
 import { engineError, failureLatch } from './failure.js';
 
+const closedError = () => engineError('CLOSED', 'voting engine closed');
+
 const thread = new URL('./thread.js', import.meta.url);
 
 /**
@@ -76,7 +78,7 @@ export async function createEngine(options) {
     throw error;
   }
   let closed = false;
-  const open = () => { if (closed) throw new Error('voting engine closed'); latch.check(); };
+  const open = () => { if (closed) throw closedError(); latch.check(); };
   // A trap on this thread fails the engine the same way.
   const trapped = error => {
     if (error instanceof WebAssembly.RuntimeError) latch.trip(error);
@@ -90,7 +92,7 @@ export async function createEngine(options) {
     start(runtime, name, args) {
       open();
       let started;
-      const stopped = () => (closed ? new Error('voting engine closed') : latch.failure);
+      const stopped = () => (closed ? closedError() : latch.failure);
       try { started = abi.start(runtime, name, args, stopped); } catch (error) { return trapped(error); }
       return latch.guard(started.catch(trapped));
     },
