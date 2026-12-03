@@ -10,40 +10,48 @@ let decoder;
 function encodeArgs(args) {
   const chunks = [];
   const u32 = (tag, n) => { const b = new Uint8Array(5); b[0] = tag; new DataView(b.buffer).setUint32(1, n, true); chunks.push(b); };
-  for (const v of args) {
+  args.forEach((v, i) => {
     if (v === undefined || v === null) chunks.push(Uint8Array.of(0));
     else if (typeof v === 'number') {
-      if (!Number.isInteger(v) || v < 0 || v > 0xffffffff) throw new TypeError('INVALID_ARGUMENT');
+      if (!Number.isInteger(v) || v < 0 || v > 0xffffffff) throw failure('INVALID_ARGUMENT', `Engine argument ${i} is not a u32: ${v}.`);
       u32(1, v);
     } else if (typeof v === 'string') { const s = encoder.encode(v); u32(2, s.length); chunks.push(s); }
     else if (v instanceof Uint8Array) { u32(3, v.length); chunks.push(v.slice()); }
-    else throw new TypeError('INVALID_ARGUMENT');
-  }
+    else throw failure('INVALID_ARGUMENT', `Engine argument ${i} is not a number, string or Uint8Array.`);
+  });
   const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
   let at = 0;
   for (const c of chunks) { out.set(c, at); at += c.length; }
   return out;
 }
 function decodeResult(bytes) {
-  if (!(bytes instanceof Uint8Array) || bytes.length < 2) throw failure('PROTOCOL_MISMATCH');
+  const malformed = () => failure('PROTOCOL_MISMATCH', 'Malformed engine result.');
+  if (!(bytes instanceof Uint8Array) || bytes.length < 2) throw malformed();
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // A value's length must match the frame exactly: never read past it or ignore a rest.
+  const sized = length => {
+    if (bytes.length !== (length ?? (bytes.length >= 6 ? 6 + view.getUint32(2, true) : -1))) throw malformed();
+    return bytes.subarray(6);
+  };
   let value;
   switch (bytes[1]) {
-    case 0: value = undefined; break;
-    case 1: value = view.getUint32(2, true); break;
-    case 2: value = (decoder ??= new TextDecoder('utf-8', { fatal: true })).decode(bytes.subarray(6, 6 + view.getUint32(2, true))); break;
-    case 3: value = bytes.slice(6, 6 + view.getUint32(2, true)); break;
-    case 4: value = bytes[2] === 1; break;
-    default: throw failure('PROTOCOL_MISMATCH');
+    case 0: sized(2); value = undefined; break;
+    case 1: sized(6); value = view.getUint32(2, true); break;
+    case 2: try { value = (decoder ??= new TextDecoder('utf-8', { fatal: true })).decode(sized()); } catch { throw malformed(); } break;
+    case 3: value = sized().slice(); break;
+    case 4: sized(3); value = bytes[2] === 1; break;
+    default: throw malformed();
   }
   if (bytes[0] === 0) return value;
   throw failure(typeof value === 'string' ? value : 'RUNTIME_PANIC');
 }
 
-function failure(code, message = code) {
+function failure(code, message = code, cause) {
   const known = /^[A-Z_]+$/.test(code);
-  return Object.assign(new Error(known ? message : code), { code: known ? code : 'VOTING_FAILED' });
+  return Object.assign(new Error(known ? message : code, cause === undefined ? undefined : { cause }),
+    { code: known ? code : 'VOTING_FAILED' });
 }
+const invalid = message => failure('INVALID_ARGUMENT', message);
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 /** Hex of a byte input, refusing anything but a Uint8Array (of `length` bytes, when given). */
 function hexOf(field, value, length) {
@@ -55,9 +63,21 @@ function hexOf(field, value, length) {
 const unhex = text => Uint8Array.from(text.match(/../g) ?? [], b => parseInt(b, 16));
 const json = text => JSON.parse(text);
 
+/** `list`, a config field that must name at least one entry. */
+function entries(list, field) {
+  if (!Array.isArray(list) || !list.length) throw failure('PROTOCOL_MISMATCH', `The voting config lists no ${field}.`);
+  return list;
+}
+
 /** Fetches bytes from `url`, refusing anything but a 2xx response. */
 async function bytesFrom(fetchImpl, url, signal) {
-  const response = await fetchImpl(url, { signal, redirect: 'error' });
+  let response;
+  try {
+    response = await fetchImpl(url, { signal, redirect: 'error' });
+  } catch (error) {
+    if (signal?.aborted) throw failure('ABORTED', `${url}: request aborted.`, error);
+    throw failure('TRANSPORT_ERROR', `${url}: ${error?.message ?? error}`, error);
+  }
   if (!response.ok) throw failure('TRANSPORT_ERROR', `${url}: HTTP ${response.status}`);
   return new Uint8Array(await response.arrayBuffer());
 }
@@ -109,15 +129,24 @@ let runs = 0;
 
 export async function createVoting(wallet, options) {
   const engine = wallet?.[ENGINE];
+  if (!engine) {
+    throw failure('RUNTIME_UNAVAILABLE', 'Voting needs a wallet running on the voting engine '
+      + '(React Native, or the engine from @zcashlabs/zcash.js-voting/engine passed as runtime.engine).');
+  }
   const transport = options?.engine ?? globalThis.__zakuraNative;
-  if (!engine || !transport) throw failure('RUNTIME_UNAVAILABLE', 'Voting needs a wallet running on the voting engine.');
+  if (typeof transport?.start !== 'function') {
+    throw failure('RUNTIME_UNAVAILABLE', 'Pass the engine the wallet runs on as options.engine.');
+  }
+  const { config: source, network, path, walletId, fetch: fetchImpl = globalThis.fetch, signal } = options;
+  if (typeof source !== 'string' || !/^https?:\/\//i.test(source)) throw invalid('options.config must be an absolute http(s) URL.');
+  if (!['mainnet', 'testnet', 'regtest'].includes(network)) throw invalid('options.network must be mainnet, testnet or regtest.');
+  if (path !== undefined && typeof path !== 'string') throw invalid('options.path must be a string.');
+  if (typeof walletId !== 'string' || !walletId) throw invalid('options.walletId must be a non-empty string.');
+  if (typeof fetchImpl !== 'function') throw invalid('options.fetch must be a function.');
   // Every call is asynchronous: in browsers the engine lives in a worker.
   const call = async (name, args) => decodeResult(await transport.start(0, name, encodeArgs(args)));
   const identity = json(await call('identity', []));
   if (identity.voting !== true) throw failure('RUNTIME_UNAVAILABLE', 'The native engine was built without voting.');
-  const { config: source, network, path, walletId, fetch: fetchImpl = globalThis.fetch, signal } = options ?? {};
-  if (typeof source !== 'string' || !['mainnet', 'testnet', 'regtest'].includes(network)
-    || (path !== undefined && typeof path !== 'string') || typeof walletId !== 'string' || !walletId) throw failure('INVALID_ARGUMENT');
   const owned = async (name, args) => decodeResult(await transport.start(engine.runtime, name, encodeArgs(args)));
 
   // Static config (pinned by its source), then the first dynamic mirror that resolves.
@@ -125,16 +154,23 @@ export async function createVoting(wallet, options) {
   const staticBytes = await bytesFrom(fetchImpl, staticUrl, signal);
   const resolvedStatic = json(await call('voting_config_static', [source, staticBytes]));
   let dynamicBytes, config, lastError;
-  for (const url of resolvedStatic.dynamic_config_urls) {
+  for (const url of entries(resolvedStatic.dynamic_config_urls, 'dynamic config URLs')) {
     try {
       dynamicBytes = await bytesFrom(fetchImpl, url, signal);
       config = json(await call('voting_config_resolve', [source, staticBytes, dynamicBytes, null]));
       break;
     } catch (error) { lastError = error; }
   }
-  if (!config) throw lastError ?? failure('TRANSPORT_ERROR');
+  if (!config) throw lastError;
+  entries(config.vote_servers, 'vote servers');
   // No path: voting.db in the wallet's directory, encrypted with the wallet's key when it is.
-  const database = await owned('voting_open', [path ?? '', walletId, engine.generation]);
+  const database = await owned('voting_open', [path ?? '', walletId, engine.generation]).catch(error => {
+    if (error.code !== 'INVALID_ARGUMENT') throw error;
+    throw invalid(path === undefined
+      ? 'The wallet has no directory for voting.db: pass options.path.'
+      : 'options.path was refused: it must be an absolute path, and an encrypted wallet keeps its voting data '
+        + 'in its own directory (omit options.path).');
+  });
   const rounds = new Map();
   let closed = false;
   const open = () => { if (closed) throw failure('CLOSED'); };
@@ -164,10 +200,13 @@ export async function createVoting(wallet, options) {
         return { response, round };
       } catch (error) { lastFailure = error; }
     }
-    throw lastFailure ?? failure('TRANSPORT_ERROR');
+    throw lastFailure;
   }
   // The delegation pipeline's request: the account, at the round's snapshot.
-  const pipelineArgs = async (roundId, { accountId, treeState, generation = engine.generation }) => {
+  const pipelineArgs = async (roundId, input) => {
+    if (typeof input !== 'object' || input === null) throw invalid('input must be { accountId, treeState }.');
+    const { accountId, treeState, generation = engine.generation } = input;
+    if (typeof accountId !== 'string' || !accountId) throw invalid('input.accountId must be a non-empty string.');
     const anchorTreeState = hexOf('input.treeState', treeState);
     const { round } = await roundResponse(roundId);
     return [generation, database, JSON.stringify({
@@ -256,7 +295,7 @@ export async function createVoting(wallet, options) {
  */
 export function createRoundBuilder({ engine, fetch: fetchImpl = globalThis.fetch } = {}) {
   const transport = engine ?? globalThis.__zakuraNative;
-  if (!transport) throw failure('RUNTIME_UNAVAILABLE', 'Round building needs the voting engine.');
+  if (typeof transport?.start !== 'function') throw failure('RUNTIME_UNAVAILABLE', 'Round building needs the voting engine.');
   const call = async (name, args) => decodeResult(await transport.start(0, name, encodeArgs(args)));
   const networks = { mainnet: 'main', testnet: 'test', regtest: 'test' };
   return Object.freeze({
@@ -266,7 +305,8 @@ export function createRoundBuilder({ engine, fetch: fetchImpl = globalThis.fetch
      * commitment root at that height from `light` (a zcash.js light client).
      */
     async resolveAnchor({ pir, light, network, signal }) {
-      if (typeof pir !== 'string' || !/^https?:\/\//.test(pir) || !networks[network]) throw failure('INVALID_ARGUMENT');
+      if (typeof pir !== 'string' || !/^https?:\/\//.test(pir)) throw invalid('pir must be an http(s) URL.');
+      if (!networks[network]) throw invalid('network must be mainnet, testnet or regtest.');
       const root = json(new TextDecoder().decode(await bytesFrom(fetchImpl, `${pir.replace(/\/+$/, '')}/root`, signal)));
       if (root.zcash_network !== networks[network]) {
         throw failure('NETWORK_MISMATCH', `The PIR fleet serves the ${root.zcash_network} network.`);
@@ -294,14 +334,20 @@ export function createRoundBuilder({ engine, fetch: fetchImpl = globalThis.fetch
      * encoding of zcash_voting's own provisioning code; the chain does not recompute it.
      */
     async describeRound({ anchor, proposals, voteEndTime }) {
-      if (!Number.isSafeInteger(voteEndTime) || voteEndTime <= 0 || !Array.isArray(proposals)
-        || proposals.length < 1 || proposals.length > 50) throw failure('INVALID_ARGUMENT');
+      if (!Number.isSafeInteger(anchor?.snapshotHeight)
+        || ['snapshotBlockhash', 'ncRoot', 'nullifierImtRoot'].some(k => typeof anchor[k] !== 'string')) {
+        throw invalid('anchor must be a RoundAnchor from resolveAnchor().');
+      }
+      if (!Number.isSafeInteger(voteEndTime) || voteEndTime <= 0) throw invalid('voteEndTime must be a positive integer.');
+      if (!Array.isArray(proposals) || proposals.length < 1 || proposals.length > 50) {
+        throw invalid('proposals must list 1 to 50 proposals.');
+      }
       proposals.forEach((proposal, i) => {
         const options = proposal?.options;
-        if (proposal.id !== i + 1 || typeof proposal.title !== 'string' || !proposal.title
+        if (proposal?.id !== i + 1 || typeof proposal.title !== 'string' || !proposal.title
           || !Array.isArray(options) || options.length < 2 || options.length > 8
           || options.some((o, j) => o?.index !== j || typeof o.label !== 'string' || !o.label
-            || /[:=,|]/.test(o.label))) throw failure('INVALID_ARGUMENT', `Invalid proposal ${i + 1}.`);
+            || /[:=,|]/.test(o.label))) throw invalid(`Invalid proposal ${i + 1}.`);
       });
       const encoded = proposals.map(p => `${p.id}:${p.options.map(o => `${o.index}=${o.label},`).join('')}|`).join('');
       // Hashed in the engine: Hermes has no Web Crypto.
@@ -331,7 +377,9 @@ export function createRoundBuilder({ engine, fetch: fetchImpl = globalThis.fetch
      * config's trusted_keys). zcash_voting builds the signed bytes.
      */
     async attestRound({ roundId, eaPk, layout, keyId, secret }) {
-      if (!(eaPk instanceof Uint8Array) || !(secret instanceof Uint8Array) || !layout) throw failure('INVALID_ARGUMENT');
+      if (!(eaPk instanceof Uint8Array)) throw invalid('eaPk must be a Uint8Array.');
+      if (!(secret instanceof Uint8Array)) throw invalid('secret must be a Uint8Array.');
+      if (!layout) throw invalid('layout must be the PIR layout.');
       const attested = json(await call('voting_round_attest', [roundId, eaPk, JSON.stringify({
         pirDepth: layout.pir_depth, tier0Layers: layout.tier0_layers, tier1Layers: layout.tier1_layers, polyLen: layout.poly_len,
       }), keyId, secret]));

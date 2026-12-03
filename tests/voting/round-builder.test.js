@@ -72,3 +72,11 @@ test('describeRound enforces the ballot rules and hashes the proposals (#95)', a
   assert.ok(builder.proposeCommand({ descriptionPath: '/r.json', node: 'n', chainId: 'c', from: 'f' }).includes('--dry-run'));
   assert.throws(() => builder.proposeCommand({ descriptionPath: '/r.json; rm', node: 'n', chainId: 'c', from: 'f' }), { code: 'INVALID_ARGUMENT' });
 });
+
+test('describeRound refuses a missing anchor or proposal with INVALID_ARGUMENT (#150)', async () => {
+  const builder = createRoundBuilder({ engine: engine([]), fetch: fetchRoot(root) });
+  const anchor = { snapshotHeight: 10, snapshotBlockhash: 'cd'.repeat(32), ncRoot: 'ef'.repeat(32), nullifierImtRoot: 'ab'.repeat(32) };
+  const proposal = { id: 1, title: 'Binary', options: [{ index: 0, label: 'Yes' }, { index: 1, label: 'No' }] };
+  await assert.rejects(builder.describeRound({ proposals: [proposal], voteEndTime: 1 }), { code: 'INVALID_ARGUMENT', message: /anchor/ });
+  await assert.rejects(builder.describeRound({ anchor, proposals: [null], voteEndTime: 1 }), { code: 'INVALID_ARGUMENT', message: /proposal 1/ });
+});
