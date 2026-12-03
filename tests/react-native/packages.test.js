@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { checkCompanionPackages, verifyMobileBuild } from '../../scripts/build-native-wallet.js';
 import { buildReactNativePackage as build, stripCommands, systemStrip } from '../../scripts/build-react-native-package.js';
-import { NATIVE_PACKAGES, checkPrivacyManifest, checkReactNativePackage, elfUnstripped, machoArchiveExports, parsePlist }
+import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, checkPrivacyManifest, checkReactNativePackage, elfUnstripped, machoArchiveExports, parsePlist }
   from '../../scripts/check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -129,10 +129,21 @@ test('the companion packages carry the SDK license', () => {
   for (const path of ['packages/react-native', 'packages/voting']) {
     assert.equal(readFileSync(join(root, path, 'LICENSE'), 'utf8'), license, path);
   }
-  // packages/react-native-voting's LICENSE is packages/react-native's, copied when it is assembled.
-  for (const path of ['packages/react-native', 'packages/react-native-voting', 'packages/voting']) {
-    assert.equal(manifest(path).license, 'MIT', path);
-  }
+  assert.equal(manifest('packages/voting').license, 'MIT');
+});
+
+test('the native packages\' license field names every license their native library carries (#292)', () => {
+  // The project's MIT, each crate's selected license in the native inventory, SQLite's
+  // public-domain blessing and the LLVM runtime's license (licenses/PLATFORM.txt).
+  const { packages } = JSON.parse(readFileSync(join(root, 'licenses/native-sources.json'), 'utf8'));
+  const ids = new Set(['MIT', ...packages.flatMap(({ selectedLicense }) => selectedLicense.split(' AND ')), 'blessing',
+    'Apache-2.0 WITH LLVM-exception']);
+  const license = manifest('packages/react-native').license;
+  assert.deepEqual(new Set(license.split(' AND ')), ids);
+  assert.ok(!/\bOR\b|[()]/.test(license), 'one conjunctive SPDX expression');
+  // Every native package has the same field (checkCompanionPackages); the podspec reads it.
+  for (const { dir } of NATIVE_PACKAGES) assert.equal(manifest(dir).license, license, dir);
+  assert.match(readFileSync(join(root, 'packages/react-native/ZakuraNative.podspec'), 'utf8'), /s\.license\s*=\s*package\["license"\]/);
 });
 
 // A checkout with committed bindings/, an SDK built from it, packages/react-native's
@@ -148,7 +159,7 @@ function packagingFixture() {
   const tracked = execFileSync('git', ['-C', root, 'ls-files', 'packages/react-native'], { encoding: 'utf8' }).trim().split('\n');
   for (const path of tracked) write(path, readFileSync(join(root, path)));
   write('bindings/Cargo.toml', '[workspace]\n');
-  write('licenses/NOTICE', 'notices\n');
+  for (const name of [...NATIVE_NOTICES, 'NPM.txt', 'README.md', 'SAPLING-PARAMETERS.md']) write(join('licenses', name), `${name} notices\n`);
   const git = (...args) => execFileSync('git', ['-C', base, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
     '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   git('init', '-q');
@@ -209,7 +220,7 @@ test('voting outputs assemble @zcashlabs/zcash.js-native-voting from packages/re
     // npm packs the same files under the same paths as -native.
     const files = packed(voting);
     assert.deepEqual(files, packed(wallet));
-    for (const path of ['package.json', 'index.js', 'install.js', 'app.plugin.js', 'native-build.json', 'licenses/NOTICE',
+    for (const path of ['package.json', 'index.js', 'install.js', 'app.plugin.js', 'native-build.json', 'licenses/NATIVE.txt',
       'src/NativeZakura.ts', 'ZakuraNative.podspec', 'android/src/main/jniLibs/arm64-v8a/libzcashjs_bindings_native.so']) {
       assert.ok(files.includes(path), path);
     }
@@ -454,6 +465,33 @@ test('an Android library with its symbol table or debug sections is unstripped',
     assert.equal(elfUnstripped(join(work, 'a.c')), undefined);
   } finally {
     rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('each native package carries only the notices of its native library (#292)', () => {
+  const { base, android, ios, wallet, dir, cleanup } = packagingFixture();
+  try {
+    buildReactNativePackage({ base, outputs: [android('android-wallet', 'wallet'), ios('ios-wallet', 'wallet')] });
+    for (const pkg of [wallet, dir('react-native-android'), dir('react-native-ios')]) {
+      const notices = packed(pkg).filter(path => path.startsWith('licenses/'));
+      assert.deepEqual(notices, [...NATIVE_NOTICES, 'README.md'].map(name => `licenses/${name}`).sort(), pkg);
+      assert.equal(readFileSync(join(pkg, 'licenses/README.md'), 'utf8'), NATIVE_NOTICES_README);
+      assert.equal(readFileSync(join(pkg, 'licenses/NATIVE.txt'), 'utf8'), 'NATIVE.txt notices\n');
+    }
+    // The README says what applies, and nothing about proving parameters.
+    assert.doesNotMatch(NATIVE_NOTICES_README, /Sapling|proving/i);
+    for (const name of NATIVE_NOTICES) assert.match(NATIVE_NOTICES_README, new RegExp(name.replace('.', '\\.')));
+    // The guard refuses notices that are missing, extra or stale.
+    writeFileSync(join(wallet, 'licenses/NPM.txt'), 'NPM.txt notices\n');
+    assert.throws(() => checkReactNativePackage({ base }), /packages\/react-native\/licenses must hold exactly CODECS\.txt/);
+    rmSync(join(wallet, 'licenses/NPM.txt'));
+    writeFileSync(join(base, 'licenses/NATIVE.txt'), 'newer notices\n');
+    assert.throws(() => checkReactNativePackage({ base }), /licenses\/NATIVE\.txt differs from the repository's licenses\/NATIVE\.txt/);
+    writeFileSync(join(base, 'licenses/NATIVE.txt'), 'NATIVE.txt notices\n');
+    writeFileSync(join(wallet, 'licenses/README.md'), 'notices\n');
+    assert.throws(() => checkReactNativePackage({ base }), /packages\/react-native\/licenses\/README\.md/);
+  } finally {
+    cleanup();
   }
 });
 

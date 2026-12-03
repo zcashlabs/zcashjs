@@ -287,6 +287,45 @@ export function checkPrivacyManifest(pkg, label = pkg) {
   return manifest;
 }
 
+// The notices a native package ships in licenses/ (#292): those of what its native
+// library contains, from the repository's licenses/, and a README of its own. Not the
+// SDK's npm dependencies (NPM.txt), the nightly toolchain of the WebAssembly threads
+// build, or the Sapling parameters, which the native packages do not include.
+export const NATIVE_NOTICES = ['CODECS.txt', 'NATIVE.txt', 'PLATFORM.txt', 'RUST-STABLE.html', 'native-sources.json'];
+export const NATIVE_NOTICES_README = `# Third-party notices
+
+This package's own code (JavaScript, C++, Objective-C++, Java and the Rust bindings) is
+under the MIT license in ../LICENSE. Its native library, libzcashjs_bindings_native
+(built from bindings/ in https://github.com/zcashlabs/zcashjs), contains third-party code
+that keeps its own grants and conditions:
+
+- NATIVE.txt and native-sources.json: the Rust crates, with their versions, the license
+  selected where a crate offers a choice, and their license texts. The inventory is
+  conservative: it also lists crates used only to build.
+- RUST-STABLE.html: the Rust standard library and its third-party attributions.
+- CODECS.txt: the vendored lightwalletd protocol and its codec dependencies. Its
+  WebAssembly binding and bundler helper notices apply to the SDK's WebAssembly build,
+  not to this package.
+- PLATFORM.txt: SQLite's public-domain dedication (SQLite is compiled into the library)
+  and the LLVM runtime notices (compiler-rt, libunwind). Its WASI notices apply to the
+  SDK's WebAssembly build, not to this package.
+
+The package's \`license\` field is the SPDX expression of all of these.
+`;
+
+/** Checks a native package's licenses/ (see NATIVE_NOTICES) against the repository's. */
+export function checkNotices(base, pkg, label = pkg) {
+  const dir = join(pkg, 'licenses');
+  assert.ok(existsSync(dir), `${label} has no licenses/`);
+  assert.deepEqual(files(dir).sort(), [...NATIVE_NOTICES, 'README.md'].sort(),
+    `${label}/licenses must hold exactly ${NATIVE_NOTICES.join(', ')} and README.md`);
+  for (const name of NATIVE_NOTICES) {
+    assert.ok(readFileSync(join(dir, name)).equals(readFileSync(join(base, 'licenses', name))),
+      `${label}/licenses/${name} differs from the repository's licenses/${name}`);
+  }
+  assert.equal(readFileSync(join(dir, 'README.md'), 'utf8'), NATIVE_NOTICES_README, `${label}/licenses/README.md`);
+}
+
 /**
  * Checks one native package (see the table above). `require` lists the platforms it must
  * ship (default: all of its own); `unstripped` accepts unstripped libraries, which only
@@ -318,6 +357,7 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
   }
   // An iOS-capable package carries the library's privacy manifest (#289).
   if (target.platforms.includes('ios')) checkPrivacyManifest(pkg, dir);
+  checkNotices(base, pkg, dir);
   const expected = new Map();
   for (const [name, hash] of Object.entries(receipt.artifacts ?? {})) {
     const entry = Object.entries(PLATFORMS).find(([, { output }]) => name.startsWith(output));
