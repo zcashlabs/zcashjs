@@ -2,7 +2,7 @@
 
 | Capability | Node | Browser | React Native |
 | --- | --- | --- | --- |
-| Package imports | Node 22.23.4+, 24.22.1+ or 26.12.1+ | ESM bundler with modern WebAssembly support | Metro, React Native 0.77+ or Expo SDK 53+ (New Architecture), Hermes |
+| Package imports | Node 22.23.4+, 24.22.1+ or 26.12.1+ | ESM bundler with modern WebAssembly support | Metro, React Native 0.79+ or Expo SDK 53+ (New Architecture), Hermes |
 | Zakura core | WebAssembly | WebAssembly | Native library (`@zcashlabs/zcash.js-native`) |
 | Public queries | HTTP JSON-RPC | HTTP JSON-RPC with CORS | HTTP JSON-RPC |
 | Light queries | Native gRPC | gRPC-Web endpoint with CORS | Native gRPC (HTTP/2, in the native library); gRPC-Web with a supplied `fetch` |
@@ -42,9 +42,10 @@ without React Native support, which then conflicts with `-native`'s exact peer p
 
 `@zcashlabs/zcash.js-native` holds the prebuilt Zakura core (an iOS XCFramework and
 Android libraries for `arm64-v8a` and `x86_64`) and a C++ TurboModule, so it needs the
-New Architecture and iOS 15.1+ / Android API 24+. The minimum is React Native 0.77 (the
-peer dependency). With Expo that means SDK 53 or newer (React Native 0.79); SDK 52 ships
-React Native 0.76 and fails the peer dependency. Both packages must have the same version. With Expo, add `@zcashlabs/zcash.js-native` to
+New Architecture and iOS 15.1+ / Android API 24+. The minimum is React Native 0.79,
+the first version that registers the iOS module through its module provider. With Expo
+that means SDK 53 or newer (React Native 0.79); SDK 52 ships React Native 0.76. Both
+packages must have the same version. With Expo, add `@zcashlabs/zcash.js-native` to
 `plugins` and use a development build; Expo Go cannot load native modules. The plugin also
 limits the Android build to the 64-bit ABIs. Bare React Native apps set
 `reactNativeArchitectures=arm64-v8a,x86_64` in `android/gradle.properties`. 32-bit Android
