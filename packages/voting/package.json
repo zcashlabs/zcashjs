@@ -33,8 +33,13 @@
     "engine/browser-wasi.js",
     "engine/browser-fs.js",
     "engine/browser-host.js",
-    "engine/browser-thread.js"
+    "engine/browser-thread.js",
+    "engine/engine.wasm",
+    "engine/build.json"
   ],
+  "scripts": {
+    "prepack": "node ../../scripts/build-voting-package.js"
+  },
   "peerDependencies": {
     "@zcashlabs/zcash.js": "1.0.0-rc.2",
     "@zcashlabs/zcash.js-native": "1.0.0-rc.2"

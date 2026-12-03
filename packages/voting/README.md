@@ -49,11 +49,16 @@ await voting.close();
 ```js
 import { createEngine } from '@zcashlabs/zcash.js-voting/engine';
 
-const engine = createEngine({ wasm, root });   // Node: a directory; browsers: await createEngine({ wasm, directory })
+const engine = createEngine({ root });   // Node: a directory; browsers: await createEngine({ directory })
 const wallet = await createWalletClient(endpoint, { network: 'testnet',
   storage: { kind: 'native-filesystem', path: '/wallet' }, runtime: { engine } });
 const voting = await createVoting(wallet, { engine, config, network: 'testnet', path: '/voting.db', walletId: 'main' });
 ```
+
+The engine (`engine/engine.wasm`, about 33 MB) ships in this package and is the default. Pass
+`wasm` (a path, URL or bytes; in browsers also a `Response` or compiled `WebAssembly.Module`) to
+load it from elsewhere, for example a CDN. Bundlers that understand `new URL(…, import.meta.url)`,
+such as Vite and webpack 5, emit it as an asset.
 
 The WebAssembly engine cannot unwind: a Rust panic on any engine thread aborts it, and with it every wallet and
 voting run in that engine. The engine then fails fast. Calls in flight and later calls reject with

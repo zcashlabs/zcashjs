@@ -7,7 +7,7 @@ export interface VotingEngine extends EngineTransport {
 
 /**
  * Starts the voting engine on Node.
- * - `wasm`: the engine module (`engine.wasm` from the voting engine build), as a path, URL or bytes.
+ * - `wasm`: the engine module, as a path, URL or bytes. Defaults to the `engine.wasm` this package ships.
  * - `root`: the directory the engine sees as `/`; wallet and voting paths are absolute paths inside it.
  */
-export function createEngine(options: { wasm: string | URL | Uint8Array; root: string; maximumPages?: number }): VotingEngine;
+export function createEngine(options: { wasm?: string | URL | Uint8Array; root: string; maximumPages?: number }): VotingEngine;

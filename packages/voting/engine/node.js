@@ -29,10 +29,11 @@ export function instantiate({ module, memory, root, shared, threads }, spawn) {
 }
 
 /**
- * Starts the engine. `wasm`: the engine module (path, URL or bytes); `root`: the
- * directory the engine sees as `/`, holding its wallets and voting databases.
+ * Starts the engine. `wasm`: the engine module (path, URL or bytes), by default the
+ * one this package ships; `root`: the directory the engine sees as `/`, holding its
+ * wallets and voting databases.
  */
-export function createEngine({ wasm, root, maximumPages = 16384 }) {
+export function createEngine({ wasm = new URL('./engine.wasm', import.meta.url), root, maximumPages = 16384 }) {
   const bytes = wasm instanceof Uint8Array ? wasm : readFileSync(wasm);
   const module = new WebAssembly.Module(bytes);
   // The engine's own declared minimum: it grows as the engine does.

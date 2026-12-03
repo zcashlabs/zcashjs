@@ -9,11 +9,12 @@ export interface VotingEngine extends EngineHost {
 
 /**
  * Starts the voting engine in a browser. Needs cross-origin isolation (COOP and COEP).
- * - `wasm`: the engine module (`engine.wasm` from the voting engine build).
+ * - `wasm`: the engine module. Defaults to the `engine.wasm` this package ships, which bundlers that
+ *   resolve `new URL(…, import.meta.url)` emit as an asset; pass a URL to serve it yourself.
  * - `directory`: the OPFS directory the engine sees as `/` (default `zcash-voting`).
  */
-export function createEngine(options: {
-  wasm: string | URL | Response | Uint8Array | ArrayBuffer | WebAssembly.Module;
+export function createEngine(options?: {
+  wasm?: string | URL | Response | Uint8Array | ArrayBuffer | WebAssembly.Module;
   directory?: string;
   maximumPages?: number;
   /** Initial memory pages when `wasm` is a precompiled module (otherwise read from its bytes). Default 1024. */
