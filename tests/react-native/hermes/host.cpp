@@ -5,6 +5,10 @@
 // The host supplies what React Native itself provides around Hermes: timers,
 // performance.now, console, microtask draining and a CallInvoker (the JS-thread
 // task queue). Usage: zakura-hermes-host BUNDLE.js SCRATCH_DIRECTORY
+//
+// zakura-hermes-host --reload SCRIPT.js SCRATCH_DIRECTORY is a JS reload: SCRIPT runs
+// in one runtime (__hostPhase "first"), which is then destroyed with its CallInvoker
+// work still queued, then again in a new runtime on the same queue ("second").
 #include <hermes/hermes.h>
 #include <ReactCommon/CallInvoker.h>
 #include "ZakuraJsi.h"
@@ -19,6 +23,7 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <string>
 
 using namespace facebook;
 
@@ -37,6 +42,11 @@ class Loop : public react::CallInvoker {
     ready_.notify_one();
   }
   void invokeSync(react::CallFunc &&) override { std::abort(); }
+
+  size_t queued() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return tasks_.size();
+  }
 
   uint64_t addTimer(double ms, std::shared_ptr<jsi::Function> fn) {
     auto when = Clock::now() + std::chrono::microseconds(static_cast<int64_t>(std::max(0.0, ms) * 1000));
@@ -92,12 +102,10 @@ jsi::Function method(jsi::Runtime &rt, const char *name, unsigned arity, jsi::Ho
 
 }  // namespace
 
-int main(int argc, char **argv) {
-  if (argc != 3) {
-    std::cerr << "usage: zakura-hermes-host BUNDLE.js SCRATCH_DIRECTORY\n";
-    return 2;
-  }
-  std::ifstream file(argv[1]);
+// Runs one script in a new Hermes runtime on `loop` until it sets __hostDone; the
+// runtime is destroyed on return, as a reload or app teardown destroys it.
+int runScript(const std::shared_ptr<Loop> &loop, const char *path, const char *scratch, const char *phase) {
+  std::ifstream file(path);
   std::stringstream source;
   source << file.rdbuf();
 
@@ -106,7 +114,6 @@ int main(int argc, char **argv) {
       // preset (see run.mjs), which lowers classes and other unsupported syntax.
       ::hermes::vm::RuntimeConfig::Builder().withMicrotaskQueue(true).withES6Proxy(true).build());
   jsi::Runtime &rt = *runtime;
-  auto loop = std::make_shared<Loop>();
   auto global = rt.global();
   const auto start = Clock::now();
 
@@ -138,13 +145,14 @@ int main(int argc, char **argv) {
         return jsi::Value::undefined();
       }));
 
-  global.setProperty(rt, "__hostScratch", jsi::String::createFromUtf8(rt, argv[2]));
+  global.setProperty(rt, "__hostScratch", jsi::String::createFromUtf8(rt, scratch));
+  if (phase) global.setProperty(rt, "__hostPhase", jsi::String::createFromUtf8(rt, phase));
   // What @zcashlabs/zcash.js-native's TurboModule install() does on a device.
   zakura::install(rt, loop);
 
   int status = 0;
   try {
-    rt.evaluateJavaScript(std::make_shared<jsi::StringBuffer>(source.str()), argv[1]);
+    rt.evaluateJavaScript(std::make_shared<jsi::StringBuffer>(source.str()), path);
     loop->run(rt, [&] { return rt.global().getProperty(rt, "__hostDone").isBool(); });
     jsi::Value done = rt.global().getProperty(rt, "__hostDone");
     if (!done.isBool() || !done.getBool()) {
@@ -161,4 +169,21 @@ int main(int argc, char **argv) {
     status = 1;
   }
   return status;
+}
+
+int main(int argc, char **argv) {
+  auto loop = std::make_shared<Loop>();
+  if (argc == 4 && std::string(argv[1]) == "--reload") {
+    int status = runScript(loop, argv[2], argv[3], "first");
+    // Results of the destroyed runtime's calls: posted, never run by it.
+    const size_t stale = loop->queued();
+    if (status == 0) status = runScript(loop, argv[2], argv[3], "second");
+    std::cout << "{\"reload\":" << (status == 0 ? "true" : "false") << ",\"staleResults\":" << stale << "}" << std::endl;
+    return status;
+  }
+  if (argc != 3) {
+    std::cerr << "usage: zakura-hermes-host [--reload] SCRIPT.js SCRATCH_DIRECTORY\n";
+    return 2;
+  }
+  return runScript(loop, argv[1], argv[2], nullptr);
 }

@@ -14,6 +14,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// Receives the result of a call started with `start_with` (#284).
 pub type Completion = Box<dyn FnOnce(Vec<u8>) + Send>;
@@ -67,6 +68,9 @@ static TICKETS: Mutex<Option<HashMap<u64, Arc<Ticket>>>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 /// Completion calls not finished yet; they count against MAX_TICKETS with the tickets.
 static COMPLETIONS: AtomicUsize = AtomicUsize::new(0);
+/// Destroyed runtimes whose owner thread is still finishing its queued calls (#279).
+static DRAINING: Mutex<usize> = Mutex::new(0);
+static DRAINED: Condvar = Condvar::new();
 const MAX_RUNTIMES: usize = 64;
 const MAX_TICKETS: usize = 4096;
 /// The ticket of a call refused because the ticket table is full: it never ran, and
@@ -159,7 +163,13 @@ pub fn create() -> Result<u64, &'static str> {
                     }
                 });
             }
-            // Channel closed: thread-local wallet domains drop here and close their databases.
+            // Channel closed (destroyed): close the wallets now, releasing their
+            // directories before anyone waiting in `await_drained` retries them.
+            #[cfg(feature = "wallet")]
+            let _ = catch_unwind(crate::storage::close_all);
+            let mut draining = DRAINING.lock().unwrap_or_else(|p| p.into_inner());
+            *draining -= 1;
+            DRAINED.notify_all();
         })
         .map_err(|_| "RUNTIME_UNAVAILABLE")?;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -191,19 +201,43 @@ fn owned(name: &str, args: &mut Args) -> Vec<u8> {
     run_stateless(name, args)
 }
 
-/// Stop accepting calls; queued calls complete, then the owner thread exits.
+/// Stop accepting calls; queued calls complete, then the owner thread closes its
+/// wallets and exits.
 pub fn destroy(id: u64) {
     let runtime = RUNTIMES
         .lock()
         .ok()
         .and_then(|mut r| r.as_mut().and_then(|r| r.remove(&id)));
     if let Some(runtime) = runtime {
+        *DRAINING.lock().unwrap_or_else(|p| p.into_inner()) += 1;
         runtime
             .jobs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take();
     }
+}
+
+/// Waits up to `timeout` for destroyed runtimes to finish closing their wallets.
+/// False at once if none is closing, so a directory busy for another reason is not
+/// waited on (a JS reload destroys the old runtimes just before reopening, #279).
+pub fn await_drained(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    let mut draining = DRAINING.lock().unwrap_or_else(|p| p.into_inner());
+    if *draining == 0 {
+        return false;
+    }
+    while *draining > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        draining = DRAINED
+            .wait_timeout(draining, left)
+            .unwrap_or_else(|p| p.into_inner())
+            .0;
+    }
+    true
 }
 
 /// Start a call. Runtime 0 runs stateless functions immediately on this thread.

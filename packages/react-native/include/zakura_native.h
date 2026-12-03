@@ -15,6 +15,8 @@ extern "C" {
 typedef struct { uint8_t *ptr; size_t len; } ZbBuffer;
 uint32_t zb_abi_version(void);
 uint64_t zb_runtime_create(void);
+/* Queued calls still complete; the runtime then closes its wallets, releasing their
+ * directories, and its thread exits. */
 void zb_runtime_destroy(uint64_t runtime);
 uint64_t zb_call_start(uint64_t runtime, const uint8_t *name, size_t name_len, const uint8_t *args, size_t args_len);
 ZbBuffer zb_call_wait(uint64_t ticket);

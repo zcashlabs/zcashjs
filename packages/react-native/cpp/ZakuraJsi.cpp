@@ -1,7 +1,9 @@
 #include "ZakuraJsi.h"
 #include "zakura_native.h"
 
+#include <atomic>
 #include <cmath>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -73,12 +75,14 @@ jsi::Function method(jsi::Runtime &rt, const char *name, unsigned arity, jsi::Ho
 }  // namespace
 
 // One install of the transport into one JS runtime. The functions it installs hold it,
-// so it lives as long as JS can reach them.
+// so it lives as long as JS can reach them; the TurboModule holds it weakly and closes
+// it when React Native drops the module (a reload). Either way the runtimes it created
+// are destroyed, releasing their wallets (#279).
 //
 // Threads (#280): the library completes calls on its own threads (#284), and they post
 // only plain data (a call id and the result) to the JS thread through the CallInvoker.
 // Promise resolvers stay in `pending_`, which only the JS thread touches. A completion
-// that finds the session gone, or a post the CallInvoker drops, frees its
+// that finds the session closed or gone, or a post the CallInvoker drops, frees its
 // result and resolves nothing.
 class Session {
  public:
@@ -86,10 +90,45 @@ class Session {
   Session(const Session &) = delete;
   Session &operator=(const Session &) = delete;
   ~Session() {
+    close();
     // The JS runtime released the transport, most likely while being torn down, when
     // releasing a jsi::Function is no longer safe: leak the resolvers of the calls that
     // never finished instead (a few handles per reload).
     if (!pending_.empty()) new std::unordered_map<uint64_t, jsi::Function>(std::move(pending_));
+  }
+
+  // Any thread. Destroys the runtimes this install created: each closes its wallets,
+  // releasing their directories, once its current call finishes. Results still on
+  // their way are dropped. Idempotent.
+  void close() {
+    std::vector<uint64_t> runtimes;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      closed_.store(true, std::memory_order_release);
+      runtimes.swap(runtimes_);
+    }
+    for (uint64_t runtime : runtimes) zb_runtime_destroy(runtime);
+  }
+
+  uint64_t createRuntime() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (closed()) return 0;
+    const uint64_t runtime = zb_runtime_create();
+    if (runtime != 0) runtimes_.push_back(runtime);
+    return runtime;
+  }
+
+  void destroyRuntime(uint64_t runtime) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      for (auto it = runtimes_.begin(); it != runtimes_.end(); ++it) {
+        if (*it == runtime) {
+          runtimes_.erase(it);
+          break;
+        }
+      }
+    }
+    zb_runtime_destroy(runtime);
   }
 
   // JS thread: start a call; the promise resolves with its encoded result.
@@ -114,16 +153,19 @@ class Session {
     uint64_t call;
   };
 
+  bool closed() const { return closed_.load(std::memory_order_acquire); }
+
   // The library's thread: hand the result to the JS thread.
   static void complete(void *context, ZbBuffer buffer) noexcept {
     std::unique_ptr<Completion> completion(static_cast<Completion *>(context));
     try {
       auto result = std::make_shared<Result>(buffer);
       std::shared_ptr<Session> session = completion->session.lock();
-      if (!session) return;
+      if (!session || session->closed()) return;
       session->invoker_->invokeAsync([weak = completion->session, call = completion->call, result](jsi::Runtime &rt) {
         // Checked again on the JS thread: the runtime may have been torn down meanwhile.
-        if (std::shared_ptr<Session> session = weak.lock()) session->resolve(rt, call, result);
+        std::shared_ptr<Session> session = weak.lock();
+        if (session && !session->closed()) session->resolve(rt, call, result);
       });
     } catch (...) {
       // Out of memory: the call's result is lost.
@@ -140,12 +182,15 @@ class Session {
   }
 
   const std::shared_ptr<react::CallInvoker> invoker_;
+  std::mutex mutex_;
+  std::atomic<bool> closed_{false};
+  std::vector<uint64_t> runtimes_;
   // JS thread only.
   std::unordered_map<uint64_t, jsi::Function> pending_;
   uint64_t nextCall_ = 0;
 };
 
-void install(jsi::Runtime &rt, std::shared_ptr<react::CallInvoker> invoker) {
+std::shared_ptr<Session> install(jsi::Runtime &rt, std::shared_ptr<react::CallInvoker> invoker) {
   if (zb_abi_version() != 1) throw jsi::JSError(rt, "PROTOCOL_MISMATCH");
   auto session = std::make_shared<Session>(std::move(invoker));
   jsi::Object native(rt);
@@ -172,18 +217,23 @@ void install(jsi::Runtime &rt, std::shared_ptr<react::CallInvoker> invoker) {
       }));
 
   native.setProperty(rt, "createRuntime", method(rt, "createRuntime", 0,
-      [](jsi::Runtime &, const jsi::Value &, const jsi::Value *, size_t) -> jsi::Value {
-        return jsi::Value(static_cast<double>(zb_runtime_create()));
+      [session](jsi::Runtime &, const jsi::Value &, const jsi::Value *, size_t) -> jsi::Value {
+        return jsi::Value(static_cast<double>(session->createRuntime()));
       }));
 
   native.setProperty(rt, "destroyRuntime", method(rt, "destroyRuntime", 1,
-      [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
+      [session](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
         if (count != 1) throw jsi::JSError(rt, "INVALID_ARGUMENT");
-        zb_runtime_destroy(idOf(rt, args[0]));
+        session->destroyRuntime(idOf(rt, args[0]));
         return jsi::Value::undefined();
       }));
 
   rt.global().setProperty(rt, "__zakuraNative", std::move(native));
+  return session;
+}
+
+void close(const std::shared_ptr<Session> &session) {
+  if (session) session->close();
 }
 
 }  // namespace zakura

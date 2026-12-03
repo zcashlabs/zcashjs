@@ -41,7 +41,8 @@ pub extern "C" fn zb_runtime_create() -> u64 {
     runtime::create().unwrap_or(0)
 }
 
-/// Stop a runtime; queued calls finish, then its databases close.
+/// Stop a runtime; queued calls finish, then its databases close and release their
+/// directories.
 #[unsafe(no_mangle)]
 pub extern "C" fn zb_runtime_destroy(runtime: u64) {
     runtime::destroy(runtime)
