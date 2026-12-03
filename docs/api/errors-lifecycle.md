@@ -52,6 +52,10 @@ under `INVALID_ARGUMENT` for an `AbortSignal` wrapped in a `Proxy` on Node. It i
 vocabulary, never server or file text. Use it for diagnostics and support, and keep
 branching on `code`.
 
+A gRPC-Web request that a native gRPC server answers (a standard lightwalletd such as
+`testnet.zec.rocks`) fails with `PROTOCOL_MISMATCH` and `detail: 'NATIVE_GRPC_ENDPOINT'`.
+Point that transport at a gRPC-Web endpoint or proxy instead.
+
 `STORAGE_BUSY` is `retryable` with recovery `none`: another connection holds a lock for a
 moment, so retry the call; there is nothing to reopen. Building a transaction reports
 `INSUFFICIENT_FUNDS`, `SYNC_REQUIRED` (scan first) or `STALE_PROPOSAL` (a note changed;

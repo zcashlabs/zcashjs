@@ -89,6 +89,10 @@ React Native's default `fetch` cannot stream. Queries work with it, but light-cl
 block streams need a streaming implementation such as `expo/fetch`, passed as
 `transportOptions.fetch`. Without one, streaming calls fail with `RUNTIME_UNAVAILABLE`.
 
+`expo/fetch` also works in a bare React Native app once Expo modules are installed
+(`npx install-expo-modules@latest`, then `npx expo install expo`). Any `fetch` works whose
+responses have a `ReadableStream` `body` that yields `Uint8Array` chunks.
+
 A fetch that cannot stream buffers each response in full before the SDK sees it. The
 SDK refuses a declared `Content-Length` over the transport's limit before reading, and
 checks the size after buffering. But a hostile server that omits the length can still

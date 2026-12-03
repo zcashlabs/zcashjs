@@ -75,7 +75,7 @@ test('malformed framing, status, compression, media and cardinality fail safely'
     await assert.rejects(collect(stream(create())), { code: 'PROTOCOL_MISMATCH' }, text);
   }
   for (const headers of [{ 'grpc-status': '0' }, { 'grpc-status': '0, 0' },
-    { 'grpc-encoding': 'gzip' }, { 'content-type': 'application/grpc+proto' },
+    { 'grpc-encoding': 'gzip' },
     { 'content-type': media + ', text/html' }, { 'content-type': 'text/plain' }]) {
     response = reply(good(), headers);
     await assert.rejects(unary(create()), { code: 'PROTOCOL_MISMATCH' });
@@ -84,6 +84,25 @@ test('malformed framing, status, compression, media and cardinality fail safely'
   await assert.rejects(unary(create()), { code: 'PROTOCOL_MISMATCH' });
   response = reply(base64(concat(frame(new Uint8Array()), trailer())), { 'content-type': 'application/grpc-web-text' });
   assert.equal((await unary(create())).length, 0);
+});
+
+test('a native gRPC endpoint is named, with or without a success status (#217)', async t => {
+  let response;
+  t.mock.method(globalThis, 'fetch', async () => response);
+  for (const [type, status] of [['application/grpc', 200], ['application/grpc+proto', 200],
+    ['application/grpc; charset=utf-8', 200], ['application/grpc', 415]]) {
+    response = new Response(null, { status, headers: { 'content-type': type, 'grpc-status': '0' } });
+    await assert.rejects(unary(create()), error => {
+      assert.equal(error.code, 'PROTOCOL_MISMATCH');
+      assert.equal(error.detail, 'NATIVE_GRPC_ENDPOINT');
+      assert.match(error.message, /native gRPC/);
+      return true;
+    });
+  }
+  for (const type of ['application/grpc-web+proto', 'application/grpcx', 'text/html']) {
+    response = reply(good(), { 'content-type': type });
+    await assert.rejects(unary(create()), error => error.code === 'PROTOCOL_MISMATCH' && error.detail === undefined);
+  }
 });
 
 test('internal limits reject declared lengths before allocation and bound chunks, wire, decoded totals and count', async t => {

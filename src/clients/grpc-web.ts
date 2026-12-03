@@ -25,6 +25,10 @@ const aborted = () => failure('ABORTED', 'transport', 'none', 'Request aborted.'
 const timeout = () => failure('TIMEOUT', 'transport', 'none', 'Request timed out.', true);
 const transportError = () => failure('TRANSPORT_ERROR', 'transport', 'configure', 'gRPC request failed.');
 const protocol = () => failure('PROTOCOL_MISMATCH', 'transport', 'configure', 'Invalid gRPC-Web response.');
+// A standard lightwalletd answers a gRPC-Web request in native gRPC (#217).
+const nativeEndpoint = () => failure('PROTOCOL_MISMATCH', 'transport', 'configure',
+  'The endpoint serves native gRPC, not gRPC-Web: use a gRPC-Web endpoint or proxy for this transport.',
+  false, undefined, undefined, undefined, 'NATIVE_GRPC_ENDPOINT');
 type Args<M> = { method: M; request: Uint8Array; signal?: AbortSignal };
 
 const unaryMethods = new Set<LightUnaryMethod>(['GetLatestBlock', 'GetLightdInfo', 'GetTransaction',
@@ -199,6 +203,7 @@ function responseStatus(current: Response, limits: Limits): boolean {
     if (!/^[0-9]+$/.test(declared)) throw protocol();
     if (BigInt(declared) > BigInt(limits.wireBytes)) throw limit();
   }
+  if (/^application\/grpc(?:[+;\s]|$)/i.test(current.headers.get('content-type') ?? '')) throw nativeEndpoint();
   if (current.status !== 200) throw transportError();
   if (!/^application\/grpc-web-text(?:\+proto)?(?:\s*;\s*charset=utf-8)?$/i.test(
     current.headers.get('content-type') ?? '',
