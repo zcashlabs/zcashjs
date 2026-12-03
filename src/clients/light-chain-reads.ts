@@ -8,6 +8,7 @@ import type {
   HeightRange,
   CustomLightTransport,
   Op,
+  ZcashError,
 } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
 import { blockHash } from '../primitives.js';
@@ -64,7 +65,8 @@ const aborted = () => failure('ABORTED', 'query', 'none', 'Light-chain read abor
 
 // Native dependent signals propagate cancellation independently of caller event listeners.
 // Keep the dependent signal private: synthetic events on the caller/transport signal cannot cancel us.
-export function operation(signal: AbortSignal | undefined, release: () => void = () => { }) {
+export function operation(signal: AbortSignal | undefined, release: () => void = () => { },
+  abortError: () => ZcashError = aborted) {
   admitSignal(signal);
   const controller = new AbortController();
   const dependent = signal === undefined ? undefined : anySignal([signal]);
@@ -87,9 +89,9 @@ export function operation(signal: AbortSignal | undefined, release: () => void =
   function check() {
     if (signal !== undefined && signalAborted.call(signal)) {
       cancel();
-      throw aborted();
+      throw abortError();
     }
-    if (cancelled) throw aborted();
+    if (cancelled) throw abortError();
   }
   dependent?.addEventListener('abort', cancel, { once: true });
   return {
@@ -98,7 +100,7 @@ export function operation(signal: AbortSignal | undefined, release: () => void =
     check,
     close,
     wait<T>(value: PromiseLike<T> | T): Promise<T> {
-      return waitFor(value, interruption.signal, aborted);
+      return waitFor(value, interruption.signal, abortError);
     },
   };
 }
