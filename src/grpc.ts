@@ -103,9 +103,8 @@ export function grpcAdapter(transport: GrpcTransport): CustomLightTransport {
     if (nodeProcess?.versions?.node && options.fetch === undefined) {
       // Keep the Node-only dependency out of browser bundles.
       const path = './clients/grpc-node.js';
-      const { createGrpcNodeTransport } = await import(/* @vite-ignore */ path) as typeof import(
-        './clients/grpc-node.js'
-      );
+      const { createGrpcNodeTransport } = await import(/* webpackIgnore: true */ /* @vite-ignore */ path) as
+        typeof import('./clients/grpc-node.js');
       return createGrpcNodeTransport(
         url,
         {

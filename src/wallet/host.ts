@@ -44,8 +44,9 @@ async function watch(signal: AbortSignal | undefined, cancel: () => void): Promi
   if (node) {
     const util = 'node:util',
       events = 'node:events';
-    if ((await import(util)).types.isProxy(signal)) throw invalidArgument();
-    const { addAbortListener } = await import(events);
+    const { types } = await import(/* webpackIgnore: true */ /* @vite-ignore */ util);
+    if (types.isProxy(signal)) throw invalidArgument();
+    const { addAbortListener } = await import(/* webpackIgnore: true */ /* @vite-ignore */ events);
     const view: AbortSignal = signalOf.call(new AbortController());
     Object.defineProperties(view, {
       aborted: { get: () => aborted.call(signal) },
