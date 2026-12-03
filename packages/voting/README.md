@@ -90,16 +90,17 @@ the system clock, which decides the round's phase; omit it outside tests.
 
 `advance(roundId, { signal })` rejects with `ABORTED` once the driver has stopped. `close()` stops running
 `advance()` calls (they reject with `CLOSED`), waits for them, then closes the voting database. The `signal`
-option of `createVoting` covers only its own config fetches. Every method that can make network requests
-(`createVoting`, `round`, `ballot`, `eligibility`, `setupBundles`, `advance`, `resolveAnchor`) takes `{ signal }`
-and rejects with `ABORTED` when it aborts. Round fetches also stop at a default timeout.
+option of `createVoting` covers only its own config fetches. Every call that can wait on the network takes a
+`signal` and rejects with `ABORTED` when it aborts: `round(roundId, { signal })`, `ballot(roundId, choices, { signal })`,
+`input.signal` for `eligibility` and `setupBundles`, `advance(roundId, { signal })` and `resolveAnchor({ …, signal })`.
+Every config, round and PIR request has a fixed 30-second timeout, after which it fails with `TRANSPORT_ERROR`.
 
 Errors carry a `code`:
 
 | Code | Meaning |
 | --- | --- |
 | `INVALID_ARGUMENT` | A bad option or input; the message names the field. |
-| `TRANSPORT_ERROR` | A request failed, was redirected or returned an HTTP error (with the URL, and the original error as `cause`); also every dynamic config mirror failing to fetch. |
+| `TRANSPORT_ERROR` | A request failed, was redirected, returned an HTTP error or had no full response within 30 s (with the URL, and the original error as `cause`); also every dynamic config mirror failing to fetch. |
 | `CONFIG_INVALID` | A static or dynamic config that fails to decode or validate, or a checksum mismatch. |
 | `PROTOCOL_MISMATCH` | An unsupported config version, a malformed engine result, or (from `resolveAnchor`) a PIR fleet that is not Ironwood or serves a malformed or unsupported snapshot. |
 | `NETWORK_MISMATCH` | From `resolveAnchor`: the PIR fleet serves another network. |
