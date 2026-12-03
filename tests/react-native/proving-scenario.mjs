@@ -10,6 +10,11 @@ const check = (ok, label) => { if (!ok) throw Error(label); };
 const params = process.env.ZAKURA_PROVING_DIR;
 const real = { 'sapling-spend.params': new Uint8Array(readFileSync(join(params, 'sapling-spend.params'))),
   'sapling-output.params': new Uint8Array(readFileSync(join(params, 'sapling-output.params'))) };
+// Native calls by name, to see the SDK release the proving parameters on a memory warning (#285).
+const calls = [];
+const transport = globalThis.__zakuraNative;
+globalThis.__zakuraNative = Object.freeze({ ...transport,
+  call: (runtime, name, args) => { calls.push(name); return transport.call(runtime, name, args); } });
 const sdk = await import('../../dist/react-native/index.js');
 const results = {};
 const directories = [];
@@ -135,6 +140,13 @@ try {
     await sdk.downloadProvingParameters({ directory, fetch: repair.fetch });
     results.repaired = { requests: repair.requests.length,
       valid: Object.entries(real).every(([n, b]) => Buffer.compare(readFileSync(join(directory, n)), b) === 0) };
+  }
+  // The app's memory warning (packages/react-native raises it) releases the parameters.
+  {
+    const warning = globalThis[Symbol.for('@zcashlabs/zcash.js/memory-warning')];
+    const unloads = () => calls.filter(name => name === 'proving_unload').length, before = unloads();
+    warning?.();
+    results.memoryWarning = { hook: typeof warning, unloads: unloads() - before };
   }
 } finally {
   for (const directory of directories) rmSync(directory, { recursive: true, force: true });

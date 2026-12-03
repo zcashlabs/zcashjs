@@ -34,4 +34,5 @@ test('React Native proving parameters download verified and fail closed', { time
   assert.deepEqual(results.rangeIgnored, { requests: 2, ranges: 1, valid: true, parts: 0 });
   assert.deepEqual(results.stalePart, { failure: 'ASSET_INTEGRITY', files: 0 });
   assert.deepEqual(results.repaired, { requests: 2, valid: true });
+  assert.deepEqual(results.memoryWarning, { hook: 'function', unloads: 1 });
 });

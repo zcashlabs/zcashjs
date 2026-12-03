@@ -90,10 +90,54 @@ export function provingOptions(options: LocalProvingOptions): LocalProvingOption
 /** React Native: parameter files read and verified by the native library, which
  * returns short tokens the native prover resolves, so ~50 MB never passes through JS. */
 export type NativeProvingLoader = (path: string, sha256: string, byteLength: number) => Uint8Array;
+/** Holds natively loaded parameters resident: `acquire` before a load, `release` once the
+ * proof that used its tokens has ended. */
+export interface NativeProvingResidency { acquire(): void; release(): void }
 let nativeLoader: NativeProvingLoader | undefined;
+let nativeResidency: NativeProvingResidency | undefined;
 const nativeDirectories = new WeakMap<object, string>();
-export function installNativeProving(loader: NativeProvingLoader): void {
+export function installNativeProving(loader: NativeProvingLoader, residency?: NativeProvingResidency): void {
   nativeLoader = loader;
+  nativeResidency = residency;
+}
+
+/**
+ * When natively loaded parameters (~51 MB) are released (#285): never while a proof holds
+ * them; `idleMs` after the last proof ends, or at once on memory `pressure` (deferred to
+ * the end of the proofs in flight). The next proof loads and verifies them again.
+ */
+export function nativeResidencyPolicy(unload: () => void, idleMs = 60_000) {
+  let held = 0,
+    pressed = false,
+    timer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  };
+  const release = () => {
+    cancel();
+    pressed = false;
+    try {
+      unload();
+    } catch { /* The parameters stay loaded; the next idle period tries again. */ }
+  };
+  return {
+    acquire() {
+      held++;
+      cancel();
+    },
+    release() {
+      if (held === 0 || --held > 0) return;
+      if (pressed) return release();
+      timer = setTimeout(release, idleMs);
+      // A pending release never keeps a process (Node tests, a headless host) alive.
+      (timer as { unref?: () => void }).unref?.();
+    },
+    pressure() {
+      if (held > 0) pressed = true;
+      else release();
+    },
+  };
 }
 /** Mark proving options as native file-backed parameters in `directory`. */
 export function registerNativeProving(options: LocalProvingOptions, directory: string): LocalProvingOptions {
@@ -111,6 +155,7 @@ export class ProvingAssets {
   private readonly abort = new AbortController();
   private running: Promise<{ spend: Uint8Array; output: Uint8Array }> | undefined;
   private readonly nativeDirectory: string | undefined;
+  private nativeHeld = 0;
   constructor(options: LocalProvingOptions, private readonly packageOwned = false) {
     this.nativeDirectory = typeof options === 'object' && options !== null ? nativeDirectories.get(options) : undefined;
     const input = provingOptions(options);
@@ -133,6 +178,14 @@ export class ProvingAssets {
     this.abort.abort();
     await this.running?.catch(() => { });
     this.memory.clear();
+    while (this.nativeHeld > 0) this.release();
+  }
+
+  /** Ends one successful `sapling()` use: natively loaded parameters may then be released. */
+  release() {
+    if (this.nativeHeld === 0) return;
+    this.nativeHeld--;
+    nativeResidency?.release();
   }
 
   private check() {
@@ -204,14 +257,23 @@ export class ProvingAssets {
 
   private loadNative(directory: string): { spend: Uint8Array; output: Uint8Array } {
     if (!nativeLoader) throw fail('ASSET_UNAVAILABLE');
-    const tokens = saplingAssets.map((asset) => {
-      try {
-        return nativeLoader!(`${directory}/${asset.assetId}`, asset.sha256, asset.byteLength);
-      } catch (error) {
-        throw fail(error === 'ASSET_INTEGRITY' ? 'ASSET_INTEGRITY' : 'ASSET_UNAVAILABLE');
-      }
-    });
-    return { spend: tokens[0]!, output: tokens[1]! };
+    // Held from before the load until `release`, so no unload falls between loading the
+    // parameters and the proof resolving their tokens.
+    nativeResidency?.acquire();
+    this.nativeHeld++;
+    try {
+      const tokens = saplingAssets.map((asset) => {
+        try {
+          return nativeLoader!(`${directory}/${asset.assetId}`, asset.sha256, asset.byteLength);
+        } catch (error) {
+          throw fail(error === 'ASSET_INTEGRITY' ? 'ASSET_INTEGRITY' : 'ASSET_UNAVAILABLE');
+        }
+      });
+      return { spend: tokens[0]!, output: tokens[1]! };
+    } catch (error) {
+      this.release();
+      throw error;
+    }
   }
 
   private async location() {

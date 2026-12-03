@@ -142,6 +142,7 @@ export function createStatelessBindings(transport) {
     random_bytes: n => call('random_bytes', n),
     identity: () => JSON.parse(call('identity')),
     proving_load: (path, sha256, length) => call('proving_load', path, sha256, length),
+    proving_unload: () => call('proving_unload'),
     file_sha256: path => call('file_sha256', path),
     file_append: (path, bytes) => call('file_append', path, bytes),
     file_size: path => call('file_size', path),
