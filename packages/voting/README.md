@@ -60,7 +60,7 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
   const { roundId, round } = open;
   const hotkey = await voting.generateHotkey();    // keep hotkey.secret in secure storage
 
-  await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
+  await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: p.options[0]?.index ?? null })));
   let report = await voting.advance(roundId, { hotkeySecret: hotkey.secret });
   // report.quiescence.kind says what the round needs next, e.g. 'needs_bundle_setup'.
 
