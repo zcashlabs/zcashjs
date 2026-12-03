@@ -43,8 +43,10 @@ To run one platform, build only its output and pass just that one to
 `--require android /tmp/native-android`). Each `--output`
 directory must not exist yet: choose a new one, or remove the old one, before rebuilding.
 
-The app derives its storage directory from `expo-file-system`'s `Paths.document.uri`, a
-`file://` URI. The SDK takes absolute paths, so `App.js` strips the scheme first.
+The app keeps its wallets and proving parameters under `noBackupDirectory()` from
+`@zcashlabs/zcash.js-native`, a directory the OS leaves out of iCloud, device and Android
+backups, rather than in the backed-up documents directory (see
+[Platforms](../../docs/api/platforms.md#react-native)).
 
 The screen ends with "All checks passed". CI runs the same flow on an Android emulator
 and an iOS simulator with Maestro (`e2e/offline.yaml`). Expo Go cannot load the native

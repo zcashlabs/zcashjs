@@ -22,6 +22,7 @@
   "files": [
     "index.js",
     "install.js",
+    "storage.js",
     "url.js",
     "index.d.ts",
     "README.md",
@@ -54,7 +55,8 @@
     },
     "ios": {
       "modulesProvider": {
-        "NativeZakura": "ZakuraModuleProvider"
+        "NativeZakura": "ZakuraModuleProvider",
+        "NativeZakuraStorage": "ZakuraStorage"
       }
     }
   }

@@ -31,7 +31,8 @@ try {
     paths: { '@zcashlabs/zcash.js': [resolve(root, 'src/index.ts')],
       '@zcashlabs/zcash.js/testing': [resolve(root, 'src/testing.ts')],
       '@zcashlabs/zcash.js-voting': [resolve(root, 'packages/voting/index.d.ts')],
-      '@zcashlabs/zcash.js-voting/engine': [resolve(root, 'packages/voting/engine/index.d.ts')] },
+      '@zcashlabs/zcash.js-voting/engine': [resolve(root, 'packages/voting/engine/index.d.ts')],
+      '@zcashlabs/zcash.js-native': [resolve(root, 'packages/react-native/index.d.ts')] },
   });
   const diagnostics = ts.getPreEmitDiagnostics(program);
   if (diagnostics.length) {

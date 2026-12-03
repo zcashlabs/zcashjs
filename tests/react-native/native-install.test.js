@@ -64,3 +64,23 @@ test('a missing or failing native module is a ZakuraNativeError', () => {
     reset();
   }
 });
+
+// packages/react-native/storage.js: noBackupDirectory() from the NativeZakuraStorage module.
+const noBackupDirectory = createRequire(import.meta.url)(resolve(import.meta.dirname, '../../packages/react-native/storage.js'));
+
+test('noBackupDirectory returns the native module\'s absolute path without a trailing slash', () => {
+  const storage = path => () => ({ noBackupDirectory: () => path });
+  assert.equal(noBackupDirectory(storage('/var/mobile/Containers/Data/Application/X/Library/Application Support/zcash.js')),
+    '/var/mobile/Containers/Data/Application/X/Library/Application Support/zcash.js');
+  assert.equal(noBackupDirectory(storage('/data/user/0/com.example/no_backup/zcash.js/')), '/data/user/0/com.example/no_backup/zcash.js');
+  for (const path of ['', 'file:///data/user/0/com.example/no_backup/zcash.js', 'relative', undefined, null]) {
+    assert.throws(() => noBackupDirectory(storage(path)), named(/returned no absolute no-backup directory/), String(path));
+  }
+});
+
+test('an app built without the storage module is told to rebuild; native failures pass through', () => {
+  assert.throws(() => noBackupDirectory(() => { throw new Error("TurboModuleRegistry.getEnforcing(...): 'NativeZakuraStorage' could not be found"); }),
+    named(/^@zcashlabs\/zcash\.js-native: the storage module is not in the app; rebuild the app after installing @zcashlabs\/zcash\.js-native/));
+  const failed = new Error('Cannot create the no-backup directory');
+  assert.throws(() => noBackupDirectory(() => ({ noBackupDirectory() { throw failed; } })), error => error === failed);
+});
