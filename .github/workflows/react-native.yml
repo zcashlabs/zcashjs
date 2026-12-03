@@ -29,7 +29,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ -z "$BASE" ] || git diff --name-only "$BASE" HEAD | grep -qE \
-            '^(bindings/crates/|bindings/xtask/|bindings/Cargo\.lock$|packages/react-native|src/runtime/|examples/react-native/|scripts/build-react-native|\.github/workflows/react-native\.yml$)'; then
+            '^(bindings/crates/|bindings/xtask/|bindings/Cargo\.lock$|packages/react-native|src/runtime/|examples/react-native/|scripts/build-react-native|scripts/check-react-native-package\.js$|scripts/example-from-packs\.js$|licenses/|\.github/workflows/react-native\.yml$)'; then
             echo device=true >> "$GITHUB_OUTPUT"
           else
             echo device=false >> "$GITHUB_OUTPUT"
@@ -150,14 +150,60 @@ jobs:
           path: ${{ runner.temp }}/native
           retention-days: 3
 
+  # The packages an app installs: the native packages assembled from both platforms'
+  # libraries and packed with their prepack checks (the two-platform package, and the
+  # -android and -ios builds as a dry run), and the SDK packed from the simulate job's
+  # build (its prepack would only build it again).
+  package:
+    needs: [simulate, mobile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sdk-dist
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-android
+          path: native-android
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-ios
+          path: native-ios
+      # The runner image provides ANDROID_NDK_LATEST_HOME, whose llvm-strip strips both platforms.
+      - run: node scripts/build-react-native-package.js --require android,ios native-android native-ios
+      - name: Pack
+        run: |
+          mkdir -p "$RUNNER_TEMP/packs"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/packs"
+          (cd packages/react-native && npm pack --pack-destination "$RUNNER_TEMP/packs")
+          for platform in android ios; do (cd "packages/react-native-$platform" && npm pack --dry-run > /dev/null); done
+          ls -l "$RUNNER_TEMP/packs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rn-packs
+          path: ${{ runner.temp }}/packs
+          retention-days: 3
+
   # The example app on an emulator/simulator: offline checks, memory and encrypted
-  # durable wallets with reopen, through the packaged native module.
+  # durable wallets with reopen. It installs the packed SDK and native package from their
+  # .tgz files, as an app installs them from npm, on the Expo SDK it pins (53, React
+  # Native 0.79, the packages' minimum) and on a current one (58, React Native 0.88).
   e2e:
-    name: Example app (${{ matrix.target }})
-    needs: mobile
+    name: Example app (${{ matrix.target }}, Expo ${{ matrix.expo }})
+    needs: package
     strategy:
       fail-fast: false
       matrix:
+        target: [android, ios]
+        expo: ['53', '58']
         include:
           - target: android
             os: ubuntu-24.04
@@ -170,17 +216,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
-          cache: npm
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: sdk-dist
-          path: dist
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: native-${{ matrix.target }}
-          path: native
-      - run: npm ci --ignore-scripts
-      - run: node scripts/build-react-native-package.js native
+          name: rn-packs
+          path: ${{ runner.temp }}/packs
       - name: Install Maestro
         # A pinned release checked against its SHA-256, not a piped installer script (#119).
         env:
@@ -194,7 +233,20 @@ jobs:
           echo "$HOME/.maestro-dist/maestro/bin" >> "$GITHUB_PATH"
       - name: Prepare example
         working-directory: examples/react-native
-        run: npm run setup
+        env:
+          EXPO: ${{ matrix.expo }}
+        # The pinned SDK as `npm run setup` installs it; a newer one moved to with
+        # `expo install --fix`, which aligns React Native and the expo-* modules with it.
+        run: |
+          if [ "$EXPO" = 53 ]; then
+            node ../../scripts/example-from-packs.js "$RUNNER_TEMP/packs"
+            npm install --no-audit --no-fund
+          else
+            node ../../scripts/example-from-packs.js "$RUNNER_TEMP/packs" --expo "$EXPO"
+            npm install --no-audit --no-fund
+            npx expo install --fix
+          fi
+          npx expo prebuild --clean
       - if: matrix.target == 'android'
         name: Enable KVM
         run: |
@@ -214,6 +266,6 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: maestro-${{ matrix.target }}
+          name: maestro-${{ matrix.target }}-expo${{ matrix.expo }}
           path: ~/.maestro/tests
           retention-days: 7

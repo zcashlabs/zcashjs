@@ -1,4 +1,5 @@
-// The SDK and native package are linked from this repository (file: dependencies).
+// The SDK and native package are linked from this repository (file: dependencies), or in
+// CI installed from their packed .tgz files (scripts/example-from-packs.js).
 const path = require('node:path');
 const { getDefaultConfig } = require('expo/metro-config');
 

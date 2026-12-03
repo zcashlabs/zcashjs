@@ -583,6 +583,29 @@ test('property lists are parsed strictly', () => {
   assert.throws(() => parsePlist('{"NSPrivacyTracking": false}'), /not an XML property list/);
 });
 
+test('CI points the example at packed tarballs, as an app installs them (#292)', async () => {
+  const { exampleFromPacks, tarball } = await import('../../scripts/example-from-packs.js');
+  const work = mkdtempSync(join(tmpdir(), 'zcash-example-packs-'));
+  try {
+    const example = join(work, 'example'), packs = join(work, 'packs');
+    mkdirSync(example);
+    mkdirSync(packs);
+    writeFileSync(join(example, 'package.json'), readFileSync(join(root, 'examples/react-native/package.json')));
+    const version = manifest('.').version;
+    assert.equal(tarball('@zcashlabs/zcash.js-native', '1.0.0-rc.2'), 'zcashlabs-zcash.js-native-1.0.0-rc.2.tgz');
+    assert.throws(() => exampleFromPacks({ packs, example }), /no .*zcashlabs-zcash\.js-.*\.tgz: run npm pack/);
+    for (const name of ['@zcashlabs/zcash.js', '@zcashlabs/zcash.js-native']) writeFileSync(join(packs, tarball(name, version)), '');
+    const dependencies = exampleFromPacks({ packs, example, expo: '58' });
+    assert.equal(dependencies['@zcashlabs/zcash.js'], `file:${join(packs, tarball('@zcashlabs/zcash.js', version))}`);
+    assert.equal(dependencies['@zcashlabs/zcash.js-native'], `file:${join(packs, tarball('@zcashlabs/zcash.js-native', version))}`);
+    assert.equal(dependencies.expo, '~58.0.0');
+    assert.deepEqual(JSON.parse(readFileSync(join(example, 'package.json'), 'utf8')).dependencies, dependencies);
+    assert.throws(() => exampleFromPacks({ packs, example, expo: 'latest' }), /--expo takes an Expo SDK major version/);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
 function hasTools(...tools) {
   return tools.every(tool => spawnSync('which', [tool]).status === 0) && process.platform === 'linux';
 }
