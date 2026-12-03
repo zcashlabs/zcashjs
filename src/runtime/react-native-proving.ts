@@ -1,6 +1,6 @@
 // React Native proving parameters: files in an app directory, verified natively.
 import type { LocalProvingOptions, Op } from '../types.js';
-import { failure, invalidArgument } from '../errors.js';
+import { failure, invalidArgument, isZcashError } from '../errors.js';
 import { registerNativeProving, saplingAssets } from '../wallet/proving-assets.js';
 import { nativeTransport } from './platform.js';
 import { createStatelessBindings } from './native-glue.mjs';
@@ -40,9 +40,26 @@ export function nativeProving(options: { directory: string }): LocalProvingOptio
   }), directory);
 }
 
+/** The `Content-Range` of a response resuming `asset` at `offset`: exactly the rest of it. */
+function resumes(response: Response, offset: number, length: number): boolean {
+  if (response.status !== 206) return false;
+  const range = (response.headers as Headers | undefined)?.get?.('content-range');
+  const match = typeof range === 'string' ? /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range.trim()) : null;
+  return match !== null && Number(match[1]) === offset && Number(match[2]) === length - 1
+    && Number(match[3]) === length;
+}
+
+function discard(response: Response) {
+  try {
+    void (response.body as ReadableStream | null | undefined)?.cancel?.().catch(() => { });
+  } catch { /* Nothing to release. */ }
+}
+
 /** Download missing or invalid Sapling parameters into `directory`, verifying each
  * natively before an atomic rename. Pass a streaming `fetch` (e.g. expo/fetch) to
- * avoid buffering ~48 MB; the default fetch is read with arrayBuffer(). */
+ * avoid buffering ~48 MB; the default fetch is read with arrayBuffer(). An interrupted
+ * download keeps its `.part` file and resumes from it with an HTTP range request when
+ * the server supports one (otherwise it starts over); the whole file is verified. */
 export async function downloadProvingParameters(
   options: { directory: string; fetch?: typeof fetch; baseUrl?: string } & Op,
 ): Promise<void> {
@@ -52,25 +69,46 @@ export async function downloadProvingParameters(
   const base = options.baseUrl ?? 'https://download.z.cash/downloads/';
   if (!/^https:\/\/[^\s?#]+\/$/.test(base)) throw invalidArgument();
   const api = native();
+  const integrity = (message: string) => failure('ASSET_INTEGRITY', 'proving', 'configure', message);
   for (const asset of saplingAssets) {
     options.signal?.throwIfAborted();
     const target = `${directory}/${asset.assetId}`;
     const partial = `${target}.part`;
     if (api.file_size(target) === asset.byteLength && api.file_sha256(target) === asset.sha256) continue;
-    api.file_remove(partial);
-    const response = await fetcher(base + asset.assetId, {
-      credentials: 'omit', redirect: 'follow', ...(options.signal ? { signal: options.signal } : {}),
+    const get = (offset: number) => fetcher(base + asset.assetId, {
+      credentials: 'omit',
+      redirect: 'follow',
+      ...(offset ? { headers: { range: `bytes=${offset}-` } } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
     });
-    if (!response.ok) throw failure('ASSET_UNAVAILABLE', 'proving', 'configure', 'Proving parameter download failed.');
     let written = 0;
     const write = (chunk: Uint8Array) => {
       written += chunk.length;
-      if (written > asset.byteLength) {
-        throw failure('ASSET_INTEGRITY', 'proving', 'configure', 'Proving parameter size mismatch.');
-      }
+      if (written > asset.byteLength) throw integrity('Proving parameter size mismatch.');
       api.file_append(partial, chunk);
     };
     try {
+      // Resume an interrupted download (#285); anything that is not a strict prefix goes.
+      let offset = api.file_size(partial) ?? 0;
+      if (offset >= asset.byteLength) {
+        api.file_remove(partial);
+        offset = 0;
+      }
+      const unavailable = () => failure('ASSET_UNAVAILABLE', 'proving', 'configure',
+        'Proving parameter download failed.');
+      let response = await get(offset);
+      if (offset && !resumes(response, offset, asset.byteLength)) {
+        if (!response.ok && response.status !== 416) throw unavailable();
+        // The server ignored or refused the range: start over, from this body if it is whole.
+        api.file_remove(partial);
+        offset = 0;
+        if (response.status !== 200) {
+          discard(response);
+          response = await get(0);
+        }
+      }
+      if (!response.ok) throw unavailable();
+      written = offset;
       const body = response.body as ReadableStream<Uint8Array> | null | undefined;
       if (body && typeof body.getReader === 'function') {
         const reader = body.getReader();
@@ -89,13 +127,16 @@ export async function downloadProvingParameters(
         for (let at = 0; at < bytes.length; at += 1 << 20) write(bytes.subarray(at, at + (1 << 20)));
       }
       if (written !== asset.byteLength || api.file_sha256(partial) !== asset.sha256) {
-        throw failure('ASSET_INTEGRITY', 'proving', 'configure', 'Proving parameter integrity check failed.');
+        throw integrity('Proving parameter integrity check failed.');
       }
       api.file_commit(partial, target);
     } catch (error) {
-      try {
-        api.file_remove(partial);
-      } catch { /* Report the download failure. */ }
+      // Bytes that failed verification never stay; an interrupted transfer stays to resume.
+      if (isZcashError(error) && error.code === 'ASSET_INTEGRITY') {
+        try {
+          api.file_remove(partial);
+        } catch { /* Report the download failure. */ }
+      }
       throw error;
     }
   }

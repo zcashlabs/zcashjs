@@ -2,7 +2,7 @@
 // downloadProvingParameters on the React Native build against the native library,
 // with fetch serving the real Sapling parameters and injected faults (#67).
 import './hermes-environment.mjs';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -17,13 +17,22 @@ const fresh = () => { const d = mkdtempSync(join(tmpdir(), 'zcash-rn-proving-'))
 const leftovers = directory => readdirSync(directory).filter(name => name.endsWith('.part'));
 
 // A fetch serving `bytes(name)`; streaming bodies in 1 MiB chunks unless `buffered`.
-function server({ bytes = name => real[name], status = 200, buffered = false, onChunk } = {}) {
-  const requests = [];
+// `range: true` answers `Range: bytes=N-` with 206 and the rest; by default it is ignored.
+function server({ bytes = name => real[name], status = 200, buffered = false, onChunk, range = false } = {}) {
+  const requests = [], ranges = [];
   const fetch = async (url, init) => {
     const name = url.slice(url.lastIndexOf('/') + 1);
     requests.push(name);
-    const body = bytes(name);
-    const response = { ok: status >= 200 && status < 300, status };
+    let body = bytes(name);
+    const from = /^bytes=(\d+)-$/.exec(init?.headers?.range ?? '')?.[1];
+    if (from !== undefined) ranges.push(`${name} ${from}`);
+    let response = { ok: status >= 200 && status < 300, status, headers: { get: () => null } };
+    if (range && from !== undefined && status === 200) {
+      const total = body.length;
+      body = body.subarray(Number(from));
+      response = { ok: true, status: 206,
+        headers: { get: key => key === 'content-range' ? `bytes ${from}-${total - 1}/${total}` : null } };
+    }
     if (buffered) return { ...response, arrayBuffer: async () => body.slice().buffer };
     let at = 0;
     return { ...response, body: { getReader: () => ({
@@ -37,7 +46,7 @@ function server({ bytes = name => real[name], status = 200, buffered = false, on
       async cancel() {},
     }) } };
   };
-  return { fetch, requests };
+  return { fetch, requests, ranges };
 }
 async function code(promise) { try { await promise; return 'ok'; } catch (error) { return error.code ?? error.name; } }
 
@@ -81,12 +90,42 @@ try {
     results.http = { failure: await code(sdk.downloadProvingParameters({ directory, fetch: server({ status: 503 }).fetch })),
       files: readdirSync(directory).length };
   }
-  // Cancellation mid-download: abort after the first spend chunk.
-  {
-    const directory = fresh(), controller = new AbortController();
+  // Cancellation mid-download: abort after the first spend chunk. The verified prefix
+  // stays as a .part file to resume from (#285).
+  const interrupt = async directory => {
+    const controller = new AbortController();
     const cancelled = server({ onChunk: (name, at) => { if (name === 'sapling-spend.params' && at >= 1 << 20) controller.abort(); } });
-    const failure = await code(sdk.downloadProvingParameters({ directory, fetch: cancelled.fetch, signal: controller.signal }));
-    results.cancelled = { failure, files: readdirSync(directory).length };
+    return code(sdk.downloadProvingParameters({ directory, fetch: cancelled.fetch, signal: controller.signal }));
+  };
+  const part = directory => join(directory, 'sapling-spend.params.part');
+  const valid = directory => Object.entries(real).every(([n, b]) => Buffer.compare(readFileSync(join(directory, n)), b) === 0);
+  {
+    const directory = fresh();
+    const failure = await interrupt(directory);
+    results.cancelled = { failure, files: readdirSync(directory), part: statSync(part(directory)).size };
+  }
+  // Interrupted, then resumed with a range request from the end of the .part file.
+  {
+    const directory = fresh();
+    await interrupt(directory);
+    const resumed = server({ range: true });
+    await sdk.downloadProvingParameters({ directory, fetch: resumed.fetch });
+    results.resumed = { requests: resumed.requests.length, ranges: resumed.ranges, valid: valid(directory), parts: leftovers(directory).length };
+  }
+  // A server that ignores Range (200, the whole file): the download starts over.
+  {
+    const directory = fresh();
+    await interrupt(directory);
+    const ignoring = server();
+    await sdk.downloadProvingParameters({ directory, fetch: ignoring.fetch });
+    results.rangeIgnored = { requests: ignoring.requests.length, ranges: ignoring.ranges.length, valid: valid(directory), parts: leftovers(directory).length };
+  }
+  // A .part that is not a prefix of the file fails verification once resumed, and goes.
+  {
+    const directory = fresh();
+    writeFileSync(part(directory), real['sapling-spend.params'].subarray(0, 1 << 20).map(b => b ^ 1));
+    const failure = await code(sdk.downloadProvingParameters({ directory, fetch: server({ range: true }).fetch }));
+    results.stalePart = { failure, files: readdirSync(directory).length };
   }
   // A corrupt file already on disk is replaced by a verified download.
   {
