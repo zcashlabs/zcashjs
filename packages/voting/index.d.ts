@@ -177,6 +177,11 @@ export interface Voting {
    * The static config stays the one `createVoting()` pinned. Rejects as `createVoting()` does.
    */
   refresh(options?: CallOptions): Promise<void>;
+  /**
+   * A new voting hotkey. The engine never stores it: store `secret` (like a mnemonic) per wallet and round
+   * before its first use, and load it on every later run. A hotkey made again for a round already started
+   * cannot vote with the weight delegated to the first.
+   */
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
   /**
    * Rejects with `INVALID_ARGUMENT` for an empty `choices` (skip a proposal with `option: null`) or
