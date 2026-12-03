@@ -26,6 +26,8 @@ test('round() refreshes the round; concurrent calls share one fetch (#147)', asy
       voting_round_trusted: () => ok({ title: 'round', proposals: [], status }),
       voting_round_ensure: () => ok(),
       voting_ballot: () => ok(),
+      voting_host_next: () => ok(),
+      voting_advance: () => ok({ quiescence: { kind: 'no_work_left' } }),
     })[name]();
   } };
   const fetched = [];
@@ -44,7 +46,8 @@ test('round() refreshes the round; concurrent calls share one fetch (#147)', asy
   assert.equal(roundFetches(), 1);
   assert.equal(ensures(), 1);
   await Promise.all([voting.ballot(roundId, []), voting.ballot(roundId, [])]);
-  assert.equal(roundFetches(), 1, 'ballots reuse the round');
+  await voting.advance(roundId);
+  assert.equal(roundFetches(), 1, 'ballots and advance() reuse the round');
   status = 2;
   assert.equal((await voting.round(roundId)).status, 2, 'round() sees the new phase');
   assert.equal(roundFetches(), 2);
