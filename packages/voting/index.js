@@ -76,6 +76,16 @@ function optionsOf(field, value) {
   if (typeof value !== 'object' || value === null) throw invalid(`${field} must be an object.`);
   return value;
 }
+/** A string or UTF-8 Uint8Array secret (as the SDK's accounts.import takes) as bytes, or INVALID_ARGUMENT naming its type (#213). */
+function secretBytes(field, value, required = false) {
+  const bytes = typeof value === 'string' ? encoder.encode(value) : value instanceof Uint8Array ? value : undefined;
+  if (!bytes) {
+    const type = value === null ? 'null' : Array.isArray(value) ? 'an array' : typeof value === 'object' ? value.constructor?.name ?? 'an object' : typeof value;
+    throw invalid(`${field} must be a string or a UTF-8 Uint8Array, not ${type}.`);
+  }
+  if (required && !bytes.length) throw invalid(`${field} must not be empty.`);
+  return bytes;
+}
 const isU32 = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 const ROUND_ID = /^[0-9a-f]{64}$/;
 /** A non-empty string, or INVALID_ARGUMENT naming `field`. */
@@ -440,7 +450,18 @@ export async function createVoting(wallet, options) {
       await owned('voting_ballot', await roundArgs(roundId, JSON.stringify(choices), signal));
     }),
     /** Whether `accountId` can vote in the round, given the snapshot `treeState` (TreeState protobuf bytes). */
-    eligibility: tracked(async (roundId, input) => json(await owned('voting_eligibility', await pipelineArgs(roundId, input)))),
+    eligibility: tracked(async (roundId, input) => {
+      const args = await pipelineArgs(roundId, input);
+      try {
+        return json(await owned('voting_eligibility', args));
+      } catch (error) {
+        // An account without notes at the snapshot is not eligible, not a failure (#213). The engine
+        // reports it only as zcash_voting's NoSpendableNotes message.
+        if (error.code !== 'VOTING_FAILED' || !/^no spendable voting notes at snapshot height \d+$/.test(error.message)) throw error;
+        return { distinctNotes: 0, eligibleWeightZatoshi: 0, eligible: false,
+          skippedSuffixBundles: 0, skippedSuffixNotes: 0, skippedSuffixValueZatoshi: 0 };
+      }
+    }),
     /**
      * Splits the account's eligible notes at the snapshot into the round's bundles,
      * which the round driver then delegates (see `advance`). Returns the layout.
@@ -548,10 +569,8 @@ export async function createVoting(wallet, options) {
      */
     signer: tracked(async (accountId, mnemonic, passphrase = '') => {
       text('accountId', accountId);
-      text('mnemonic', mnemonic);
-      if (typeof passphrase !== 'string') throw invalid('passphrase must be a string.');
       const restored = json(await owned('signer_create_account', [engine.generation, 'account_restore_signer',
-        JSON.stringify({ accountId }), encoder.encode(mnemonic), encoder.encode(passphrase)]));
+        JSON.stringify({ accountId }), secretBytes('mnemonic', mnemonic, true), secretBytes('passphrase', passphrase)]));
       await owned('signer_bind', [restored.signerToken, engine.generation, accountId]);
       return restored.signerToken;
     }),

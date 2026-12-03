@@ -131,8 +131,13 @@ export interface Voting {
   ballot(roundId: string, choices: readonly Choice[], options?: CallOptions): Promise<void>;
   /** Splits the account's eligible notes at the snapshot into the round's bundles; the driver then delegates them. */
   setupBundles(roundId: string, input: PipelineInput): Promise<BundleLayout>;
+  /** An account with no spendable notes at the snapshot resolves `{ eligible: false }` with zero counts. */
   eligibility(roundId: string, input: PipelineInput): Promise<Eligibility>;
-  signer(accountId: string, mnemonic: string, passphrase?: string): Promise<number>;
+  /**
+   * The signer token for `accountId`. `mnemonic` and `passphrase` are strings or UTF-8 bytes (as the
+   * SDK's `accounts.import` takes them); any other type rejects with `INVALID_ARGUMENT` naming it.
+   */
+  signer(accountId: string, mnemonic: string | Uint8Array, passphrase?: string | Uint8Array): Promise<number>;
   /**
    * Rejects with `ABORTED` when `signal` aborts (or `CLOSED` when close() is called),
    * once the round driver has stopped.
