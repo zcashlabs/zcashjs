@@ -42,6 +42,15 @@ Use the `next` tag for both: a bare `@zcashlabs/zcash.js` resolves an older vers
 without React Native support, which then conflicts with the native package's exact peer
 pin.
 
+The SDK's optional dependency `@grpc/grpc-js` (with `protobufjs`) is the Node gRPC
+transport. npm installs it in a React Native app too, but nothing loads it there: Metro
+bundles the SDK's React Native build, which uses the native library's gRPC instead. It
+stays an optional dependency so that a plain `npm install` on Node keeps working; npm has
+no way to install a dependency for Node but not for React Native. It costs only install
+time and space. To leave it out, install with `npm install --omit=optional` (or
+`npm ci --omit=optional`), which leaves out every optional dependency in the app's tree,
+not only this one.
+
 The native core comes in six packages built from the same source:
 
 | | Android and iOS | Android only | iOS only |
@@ -254,6 +263,34 @@ The native library keeps the Sapling proving parameters (about 51 MB) in memory 
 proofs use them: it releases them a minute after the last proof ends, or at once on
 React Native's `AppState` `memoryWarning` event (deferred to the end of a proof in
 progress). The next proof loads and verifies them again.
+
+### Tests with Jest
+
+The SDK's React Native build and the native package's JavaScript are ES modules. React
+Native's Jest preset does not transform `node_modules` beyond React Native's own
+packages, so add `@zcashlabs` to the preset's `transformIgnorePatterns`:
+
+```js
+// jest.config.js
+module.exports = {
+  preset: 'react-native', // or 'jest-expo': add |@zcashlabs/.* to its pattern the same way
+  transformIgnorePatterns: [
+    'node_modules/(?!((jest-)?react-native|@react-native(-community)?|@zcashlabs)/)',
+  ],
+};
+```
+
+Jest has no native module, so the native package throws when it loads (the SDK loads it
+on import). Mock the package the app installed:
+
+```js
+jest.mock('@zcashlabs/zcash.js-native', () => ({ noBackupDirectory: () => '/tmp/zcash.js' }));
+```
+
+Without the mock, importing the SDK throws the native package's `ZakuraNativeError`
+("the native module is not in the app"). With it, the SDK imports, but code that needs
+the native core (wallets, scanning, proving) cannot run under Jest. Mock the SDK calls
+your components make, or test that logic on Node, where the SDK runs on WebAssembly.
 
 ### Light-client transports
 
