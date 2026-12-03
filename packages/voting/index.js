@@ -304,7 +304,11 @@ export async function createVoting(wallet, options) {
   // Every call is asynchronous: in browsers the engine lives in a worker.
   const call = async (name, args) => decodeResult(await transport.start(0, name, encodeArgs(args)));
   const identity = json(await call('identity', []));
-  if (identity.voting !== true) throw failure('RUNTIME_UNAVAILABLE', 'The native engine was built without voting.');
+  if (identity.voting !== true) {
+    throw failure('RUNTIME_UNAVAILABLE', 'The native engine was built without voting. On React Native, install '
+      + '@zcashlabs/zcash.js-native-voting instead of @zcashlabs/zcash.js-native; on Node and browsers, pass the engine '
+      + 'from @zcashlabs/zcash.js-voting/engine (as runtime.engine and options.engine).');
+  }
   let closed = false;
   const open = () => { if (closed) throw failure('CLOSED', 'This voting instance is closed: create another with createVoting().'); };
   // Calls on the owner runtime, refused once close() has begun: a call that was waiting
