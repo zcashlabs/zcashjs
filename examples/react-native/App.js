@@ -2,7 +2,9 @@
 // browsers, with the Zakura core running natively (no WebAssembly).
 import { useEffect, useState } from 'react';
 import { ScrollView, Text } from 'react-native';
-import * as FileSystem from 'expo-file-system';
+// expo-file-system's current API: `expo-file-system/next` in Expo SDK 53 (18.x), the
+// package's main export from SDK 54 (19.x) on.
+import { Paths } from 'expo-file-system/next';
 import * as zcash from '@zcashlabs/zcash.js';
 import { checks } from './checks';
 
@@ -10,7 +12,7 @@ export default function App() {
   const [lines, setLines] = useState(['Running…']);
   const [result, setResult] = useState(undefined);
   useEffect(() => {
-    const directory = decodeURI(FileSystem.documentDirectory.replace(/^file:\/\//, '')).replace(/\/$/, '');
+    const directory = decodeURI(Paths.document.uri.replace(/^file:\/\//, '')).replace(/\/$/, '');
     const add = line => {
       console.log(`[zcash-example] ${line}`);
       setLines(previous => [...previous, line]);

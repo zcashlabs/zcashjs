@@ -41,7 +41,7 @@ To run one platform, build only its output and pass just that one to
 `build-react-native-package.js` (for example `/tmp/native-android`). Each `--output`
 directory must not exist yet: choose a new one, or remove the old one, before rebuilding.
 
-The app derives its storage directory from Expo's `FileSystem.documentDirectory`, a
+The app derives its storage directory from `expo-file-system`'s `Paths.document.uri`, a
 `file://` URI. The SDK takes absolute paths, so `App.js` strips the scheme first.
 
 The screen ends with "All checks passed". CI runs the same flow on an Android emulator
