@@ -86,6 +86,13 @@ function secretBytes(field, value, required = false) {
   if (required && !bytes.length) throw invalid(`${field} must not be empty.`);
   return bytes;
 }
+const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+/** Standard padded base64 as bytes, or INVALID_ARGUMENT naming `field` (Hermes may lack atob). */
+function base64Bytes(field, value) {
+  if (value.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw invalid(`${field} must be standard base64 or a Uint8Array.`);
+  const bits = Array.from(value.replace(/=+$/, ''), c => BASE64.indexOf(c).toString(2).padStart(6, '0')).join('');
+  return Uint8Array.from(bits.match(/.{8}/g) ?? [], b => parseInt(b, 2));
+}
 const isU32 = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 const ROUND_ID = /^[0-9a-f]{64}$/;
 /** A non-empty string, or INVALID_ARGUMENT naming `field`. */
@@ -644,7 +651,9 @@ export function createRoundBuilder(options) {
         || ['snapshotBlockhash', 'ncRoot', 'nullifierImtRoot'].some(k => typeof anchor[k] !== 'string')) {
         throw invalid('anchor must be a RoundAnchor from resolveAnchor().');
       }
-      if (!Number.isSafeInteger(voteEndTime) || voteEndTime <= 0) throw invalid('voteEndTime must be a positive integer.');
+      // Unix seconds, in the future: 1e11 seconds is past the year 5000, so a larger value is Date.now()'s milliseconds (#214).
+      if (!Number.isSafeInteger(voteEndTime) || voteEndTime >= 1e11) throw invalid('voteEndTime must be Unix seconds (not milliseconds).');
+      if (voteEndTime <= Date.now() / 1000) throw invalid('voteEndTime must be in the future.');
       if (!Array.isArray(proposals) || proposals.length < 1 || proposals.length > 50) {
         throw invalid('proposals must list 1 to 50 proposals.');
       }
@@ -689,14 +698,16 @@ export function createRoundBuilder(options) {
     async attestRound(args) {
       const { roundId, eaPk, layout, keyId, secret } = optionsOf('args', args);
       if (typeof roundId !== 'string' || !ROUND_ID.test(roundId)) throw invalid('roundId must be 64 lowercase hex characters.');
-      hexOf('eaPk', eaPk, 32);
+      // eaPk as rounds() lists it (base64) or as bytes (#214).
+      const eaPkBytes = typeof eaPk === 'string' ? base64Bytes('eaPk', eaPk) : eaPk;
+      hexOf('eaPk', eaPkBytes, 32);
       hexOf('secret', secret, 32);
       if (typeof keyId !== 'string' || !keyId || keyId.length > 128) throw invalid('keyId must be a string of 1 to 128 characters.');
       if (typeof layout !== 'object' || layout === null
         || ['pir_depth', 'tier0_layers', 'tier1_layers', 'poly_len'].some(k => !isU32(layout[k]))) {
         throw invalid('layout must be the PIR layout (anchor.pirLayout).');
       }
-      const attested = json(await call('voting_round_attest', [roundId, eaPk, JSON.stringify({
+      const attested = json(await call('voting_round_attest', [roundId, eaPkBytes, JSON.stringify({
         pirDepth: layout.pir_depth, tier0Layers: layout.tier0_layers, tier1Layers: layout.tier1_layers, polyLen: layout.poly_len,
       }), keyId, secret]));
       return Object.freeze({ entry: attested.entry, publicKey: attested.publicKey });
