@@ -262,27 +262,32 @@ and the tree state at the round's snapshot height. The wallet must be synced at 
 that height first: `eligibility` and `setupBundles` fail with `VOTING_FAILED` ("wallet is
 not synced to voting snapshot height") otherwise.
 
+```ts
+import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
+import type { Round, Voting } from '@zcashlabs/zcash.js-voting';
 
+export async function delegate(wallet: WalletClient, light: LightClient, voting: Voting,
+  roundId: string, round: Round, hotkeySecret: Uint8Array, mnemonic: string) {
+  const [account] = await wallet.accounts.list();
+  if (!account) throw Error('The wallet has no account');
+  const accountId = account.id;                                  // the wallet's account UUID
+  const height = round.roundParams.snapshot_height;              // the round's snapshot
+  const state = await light.getTreeState({ height });
+  await wallet.sync({ target: state.point });                    // scan at least to the snapshot
+  const treeState = state.encoded;                               // TreeState protobuf bytes
 
-```js
-// With voting, roundId, round and hotkey as in the example above.
-const [account] = await wallet.accounts.list();
-const accountId = account.id;                                  // the wallet's account UUID
-const height = round.roundParams.snapshot_height;              // the round's snapshot
-const state = await light.getTreeState({ height });
-await wallet.sync({ target: state.point });                    // scan at least to the snapshot
-const treeState = state.encoded;                               // TreeState protobuf bytes
-
-const signerToken = await voting.signer(accountId, mnemonic);
-const eligibility = await voting.eligibility(roundId, { accountId, treeState });
-await voting.setupBundles(roundId, { accountId, treeState }); // the account's notes at the snapshot, in bundles
-const report = await voting.advance(roundId, {
-  hotkeySecret: hotkey.secret,
-  delegation: { accountId, signerToken, treeState },
-});
-
-await voting.close();
+  const signerToken = await voting.signer(accountId, mnemonic);
+  const eligibility = await voting.eligibility(roundId, { accountId, treeState });
+  if (!eligibility.eligible) return undefined;                   // no eligible notes at the snapshot
+  await voting.setupBundles(roundId, { accountId, treeState }); // the account's notes at the snapshot, in bundles
+  return voting.advance(roundId, {
+    hotkeySecret,
+    delegation: { accountId, signerToken, treeState },
+  });
+}
 ```
+
+Close voting when the app is done with it: `await voting.close()`.
 
 Round ids are 64 hex digits, as `rounds()` returns them. Any other `roundId` fails with
 `INVALID_ARGUMENT` before a request is made.
