@@ -45,7 +45,7 @@ export async function run() {
       } finally { await voting.close(); }
     } finally { await wallet.close(); }
   } finally {
-    engine.close();
+    await engine.close();
     const root = await navigator.storage.getDirectory();
     const dir = await root.getDirectoryHandle(directory);
     results.files = [];

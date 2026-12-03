@@ -39,18 +39,24 @@ const bundlers = {
   },
 };
 
+/** A temporary app with the voting package and the SDK installed. Remove it when done. */
+export function engineConsumer() {
+  const consumer = mkdtempSync(join(tmpdir(), 'voting-engine-consumer-'));
+  const scope = join(consumer, 'node_modules/@zcashlabs');
+  mkdirSync(scope, { recursive: true });
+  cpSync(join(repository, 'packages/voting'), join(scope, 'zcash.js-voting'), { recursive: true });
+  symlinkSync(repository, join(scope, 'zcash.js'), 'dir');
+  writeFileSync(join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+  return consumer;
+}
+
 /**
  * Bundles the engine with `bundler` ('rolldown' or 'webpack') into `out` (a new temporary
  * directory by default). Returns `{ out, files }`, `files` mapping each emitted .js file to its code.
  */
 export async function bundleEngine(bundler, out = mkdtempSync(join(tmpdir(), `voting-engine-${bundler}-`))) {
-  const consumer = mkdtempSync(join(tmpdir(), 'voting-engine-consumer-'));
+  const consumer = engineConsumer();
   try {
-    const scope = join(consumer, 'node_modules/@zcashlabs');
-    mkdirSync(scope, { recursive: true });
-    cpSync(join(repository, 'packages/voting'), join(scope, 'zcash.js-voting'), { recursive: true });
-    symlinkSync(repository, join(scope, 'zcash.js'), 'dir');
-    writeFileSync(join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
     writeFileSync(join(consumer, 'entry.mjs'), "export { createEngine } from '@zcashlabs/zcash.js-voting/engine';\n");
     await bundlers[bundler](consumer, out);
   } finally { rmSync(consumer, { recursive: true, force: true }); }

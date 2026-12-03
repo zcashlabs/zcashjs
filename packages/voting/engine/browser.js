@@ -105,7 +105,7 @@ export async function createEngine({ wasm, directory = 'zcash-voting', maximumPa
       host.postMessage({ type: 'wallet', port: walletPort }, [walletPort]);
     },
     /** Stops every engine worker. Close wallets and voting first. */
-    close() {
+    async close() {
       closed = true;
       for (const target of workers) target.terminate();
       workers.clear();
