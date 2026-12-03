@@ -7,17 +7,39 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { checkCompanionPackages, verifyMobileBuild } from '../../scripts/build-native-wallet.js';
 import { buildReactNativePackage as build, stripCommands, systemStrip } from '../../scripts/build-react-native-package.js';
-import { NATIVE_PACKAGES, checkReactNativePackage, elfUnstripped } from '../../scripts/check-react-native-package.js';
+import { NATIVE_PACKAGES, checkReactNativePackage, elfUnstripped, machoArchiveExports } from '../../scripts/check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const manifest = path => JSON.parse(readFileSync(join(root, path, 'package.json'), 'utf8'));
 const companions = ['.', ...NATIVE_PACKAGES.map(({ dir }) => dir), 'packages/voting'];
 const sha = data => createHash('sha256').update(data).digest('hex');
-// A stand-in strip command: the synthetic libraries are text, "stripped" to upper case.
+// A stand-in strip command: the synthetic libraries' text is "stripped" to upper case
+// (in an iOS archive, its text member's).
 const fakeStrip = (platform, path) => {
-  writeFileSync(path, readFileSync(path, 'utf8').toUpperCase());
+  writeFileSync(path, readFileSync(path, 'latin1').replace(/[a-z0-9_ ]+(?=$|\n\n)/, text => text.toUpperCase()), 'latin1');
   return platform === 'ios' ? 'llvm-strip --strip-debug' : `fake-strip ${platform}`;
 };
+// A static archive of one arm64 Mach-O object that defines the global `symbols` and the
+// `local` ones, and a text member: a stand-in for an iOS library.
+const SYMBOLS = ['_zb_abi_version', '_zb_call'];
+function iosArchive(text, symbols = SYMBOLS, local = []) {
+  const all = [...symbols, ...local];
+  const strings = Buffer.from(`\0${all.join('\0')}\0`, 'latin1');
+  const object = Buffer.alloc(56 + all.length * 16 + strings.length);
+  [0xfeedfacf, 0x0100000c, 0, 1, 1, 24, 0, 0].forEach((value, index) => object.writeUInt32LE(value, index * 4));
+  [0x2, 24, 56, all.length, 56 + all.length * 16, strings.length].forEach((value, index) => object.writeUInt32LE(value, 32 + index * 4));
+  let name = 1;
+  all.forEach((symbol, index) => {
+    object.writeUInt32LE(name, 56 + index * 16);
+    object[56 + index * 16 + 4] = index < symbols.length ? 0x0f : 0x0e; // N_SECT, with N_EXT if global
+    object[56 + index * 16 + 5] = 1;
+    name += symbol.length + 1;
+  });
+  strings.copy(object, 56 + all.length * 16);
+  const member = (label, data) => Buffer.concat([Buffer.from(`${label.padEnd(16)}${'0'.padEnd(12)}${'0'.padEnd(6)}${'0'.padEnd(6)}`
+    + `${'644'.padEnd(8)}${String(data.length).padEnd(10)}\`\n`, 'latin1'), data, Buffer.alloc(data.length % 2, '\n')]);
+  return Buffer.concat([Buffer.from('!<arch>\n'), member('native.o', object), member('note.txt', Buffer.from(`${text}\n\n`))]);
+}
 const buildReactNativePackage = options => build({ strip: fakeStrip, ...options });
 
 test('a companion peer pin on another SDK version is refused', () => {
@@ -139,8 +161,8 @@ function packagingFixture() {
   };
   const android = (name, variant) => output(name, variant, Object.fromEntries(['arm64-v8a', 'x86_64'].map(abi =>
     [`android/jniLibs/${abi}/libzcashjs_bindings_native.so`, `${variant} ${abi}`])));
-  const ios = (name, variant) => output(name, variant, { 'ios/ZakuraNative.xcframework/Info.plist': `${variant} plist`,
-    'ios/ZakuraNative.xcframework/ios-arm64/libzcashjs_bindings_native.a': `${variant} archive` });
+  const ios = (name, variant, archive = iosArchive(`${variant} archive`)) => output(name, variant, {
+    'ios/ZakuraNative.xcframework/Info.plist': `${variant} plist`, 'ios/ZakuraNative.xcframework/ios-arm64/libzcashjs_bindings_native.a': archive });
   const wallet = join(base, 'packages/react-native');
   const voting = join(base, 'packages/react-native-voting');
   const dir = name => join(base, 'packages', name);
@@ -314,13 +336,13 @@ test('libraries are packed stripped, with the stripped hashes and the outputs\' 
     const library = 'android/jniLibs/x86_64/libzcashjs_bindings_native.so', archive = 'ios/ZakuraNative.xcframework/ios-arm64/libzcashjs_bindings_native.a';
     const packedReceipt = receipt(voting);
     assert.equal(packedReceipt.artifacts[library], sha('VOTING X86_64'));
-    assert.equal(packedReceipt.artifacts[archive], sha('VOTING ARCHIVE'));
+    assert.equal(packedReceipt.artifacts[archive], sha(iosArchive('VOTING ARCHIVE')));
     assert.equal(packedReceipt.artifacts['ios/ZakuraNative.xcframework/Info.plist'], sha('voting plist'));
     assert.deepEqual(packedReceipt.stripped, { android: 'fake-strip android', ios: 'llvm-strip --strip-debug' });
     // The outputs keep their unstripped libraries, and the receipts they were verified against.
     assert.equal(readFileSync(join(outputs[0], library), 'utf8'), 'voting x86_64');
     assert.equal(packedReceipt.builds[0].artifacts[library], sha('voting x86_64'));
-    assert.equal(packedReceipt.builds[1].artifacts[archive], sha('voting archive'));
+    assert.equal(packedReceipt.builds[1].artifacts[archive], sha(iosArchive('voting archive')));
     // --no-strip: assembled for a local app, refused by the prepack guard.
     buildReactNativePackage({ base, outputs: [android('android-wallet', 'wallet')], strip: false });
     assert.equal(readFileSync(join(wallet, 'android/src/main/jniLibs/x86_64/libzcashjs_bindings_native.so'), 'utf8'), 'wallet x86_64');
@@ -329,6 +351,57 @@ test('libraries are packed stripped, with the stripped hashes and the outputs\' 
     assert.doesNotThrow(() => checkReactNativePackage({ base, require: ['android'], unstripped: true }));
   } finally {
     cleanup();
+  }
+});
+
+test('iOS archives that export more than the C ABI are refused (#282)', () => {
+  const { base, ios, cleanup } = packagingFixture();
+  try {
+    const sqlite = ['_zb_abi_version', '_sqlite3_open_v2', '_sqlite3_close', '_rustsecp256k1_v0_14_context_create'];
+    // The staticlib as cargo builds it exports the bundled SQLite: an app's own SQLite would clash with it.
+    assert.throws(() => buildReactNativePackage({ base, outputs: [ios('ios-leaky', 'wallet', iosArchive('leaky', sqlite))] }),
+      /libzcashjs_bindings_native\.a exports 3 symbols outside the C ABI \(_zb_\*\), such as _rustsecp256k1_v0_14_context_create, _sqlite3_close, _sqlite3_open_v2/);
+    // Prelinked by build-mobile, the same symbols are local.
+    assert.doesNotThrow(() => buildReactNativePackage({ base, outputs: [ios('ios-hidden', 'wallet', iosArchive('hidden', SYMBOLS, sqlite.slice(1)))] }));
+    assert.throws(() => buildReactNativePackage({ base, outputs: [ios('ios-empty', 'wallet', iosArchive('empty', ['_zb_call']))] }),
+      /does not export the C ABI \(_zb_abi_version\)/);
+    assert.throws(() => buildReactNativePackage({ base, outputs: [ios('ios-text', 'wallet', 'not an archive')] }),
+      /libzcashjs_bindings_native\.a is not a static archive of 64-bit Mach-O objects/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Mach-O archive exports are what nm -g --defined-only lists', () => {
+  const work = mkdtempSync(join(tmpdir(), 'zcash-macho-'));
+  try {
+    const path = join(work, 'lib.a');
+    writeFileSync(path, iosArchive('text', ['_zb_call', '_zb_abi_version']));
+    assert.deepEqual(machoArchiveExports(path), ['_zb_abi_version', '_zb_call']);
+    writeFileSync(path, iosArchive('text', [], ['_sqlite3_open']));
+    assert.deepEqual(machoArchiveExports(path), []);
+    // A universal archive: every architecture's symbols.
+    const slices = [iosArchive('arm64', ['_zb_abi_version']), iosArchive('x86_64', ['_zb_abi_version', '_sqlite3_open'])];
+    const header = Buffer.alloc(8 + slices.length * 20);
+    header.writeUInt32BE(0xcafebabe, 0);
+    header.writeUInt32BE(slices.length, 4);
+    let offset = 4096;
+    slices.forEach((slice, index) => {
+      header.writeUInt32BE(offset, 8 + index * 20 + 8);
+      header.writeUInt32BE(slice.length, 8 + index * 20 + 12);
+      offset += 4096;
+    });
+    const fat = Buffer.alloc(offset);
+    header.copy(fat);
+    slices.forEach((slice, index) => slice.copy(fat, 4096 * (index + 1)));
+    writeFileSync(path, fat);
+    assert.deepEqual(machoArchiveExports(path), ['_sqlite3_open', '_zb_abi_version']);
+    writeFileSync(path, 'text');
+    assert.equal(machoArchiveExports(path), undefined);
+    writeFileSync(path, '!<arch>\n');
+    assert.equal(machoArchiveExports(path), undefined);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
   }
 });
 

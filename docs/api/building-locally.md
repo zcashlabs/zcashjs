@@ -151,7 +151,8 @@ on `PATH`, the NDK's, or Rust's from `rustup component add llvm-tools`). iOS arc
 get `--strip-debug` only: Xcode's `strip` leaves Rust static archives that fail to link. `--no-strip` packs them as built, for a local app only. `npm pack` in each
 package runs `check-react-native-package.js` (with `--variant voting` for the voting
 packages) first, and refuses unstripped libraries, a two-platform package without both
-platforms, or libraries from another build.
+platforms, libraries from another build, or an iOS archive that exports any symbol other
+than the C ABI's `zb_*` (such as its bundled SQLite, which would clash with an app's own).
 
 The usage is
 `build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] OUTPUT...`.

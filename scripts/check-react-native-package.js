@@ -1,8 +1,9 @@
 // The guard the React Native packages run before `npm pack` and `npm publish`: the native
 // files in the package are exactly the ones its native-build.json lists, by name and
 // SHA-256, from one build of the committed bindings/ with every platform the package
-// ships, in the package's variant, and stripped. Six packages, all assembled from
-// packages/react-native by scripts/build-react-native-package.js:
+// ships, in the package's variant, and stripped, with iOS archives that export only the
+// C ABI. Six packages, all assembled from packages/react-native by
+// scripts/build-react-native-package.js:
 //
 //   variant  both platforms                     Android only             iOS only
 //   wallet   @zcashlabs/zcash.js-native         -native-android          -native-ios
@@ -97,6 +98,84 @@ export function elfUnstripped(path) {
   } finally { closeSync(fd); }
 }
 
+// What the iOS archives may export: the C ABI of include/zakura_native.h (Mach-O names
+// carry a leading underscore). Anything else, such as rusqlite's bundled SQLite, would
+// clash with or be bound to an app's own copy; `cargo xtask build-mobile` prelinks each
+// library so that only these stay global (#282).
+export const IOS_EXPORTS = /^_zb_\w+$/;
+
+/**
+ * The global symbols a static archive of 64-bit Mach-O objects defines, in every
+ * architecture of a universal file: what `nm -g --defined-only` lists, private externs
+ * included (they still bind across objects when an app links the archive). Undefined
+ * when the file is not such an archive.
+ */
+export function machoArchiveExports(path) {
+  const data = readFileSync(path);
+  if (data.length >= 8 && data.readUInt32BE(0) === 0xcafebabe) { // Universal: one archive per architecture.
+    const slices = [];
+    for (let index = 0, count = data.readUInt32BE(4); index < count; index++) {
+      const entry = 8 + index * 20;
+      if (entry + 20 > data.length) return undefined;
+      const offset = data.readUInt32BE(entry + 8), size = data.readUInt32BE(entry + 12);
+      if (offset + size > data.length) return undefined;
+      slices.push(archiveExports(data.subarray(offset, offset + size)));
+    }
+    return slices.length && !slices.includes(undefined) ? [...new Set(slices.flat())].sort() : undefined;
+  }
+  return archiveExports(data)?.sort();
+}
+
+function archiveExports(data) {
+  if (data.toString('latin1', 0, 8) !== '!<arch>\n') return undefined;
+  const symbols = new Set();
+  let objects = 0;
+  for (let offset = 8; offset + 60 <= data.length;) {
+    const name = data.toString('latin1', offset, offset + 16).trimEnd();
+    const size = Number(data.toString('latin1', offset + 48, offset + 58).trim());
+    if (!Number.isSafeInteger(size) || offset + 60 + size > data.length) return undefined;
+    let member = data.subarray(offset + 60, offset + 60 + size);
+    if (name.startsWith('#1/')) member = member.subarray(Number(name.slice(3))); // A BSD long name precedes the data.
+    const magic = member.length >= 4 ? member.readUInt32LE(0) : 0;
+    if (magic === 0xfeedfacf) {
+      const found = machoExports(member);
+      if (!found) return undefined;
+      objects++;
+      found.forEach(symbol => symbols.add(symbol));
+    } else if ([0xfeedface, 0xcefaedfe, 0xcffaedfe].includes(magic)) {
+      return undefined; // 32-bit or big-endian Mach-O: no Apple target this package builds.
+    }
+    offset += 60 + size + (size % 2);
+  }
+  return objects ? [...symbols] : undefined;
+}
+
+function machoExports(object) {
+  if (object.length < 32) return undefined;
+  const symbols = [];
+  for (let index = 0, command = 32, count = object.readUInt32LE(16); index < count; index++) {
+    if (command + 8 > object.length) return undefined;
+    const type = object.readUInt32LE(command), size = object.readUInt32LE(command + 4);
+    if (size < 8) return undefined;
+    if (type === 0x2 /* LC_SYMTAB */) {
+      if (command + 24 > object.length) return undefined;
+      const [symoff, nsyms, stroff, strsize] = [8, 12, 16, 20].map(field => object.readUInt32LE(command + field));
+      if (symoff + nsyms * 16 > object.length || stroff + strsize > object.length) return undefined;
+      for (let symbol = 0; symbol < nsyms; symbol++) {
+        const entry = symoff + symbol * 16, flags = object[entry + 4];
+        // Global (N_EXT), not a debug entry (N_STAB), and defined: in a section, absolute
+        // or indirect, or a common symbol (undefined with a size).
+        if ((flags & 0xe0) || !(flags & 0x01)) continue;
+        if (!(flags & 0x0e) && object.readBigUInt64LE(entry + 8) === 0n) continue;
+        const start = stroff + object.readUInt32LE(entry), end = object.indexOf(0, start);
+        symbols.push(object.toString('latin1', start, end < 0 || end > stroff + strsize ? stroff + strsize : end));
+      }
+    }
+    command += size;
+  }
+  return symbols;
+}
+
 /**
  * Checks one native package (see the table above). `require` lists the platforms it must
  * ship (default: all of its own); `unstripped` accepts unstripped libraries, which only
@@ -145,6 +224,15 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
       const library = `${PLATFORMS.android.package}${abi}/libzcashjs_bindings_native.so`;
       assert.ok(expected.has(library), `${dir} has no ${library}`);
     }
+  }
+  // The iOS archives export the C ABI and nothing else (#282).
+  for (const path of [...expected.keys()].filter(path => path.startsWith(PLATFORMS.ios.package) && path.endsWith('.a'))) {
+    const exports = machoArchiveExports(join(pkg, path));
+    assert.ok(exports, `${dir}/${path} is not a static archive of 64-bit Mach-O objects; ${hint}`);
+    const leaked = exports.filter(symbol => !IOS_EXPORTS.test(symbol));
+    assert.ok(!leaked.length, `${dir}/${path} exports ${leaked.length} symbols outside the C ABI (_zb_*), such as `
+      + `${leaked.slice(0, 3).join(', ')}, which clash with an app's own copies (such as its SQLite); ${hint} from a build-mobile that prelinks the iOS libraries`);
+    assert.ok(exports.includes('_zb_abi_version'), `${dir}/${path} does not export the C ABI (_zb_abi_version); ${hint}`);
   }
   // Shipped stripped: the receipt names the strip command per platform, and no Android
   // library keeps its symbol table or debug sections.
