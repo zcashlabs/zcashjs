@@ -32,7 +32,12 @@ export async function eligibility({ zcash, wallet, light, session, roundId, roun
   const state = await light.getTreeState({ height: Number(round.roundParams.snapshot_height) });
   await wallet.sync({ target: state.point });
   const treeState = state.encoded;
-  return { accountId: account.id, treeState, result: await session.eligibility(roundId, { accountId: account.id, treeState }) };
+  const result = await session.eligibility(roundId, { accountId: account.id, treeState }).catch(error => {
+    // An account without notes at the snapshot: reported as such, or as NOT_ELIGIBLE.
+    if (error?.code === 'NOT_ELIGIBLE') return { eligible: false };
+    throw error;
+  });
+  return { accountId: account.id, treeState, result };
 }
 
 /** The hotkey for this round: loaded from secure storage, or created and stored before first use. */

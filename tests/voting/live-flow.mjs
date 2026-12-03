@@ -115,7 +115,8 @@ export async function runLiveFlow({ sdk, createVoting, open, votingOptions = {},
       const synced = await wallet.sync({ target: state.point });
       say('synced to', synced.scan?.fullyScannedHeight);
       const treeState = state.encoded;
-      results.eligibility = await voting.eligibility(roundId, { accountId, treeState });
+      results.eligibility = await voting.eligibility(roundId, { accountId, treeState })
+        .catch(error => { if (error?.code === 'NOT_ELIGIBLE') return { eligible: false }; throw error; });
       if (!results.eligibility.eligible) throw Error(`account ${accountIndex} holds no eligible notes at the snapshot`);
 
       const hotkeySecret = await hotkeyFor(voting, stateDir, `${platform}-${accountIndex}-${roundId}`);
