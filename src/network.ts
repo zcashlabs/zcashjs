@@ -3,7 +3,7 @@ import { networkPreset } from './network-presets.js';
 import { bindNetworkDefinition } from './network-parameters.js';
 import { ownBytes, snapshot } from './clients/owned-plumbing.js';
 import { failure, invalidArgument, isZcashError } from './errors.js';
-import { unsupportedSignalProxy } from './abort.js';
+import { refuseSignalProxy } from './abort.js';
 
 type Codec = typeof import('./runtime/primitive-capsule.mjs');
 const networks = new WeakMap<
@@ -46,7 +46,7 @@ export async function defineNetwork(args: BuiltinNetwork | (NetworkDefinition & 
   if (signal !== undefined) {
     try {
       // The shared proxy check, which also holds where `process` lacks Node's APIs (#124).
-      if (unsupportedSignalProxy(signal)) throw 0;
+      refuseSignalProxy(signal);
       if (aborted.call(signal)) throw cancelled();
     } catch (error) {
       throw isZcashError(error) ? error : invalidArgument();

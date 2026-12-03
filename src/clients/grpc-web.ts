@@ -1,4 +1,4 @@
-import { signalAborted, unsupportedSignalProxy, waitFor, currentAddListener, currentRemoveListener } from '../abort.js';
+import { signalAborted, refuseSignalProxy, waitFor, currentAddListener, currentRemoveListener } from '../abort.js';
 import { bodyReader, selectFetch } from './body.js';
 import type { BodyReader } from './body.js';
 import type { LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
@@ -68,7 +68,7 @@ function admit<M extends LightUnaryMethod | LightStreamMethod>(
     const view = new Uint8Array(buffer, offsetOf.call(request), lengthOf.call(request)); // Reject detached buffers.
     if (view.length > limits.messageBytes) throw limit();
     if (signal !== undefined) {
-      if (unsupportedSignalProxy(signal)) throw invalidArgument();
+      refuseSignalProxy(signal);
       signalAborted.call(signal);
     }
     return { method, request: new Uint8Array(view), ...(signal === undefined ? {} : { signal }) };

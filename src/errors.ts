@@ -34,8 +34,10 @@ export function failure(
   return Object.freeze(error);
 }
 
-export function invalidArgument(): ZcashError {
-  return failure('INVALID_ARGUMENT', 'validation', 'correct-input', 'Invalid argument.');
+/** `detail` names one of several causes grouped under INVALID_ARGUMENT, such as SIGNAL_PROXY. */
+export function invalidArgument(detail?: string): ZcashError {
+  return failure('INVALID_ARGUMENT', 'validation', 'correct-input', 'Invalid argument.',
+    false, undefined, undefined, undefined, detail);
 }
 
 /** Read a native tag without invoking accessors; contain foreign proxy failures. */

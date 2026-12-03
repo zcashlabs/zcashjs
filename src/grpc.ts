@@ -8,7 +8,7 @@ import type {
 import { invalidArgument, failure, isZcashError } from './errors.js';
 
 import { ownBytes } from './clients/owned-plumbing.js';
-import { anySignal } from './abort.js';
+import { anySignal, refuseSignalProxy } from './abort.js';
 import { waitFor } from './abort.js';
 
 const transports = new WeakMap<GrpcTransport, Readonly<{ url: string; options: TransportOptions }>>();
@@ -75,7 +75,6 @@ export function grpcBinding(transport: GrpcTransport) {
 const nodeProcess = (globalThis as {
   process?: {
     versions?: { node?: string };
-    getBuiltinModule?(name: string): { types: { isProxy(value: unknown): boolean } };
   };
 }).process;
 const protocolRevision = 'lightwire:80575dbe59a9bf2e6b79e2391eb78679c453f1a0477292eb97ea3b58bb6c8b10:d8d0c8aaa5ceec7d5dcc188ef25b04011df2ec0254901620fce982fc13aeb32d';
@@ -137,10 +136,9 @@ export function grpcAdapter(transport: GrpcTransport): CustomLightTransport {
     if (typeof input.method !== 'string') throw invalidArgument();
     const request = ownBytes(input.request as Uint8Array, invalidArgument, limited);
     let signal: AbortSignal;
+    if (input.signal !== undefined) refuseSignalProxy(input.signal);
     try {
       if (input.signal !== undefined) {
-        if (nodeProcess?.versions?.node
-          && nodeProcess.getBuiltinModule?.('node:util').types.isProxy(input.signal)) throw invalidArgument();
         signalAborted.call(input.signal);
       }
       signal = anySignal(input.signal === undefined ? [] : [input.signal as AbortSignal]);
