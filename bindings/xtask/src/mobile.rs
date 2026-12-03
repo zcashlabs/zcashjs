@@ -11,7 +11,10 @@
 //! toolchains and targets.
 use crate::support::*;
 use serde_json::{json, Value};
-use std::{env, fs, path::Path};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 const ANDROID_API: u32 = 24;
 const ANDROID: &[(&str, &str, &str)] = &[
@@ -74,11 +77,16 @@ pub fn build(
     targets: &[String],
     variant: Variant,
 ) -> Result<()> {
-    let output = absolute(output)?;
+    let final_output = absolute(output)?;
     let cache = absolute(cache)?;
-    if output.try_exists()? {
-        return Err(format!("output already exists: {}", output.display()).into());
+    if final_output.try_exists()? || final_output.is_symlink() {
+        return Err(format!(
+            "output already exists: {}; choose a new --output directory",
+            final_output.display()
+        )
+        .into());
     }
+    let ndk = prerequisites(targets)?;
     let Source { revision, commit } = source(root)?;
     let toolchain: toml::Value = fs::read_to_string(root.join("rust-toolchain.toml"))?.parse()?;
     let channel = toolchain["toolchain"]["channel"]
@@ -110,7 +118,18 @@ pub fn build(
     lines.dedup();
     let graph_sha = digest(lines.join("\n").as_bytes());
     run.set("ZAKURA_NATIVE_GRAPH_SHA256", &graph_sha);
-    fs::create_dir_all(&output)?;
+    // Build next to the output and rename it into place only on success, so a failed
+    // run leaves nothing behind to block the retry (#163).
+    let parent = final_output
+        .parent()
+        .ok_or("output has no parent directory")?;
+    fs::create_dir_all(parent)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".build-mobile-");
+    #[cfg(unix)] // The umask's usual directory mode, not tempfile's private 0700.
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o777));
+    let temp = builder.tempdir_in(parent)?;
+    let output = temp.path();
     let mut artifacts = json!({});
     fn record(artifacts: &mut Value, name: String, path: &Path) -> Result<()> {
         artifacts[name] = sha(path)?.into();
@@ -156,27 +175,7 @@ pub fn build(
                 }
             }
             "android" => {
-                let ndk = ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"]
-                    .iter()
-                    .filter_map(env::var_os)
-                    .find(|value| !value.is_empty())
-                    .ok_or("android builds need ANDROID_NDK_HOME (Android NDK r26 or newer)")?;
-                if !Path::new(&ndk).is_dir() {
-                    return Err(format!(
-                        "ANDROID_NDK_HOME is not a directory: {}",
-                        Path::new(&ndk).display()
-                    )
-                    .into());
-                }
-                let host = match (env::consts::OS, env::consts::ARCH) {
-                    ("linux", "x86_64") => "linux-x86_64",
-                    ("macos", _) => "darwin-x86_64", // The NDK ships universal macOS binaries here.
-                    other => return Err(format!("unsupported NDK host: {other:?}").into()),
-                };
-                let bin = Path::new(&ndk)
-                    .join("toolchains/llvm/prebuilt")
-                    .join(host)
-                    .join("bin");
+                let bin = ndk.as_deref().expect("checked by prerequisites()");
                 for (triple, abi, clang) in ANDROID {
                     run.run(
                         root,
@@ -217,9 +216,6 @@ pub fn build(
                 }
             }
             "ios" => {
-                if env::consts::OS != "macos" {
-                    return Err("ios builds need a macOS host with Xcode".into());
-                }
                 let mut libraries = Vec::new();
                 for triple in std::iter::once(IOS_DEVICE).chain(IOS_SIMULATOR.iter().copied()) {
                     run.run(
@@ -336,11 +332,7 @@ pub fn build(
                     &dir.join("engine.wasm"),
                 )?;
             }
-            other => {
-                return Err(
-                    format!("unknown mobile target: {other} (android, ios, host, wasi)").into(),
-                )
-            }
+            _ => unreachable!("checked by prerequisites()"),
         }
     }
     fs::create_dir_all(output.join("include"))?;
@@ -372,6 +364,72 @@ pub fn build(
             "js": inventory(&output.join("js"))?,
         }),
     )?;
-    println!("Native mobile build complete: {}", output.display());
+    if final_output.try_exists()? || final_output.is_symlink() {
+        return Err(format!(
+            "output appeared during the build: {}; choose a new --output directory",
+            final_output.display()
+        )
+        .into());
+    }
+    fs::rename(temp.path(), &final_output)?; // On failure, dropping `temp` removes it.
+    let _ = temp.keep();
+    println!("Native mobile build complete: {}", final_output.display());
     Ok(())
+}
+
+/// Checks the targets and the host tools they need before anything is built or
+/// written. Returns the NDK's LLVM `bin` directory when android is a target.
+fn prerequisites(targets: &[String]) -> Result<Option<PathBuf>> {
+    let mut ndk_bin = None;
+    for target in targets {
+        match target.as_str() {
+            "host" | "wasi" => {}
+            "android" => {
+                let ndk = ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"]
+                    .iter()
+                    .filter_map(env::var_os)
+                    .find(|value| !value.is_empty())
+                    .ok_or("android builds need ANDROID_NDK_HOME (Android NDK r26 or newer)")?;
+                let ndk = PathBuf::from(ndk);
+                if !ndk.is_dir() {
+                    return Err(
+                        format!("ANDROID_NDK_HOME is not a directory: {}", ndk.display()).into(),
+                    );
+                }
+                let host = match (env::consts::OS, env::consts::ARCH) {
+                    ("linux", "x86_64") => "linux-x86_64",
+                    ("macos", _) => "darwin-x86_64", // The NDK ships universal macOS binaries here.
+                    other => return Err(format!("unsupported NDK host: {other:?}").into()),
+                };
+                let bin = ndk.join("toolchains/llvm/prebuilt").join(host).join("bin");
+                for (_, _, clang) in ANDROID {
+                    let cc = bin.join(format!("{clang}{ANDROID_API}-clang"));
+                    if !cc.is_file() {
+                        return Err(format!(
+                            "ANDROID_NDK_HOME has no API {ANDROID_API} clang ({}); install Android NDK r26 or newer",
+                            cc.display()
+                        )
+                        .into());
+                    }
+                }
+                ndk_bin = Some(bin);
+            }
+            "ios" => {
+                if env::consts::OS != "macos" {
+                    return Err("ios builds need a macOS host with Xcode".into());
+                }
+                Runner::new()
+                    .capture(Path::new("."), "xcodebuild", &["-version"])
+                    .map_err(|error| {
+                        format!("ios builds need Xcode (xcodebuild -version: {error})")
+                    })?;
+            }
+            other => {
+                return Err(
+                    format!("unknown mobile target: {other} (android, ios, host, wasi)").into(),
+                )
+            }
+        }
+    }
+    Ok(ndk_bin)
 }
