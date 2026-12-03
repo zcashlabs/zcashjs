@@ -257,15 +257,22 @@ async function perform(fetchImpl, request, signal) {
   }
 }
 
+/**
+ * How many of the engine's requests advance() performs at once unless
+ * `options.maxConcurrentRequests` says otherwise (#294). zcash_voting delivers a
+ * vote's helper shares and readiness probes in parallel (16 to 32 posts), and each
+ * waits only until its own deadline.
+ */
+const MAX_CONCURRENT_REQUESTS = 16;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /**
  * Serves the round driver running on `channel` until it ends, and returns its report.
  *
- * Each turn takes the request the engine has queued, if any, and answers it once it
- * settles; when nothing new was queued, it asks whether the driver has ended (#296), then
- * sleeps until the request settles or a timer fires, polling fast while requests flow and
- * backing off to 200 ms while the driver works.
+ * Each turn takes the requests the engine has queued, up to `limit` in flight, and
+ * answers each as soon as it settles (#294); when nothing new was queued, it asks whether
+ * the driver has ended (#296), then sleeps until a request settles or a timer fires,
+ * polling fast while requests flow and backing off to 200 ms while the driver works.
  *
  * Once `stop` aborts, the driver is cancelled (#297): requests in flight are aborted
  * through their signal, requests still queued are refused unperformed, and this keeps
@@ -274,8 +281,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
  * `onTurn`, when given, runs at the start of every turn (advance() takes the driver's
  * progress events there, #295).
  */
-async function serveDriver({ call, fetchImpl, channel, stop, onTurn }) {
-  const limit = 1;
+async function serveDriver({ call, fetchImpl, channel, limit, stop, onTurn }) {
   // Aborts what is in flight when `stop` does, or once the driver has ended.
   const local = new AbortController();
   const active = new Set();
@@ -407,7 +413,8 @@ export async function createVoting(wallet, options) {
   if (typeof transport?.start !== 'function') {
     throw failure('RUNTIME_UNAVAILABLE', 'Pass the engine the wallet runs on as options.engine.');
   }
-  const { config: source, network, path, walletId, fetch: fetchImpl = globalThis.fetch, allowUnpinnedConfig } = options;
+  const { config: source, network, path, walletId, fetch: fetchImpl = globalThis.fetch, allowUnpinnedConfig,
+    maxConcurrentRequests = MAX_CONCURRENT_REQUESTS } = options;
   const signal = signalOf('options.signal', options.signal);
   if (typeof source !== 'string' || !/^https?:\/\//i.test(source)) throw invalid('options.config must be an absolute http(s) URL.');
   if (allowUnpinnedConfig !== undefined && typeof allowUnpinnedConfig !== 'boolean') {
@@ -423,6 +430,9 @@ export async function createVoting(wallet, options) {
   if (path !== undefined && typeof path !== 'string') throw invalid('options.path must be a string.');
   if (typeof walletId !== 'string' || !walletId) throw invalid('options.walletId must be a non-empty string.');
   if (typeof fetchImpl !== 'function') throw invalid('options.fetch must be a function.');
+  if (!Number.isInteger(maxConcurrentRequests) || maxConcurrentRequests < 1 || maxConcurrentRequests > 256) {
+    throw invalid('options.maxConcurrentRequests must be an integer from 1 to 256.');
+  }
   checkNetwork(wallet, network);
   // Every call is asynchronous: in browsers the engine lives in a worker.
   const call = async (name, args) => decodeResult(await transport.start(0, name, encodeArgs(args)));
@@ -740,7 +750,7 @@ export async function createVoting(wallet, options) {
           .catch(error => { throw stopReason ?? error; });
         let report;
         try {
-          report = await serveDriver({ call, fetchImpl, channel, stop: stop.signal,
+          report = await serveDriver({ call, fetchImpl, channel, limit: maxConcurrentRequests, stop: stop.signal,
             onTurn: drainProgress });
         } catch (error) { throw stopReason ?? error; } finally { await drainProgress(); }
         if (stopReason) throw stopReason;
