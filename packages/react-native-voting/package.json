@@ -42,7 +42,7 @@
   },
   "peerDependencies": {
     "@zcashlabs/zcash.js": "1.0.0-rc.2",
-    "react-native": ">=0.77.0"
+    "react-native": ">=0.79.0"
   },
   "codegenConfig": {
     "name": "ZakuraNativeSpec",
