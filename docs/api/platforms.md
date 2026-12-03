@@ -107,7 +107,11 @@ Metro selects the React Native build through the package's `react-native` field 
 export condition. It contains no WebAssembly. The same JavaScript glue that drives the
 WebAssembly build calls the native library, which runs the same Rust core. Results,
 errors and storage behavior match the other platforms, and a native/WebAssembly parity
-suite checks this. Scanning and proving run on native threads off the JavaScript thread.
+suite checks this. Wallet calls (storage, scanning, proving, signers) run on the
+wallet's native thread, and proving-parameter file reads and checks on a native file
+thread, so none of them blocks the JavaScript thread; a call made while a scan or proof
+runs waits for it asynchronously. Short stateless calls (codecs, address and key
+parsing, hashing small inputs) run on the JavaScript thread.
 
 Storage is a directory in app storage, given as an absolute path:
 `{ kind: 'native-filesystem', path, encryptionKey? }`. Paths for storage and proving

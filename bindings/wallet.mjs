@@ -141,8 +141,10 @@ function openStorage(backend, instance, format, params, identity, execute) {
 }
 
 /** Native (iOS/Android) runtime over owner-bound bindings from createRuntimeBindings.
- * Same shape as the WASM runtime; storage is a directory path handled natively
- * (owner lock, optional at-rest encryption), so there is no JS storage backend.
+ * Same shape as the WASM runtime, except that every call answers with a Promise: the
+ * owner thread runs one call at a time, so any call can wait behind a scan or a proof.
+ * Storage is a directory path handled natively (owner lock, optional at-rest
+ * encryption), so there is no JS storage backend.
  */
 let nativeInstances = 0;
 export function initializeNativeWalletRuntime(api) {
@@ -157,8 +159,10 @@ export function initializeNativeWalletRuntime(api) {
     if (result && typeof result.then === 'function') return result.then(undefined, error => { latch(error); throw error; });
     return result;
   };
+  // Bindings without an asynchronous transport answer synchronously.
+  const then = (value, fn, failed) => value && typeof value.then === 'function' ? value.then(fn, failed) : fn(value);
   const signers = Object.freeze({
-    capabilities(token) { uint(token); return JSON.parse(run(undefined, () => api.signer_capabilities(token))); },
+    capabilities(token) { uint(token); return then(run(undefined, () => api.signer_capabilities(token)), JSON.parse); },
     authorize(token, format, parameters, genesis, height, branch, bytes, maximum) {
       uint(token); const { params, identity } = network(format, parameters, genesis);
       if (!Number.isInteger(height) || height < 0 || height > 0xffffffff || !Number.isInteger(branch) || branch < 0 || branch > 0xffffffff) throw TypeError('INVALID_ARGUMENT');
@@ -170,7 +174,7 @@ export function initializeNativeWalletRuntime(api) {
       const input = copyBytes(bytes, maximum, 'INVALID_PCZT');
       return run(undefined, () => api.signer_authorize(token, params, identity, height, branch, input, maximum));
     },
-    describe(token) { uint(token); return JSON.parse(run(undefined, () => api.signer_describe(token))); },
+    describe(token) { uint(token); return then(run(undefined, () => api.signer_describe(token)), JSON.parse); },
     release(token) { uint(token); return run(undefined, () => api.signer_release(token)); },
   });
   const opened = (generation) => {
@@ -188,15 +192,19 @@ export function initializeNativeWalletRuntime(api) {
       binding(token, owner) {
         check(token, owner);
         if (closed) throw Error('STALE_HANDLE');
-        try { return run(undefined, () => api.storage_binding(token)); }
-        catch (error) { if (typeof error !== 'string') { closed = true; closeError = Error('DOMAIN_INVALID'); } throw error; }
+        const failed = error => { if (typeof error !== 'string') { closed = true; closeError = Error('DOMAIN_INVALID'); } throw error; };
+        let result;
+        try { result = run(undefined, () => api.storage_binding(token)); } catch (error) { failed(error); }
+        return then(result, value => value, failed);
       },
       close(token, owner) {
         check(token, owner);
         if (closed) { if (closeError) throw closeError; return; }
         closed = true;
-        try { run(undefined, () => api.storage_close(token)); }
-        catch { closeError = Error('STORAGE_CLOSE_FAILED'); throw closeError; }
+        const failed = () => { closeError = Error('STORAGE_CLOSE_FAILED'); throw closeError; };
+        let result;
+        try { result = run(undefined, () => api.storage_close(token)); } catch { failed(); }
+        return then(result, () => undefined, failed);
       },
     };
   };
@@ -205,7 +213,7 @@ export function initializeNativeWalletRuntime(api) {
     signers,
     openMemory(format, parameters, genesis) {
       const { params, identity } = network(format, parameters, genesis);
-      return opened(run(undefined, () => api.storage_initialize_memory(format, params, identity)));
+      return then(run(undefined, () => api.storage_initialize_memory(format, params, identity)), opened);
     },
     /** `directory` is an absolute path; `key` an optional 32-byte at-rest encryption key. */
     openPath(directory, format, parameters, genesis, key) {
@@ -213,7 +221,8 @@ export function initializeNativeWalletRuntime(api) {
       const { params, identity } = network(format, parameters, genesis);
       const owned = key === undefined ? undefined : copyBytes(key, 32, 'INVALID_ARGUMENT');
       if (owned !== undefined && owned.length !== 32) throw TypeError('INVALID_ARGUMENT');
-      try { return opened(run(undefined, () => api.storage_initialize_native(directory, format, params, identity, owned))); }
+      // The binding encodes its arguments before it returns, so the key can be cleared now.
+      try { return then(run(undefined, () => api.storage_initialize_native(directory, format, params, identity, owned)), opened); }
       finally { owned?.fill(0); }
     },
   });

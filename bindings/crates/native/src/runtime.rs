@@ -8,6 +8,10 @@
 //! Every call returns a ticket. `wait` blocks until its result; `poll` does not.
 //! A call started with a completion (`start_with`) has no ticket to wait on: its
 //! completion runs exactly once with the result, on the thread that finishes it.
+//! Runtime 0 runs stateless functions on the calling thread, except network calls
+//! (the gRPC thread) and file and proving-parameter calls ([`OFF_THREAD`], one shared
+//! worker thread), so the caller (the JavaScript thread on React Native) never waits
+//! on the network or on disk (#281).
 use crate::wire::{self, Args, Value};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -82,6 +86,57 @@ const OWNER_STACK: usize = 16 * 1024 * 1024;
 // Panic text can contain wallet data; report a fixed code only.
 fn panic_message(_payload: &(dyn std::any::Any + Send)) -> String {
     "RUNTIME_PANIC".into()
+}
+
+/// Stateless calls that read or write files: `proving_load` reads and hashes about
+/// 50 MB, `file_sha256` a whole parameter file. `start` runs them in order on one
+/// worker thread, shared by every caller, instead of on the calling thread.
+const OFF_THREAD: &[&str] = &[
+    "proving_load",
+    "file_sha256",
+    "file_append",
+    "file_size",
+    "file_remove",
+    "file_commit",
+];
+struct FileJob {
+    name: String,
+    args: Args,
+    finish: Box<dyn FnOnce(Vec<u8>) + Send>,
+}
+static FILES: Mutex<Option<Sender<FileJob>>> = Mutex::new(None);
+
+/// Queue `job` on the file worker, starting it on first use. Returns the job if
+/// the worker is unavailable, for the caller to run it in place.
+fn offload(job: FileJob) -> Result<(), FileJob> {
+    let mut files = FILES.lock().unwrap_or_else(|p| p.into_inner());
+    if files.is_none() {
+        let (tx, rx) = channel::<FileJob>();
+        let spawned = std::thread::Builder::new()
+            .name("zakura-files".into())
+            .spawn(move || {
+                for FileJob { name, args, finish } in rx {
+                    let result = run_stateless(&name, &args);
+                    drop(args);
+                    finish(result);
+                }
+            });
+        if spawned.is_err() {
+            return Err(job);
+        }
+        *files = Some(tx);
+    }
+    let Some(tx) = files.as_ref() else {
+        return Err(job);
+    };
+    match tx.send(job) {
+        Ok(()) => Ok(()),
+        // The worker is gone: forget it (the next call starts another) and run in place.
+        Err(std::sync::mpsc::SendError(job)) => {
+            *files = None;
+            Err(job)
+        }
+    }
 }
 
 /// Finishes its ticket once: with a result, or with RUNTIME_PANIC when dropped unfinished
@@ -240,7 +295,8 @@ pub fn await_drained(timeout: Duration) -> bool {
     true
 }
 
-/// Start a call. Runtime 0 runs stateless functions immediately on this thread.
+/// Start a call. Runtime 0 runs stateless functions immediately on this thread,
+/// except network calls and [`OFF_THREAD`] file calls, which finish on their own threads.
 pub fn start(runtime: u64, name: String, args: Args) -> u64 {
     start_with(runtime, name, args, None)
 }
@@ -283,7 +339,20 @@ pub fn start_with(runtime: u64, name: String, args: Args, done: Option<Completio
         #[cfg(not(all(feature = "grpc", not(target_family = "wasm"))))]
         let finish = Some(move |bytes: Vec<u8>| finish.call(bytes));
         if let Some(finish) = finish {
-            finish(run_stateless(&name, &args));
+            let job = FileJob {
+                name,
+                args,
+                finish: Box::new(finish),
+            };
+            let local = if OFF_THREAD.contains(&job.name.as_str()) {
+                offload(job).err()
+            } else {
+                Some(job)
+            };
+            // A job the worker never ran drops its `Finish`, which fails the ticket.
+            if let Some(FileJob { name, args, finish }) = local {
+                finish(run_stateless(&name, &args));
+            }
         }
     } else {
         let target = RUNTIMES

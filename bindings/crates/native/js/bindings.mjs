@@ -5,7 +5,7 @@
 //
 // transport = {
 //   call(runtime, name, args: Uint8Array): Uint8Array            // synchronous
-//   start?(runtime, name, args): Promise<Uint8Array>             // owner-thread async
+//   start?(runtime, name, args): Promise<Uint8Array>             // owner-thread and file calls
 //   createRuntime(): number, destroyRuntime(id): void
 // }
 const encoder = new TextEncoder();
@@ -87,6 +87,14 @@ const handles = new WeakMap();
 /** Stateless exports with the generated bindings.js names. */
 export function createStatelessBindings(transport) {
   const call = (name, ...args) => decodeResult(invoke(transport, 0, name, args));
+  const later = (name, ...args) => {
+    if (!transport.start) return new Promise(resolve => resolve(call(name, ...args)));
+    const encoded = encodeArgs(args);
+    let pending;
+    try { pending = transport.start(0, name, encoded); }
+    catch (error) { encoded.fill(0); throw error; }
+    return Promise.resolve(pending).finally(() => encoded.fill(0)).then(decodeResult);
+  };
   const release = token => { try { transport.call(0, 'free', encodeArgs([token])); } catch { /* best effort */ } };
   const registry = typeof FinalizationRegistry === 'function' ? new FinalizationRegistry(release) : undefined;
   const object = (prototype, result) => {
@@ -141,28 +149,29 @@ export function createStatelessBindings(transport) {
     sha256: bytes => call('sha256', bytes),
     random_bytes: n => call('random_bytes', n),
     identity: () => JSON.parse(call('identity')),
-    proving_load: (path, sha256, length) => call('proving_load', path, sha256, length),
+    // File and proving-parameter calls read or write disk (proving_load hashes ~50 MB):
+    // the native library runs them on its file thread and they answer with a Promise.
+    proving_load: (path, sha256, length) => later('proving_load', path, sha256, length),
     proving_unload: () => call('proving_unload'),
-    file_sha256: path => call('file_sha256', path),
-    file_append: (path, bytes) => call('file_append', path, bytes),
-    file_size: path => call('file_size', path),
-    file_remove: path => call('file_remove', path),
-    file_commit: (from, to) => call('file_commit', from, to),
+    file_sha256: path => later('file_sha256', path),
+    file_append: (path, bytes) => later('file_append', path, bytes),
+    file_size: path => later('file_size', path),
+    file_remove: path => later('file_remove', path),
+    file_commit: (from, to) => later('file_commit', from, to),
   });
 }
 
-// Owner-thread calls the glue awaits: scanning, proving and every JSON wallet entry.
+// Owner-thread calls, all awaited by the glue: the owner thread runs one call at a time,
+// so even a quick one can wait behind a scan or a proof, and must not block JS (#281).
 const asynchronous = new Set(['views_call', 'payment_call', 'scan_call', 'sync_call', 'query_call', 'enhancement_call',
   'proposal_call', 'pczt_build_call', 'account_lifecycle_call', 'views_seed_call', 'views_mnemonic_call',
   'pczt_import_call', 'pczt_prove_call', 'pczt_finalize_call', 'finalized_get', 'fused_send_call', 'signer_create_account',
-  'pir_call']);
-const synchronous = ['storage_initialize_native', 'storage_initialize_memory', 'storage_binding', 'storage_close',
-  'signer_describe', 'signer_capabilities', 'signer_release', 'signer_bind', 'signer_unbind', 'signer_authorize'];
+  'pir_call', 'storage_initialize_native', 'storage_initialize_memory', 'storage_binding', 'storage_close',
+  'signer_describe', 'signer_capabilities', 'signer_release', 'signer_bind', 'signer_unbind', 'signer_authorize']);
 
 /** Wallet exports bound to one runtime (owner thread, own wallet domain). */
 export function createRuntimeBindings(transport, runtime) {
   const exports = {};
-  for (const name of synchronous) exports[name] = (...args) => decodeResult(invoke(transport, runtime, name, args));
   for (const name of asynchronous) {
     exports[name] = (...args) => {
       if (!transport.start) return decodeResult(invoke(transport, runtime, name, args));

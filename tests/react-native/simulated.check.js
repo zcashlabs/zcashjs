@@ -32,6 +32,18 @@ test('the React Native build runs the shared checks and native wallets without W
   assert.equal(results.example, 4);
 });
 
+test('storage, signer and proving-file calls never block the JavaScript thread (#281)', { timeout: 1800000 }, () => {
+  assert.ok(existsSync(join(root, 'dist/src/runtime/native-glue.mjs')), 'run npm run build first');
+  const mobile = buildMobileHost();
+  // A call that blocked the JS thread would deadlock the scenario: fail on the timeout.
+  const output = execFileSync(process.execPath, ['--import', './register.mjs', 'owner-thread-scenario.mjs'], {
+    cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 120000,
+    env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zcashjs-native-bridge'),
+      ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs') },
+  });
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), { owner: true, files: true });
+});
+
 test('the React Native light client reaches a standard gRPC server through the native library (#217)', { timeout: 1800000 }, async t => {
   assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
   const mobile = buildMobileHost();

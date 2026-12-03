@@ -62,7 +62,7 @@ export function startNativeWorker(control: LocalPort | MessagePort, transport: N
     post({ type: 'ready', identity, id: data.id });
   }
 
-  function open(data: Record<string, unknown>) {
+  async function open(data: Record<string, unknown>) {
     let owner: InitializedViews | undefined;
     let fallback = 'RUNTIME_UNAVAILABLE';
     const storage = data.storage as Record<string, unknown> | undefined;
@@ -76,11 +76,17 @@ export function startNativeWorker(control: LocalPort | MessagePort, transport: N
       consensusContext(parametersFormat, parameters, 0);
       fallback = 'STORAGE_ERROR';
       let opened;
+      // On the owner thread, behind any call already running there (#281).
       if (storage?.kind === 'memory') opened = runtime.openMemory(parametersFormat, parameters, genesis);
       else if (storage?.kind === 'native-filesystem' && typeof storage.path === 'string') {
         if (key !== undefined && !(key instanceof Uint8Array && key.length === 32)) throw Error('INVALID_ARGUMENT');
         opened = runtime.openPath(storage.path, parametersFormat, parameters, genesis, key as Uint8Array | undefined);
       } else throw Error('INVALID_ARGUMENT');
+      // The native call has its own copy of the key: clear ours before waiting.
+      if (key instanceof Uint8Array) key.fill(0);
+      opened = await opened;
+      // Torn down while the open waited: the runtime's thread closes the database.
+      if (!runtimeId) throw Error('PROTOCOL_MISMATCH');
       owner = viewsForStorage(opened);
       installWalletWorker(owner, data.port as MessagePort, () => runtime!.invalid);
       // The engine's runtime and wallet generation, for @zcashlabs/zcash.js-voting (internal).
@@ -90,7 +96,7 @@ export function startNativeWorker(control: LocalPort | MessagePort, transport: N
       const detailed = typeof tag === 'string' && Object.hasOwn(detailedFailures, tag) ? tag : undefined;
       const known = typeof tag === 'string' && knownFailures.has(tag);
       try {
-        if (owner) owner.close(owner.generation, owner.instance);
+        if (owner) await owner.close(owner.generation, owner.instance);
       } catch { /* Report the original failure. */ }
       if (detailed) fail(data.id, detailedFailures[detailed]!, runtime?.invalid === true, detailed);
       else fail(data.id, known ? tag : fallback, runtime?.invalid === true || (!known && fallback !== 'STORAGE_ERROR'));

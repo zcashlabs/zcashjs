@@ -64,7 +64,8 @@ unsafe fn input<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
     }
 }
 
-/// Start a call. `runtime` 0 runs stateless functions synchronously. Returns a ticket
+/// Start a call. `runtime` 0 runs stateless functions on the calling thread, except
+/// network and file calls, which finish on their own threads. Returns a ticket
 /// (0 if the ticket table is full, in which case the result is unavailable). A null
 /// `name` or `args` with a nonzero length is refused with INVALID_ARGUMENT.
 ///
