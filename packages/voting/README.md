@@ -72,8 +72,13 @@ await voting.close();
 
 A round entry in the config that does not decode, or that no trusted key signed, is left out of `rounds()` and
 listed by `voting.skippedRounds()` as `{ roundId, reason: 'malformed' | 'unauthenticated', detail? }`; the other
-rounds stay usable. A config that is malformed as a whole rejects `createVoting` with `CONFIG_INVALID` (the error
-message says why), and one advertising versions this build does not support with `PROTOCOL_MISMATCH`.
+rounds stay usable. A static or dynamic config that fails to decode or validate, including one listing no
+dynamic config URLs or no vote servers, rejects `createVoting` with `CONFIG_INVALID` (the error message says
+why), and one advertising versions this build does not support with `PROTOCOL_MISMATCH`.
+
+`createVoting` tries the dynamic config mirrors in order. When every mirror fails, it rejects with the last
+mirror's error: `TRANSPORT_ERROR` if it could not be fetched, `CONFIG_INVALID` or `PROTOCOL_MISMATCH` if it was
+refused. `round()` tries the vote servers the same way.
 
 Byte inputs must be `Uint8Array`s: `hotkeySecret` (64 bytes) and every `treeState`. Anything else fails with
 `INVALID_ARGUMENT` naming the field. `config` must be an absolute `http(s)` URL.
@@ -85,10 +90,24 @@ the system clock, which decides the round's phase; omit it outside tests.
 `advance()` calls (they reject with `CLOSED`), waits for them, then closes the voting database. The `signal`
 option of `createVoting` covers only its own config fetches.
 
-Errors carry a `code`: `INVALID_ARGUMENT`, `TRANSPORT_ERROR` (with the URL, and the original error as `cause`),
-`CONFIG_INVALID` (a config that fails to decode or validate, a checksum mismatch, or every mirror failing),
-`PROTOCOL_MISMATCH` (an unsupported config version or a malformed engine result), `RUNTIME_UNAVAILABLE` (no
-voting engine), `ABORTED` and `CLOSED`.
+Errors carry a `code`:
+
+| Code | Meaning |
+| --- | --- |
+| `INVALID_ARGUMENT` | A bad option or input; the message names the field. |
+| `TRANSPORT_ERROR` | A request failed, was redirected or returned an HTTP error (with the URL, and the original error as `cause`); also every dynamic config mirror failing to fetch. |
+| `CONFIG_INVALID` | A static or dynamic config that fails to decode or validate, or a checksum mismatch. |
+| `PROTOCOL_MISMATCH` | An unsupported config version, a malformed engine result, or (from `resolveAnchor`) a PIR fleet that is not Ironwood or serves a malformed or unsupported snapshot. |
+| `NETWORK_MISMATCH` | From `resolveAnchor`: the PIR fleet serves another network. |
+| `RUNTIME_UNAVAILABLE` | No voting engine: the wallet is not on one, it was built without voting, or `options.engine` is missing. |
+| `ABORTED` | A `signal` aborted the call. |
+| `CLOSED` | Voting, the wallet or the engine was closed. |
+| `WORKER_CRASHED` | The WebAssembly engine aborted; create a new engine. |
+| `RUNTIME_PANIC` | React Native: the native engine panicked; later calls on that runtime fail with `DOMAIN_INVALID`. |
+| `STALE_HANDLE` | A call reached the engine after `close()` had closed the voting database. |
+| `VOTING_FAILED` | Any other engine failure; the message is the engine's text. |
+
+`signer()` runs on the wallet's key authority and can also reject with the wallet's own codes.
 
 ## Engines on Node and in browsers
 
