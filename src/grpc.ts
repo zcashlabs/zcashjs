@@ -74,11 +74,6 @@ export function grpcBinding(transport: GrpcTransport) {
   return binding;
 }
 
-const nodeProcess = (globalThis as {
-  process?: {
-    versions?: { node?: string };
-  };
-}).process;
 const protocolRevision = 'lightwire:80575dbe59a9bf2e6b79e2391eb78679c453f1a0477292eb97ea3b58bb6c8b10:d8d0c8aaa5ceec7d5dcc188ef25b04011df2ec0254901620fce982fc13aeb32d';
 const aborted = () => failure('ABORTED', 'transport', 'none', 'Request aborted.');
 const limited = () => failure('RESOURCE_LIMIT', 'transport', 'configure', 'gRPC byte limit exceeded.');
