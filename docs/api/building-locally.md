@@ -154,6 +154,11 @@ packages) first, and refuses unstripped libraries, a two-platform package withou
 platforms, libraries from another build, or an iOS archive that exports any symbol other
 than the C ABI's `zb_*` (such as its bundled SQLite, which would clash with an app's own).
 
+The check also refuses a package for iOS whose `ios/PrivacyInfo.xcprivacy` is missing,
+does not parse, declares tracking or collected data, gives a reason Apple does not list
+for a category, or leaves out a category the library uses (see
+[Platforms](platforms.md#react-native)), or whose podspec does not ship it.
+
 The usage is
 `build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] OUTPUT...`.
 

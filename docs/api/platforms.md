@@ -82,6 +82,18 @@ limits the Android build to the 64-bit ABIs. Bare React Native apps set
 `reactNativeArchitectures=arm64-v8a,x86_64` in `android/gradle.properties`. 32-bit Android
 devices are not supported.
 
+On iOS the native package ships its own privacy manifest, `PrivacyInfo.xcprivacy`, in a
+`ZakuraNativePrivacy` resource bundle that CocoaPods adds to the app; Xcode includes it
+in the app's privacy report. It declares no tracking and no collected data: the library
+sends nothing to its authors, only the requests the app makes to the servers it
+chooses. It declares the two categories of required-reason APIs the library's bundled
+SQLite calls on the wallet database: file timestamps (`stat`, `fstat`, `lstat`; reason
+`C617.1`, files inside the app's containers) and disk space (`statfs`, `fstatfs`, which
+SQLite calls to read the file system type and read-only flag of the volume it writes
+to; reason `E174.1`). An app that keeps the wallet outside its containers, for example
+in a folder the user picked, adds reason `3B52.1` for file timestamps to its own
+manifest.
+
 Metro selects the React Native build through the package's `react-native` field and
 export condition. It contains no WebAssembly. The same JavaScript glue that drives the
 WebAssembly build calls the native library, which runs the same Rust core. Results,
