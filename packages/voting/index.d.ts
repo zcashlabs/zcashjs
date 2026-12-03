@@ -202,7 +202,8 @@ export interface Voting {
   signer(accountId: string, mnemonic: string | Uint8Array, passphrase?: string | Uint8Array): Promise<number>;
   /**
    * Rejects with `ABORTED` when `signal` aborts (or `CLOSED` when close() is called),
-   * once the round driver has stopped.
+   * once the round driver has stopped. The driver stops at its next checkpoint: a proof
+   * already running completes first.
    */
   advance(roundId: string, input?: {
     hotkeySecret?: Uint8Array; delegation?: Delegation; nowSeconds?: number; signal?: AbortSignal;

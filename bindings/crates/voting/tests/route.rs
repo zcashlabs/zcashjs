@@ -355,3 +355,69 @@ fn polled_channels_keep_runs_apart_and_drop_abandoned_requests() {
         );
     });
 }
+
+/// #297: cancelling a channel ends the driver's network waits at once: requests the host
+/// has not taken fail as never sent, one it is performing as possibly delivered, and later
+/// requests fail without reaching the host.
+#[test]
+fn a_cancelled_channel_fails_its_requests_at_once() {
+    use zcashjs_bindings_voting::route::{cancel, close, next_request, reply, Queue};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let route = Arc::new(HostRoute::new(Queue::new("run-cancel")));
+    let execute = |route: Arc<HostRoute<Queue>>, url: &'static str| async move {
+        let headers: Vec<(String, String)> = vec![];
+        route
+            .execute(
+                RouteRequest {
+                    method: http::Method::POST,
+                    url,
+                    headers: &headers,
+                    body: b"{}".to_vec(),
+                    timeout: Duration::from_secs(60),
+                    connect_timeout: None,
+                    max_response_bytes: 1024,
+                },
+                &|| {},
+            )
+            .await
+    };
+    runtime.block_on(async {
+        let taken = tokio::spawn(execute(Arc::clone(&route), "https://a.example/taken"));
+        let waiting = tokio::spawn(execute(Arc::clone(&route), "https://a.example/waiting"));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let (id, request) = next_request("run-cancel").expect("the first request");
+        assert_eq!(request.url, "https://a.example/taken");
+        let started = std::time::Instant::now();
+        cancel("run-cancel");
+        let taken = taken.await.unwrap().unwrap_err();
+        let waiting = waiting.await.unwrap().unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(taken.phase, RoutePhase::AfterDispatch, "{taken:?}");
+        assert_eq!(waiting.phase, RoutePhase::BeforeDispatch, "{waiting:?}");
+        assert!(next_request("run-cancel").is_none());
+        assert!(
+            !reply(
+                "run-cancel",
+                id,
+                Ok(RouteResponse {
+                    status: 200,
+                    headers: vec![],
+                    body: vec![]
+                })
+            ),
+            "a late answer finds no waiter"
+        );
+        let later = execute(Arc::clone(&route), "https://a.example/later")
+            .await
+            .unwrap_err();
+        assert_eq!(later.phase, RoutePhase::BeforeDispatch);
+        assert!(
+            next_request("run-cancel").is_none(),
+            "never handed to the host"
+        );
+        close("run-cancel");
+    });
+}

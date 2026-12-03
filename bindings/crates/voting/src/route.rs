@@ -134,7 +134,8 @@ impl HostFetch for Offline {
 /// on its own thread, performs each request with `fetch`. Channels keep runs apart, so
 /// one voter's requests are never performed through another's `fetch` (#109). A
 /// request whose waiter is gone (its deadline passed, or its run ended) is dropped, not
-/// performed; a late answer finds no waiter and is dropped too.
+/// performed; a late answer finds no waiter and is dropped too. A cancelled channel
+/// ([`cancel`]) fails its waiting requests at once and refuses new ones (#297).
 #[derive(Clone, Debug)]
 pub struct Queue {
     channel: String,
@@ -153,6 +154,7 @@ type Reply = tokio::sync::oneshot::Sender<Result<RouteResponse, HostFailure>>;
 
 #[derive(Default)]
 struct Pending {
+    cancelled: bool,
     next: u64,
     waiting: std::collections::VecDeque<(u64, HostRequest)>,
     replies: std::collections::BTreeMap<u64, Reply>,
@@ -171,6 +173,11 @@ impl HostFetch for Queue {
         {
             let mut channels = channels();
             let pending = channels.entry(self.channel.clone()).or_default();
+            if pending.cancelled {
+                return Box::pin(async {
+                    Err(HostFailure::BeforeDispatch("the run was cancelled".into()))
+                });
+            }
             pending.next += 1;
             let id = pending.next;
             pending.waiting.push_back((id, request));
@@ -214,4 +221,28 @@ pub fn reply(channel: &str, id: u64, outcome: Result<RouteResponse, HostFailure>
 /// Ends `channel`: its unanswered requests are dropped and never performed.
 pub fn close(channel: &str) {
     channels().remove(channel);
+}
+
+/// Cancels `channel` (#297): requests the host has not taken fail as never sent,
+/// requests it is performing fail as possibly delivered (their answers are dropped),
+/// and later requests fail at once, so a driver waiting on the network stops waiting.
+/// The channel stays cancelled until [`close`].
+pub fn cancel(channel: &str) {
+    let (waiting, replies) = {
+        let mut channels = channels();
+        let pending = channels.entry(channel.to_string()).or_default();
+        pending.cancelled = true;
+        (
+            std::mem::take(&mut pending.waiting),
+            std::mem::take(&mut pending.replies),
+        )
+    };
+    let untaken: std::collections::BTreeSet<u64> = waiting.iter().map(|(id, _)| *id).collect();
+    for (id, reply) in replies {
+        let _ = reply.send(Err(if untaken.contains(&id) {
+            HostFailure::BeforeDispatch("the run was cancelled".into())
+        } else {
+            HostFailure::AfterDispatch("the run was cancelled".into())
+        }));
+    }
 }

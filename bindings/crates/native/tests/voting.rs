@@ -320,6 +320,83 @@ fn the_driver_runs_while_the_owner_thread_is_busy() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// #297: `voting_cancel` stops a running driver; closing its database cancels it and
+/// waits for it to end; a channel is never driven twice at once.
+#[test]
+fn drivers_are_cancelled_and_closing_waits_for_them() {
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "zcashjs-native-voting-cancel-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("voting.db");
+    let database = match call(
+        runtime,
+        "voting_open",
+        &[s(path.to_str().unwrap()), s("wallet-1"), Value::None],
+    )
+    .unwrap()
+    {
+        Value::U32(handle) => handle,
+        other => panic!("{other:?}"),
+    };
+    register_and_ballot(runtime, database);
+    let args = |channel: &str| {
+        vec![
+            Value::U32(database),
+            s("testnet"),
+            s(SOURCE),
+            b(STATIC),
+            b(DYNAMIC),
+            s(ROUND_ID),
+            b(ROUND),
+            Value::None,
+            s(&format!(r#"{{"channel":"{channel}"}}"#)),
+        ]
+    };
+    assert_eq!(
+        call(0, "voting_cancel", &[s("cancel-none")]).unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        call(0, "voting_advance_result", &[s("cancel-none")]).unwrap_err(),
+        "STALE_HANDLE"
+    );
+    // A cancelled driver ends; cancelling one that has ended finds nothing.
+    call(runtime, "voting_advance", &args("cancel-a")).unwrap();
+    let cancelled = std::time::Instant::now();
+    let _ = call(0, "voting_cancel", &[s("cancel-a")]).unwrap();
+    let _ = finish("cancel-a");
+    eprintln!(
+        "the cancelled driver ended {:?} after voting_cancel",
+        cancelled.elapsed()
+    );
+    assert_eq!(
+        call(0, "voting_cancel", &[s("cancel-a")]).unwrap(),
+        Value::Bool(false)
+    );
+    // voting_close cancels a driver still running on its database and returns only once
+    // it has ended; a channel whose outcome is not yet taken is never driven again.
+    call(runtime, "voting_advance", &args("cancel-b")).unwrap();
+    assert_eq!(
+        call(runtime, "voting_advance", &args("cancel-b")).unwrap_err(),
+        "INVALID_ARGUMENT",
+        "a channel already driven"
+    );
+    call(runtime, "voting_close", &[Value::U32(database)]).unwrap();
+    assert!(
+        !matches!(
+            call(0, "voting_advance_result", &[s("cancel-b")]).unwrap_or(Value::Bool(true)),
+            Value::None
+        ),
+        "the driver had ended when voting_close returned"
+    );
+    zcashjs_bindings_native::runtime_destroy(runtime);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn host_replies_are_validated() {
     assert_eq!(

@@ -405,8 +405,7 @@ with the round's `status` and, in `unmet`, what the driver would otherwise have 
 for. A finalized or failed round is not driven at all.
 
 The driver runs on a thread of its own, not on the wallet's: `sync`, balances and sends
-go on while it proves. It reads the wallet through read-only connections. Closing the
-wallet while a run is in progress waits for the driver to stop.
+go on while it proves. It reads the wallet through read-only connections.
 
 The driver judges the round's phase by the system clock. `nowSeconds` (Unix seconds)
 replaces that clock for one run, for tests that drive a round through its phases; omit
@@ -424,8 +423,24 @@ export function advanceUntilStopped(voting: Voting, roundId: string, hotkeySecre
 }
 ```
 
+Stopping cancels the driver in the engine:
+
+- Requests in flight are aborted through their `fetch` signal, and the driver never
+  sends another.
+- The driver stops at its next checkpoint: between proofs, between steps, and in any
+  wait. A proof already running is not interrupted. It completes first, and its result
+  is kept for the next run.
+- So `advance` rejects within moments when the driver is between proofs or waiting on
+  the network. During a proof, it rejects when that proof ends. zcash_voting's own
+  timings on a desktop are up to about 8 s for a delegation proof and about 6.5 s for a
+  vote proof. A phone is likely several times slower.
+
+Closing the wallet while a run is in progress cancels the driver the same way, and
+`wallet.close()` waits for the driver to stop.
+
 `voting.close()` stops every running `advance()`; those calls reject with `CLOSED`. It
-waits for every call in flight to end, then closes the voting database. Calls still
+waits for every call in flight to end, so for a run that is proving, until the proof
+ends. Then it closes the voting database. Calls still
 waiting (on a round fetch, say) when it runs, and later calls, reject with `CLOSED`.
 Calling `close()` again returns the first call's promise. Closing the wallet closes its
 voting database too; `voting.close()` after that (or after the engine closed) still
@@ -588,10 +603,12 @@ On React Native:
   from the last saved step.
 - **Leaving the foreground mid-proof.** The OS suspends the app within seconds (iOS) or
   may stop it later (Android). On iOS, `UIApplication.beginBackgroundTask` buys about 30
-  seconds, enough to abort and let the driver stop cleanly, not to finish a proof. On
-  Android, a foreground service with a visible notification keeps the process running
-  while a long vote is proved, if the app wants voting to continue in the background.
-  Otherwise ask the voter to keep the app open until the vote is cast.
+  seconds to abort. That is not enough to finish a run, and maybe not enough for the
+  driver to stop: it stops once the proof in progress ends, which can take longer than
+  that on a slow phone (see [The round driver](#the-round-driver)). Durable state is safe
+  either way. On Android, a foreground service with a visible notification keeps the
+  process running while a long vote is proved, if the app wants voting to continue in
+  the background. Otherwise ask the voter to keep the app open until the vote is cast.
 - **Shares while backgrounded.** Schedule a background task: `BGTaskScheduler`
   (`BGAppRefreshTask`) on iOS and `WorkManager` periodic work on Android, for example
   through Expo's `expo-background-task`. The system picks when it runs (on Android at
