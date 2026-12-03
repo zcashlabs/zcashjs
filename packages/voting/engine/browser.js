@@ -22,14 +22,16 @@ const once = (target, label) => new Promise((resolve, reject) => {
 });
 
 /**
- * Starts the engine. `wasm`: the engine module (URL, Response or bytes); `directory`:
- * the OPFS directory the engine sees as `/`.
+ * Starts the engine. `wasm`: the engine module (URL, Response or bytes), by default
+ * the one this package ships; `directory`: the OPFS directory the engine sees as `/`.
  */
-export async function createEngine(options) {
+export async function createEngine(options = {}) {
   const invalid = message => engineError('INVALID_ARGUMENT', `createEngine: ${message}`);
-  if (typeof options !== 'object' || options === null) throw invalid('pass { wasm, directory }');
-  const { wasm, directory = 'zcash-voting', maximumPages = 16384, initialPages } = options;
-  if (wasm === undefined || wasm === null) throw invalid('`wasm`, the engine module, is required');
+  if (typeof options !== 'object' || options === null) throw invalid('pass { directory } or nothing');
+  const { wasm = new URL('./engine.wasm', import.meta.url), directory = 'zcash-voting', maximumPages = 16384, initialPages } = options;
+  if (!(typeof wasm === 'string' || [URL, Response, Uint8Array, ArrayBuffer, WebAssembly.Module].some(type => wasm instanceof type))) {
+    throw invalid('`wasm` must be a URL, Response, Uint8Array, ArrayBuffer or WebAssembly.Module');
+  }
   if (typeof directory !== 'string' || directory === '') throw invalid('`directory` must be a non-empty string');
   if (!globalThis.crossOriginIsolated) {
     throw new Error('The voting engine needs cross-origin isolation (COOP and COEP headers) for shared memory.');

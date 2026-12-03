@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { createEngine } from '../../packages/voting/engine/node.js';
@@ -39,9 +40,18 @@ test('createEngine refuses bad options with INVALID_ARGUMENT (#153)', async t =>
   writeFileSync(file, '');
   const wasm = module();
   for (const options of [undefined, null, { wasm }, { wasm, root: '' }, { wasm, root: file }, { wasm, root: join(root, 'missing') },
-    { root }, { wasm: 42, root }, { wasm, root, maximumPages: 0 }, { wasm, root, maximumPages: 1.5 }]) {
+    { wasm: null, root }, { wasm: 42, root }, { wasm, root, maximumPages: 0 }, { wasm, root, maximumPages: 1.5 }]) {
     await assert.rejects(createEngine(options), { code: 'INVALID_ARGUMENT' }, JSON.stringify(options));
   }
+});
+
+test('wasm defaults to the engine/engine.wasm the package ships (#144)', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'voting-engine-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bundled = fileURLToPath(new URL('../../packages/voting/engine/engine.wasm', import.meta.url));
+  // Without a packed engine the default fails to read that file; with one, the engine starts.
+  const failure = await createEngine({ root }).then(engine => engine.close(), error => error);
+  if (failure) assert.equal(failure.path, bundled, failure.message);
 });
 
 test('createEngine takes ArrayBuffer bytes and keeps memory within the declared maximum (#153)', async t => {

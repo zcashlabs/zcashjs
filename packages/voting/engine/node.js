@@ -31,13 +31,14 @@ export function instantiate({ module, memory, root, shared, threads }, spawn) {
 }
 
 /**
- * Starts the engine. `wasm`: the engine module (path, URL or bytes); `root`: the
- * directory the engine sees as `/`, holding its wallets and voting databases.
+ * Starts the engine. `wasm`: the engine module (path, URL or bytes), by default the
+ * one this package ships; `root`: the directory the engine sees as `/`, holding its
+ * wallets and voting databases.
  */
 export async function createEngine(options) {
   const invalid = message => engineError('INVALID_ARGUMENT', `createEngine: ${message}`);
-  if (typeof options !== 'object' || options === null) throw invalid('pass { wasm, root }');
-  const { wasm, root, maximumPages = 16384 } = options;
+  if (typeof options !== 'object' || options === null) throw invalid('pass { root }');
+  const { wasm = new URL('./engine.wasm', import.meta.url), root, maximumPages = 16384 } = options;
   if (typeof root !== 'string' || root === '') throw invalid('`root`, the directory the engine sees as /, is required');
   if (!(await stat(root).catch(() => undefined))?.isDirectory()) throw invalid(`\`root\` ${root} is not a directory`);
   const bytes = wasm instanceof Uint8Array ? wasm : wasm instanceof ArrayBuffer ? new Uint8Array(wasm)

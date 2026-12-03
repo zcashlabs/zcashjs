@@ -38,18 +38,16 @@ whose paths are inside the engine's own file system.
 
 ## Start the engine on Node
 
-`engine.wasm` (about 32 MB) ships in `@zcashlabs/zcash.js-voting` and is exported as
-`@zcashlabs/zcash.js-voting/engine.wasm`. The package's `native-build.json` records its
+`engine.wasm` (about 34 MB) ships in `@zcashlabs/zcash.js-voting` as `engine/engine.wasm`,
+and `createEngine` loads it by default. The package's `engine/build.json` records its
 SHA-256 and the `bindings/` revision it was built from.
 
 ```js
-import { fileURLToPath } from 'node:url';
 import { createWalletClient } from '@zcashlabs/zcash.js';
 import { createEngine } from '@zcashlabs/zcash.js-voting/engine';
 import { createVoting } from '@zcashlabs/zcash.js-voting';
 
 const engine = await createEngine({
-  wasm: fileURLToPath(import.meta.resolve('@zcashlabs/zcash.js-voting/engine.wasm')),
   root: '/var/lib/my-app/zcash', // an existing directory; the engine sees it as `/`
 });
 const wallet = await createWalletClient(endpoint, {
@@ -60,8 +58,11 @@ const wallet = await createWalletClient(endpoint, {
 const voting = await createVoting(wallet, { engine, config, network: 'testnet', walletId: 'main' });
 ```
 
-`createEngine` returns a promise on Node and in browsers; await it. `wasm` is a path, a
-`file:` URL, a `Uint8Array` or an `ArrayBuffer`. `root` must be an existing directory.
+`createEngine` returns a promise on Node and in browsers; await it. `root` must be an
+existing directory. The optional `wasm` loads the engine from elsewhere: a path, a `file:`
+URL, a `Uint8Array` or an `ArrayBuffer`. The bundled file is also exported as
+`@zcashlabs/zcash.js-voting/engine.wasm`, for example
+`fileURLToPath(import.meta.resolve('@zcashlabs/zcash.js-voting/engine.wasm'))`.
 Bad options reject with `INVALID_ARGUMENT`. The optional `maximumPages` is capped at the
 module's declared maximum memory.
 
@@ -75,7 +76,6 @@ its own root.
 import { createEngine } from '@zcashlabs/zcash.js-voting/engine';
 
 const engine = await createEngine({
-  wasm: new URL('@zcashlabs/zcash.js-voting/engine.wasm', import.meta.url),
   directory: 'zcash-voting', // the OPFS directory the engine sees as `/` (the default)
 });
 ```
@@ -87,10 +87,11 @@ The browser engine needs:
   `new Worker(new URL('./x.js', import.meta.url), { type: 'module' })`. webpack 5 and Vite
   handle both without configuration. Plain rolldown or Rollup need a worker plugin.
   Without a bundler, the bare `engine-host` import does not resolve.
-- **The engine module as an asset.** Pass `engine.wasm` as a URL, a `Response`, bytes or a
-  compiled `WebAssembly.Module`. With a bundler, `new URL('@zcashlabs/zcash.js-voting/engine.wasm', import.meta.url)`
-  emits it. With Vite you can also `import wasm from '@zcashlabs/zcash.js-voting/engine.wasm?url'`.
-  Or copy the file to your static assets and pass its URL.
+- **The engine module as an asset.** By default the engine loads the `engine.wasm` it
+  ships through `new URL('./engine.wasm', import.meta.url)`, which webpack 5 and Vite emit
+  as an asset. To serve it yourself, pass `wasm`: a URL, a `Response`, bytes or a compiled
+  `WebAssembly.Module`. The file is exported as `@zcashlabs/zcash.js-voting/engine.wasm`;
+  with Vite you can `import wasm from '@zcashlabs/zcash.js-voting/engine.wasm?url'`.
 - **Cross-origin isolation.** Engine threads share WebAssembly memory, which needs
   `SharedArrayBuffer`. Serve the page with `Cross-Origin-Opener-Policy: same-origin` and
   `Cross-Origin-Embedder-Policy: require-corp` (or `credentialless`). Without it,

@@ -79,8 +79,8 @@ docs/.vitepress/dist/
 __pycache__/
 *.pyc
 
-# The voting engine scripts/build-voting-package.js copies into packages/voting:
-# published, never committed.
-/packages/voting/engine.wasm
-/packages/voting/native-build.json
+# The voting engine scripts/build-voting-package.js copies into packages/voting at
+# prepack: packed, never committed.
+/packages/voting/engine/engine.wasm
+/packages/voting/engine/build.json
 /packages/voting/licenses/
