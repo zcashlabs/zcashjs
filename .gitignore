@@ -22,6 +22,8 @@ pnpm-debug.log*
 /wasm-pkg/
 /pkg/
 *.wasm.map
+/packages/voting/engine/engine.wasm
+/packages/voting/engine/build.json
 
 # Local environment and secret material; examples must contain placeholders only
 .env

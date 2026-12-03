@@ -21,10 +21,10 @@ const once = (target, label) => new Promise((resolve, reject) => {
 });
 
 /**
- * Starts the engine. `wasm`: the engine module (URL, Response or bytes); `directory`:
- * the OPFS directory the engine sees as `/`.
+ * Starts the engine. `wasm`: the engine module (URL, Response or bytes), by default
+ * the one this package ships; `directory`: the OPFS directory the engine sees as `/`.
  */
-export async function createEngine({ wasm, directory = 'zcash-voting', maximumPages = 16384, initialPages }) {
+export async function createEngine({ wasm = new URL('./engine.wasm', import.meta.url), directory = 'zcash-voting', maximumPages = 16384, initialPages } = {}) {
   if (!globalThis.crossOriginIsolated) {
     throw new Error('The voting engine needs cross-origin isolation (COOP and COEP headers) for shared memory.');
   }

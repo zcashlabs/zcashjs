@@ -2,8 +2,10 @@
 
 ## 1.0.0-rc.2
 
-Packaging only; the code is unchanged from 1.0.0-rc.1.
-
+- `@zcashlabs/zcash.js-voting` now ships the voting engine (`engine/engine.wasm`, the
+  `wasm32-wasip1-threads` build), so voting on Node and in browsers no longer needs a Rust
+  build. `createEngine`'s `wasm` option is optional and defaults to it. `engine/build.json`
+  records the engine's native revision and SHA-256.
 - The packages carry this complete changelog and their `next` publish configuration.
 
 ## 1.0.0-rc.1
