@@ -202,6 +202,13 @@ them into one. Then pass `proving: nativeProving({ directory })`. The native lib
 checks each file's length and SHA-256 when a proof needs it, and the parameters never
 pass through JavaScript.
 
+Give `downloadProvingParameters` a streaming `fetch` such as `expo/fetch`. Its chunks go
+straight to the file. React Native's default `fetch` cannot stream: it hands over each
+file whole (about 47 MB for the spend parameters) as base64 text, which is decoded and
+copied again, so the JavaScript heap peaks well above 100 MB, enough to end the app on a
+low-memory Android device. Its `signal` cancels the download with `ABORTED` and leaves no
+partial file.
+
 `nativeProving` and `downloadProvingParameters` are exported from every entry but work
 only on React Native. On Node and in browsers `downloadProvingParameters` fails with
 `RUNTIME_UNAVAILABLE`, and `nativeProving(...)` returns options without error, but a
@@ -221,6 +228,21 @@ React Native 0.88). On Node, an `AbortSignal` wrapped in a `Proxy` is refused wi
 SDK combines signals itself instead of calling `AbortSignal.any`: React Native 0.87 and
 later implement it in JavaScript and keep every combined signal reachable from its
 sources until one aborts, so each wallet call would stay in memory until `close()`.
+
+The React Native build installs these globals when the engine lacks them or has a
+nonconforming one. They are app-wide, so other code in the app sees them too:
+
+- `Symbol.asyncIterator` (Hermes has none), as `Symbol.for('Symbol.asyncIterator')`.
+- `TextDecoder` (UTF-8 with `fatal`, `ignoreBOM` and `stream`, and windows-1252 for the
+  `ascii`, `latin1` and `windows-1252` labels) and `TextEncoder`.
+- `structuredClone`, for the plain data the SDK passes.
+- On React Native 0.86 and older, whose `abort-controller` polyfill predates abort
+  reasons: `AbortController.prototype.abort` is wrapped to record the reason, and
+  `AbortSignal.prototype.reason`, `AbortSignal.prototype.throwIfAborted` and
+  `AbortSignal.abort` are added.
+
+The native package also replaces React Native's partial `URL` and `URLSearchParams` with
+`react-native-url-polyfill` when it loads.
 
 The repository's [Expo example](https://github.com/zcashlabs/zcashjs/tree/main/examples/react-native)
 runs offline checks on a device: viewing keys, memory and encrypted wallets, and reopening.
@@ -361,6 +383,13 @@ Queries work with it, but block streams need a streaming implementation such as
 (`npx install-expo-modules@latest`, then `npx expo install expo`). Any `fetch` works whose
 responses have a `ReadableStream` `body` that yields `Uint8Array` chunks.
 
+The SDK asks `fetch` not to follow redirects (`redirect: 'error'`). React Native's
+default `fetch` ignores that and follows them natively. The SDK then refuses the
+response, with `TRANSPORT_ERROR`, when the `fetch` reports a redirect (`redirected`) or a
+final `url` other than the one requested; the default `fetch` reports the final URL. A
+custom `fetch` that follows redirects and reports neither cannot be checked: configure
+the endpoint's final URL. The native gRPC transport does not follow redirects.
+
 A fetch that cannot stream buffers each response in full before the SDK sees it. The
 SDK refuses a declared `Content-Length` over the transport's limit before reading, and
 checks the size after buffering. But a hostile server that omits the length can still
@@ -372,6 +401,11 @@ lightwalletd answers fails with `PROTOCOL_MISMATCH` and `detail: 'NATIVE_GRPC_EN
 remove `transportOptions.fetch`. A native request that a gRPC-Web-only server answers
 fails with `PROTOCOL_MISMATCH` and `detail: 'GRPC_WEB_ENDPOINT'`: pass a streaming
 `fetch`.
+
+Finish or `return()` the light client's streams (a `for await` loop that ends or
+`break`s does this). Hermes has no `FinalizationRegistry`, so the SDK cannot notice a
+dropped iterator. Instead it cancels a native stream that has gone unread for 5 minutes,
+which closes its connection stream; reading it after that fails with `TIMEOUT`.
 
 ## Current limits
 

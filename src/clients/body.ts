@@ -14,6 +14,29 @@ export function streamingUnavailable() {
     'Streaming responses require a fetch implementation with ReadableStream bodies (transportOptions.fetch).');
 }
 
+/**
+ * The SDK asks fetch for `redirect: 'error'`, but React Native's default fetch (XHR) follows
+ * redirects natively and ignores it. Refuse a response the platform reports as redirected,
+ * or whose final URL differs from the requested one, where the fetch exposes them (#303).
+ */
+export function refuseRedirect(response: Response, requested: string): void {
+  let redirected = false;
+  try {
+    const final: unknown = response.url;
+    redirected = response.redirected === true
+      || (typeof final === 'string' && final !== '' && withoutHash(final) !== withoutHash(requested));
+  } catch { /* A response without usable fields cannot report a redirect. */ }
+  if (redirected) {
+    throw failure('TRANSPORT_ERROR', 'transport', 'configure',
+      'The endpoint answered with a redirect, which the SDK refuses: configure the final URL.');
+  }
+}
+function withoutHash(url: string): string {
+  const parsed = new URL(url);
+  parsed.hash = '';
+  return parsed.href;
+}
+
 function overLimit() {
   return failure('RESOURCE_LIMIT', 'transport', 'configure', 'Response exceeds the configured byte limit.');
 }

@@ -85,7 +85,10 @@ export interface TransportOptions {
   /** Optional fetch implementation (default: global fetch at request time). Light-client
    * streams over gRPC-Web need ReadableStream response bodies; in React Native pass a
    * streaming fetch such as `expo/fetch`. It must honor `signal`, `credentials: 'omit'`
-   * and `redirect: 'error'`.
+   * and `redirect: 'error'`. React Native's default fetch ignores `redirect` and follows
+   * redirects natively: the SDK then refuses a response whose `redirected` flag or final
+   * `url` shows a redirect (TRANSPORT_ERROR), but a fetch that reports neither cannot be
+   * checked.
    */
   readonly fetch?: typeof fetch;
 }

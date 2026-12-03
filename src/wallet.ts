@@ -264,15 +264,19 @@ export async function createWalletClient(
       if (stopped.signal.aborted) throw closed();
       runtimeOwner.session.check();
     };
+    const callAborted = () => failure('ABORTED', 'runtime', 'none', 'Wallet operation aborted.');
+    // Every method returns a promise that rejects, never throwing synchronously (#303).
     function call<A extends Op, R>(method: (args: A) => Promise<R>, defaults = false): (args: A) => Promise<R> {
       return (args) => {
-        check();
-        const original = defaults && args === undefined ? {} : args;
-        const owned = callInput(original as A);
-        admitSignal(owned.signal);
-        const work = operation(anySignal(owned.signal ? [owned.signal, stopped.signal] : [stopped.signal]));
+        let work: ReturnType<typeof operation> | undefined;
         let result: Promise<R>;
         try {
+          check();
+          const original = defaults && args === undefined ? {} : args;
+          const owned = callInput(original as A);
+          admitSignal(owned.signal);
+          work = operation(anySignal(owned.signal ? [owned.signal, stopped.signal] : [stopped.signal]),
+            undefined, callAborted);
           work.check();
           if (active.size >= runtime.maxQueuedJobs) {
             throw failure(
@@ -284,13 +288,14 @@ export async function createWalletClient(
           }
           result = Promise.resolve(method({ ...owned, signal: work.signal }));
         } catch (error) {
-          work.close();
-          throw error;
+          work?.close();
+          return Promise.reject(error);
         }
+        const settled = work;
         active.add(result);
         void result.finally(() => {
           active.delete(result);
-          work.close();
+          settled.close();
         }).catch(() => { });
         return result;
       };

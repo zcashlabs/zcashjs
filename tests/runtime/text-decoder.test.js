@@ -40,6 +40,11 @@ test('fallback decoder handles large inputs, ASCII labels and invalid labels', (
   const text = 'é€𝄞a'.repeat(50000);
   assert.equal(new FallbackTextDecoder('utf-8', { fatal: true }).decode(new TextEncoder().encode(text)), text);
   assert.equal(new FallbackTextDecoder('ascii', { fatal: true }).decode(Uint8Array.of(104, 105)), 'hi');
+  // WHATWG maps these labels to windows-1252, which differs from latin1 in 0x80-0x9F (#303).
+  const every = Uint8Array.from({ length: 256 }, (_, i) => i);
+  for (const label of ['ascii', 'latin1', 'windows-1252']) {
+    assert.equal(new FallbackTextDecoder(label).decode(every), new TextDecoder(label).decode(every), label);
+  }
   assert.equal(new FallbackTextDecoder().decode(), '');
   assert.equal(new FallbackTextDecoder().decode(new TextEncoder().encode('ok').buffer), 'ok');
   assert.throws(() => new FallbackTextDecoder('utf-16le'), RangeError);

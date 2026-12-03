@@ -98,3 +98,25 @@ test('gRPC-Web refuses a declared oversized buffered body before reading it (#11
   await assert.rejects(transport.unary({ method: 'GetLatestBlock', request: new Uint8Array([1]) }), { code: 'RESOURCE_LIMIT' });
   assert.equal(read, false, 'the body was never buffered');
 });
+
+// React Native's default fetch ignores redirect: 'error' and follows redirects natively;
+// the response's redirected flag or final URL gives it away (#303).
+test('a followed redirect is refused where the fetch reports it', async () => {
+  const redirect = /redirect/;
+  const rpc = id => JSON.stringify({ jsonrpc: '2.0', id, result: 'X' }).replace('"X"', '{"blocks":12}');
+  const following = (text, headers, extra) => {
+    const { fetcher } = bufferedFetch(text, headers);
+    return async (url, init) => ({ ...await fetcher(url, init), ...extra(String(url)) });
+  };
+  for (const extra of [() => ({ url: 'https://elsewhere.invalid/' }), url => ({ url, redirected: true })]) {
+    const rpcTransport = http.httpTransport('https://rpc.invalid/', rpcOptions({ fetch: following(rpc, {}, extra) }));
+    await assert.rejects(http.readRpc(rpcTransport, 'getblockchaininfo', []), error => error.code === 'TRANSPORT_ERROR' && redirect.test(error.message));
+    const web = grpcWeb.createGrpcWebByteTransport('https://light.invalid', { timeoutMs: 1000, fetch: following(good(), { 'content-type': media }, extra) });
+    await assert.rejects(web.unary({ method: 'GetLatestBlock', request: new Uint8Array([8, 1]) }), error => error.code === 'TRANSPORT_ERROR' && redirect.test(error.message));
+  }
+  // The requested URL itself (as a fetch reports it, without a fragment) is no redirect.
+  const same = http.httpTransport('https://rpc.invalid', rpcOptions({ fetch: following(rpc, {}, url => ({ url, redirected: false })) }));
+  assert.equal((await http.readRpc(same, 'getblockchaininfo', [])).blocks.text, '12');
+  const web = grpcWeb.createGrpcWebByteTransport('https://light.invalid', { timeoutMs: 1000, fetch: following(good(), { 'content-type': media }, url => ({ url })) });
+  assert.deepEqual([...await web.unary({ method: 'GetLatestBlock', request: new Uint8Array([8, 1]) })], [8, 1]);
+});

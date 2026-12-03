@@ -12,6 +12,17 @@ import { checks } from '../../../examples/react-native/checks/index.js';
 const directory = globalThis.__hostScratch;
 (async () => {
   const results = { engine: typeof HermesInternal === 'object' ? 'hermes' : 'other', wasm: typeof WebAssembly };
+  results.abortApi = typeof AbortSignal.any === 'function' ? 'react-native' : 'abort-controller';
+  // Without the native package's transport: RUNTIME_UNAVAILABLE, not INVALID_ARGUMENT (#302).
+  const transport = globalThis.__zakuraNative;
+  delete globalThis.__zakuraNative;
+  const code = promise => promise.then(() => 'resolved', error => error?.code);
+  try {
+    results.missingNative = [await code(sdk.defineNetwork('testnet')),
+      await code(sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', storage: { kind: 'memory' } }))];
+  } finally {
+    globalThis.__zakuraNative = transport;
+  }
   results.viewing = await viewingChecks(sdk);
   results.birthday = await birthdayChecks(sdk);
   results.pczt = await pcztChecks(sdk);
@@ -19,6 +30,7 @@ const directory = globalThis.__hostScratch;
   const lines = [];
   await checks(sdk, directory, line => lines.push(line));
   results.example = lines;
+  results.abortAnyCalls = globalThis.__abortAnyCalls;
   console.log(JSON.stringify(results));
   globalThis.__hostDone = true;
 })().catch(error => {
