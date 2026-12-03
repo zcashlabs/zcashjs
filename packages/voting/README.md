@@ -89,7 +89,8 @@ Byte inputs must be `Uint8Array`s: `hotkeySecret` (64 bytes) and every `treeStat
 the system clock, which decides the round's phase; omit it outside tests.
 
 `advance(roundId, { signal })` rejects with `ABORTED` once the driver has stopped. `close()` stops running
-`advance()` calls (they reject with `CLOSED`), waits for them, then closes the voting database. The `signal`
+`advance()` calls (they reject with `CLOSED`), waits for every call in flight, then closes the voting database;
+calls still waiting when it runs, and later calls, reject with `CLOSED`. The `signal`
 option of `createVoting` covers only its own config fetches. Every call that can wait on the network takes a
 `signal` and rejects with `ABORTED` when it aborts: `round(roundId, { signal })`, `ballot(roundId, choices, { signal })`,
 `input.signal` for `eligibility` and `setupBundles`, `advance(roundId, { signal })` and `resolveAnchor({ …, signal })`.
@@ -111,7 +112,6 @@ Errors carry a `code`:
 | `CLOSED` | Voting, the wallet or the engine was closed. |
 | `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked; later calls on that runtime fail with `DOMAIN_INVALID`. |
-| `STALE_HANDLE` | A call reached the engine after `close()` had closed the voting database. |
 | `VOTING_FAILED` | Any other engine failure; the message is the engine's text. |
 
 `signer()` runs on the wallet's key authority and can also reject with the wallet's own codes.
