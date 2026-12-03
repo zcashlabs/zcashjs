@@ -234,3 +234,96 @@ for (const requests of [false, true]) {
   });
 }
 
+// zcash_voting's helper delivery puts many requests in flight at once, each waiting only
+// until its own deadline: here 16 helper posts of 500 ms each, with a 2 s deadline (#294).
+function burstEngine({ count = 16, deadlineMs = 2000 } = {}) {
+  const queued = [], late = [], calls = [];
+  let replies = 0, allReplied;
+  const done = new Promise(resolve => { allReplied = resolve; });
+  const engine = scriptedEngine({ advance: async (_context, cancelled) => {
+    const started = Date.now();
+    for (let id = 1; id <= count; id++) {
+      queued.push({ id, at: Date.now(), request: { id, method: 'POST', url: `https://helper.invalid/share/${id}`, headers: [],
+        body: '7b7d', timeoutMs: deadlineMs, maxResponseBytes: 1024 } });
+    }
+    await Promise.race([done, cancelled]);
+    return ok({ quiescence: { kind: 'idle' }, elapsedMs: Date.now() - started });
+  } });
+  const sent = new Map();
+  const start = engine.start;
+  engine.start = async (runtime, name, args) => {
+    calls.push(name);
+    if (name === 'voting_host_next') {
+      const next = queued.shift();
+      if (!next) return ok();
+      sent.set(next.id, next.at);
+      return ok(next.request);
+    }
+    if (name === 'voting_host_reply') {
+      const [, id] = decodeArgs(args);
+      if (Date.now() - sent.get(Number(id)) > deadlineMs) late.push(Number(id));
+      if (++replies === count) allReplied();
+      return Uint8Array.of(0, 4, 1);
+    }
+    return start(runtime, name, args);
+  };
+  return { engine, late, calls };
+}
+function slowFetch(ms, stats) {
+  return async (url, init) => {
+    if (!url.startsWith('https://helper.invalid')) return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) };
+    stats.started++;
+    stats.max = Math.max(stats.max, ++stats.active);
+    try {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, ms);
+        init.signal.addEventListener('abort', () => { clearTimeout(timer); stats.aborted++; reject(new Error('aborted')); });
+      });
+      return new Response('{}');
+    } finally { stats.active--; }
+  };
+}
+
+test('advance() performs the engine\'s requests concurrently, each answered within its deadline (#294)', async () => {
+  const { engine, late } = burstEngine();
+  const stats = { active: 0, max: 0, started: 0, aborted: 0 };
+  const voting = await openVoting(engine, { fetch: slowFetch(500, stats) });
+  const started = Date.now();
+  const report = await voting.advance('aa'.repeat(32));
+  const totalMs = Date.now() - started;
+  assert.equal(report.quiescence.kind, 'idle');
+  assert.equal(stats.started, 16);
+  assert.ok(stats.max > 1, `at most ${stats.max} request in flight`);
+  assert.deepEqual(late, [], 'no reply past its deadline');
+  assert.ok(totalMs < 2000, `${totalMs} ms`);
+});
+
+test('options.maxConcurrentRequests caps the requests in flight (#294)', async () => {
+  const { engine, late } = burstEngine({ count: 8, deadlineMs: 10_000 });
+  const stats = { active: 0, max: 0, started: 0, aborted: 0 };
+  const voting = await openVoting(engine, { fetch: slowFetch(50, stats), maxConcurrentRequests: 3 });
+  await voting.advance('aa'.repeat(32));
+  assert.equal(stats.max, 3);
+  assert.equal(stats.started, 8);
+  assert.deepEqual(late, []);
+  for (const bad of [0, 1.5, 257, '4']) {
+    await assert.rejects(openVoting(engine, { maxConcurrentRequests: bad }), { code: 'INVALID_ARGUMENT' });
+  }
+});
+
+test('a stopped advance() cancels the driver, aborts what is in flight and performs nothing more (#294, #297)', async () => {
+  const { engine, calls } = burstEngine({ count: 32, deadlineMs: 60_000 });
+  const stats = { active: 0, max: 0, started: 0, aborted: 0 };
+  const voting = await openVoting(engine, { fetch: slowFetch(60_000, stats) });
+  const controller = new AbortController();
+  const running = voting.advance('aa'.repeat(32), { signal: controller.signal });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(stats.started, 16, 'the default cap');
+  const stoppedAt = Date.now();
+  controller.abort();
+  await assert.rejects(running, { code: 'ABORTED' });
+  assert.ok(Date.now() - stoppedAt < 1000, `${Date.now() - stoppedAt} ms to stop`);
+  assert.equal(stats.aborted, 16, 'every request in flight was aborted');
+  assert.equal(stats.started, 16, 'nothing was performed after the stop');
+  assert.equal(calls.filter(name => name === 'voting_cancel').length, 1, 'the driver was cancelled once');
+});

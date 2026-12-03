@@ -208,6 +208,8 @@ export async function openVoting(wallet: WalletClient) {
 - `walletId` scopes this wallet's voting state within the database.
 - `fetch` replaces the global `fetch` for every request. `signal` cancels only
   `createVoting`'s own config fetches; later calls take their own signal.
+- `maxConcurrentRequests` (1 to 256, default 16) is how many of the round driver's
+  requests `advance` performs at once. See [The round driver](#the-round-driver).
 
 Every call that can wait on the network takes a `signal`, and rejects with `ABORTED`
 when it aborts:
@@ -405,7 +407,11 @@ with the round's `status` and, in `unmet`, what the driver would otherwise have 
 for. A finalized or failed round is not driven at all.
 
 The driver runs on a thread of its own, not on the wallet's: `sync`, balances and sends
-go on while it proves. It reads the wallet through read-only connections.
+go on while it proves. It reads the wallet through read-only connections. Its network
+requests go through your `fetch`, up to `maxConcurrentRequests` at once (default 16).
+Each request is answered as soon as it settles, before its own deadline. Lower the limit
+only if the network can't take that many parallel requests: the driver sends a vote's
+helper shares in parallel, and a share answered after its deadline is retried.
 
 The driver judges the round's phase by the system clock. `nowSeconds` (Unix seconds)
 replaces that clock for one run, for tests that drive a round through its phases; omit

@@ -34,6 +34,11 @@ export interface VotingOptions {
   signal?: AbortSignal;
   /** The engine the wallet runs on, on Node and browsers (`createEngine` from `@zcashlabs/zcash.js-voting/engine`). */
   engine?: Pick<EngineTransport, 'start'>;
+  /**
+   * How many of the round driver's network requests advance() performs at once, 1 to 256
+   * (default 16). The driver sends a vote's helper shares in parallel, each with its own deadline.
+   */
+  maxConcurrentRequests?: number;
 }
 
 export interface ProposalOption { index: number; label: string; description?: string }
