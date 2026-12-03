@@ -95,6 +95,10 @@ export interface BundleLayout {
   skipped_suffix_value_zatoshi: number;
 }
 
+/**
+ * Every call that takes a `roundId` requires 64 lowercase hex characters (a `roundId` from
+ * `rounds()`), and rejects anything else with `INVALID_ARGUMENT` before any request.
+ */
 export interface Voting {
   rounds(): readonly { roundId: string; eaPk: string }[];
   /** Rounds the config lists but leaves out: entries that do not decode (`malformed`) or that no trusted key signed (`unauthenticated`). */
