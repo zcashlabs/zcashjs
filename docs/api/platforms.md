@@ -361,6 +361,13 @@ Queries work with it, but block streams need a streaming implementation such as
 (`npx install-expo-modules@latest`, then `npx expo install expo`). Any `fetch` works whose
 responses have a `ReadableStream` `body` that yields `Uint8Array` chunks.
 
+The SDK asks `fetch` not to follow redirects (`redirect: 'error'`). React Native's
+default `fetch` ignores that and follows them natively. The SDK then refuses the
+response, with `TRANSPORT_ERROR`, when the `fetch` reports a redirect (`redirected`) or a
+final `url` other than the one requested; the default `fetch` reports the final URL. A
+custom `fetch` that follows redirects and reports neither cannot be checked: configure
+the endpoint's final URL. The native gRPC transport does not follow redirects.
+
 A fetch that cannot stream buffers each response in full before the SDK sees it. The
 SDK refuses a declared `Content-Length` over the transport's limit before reading, and
 checks the size after buffering. But a hostile server that omits the length can still

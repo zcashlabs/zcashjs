@@ -1,5 +1,5 @@
 import { signalAborted, refuseSignalProxy, waitFor, currentAddListener, currentRemoveListener } from '../abort.js';
-import { bodyReader, selectFetch } from './body.js';
+import { bodyReader, refuseRedirect, selectFetch } from './body.js';
 import type { BodyReader } from './body.js';
 import type { LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
@@ -348,6 +348,7 @@ function messages(url: string, args: Args<LightUnaryMethod | LightStreamMethod>,
         watched = false;
         disarm();
       }
+      refuseRedirect(current, endpoint.href);
       const headersOnly = responseStatus(current, limits);
       if (!current.body && headersOnly) return;
       reader = bodyReader(current, streamMethods.has(args.method as LightStreamMethod), limits.wireBytes);
