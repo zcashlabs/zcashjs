@@ -285,6 +285,13 @@ function votingEnded(round, now = Date.now() / 1000) {
 }
 // What advance() reports for a round that has ended: the actions it would otherwise ask the app for.
 const APP_ACTIONS = ['needs_bundle_setup', 'needs_ballot', 'needs_delegation_signatures'];
+// advance()'s input asking for one share-tracking pass instead of a driver run (trackShares(), #295).
+const TRACK = Symbol('trackShares');
+// zcash_voting's ceiling for vote proofs proved at once.
+const MAX_PROOF_CONCURRENCY = 15;
+// A share-tracking pass that had nothing to look at (a finalized or failed round).
+const NO_PASS = Object.freeze({ unconfirmed_at_entry: null, confirmed: [], resubmitted: [], ambiguous: [],
+  unrecoverable: [], cancelled: false, next_delay_seconds: null });
 
 // The built-in networks' genesis blocks (the SDK's network presets): how a wallet's network is
 // told apart, since the SDK's Network is an opaque { identity, genesisHash }.
@@ -481,7 +488,7 @@ export async function createVoting(wallet, options) {
     return [database, network, source, staticBytes, dynamicBytes, roundId, response, last];
   };
 
-  return Object.freeze({
+  const api = Object.freeze({
     /** Rounds the signed config authenticates: `[{ roundId, eaPk }]`. */
     rounds: () => {
       open();
@@ -575,8 +582,14 @@ export async function createVoting(wallet, options) {
      * Pass `hotkeySecret` once votes may be cast, and `delegation` to delegate.
      */
     advance: tracked(async (roundId, input) => {
-      const { hotkeySecret, delegation, nowSeconds, signal: cancel } = optionsOf('input', input);
+      const { hotkeySecret, delegation, nowSeconds, signal: cancel, onProgress, maxProofConcurrency, [TRACK]: track } =
+        optionsOf('input', input);
       signalOf('input.signal', cancel);
+      if (onProgress !== undefined && typeof onProgress !== 'function') throw invalid('input.onProgress must be a function.');
+      if (maxProofConcurrency !== undefined && (!Number.isInteger(maxProofConcurrency) || maxProofConcurrency < 1
+        || maxProofConcurrency > MAX_PROOF_CONCURRENCY)) {
+        throw invalid(`input.maxProofConcurrency must be an integer from 1 to ${MAX_PROOF_CONCURRENCY}.`);
+      }
       if (nowSeconds !== undefined && (!Number.isSafeInteger(nowSeconds) || nowSeconds < 0)) {
         throw invalid('input.nowSeconds must be a non-negative integer (Unix seconds).');
       }
@@ -604,23 +617,39 @@ export async function createVoting(wallet, options) {
       if (stopReason) throw stopReason;
       cancel?.addEventListener('abort', onCancel);
       const stopped = new Promise(resolve => stop.signal.addEventListener('abort', resolve));
+      // The app's progress callback (#295): the driver's events as it reports them, then the run's end.
+      // A callback that throws does not stop the run.
+      const notify = event => { try { onProgress?.(event); } catch { /* the app's own failure */ } };
+      const drainProgress = async () => {
+        if (!onProgress) return;
+        let taken;
+        try { taken = await call('voting_progress_next', [channel]); } catch { return; }
+        if (taken === undefined) return;
+        const { events, dropped } = json(taken);
+        if (dropped) notify({ kind: 'events_dropped', count: dropped });
+        for (const event of events) notify(event);
+      };
       runs.add(halt);
       try {
         const { round } = await roundResponse(roundId, { signal: stop.signal }).catch(error => { throw stopReason ?? error; });
         // A finalized or failed round accepts nothing more on the chain: nothing to drive (#212).
         if (round.status === RoundStatus.FINALIZED || round.status === RoundStatus.CEREMONY_FAILED) {
+          if (track) return NO_PASS;
+          notify({ kind: 'quiescence', quiescence: { kind: 'round_closed', status: round.status } });
           return { quiescence: { kind: 'round_closed', status: round.status } };
         }
         const context = JSON.stringify({
           channel,
           ...(nowSeconds === undefined ? {} : { nowSeconds }),
+          ...(onProgress ? { progress: true } : {}),
+          ...(maxProofConcurrency === undefined ? {} : { maxProofConcurrency }),
           ...(delegation ? { delegation: {
             generation: engine.generation, accountUuid: delegation.accountId, signerToken: delegation.signerToken,
             roundName: delegation.roundName ?? (round.title || roundId), anchorTreeState,
           } } : {}),
         });
         const args = await roundArgs(roundId, context, stop.signal).catch(error => { throw stopReason ?? error; });
-        const run = owned('voting_advance', [...args.slice(0, -1), secret, args.at(-1)]);
+        const run = owned(track ? 'voting_track_shares' : 'voting_advance', [...args.slice(0, -1), secret, args.at(-1)]);
         // Handled at once: a driver failure while the loop below sleeps or fetches must
         // reject advance(), not surface as an unhandled rejection that ends the process (#101).
         let done = false;
@@ -631,6 +660,7 @@ export async function createVoting(wallet, options) {
         // microtasks alone, and the driver ending needs timers to run (#194).
         for (let delay = 10; !done;) {
           let next;
+          await drainProgress();
           try {
             next = await call('voting_host_next', [channel]);
           } catch (error) { hostError = error; break; }
@@ -652,18 +682,29 @@ export async function createVoting(wallet, options) {
         }
         // Never leave the driver running on the owner thread: later calls would queue behind it.
         await finished;
+        await drainProgress();
         if (hostError) throw hostError;
         if (stopReason) throw stopReason;
         const report = json(await run);
         // Once voting has ended, the driver may still reveal shares, but the app can no longer act (#212).
-        if (APP_ACTIONS.includes(report.quiescence?.kind) && votingEnded(round, nowSeconds)) {
-          return { ...report, quiescence: { kind: 'round_closed', status: round.status, unmet: report.quiescence } };
-        }
-        return report;
+        const result = APP_ACTIONS.includes(report.quiescence?.kind) && votingEnded(round, nowSeconds)
+          ? { ...report, quiescence: { kind: 'round_closed', status: round.status, unmet: report.quiescence } }
+          : report;
+        if (result.quiescence) notify({ kind: 'quiescence', quiescence: result.quiescence });
+        return result;
       } finally {
         cancel?.removeEventListener('abort', onCancel);
         runs.delete(halt);
       }
+    }),
+    /**
+     * One pass over the round's helper shares that only background tracking finishes
+     * (`background_share_work_only`): confirms, and resubmits what is overdue before vote end.
+     * Resolves with the pass report; run the next pass after `next_delay_seconds`.
+     */
+    trackShares: tracked(async (roundId, options) => {
+      const { signal, nowSeconds } = optionsOf('options', options);
+      return api.advance(roundId, { signal, nowSeconds, [TRACK]: true });
     }),
     /**
      * The signing authority for `accountId`, re-derived from the app's mnemonic on
@@ -701,6 +742,7 @@ export async function createVoting(wallet, options) {
       } finally { release(); }
     })(),
   });
+  return api;
 }
 
 /**

@@ -7,10 +7,13 @@ use std::sync::Arc;
 use crate::wire::{Args, Value};
 use zcashjs_bindings_voting::zcash_voting::{
     self, RouteResponse,
-    prelude::{ChainSubmissionControl, HelperHealth, RoundDrivePolicy, RoundHostContext},
-    wire::RoundRunReportView,
+    prelude::{
+        ChainSubmissionControl, HelperHealth, NoopRoundDriveReporter, RoundDrivePolicy,
+        RoundDriveReporter, RoundHostContext,
+    },
+    wire::{RoundRunReportView, ShareTrackingPassReportView},
 };
-use zcashjs_bindings_voting::{config, drive, round, route, session};
+use zcashjs_bindings_voting::{config, drive, progress, round, route, session};
 
 type Outcome = Result<Value, String>;
 
@@ -115,6 +118,8 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
         }),
         // (database, network, source, staticConfig, dynamicConfig, roundId, roundResponse, hotkeySecret, contextJson)
         "voting_advance" => a.check(9).and_then(|()| advance(a)),
+        // The same arguments (the hotkey unused): one pass of share tracking (#295).
+        "voting_track_shares" => a.check(9).and_then(|()| track_shares(a)),
         _ => return None,
     };
     Some(r)
@@ -131,7 +136,20 @@ struct Context {
     /// This run's request channel, which the host polls with `voting_host_next` (#109).
     #[serde(default)]
     channel: String,
+    /// Keep the run's events for the host to take with `voting_progress_next` (#295).
+    #[serde(default)]
+    progress: bool,
+    /// Vote proofs (ZKP2, one per proposal) a vote batch proves at once (#295).
+    #[serde(default)]
+    max_proof_concurrency: Option<usize>,
 }
+
+/// Vote proofs proved at once unless the host asks for more: one. Each proof is
+/// already multi-threaded and peaks near 220 MB, so more at once buys little
+/// wall time on a phone and risks the OS ending the app for memory (#295).
+const PROOF_CONCURRENCY: usize = 1;
+/// zcash_voting's own ceiling for a batch.
+const MAX_PROOF_CONCURRENCY: usize = 15;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -194,6 +212,16 @@ fn advance(a: &Args) -> Outcome {
         )?),
         None => None,
     };
+    let proofs = match context.max_proof_concurrency {
+        None => PROOF_CONCURRENCY,
+        Some(n @ 1..=MAX_PROOF_CONCURRENCY) => n,
+        Some(_) => return Err("INVALID_ARGUMENT".into()),
+    };
+    let events: Box<dyn RoundDriveReporter> = if context.progress {
+        Box::new(progress::Reporter::new(context.channel.clone()))
+    } else {
+        Box::new(NoopRoundDriveReporter {})
+    };
     let (ceremony, vote_end) = (trusted.ceremony_phase_start, trusted.vote_end_time);
     let now = context.now_seconds;
     let helpers = servers.clone();
@@ -210,7 +238,7 @@ fn advance(a: &Args) -> Outcome {
         vote_tree_node_urls: helpers.clone(),
         delegation: delegation.clone(),
         chain_policy: Default::default(),
-        max_proof_concurrency: 1,
+        max_proof_concurrency: proofs,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -226,9 +254,54 @@ fn advance(a: &Args) -> Outcome {
         host,
         RoundDrivePolicy::default(),
         &ChainSubmissionControl::new(1),
+        events.as_ref(),
     ))?;
     let view = RoundRunReportView::try_from(report).map_err(|e| format!("{e:?}"))?;
     serde_json::to_string(&view)
+        .map(Value::Str)
+        .map_err(|e| e.to_string())
+}
+
+/// One pass of share tracking for the round (#295), serving its helper requests
+/// through the host like [`advance`]. Returns `zcash_voting`'s pass report as JSON
+/// (`next_delay_seconds`: when to run the next pass, absent when nothing is pending).
+fn track_shares(a: &Args) -> Outcome {
+    let (source, static_bytes, dynamic_bytes) = (a.str(2)?, a.bytes(3)?, a.bytes(4)?);
+    let trusted =
+        round::trusted_round(source, static_bytes, dynamic_bytes, a.str(5)?, a.bytes(6)?)?;
+    let context: Context = serde_json::from_str(a.str(8)?).map_err(|_| "INVALID_ARGUMENT")?;
+    if context.channel.is_empty() || context.channel.len() > 64 {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    struct Close(String);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            route::close(&self.0);
+        }
+    }
+    let _close = Close(context.channel.clone());
+    let route = Arc::new(route::HostRoute::new(route::Queue::new(
+        context.channel.clone(),
+    )));
+    let now = context.now_seconds.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let report = runtime.block_on(drive::track_shares(
+        session::database(a.u32(0)?)?,
+        route,
+        chain_endpoints(source, static_bytes, dynamic_bytes)?,
+        &trusted.params.vote_round_id,
+        now,
+        (trusted.vote_end_time > 0).then_some(trusted.vote_end_time),
+    ))?;
+    serde_json::to_string(&ShareTrackingPassReportView::from(report))
         .map(Value::Str)
         .map_err(|e| e.to_string())
 }
@@ -265,6 +338,8 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
             let (secret, address) = session::generate_hotkey(a.str(0)?)?;
             Ok(Value::Str(serde_json::json!({ "secret": hex::encode(secret), "address": hex::encode(address) }).to_string()))
         }),
+        // (channel) -> JSON {events: [RoundDriveEventView], dropped, ended} or none (#295)
+        "voting_progress_next" => a.check(1).and_then(|()| Ok(progress::take(a.str(0)?).map_or(Value::None, Value::Str))),
         // (channel) -> JSON {id, method, url, headers, body (hex), timeoutMs, maxResponseBytes} or none
         "voting_host_next" => a.check(1).and_then(|()| Ok(match route::next_request(a.str(0)?) {
             Some((id, request)) => Value::Str(serde_json::json!({

@@ -82,6 +82,43 @@ export type QuiescenceKind =
   | 'needs_delegation_signatures' | 'background_share_work_only' | 'cancelled' | 'chain_terminal'
   | 'chain_recovery_stalled' | 'failures' | 'pass_budget_exhausted';
 export interface RoundReport { quiescence: { kind: QuiescenceKind; [key: string]: unknown }; [key: string]: unknown }
+/** A step of the round driver (zcash_voting's NextStepView). */
+export interface RoundStep {
+  kind: 'delegate' | 'advance_delegation' | 'advance_imported_delegation' | 'cast_vote' | 'advance_vote'
+    | 'advance_vote_batch' | 'submit_shares' | 'confirm_share';
+  bundle_index: number; proposal_id: number; choice: number; share_index: number;
+}
+/**
+ * What `advance()`'s `onProgress` receives (#295): the driver's own events (zcash_voting's
+ * RoundDriveEventView) while it runs, `events_dropped` when the app read too slowly to see them all
+ * (the engine keeps the latest 256), and `quiescence` once, last, with the run's outcome.
+ *
+ * Proofs show in `step_progress` events: `progress.kind` `delegation` with `delegation_progress`
+ * `proof_starting` … `proof_complete` (ZKP1, one per bundle), and `vote_commit` with
+ * `vote_commit_stage` `proof_starting`, `proof_progress` (`proof_progress` 0 to 1) and then
+ * `share_payloads_building` once the vote proof (ZKP2, one per bundle and proposal) is done.
+ */
+export type RoundEvent =
+  | { kind: 'plan_refreshed'; plan: Record<string, unknown>; tally: { completed_proposals: number; total_proposals: number; remaining_obligations: number } }
+  | { kind: 'step_selected' | 'step_finished' | 'awaiting_repoll' | 'step_failed'; step: RoundStep | null; [key: string]: unknown }
+  | { kind: 'step_progress'; step: RoundStep | null; progress: { kind: string; bundle_index?: number | null; proposal_id?: number | null;
+      delegation_progress?: string | null; vote_commit_stage?: string | null; proof_progress?: number | null; [key: string]: unknown } }
+  | { kind: 'bundle_skipped'; bundle_index: number; step: RoundStep | null }
+  | { kind: 'events_dropped'; count: number }
+  | { kind: 'quiescence'; quiescence: RoundReport['quiescence'] };
+/** One share-tracking pass (zcash_voting's ShareTrackingPassReportView). */
+export interface ShareTrackingPass {
+  /** Unconfirmed shares when the pass began; `null` when it failed before it could look. */
+  unconfirmed_at_entry: number | null;
+  confirmed: readonly { bundle_index: number; proposal_id: number; share_index: number }[];
+  resubmitted: readonly unknown[];
+  ambiguous: readonly unknown[];
+  /** Shares whose recovery material is missing: retrying cannot repair them. */
+  unrecoverable: readonly { bundle_index: number; proposal_id: number; share_index: number }[];
+  cancelled: boolean;
+  /** Seconds until the next pass should run; `null` when nothing is pending. */
+  next_delay_seconds: number | null;
+}
 /**
  * The account at the round's snapshot. `generation` overrides the wallet's engine generation.
  * `signal` cancels the wait for the round's metadata (`ABORTED`), before the engine call.
@@ -164,7 +201,17 @@ export interface Voting {
    */
   advance(roundId: string, input?: {
     hotkeySecret?: Uint8Array; delegation?: Delegation; nowSeconds?: number; signal?: AbortSignal;
+    /** Called with each driver event as the run goes, then with its end (#295). A callback that throws does not stop the run. */
+    onProgress?: (event: RoundEvent) => void;
+    /** Vote proofs proved at once, 1 to 15 (default 1). Each takes about 220 MB at its peak. */
+    maxProofConcurrency?: number;
   }): Promise<RoundReport>;
+  /**
+   * One pass over the round's helper shares that only background tracking finishes (what
+   * `background_share_work_only` lists): polls helpers for confirmation and resubmits what is
+   * overdue before vote end. Run the next pass after `next_delay_seconds`. Rejects like `advance()`.
+   */
+  trackShares(roundId: string, options?: { signal?: AbortSignal; nowSeconds?: number }): Promise<ShareTrackingPass>;
   /**
    * Stops any running advance(), waits for every call in flight to end, then closes the voting
    * database. Calls waiting when close() runs, and later calls, reject with `CLOSED`.
