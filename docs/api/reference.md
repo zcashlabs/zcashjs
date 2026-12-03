@@ -18,7 +18,7 @@ Use the chapter links for examples. The [package entry point](https://github.com
 | `accountFromViewingKey`, `viewing`, `addresses` | Standalone viewing and address operations | [Receiving](receive-addresses.md) |
 | `createCustomSigner`, `pczt` | Signer integration and standalone PCZT tools | [Signing](signing.md) |
 | `isZcashError` | Narrow a structured SDK failure | [Errors](errors-lifecycle.md) |
-| `nativeProving`, `downloadProvingParameters` | React Native proving parameters in an app directory (`RUNTIME_UNAVAILABLE` elsewhere) | [Platforms](platforms.md#react-native) |
+| `nativeProving`, `downloadProvingParameters` | React Native proving parameters in an app directory (elsewhere `downloadProvingParameters` fails with `RUNTIME_UNAVAILABLE`, and proofs with `nativeProving` options fail) | [Platforms](platforms.md#react-native) |
 
 `@zcashlabs/zcash.js/grpc-node` additionally exports `createGrpcNodeTransport` for explicit Node byte-transport use.
 
