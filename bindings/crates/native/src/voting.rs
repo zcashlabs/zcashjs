@@ -30,18 +30,12 @@ fn chain_endpoints(
     static_bytes: &[u8],
     dynamic_bytes: &[u8],
 ) -> Result<Vec<String>, String> {
-    let resolved: serde_json::Value = serde_json::from_str(&config::resolve_dynamic(
-        source,
-        static_bytes,
-        dynamic_bytes,
-        None,
-    )?)
-    .map_err(|e| e.to_string())?;
-    Ok(resolved["vote_servers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s["url"].as_str().map(str::to_owned))
+    let resolved = config::resolve(source, static_bytes, dynamic_bytes, Default::default())?;
+    Ok(resolved
+        .0
+        .vote_servers
+        .iter()
+        .map(|s| s.url.clone())
         .collect())
 }
 
@@ -256,6 +250,10 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
         }),
         "voting_round_trusted" => a.check(5).and_then(|()| {
             text(round::trusted_round_json(a.str(0)?, a.bytes(1)?, a.bytes(2)?, a.str(3)?, a.bytes(4)?))
+        }),
+        // (source, staticConfig, dynamicConfig, roundList, nowSeconds) -> JSON [{roundId, round}] (#298)
+        "voting_open_rounds" => a.check(5).and_then(|()| {
+            text(round::open_rounds_json(a.str(0)?, a.bytes(1)?, a.bytes(2)?, a.bytes(3)?, a.u32(4)?.into()))
         }),
         // Round building (#95). (treeState) -> JSON {height, snapshotBlockhash, ncRoot}
         "voting_round_anchor" => a

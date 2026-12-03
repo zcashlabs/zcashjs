@@ -317,23 +317,42 @@ export async function createVoting(wallet, options) {
     open();
     return decodeResult(await transport.start(engine.runtime, name, encodeArgs(args)));
   };
+  // Authenticating the config and binding rounds to it are pure, but the first takes about
+  // a second for a large config (#298). They run on a runtime of their own, off the
+  // JavaScript thread on React Native and Node and never queued behind the wallet's owner;
+  // runtime 0 where the engine has no runtimes to give (browsers, whose engine is a worker).
+  let verifier = 0;
+  try { verifier = transport.createRuntime?.() ?? 0; } catch { verifier = 0; }
+  const verify = async (name, args) => decodeResult(await transport.start(verifier, name, encodeArgs(args)));
+  const release = () => { if (verifier) transport.destroyRuntime?.(verifier); verifier = 0; };
 
   // Static config (pinned by its source), then the first dynamic mirror that resolves.
+  // The engine keeps what it authenticated for exactly these bytes, so later calls that
+  // pass them again are not slowed by re-verifying every round in the config (#298).
   const staticUrl = source.split('?')[0];
-  const staticBytes = await bytesFrom(fetchImpl, staticUrl, signal);
-  const resolvedStatic = json(await call('voting_config_static', [source, staticBytes]));
-  let dynamicBytes, config, lastError;
-  for (const url of entries(resolvedStatic.dynamic_config_urls, 'dynamic config URLs')) {
-    try {
-      dynamicBytes = await bytesFrom(fetchImpl, url, signal);
-      config = json(await call('voting_config_resolve', [source, staticBytes, dynamicBytes, null]));
-      break;
-    } catch (error) { lastError = error; }
+  let staticBytes, dynamicBytes, config;
+  async function loadDynamic(mirrors, signal) {
+    let lastError;
+    for (const url of mirrors) {
+      try {
+        const bytes = await bytesFrom(fetchImpl, url, signal);
+        const resolved = json(await verify('voting_config_resolve', [source, staticBytes, bytes, null]));
+        entries(resolved.vote_servers, 'vote servers');
+        return { bytes, resolved };
+      } catch (error) { lastError = error; }
+    }
+    throw lastError;
   }
-  if (!config) throw lastError;
-  entries(config.vote_servers, 'vote servers');
+  let mirrors;
+  try {
+    staticBytes = await bytesFrom(fetchImpl, staticUrl, signal);
+    const resolvedStatic = json(await call('voting_config_static', [source, staticBytes]));
+    mirrors = entries(resolvedStatic.dynamic_config_urls, 'dynamic config URLs');
+    ({ bytes: dynamicBytes, resolved: config } = await loadDynamic(mirrors, signal));
+  } catch (error) { release(); throw error; }
   // No path: voting.db in the wallet's directory, encrypted with the wallet's key when it is.
   const database = await owned('voting_open', [path ?? '', walletId, engine.generation]).catch(error => {
+    release();
     if (error.code !== 'INVALID_ARGUMENT') throw error;
     // The engine's own reason, when it gives one, follows the hint; the error is the cause.
     const detail = error.message && error.message !== 'INVALID_ARGUMENT' ? ` (engine: ${error.message})` : '';
@@ -396,7 +415,7 @@ export async function createVoting(wallet, options) {
     for (const server of config.vote_servers) {
       try {
         const response = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/round/${encodeURIComponent(roundId)}`, signal);
-        const round = json(await call('voting_round_trusted', [source, staticBytes, dynamicBytes, roundId, response]));
+        const round = json(await verify('voting_round_trusted', [source, staticBytes, dynamicBytes, roundId, response]));
         await owned('voting_round_ensure', [database, network, source, staticBytes, dynamicBytes, roundId, response, round.title || roundId]);
         return { response, round };
       } catch (error) {
@@ -437,6 +456,42 @@ export async function createVoting(wallet, options) {
       open();
       return (config.skipped_rounds ?? []).map(({ round_id: roundId, reason, detail }) => Object.freeze({ roundId, reason, ...(detail ? { detail } : {}) }));
     },
+    /**
+     * The rounds open for ballots now (ACTIVE, before their voteEndTime), from one request for the
+     * vote chain's round list, each bound to the signed config: `[{ roundId, round }]`. Nothing is
+     * written to the voting database. Status and end time are the vote server's, unsigned.
+     */
+    openRounds: tracked(async options => {
+      const { signal, nowSeconds = Math.floor(Date.now() / 1000) } = optionsOf('options', options);
+      signalOf('options.signal', signal);
+      if (!isU32(nowSeconds)) throw invalid('options.nowSeconds must be Unix seconds.');
+      checkAborted(signal, 'The round list fetch');
+      let lastFailure;
+      for (const server of config.vote_servers) {
+        try {
+          const list = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/rounds`, signal);
+          open();
+          return json(await verify('voting_open_rounds', [source, staticBytes, dynamicBytes, list, nowSeconds]))
+            .map(({ roundId, round }) => Object.freeze({ roundId, round }));
+        } catch (error) {
+          open();
+          if (signal?.aborted) throw error;
+          lastFailure = error;
+        }
+      }
+      throw lastFailure;
+    }),
+    /**
+     * Fetches the dynamic config again, so rounds published since createVoting() (or the last
+     * refresh) are listed. The static config stays the one createVoting() pinned.
+     */
+    refresh: tracked(async options => {
+      const signal = signalOf('options.signal', optionsOf('options', options).signal);
+      checkAborted(signal, 'The config fetch');
+      const loaded = await loadDynamic(mirrors, signal);
+      open();
+      ({ bytes: dynamicBytes, resolved: config } = loaded);
+    }),
     /** A round's metadata from the vote chain, bound to the signed config, and registered locally. */
     round: tracked(async (roundId, options) => {
       const signal = signalOf('options.signal', optionsOf('options', options).signal);
@@ -595,7 +650,9 @@ export async function createVoting(wallet, options) {
       for (const entry of rounds.values()) entry.controller.abort();
       for (const halt of runs) halt(failure('CLOSED', 'Voting closed during advance().'));
       await Promise.all(inFlight);
-      decodeResult(await transport.start(engine.runtime, 'voting_close', encodeArgs([database])));
+      try {
+        decodeResult(await transport.start(engine.runtime, 'voting_close', encodeArgs([database])));
+      } finally { release(); }
     })(),
   });
 }

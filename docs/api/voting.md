@@ -243,29 +243,40 @@ same way.
 ## Vote
 
 ```ts
-import { RoundStatus } from '@zcashlabs/zcash.js-voting';
 import type { Voting } from '@zcashlabs/zcash.js-voting';
 
 /** The first round still open for ballots: ACTIVE, with its end in the future. */
 export async function openRound(voting: Voting) {
-  for (const { roundId } of voting.rounds()) {     // rounds the signed config authenticates
-    const round = await voting.round(roundId);     // metadata from the vote chain, refetched on every call
-    if (round.status === RoundStatus.ACTIVE && round.voteEndTime > Date.now() / 1000) return { roundId, round };
-  }
-  return undefined;
+  const [open] = await voting.openRounds();      // one request; each round bound to the signed config
+  return open;                                   // { roundId, round } or undefined
 }
 
-export async function vote(voting: Voting) {
+export async function vote(voting: Voting, hotkeySecret: Uint8Array) {
   const open = await openRound(voting);
   if (!open) return undefined;
   const { roundId, round } = open;
-  const hotkey = await voting.generateHotkey();  // keep hotkey.secret in secure storage, like a mnemonic
-
+  // hotkeySecret: this wallet's hotkey for the round, kept in secure storage like a mnemonic.
   await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: p.options[0]?.index ?? null })));
-  const report = await voting.advance(roundId, { hotkeySecret: hotkey.secret });
+  const report = await voting.advance(roundId, { hotkeySecret });
   return report.quiescence.kind; // what the round needs next, for example 'needs_bundle_setup'
 }
 ```
+
+`openRounds()` makes one request, for the vote chain's round list
+(`/shielded-vote/v1/rounds`), keeps the rounds that are `ACTIVE` with `voteEndTime` still
+ahead, and binds each to the signed config as `round()` does: rounds the config does not
+authenticate are left out. It writes nothing to the voting database. `nowSeconds` replaces
+the clock for tests. The list holds every round the chain has had (several megabytes on
+staging), so call it when the app needs the list, not in a loop.
+
+`round(roundId)` fetches one round's metadata, binds it, and registers the round in the
+voting database; the other calls on that round use what it fetched. Authenticating the
+config takes about a second for a large config, so the engine does it once per config: in
+`createVoting` (and `refresh()`), on a runtime of its own, off the JavaScript thread on
+React Native and Node. Later calls reuse that result for the same bytes.
+
+The dynamic config is fetched once, by `createVoting`. `voting.refresh()` fetches it again,
+for rounds published since; `rounds()`, `skippedRounds()` and `openRounds()` then use it.
 
 Each proposal's `options` carry their `index`, the value a choice's `option` takes (the
 example picks each proposal's first option); `option: null` skips a proposal.

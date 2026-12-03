@@ -2,7 +2,7 @@
 //! staging config and a staging round response (fixtures/SOURCE).
 use base64::Engine as _;
 use serde_json::Value;
-use zcashjs_bindings_voting::round::{trusted_round, trusted_round_json};
+use zcashjs_bindings_voting::round::{open_rounds_json, trusted_round, trusted_round_json};
 
 const STATIC: &[u8] = include_bytes!("fixtures/stage-static-voting-config.json");
 const DYNAMIC: &[u8] = include_bytes!("fixtures/stage-dynamic-voting-config.json");
@@ -131,4 +131,98 @@ fn proto3_omitted_zero_values_are_filled_in() {
             assert!(option["label"].is_string(), "{proposal}");
         }
     }
+}
+
+/// The vote chain's round list (`/shielded-vote/v1/rounds`) with `entries`.
+fn round_list(entries: Vec<Value>) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({ "rounds": entries })).unwrap()
+}
+
+fn listed(edit: impl FnOnce(&mut Value)) -> Value {
+    let mut round: Value = serde_json::from_slice::<Value>(ROUND).unwrap()["round"].clone();
+    edit(&mut round);
+    round
+}
+
+#[test]
+fn open_rounds_keeps_the_active_signed_rounds_from_the_chains_list() {
+    const NOW: u64 = 2_000_000_000;
+    let open = |r: &mut Value| {
+        r["status"] = 1.into();
+        r["vote_end_time"] = (NOW + 60).into();
+    };
+    let unsigned = base64::engine::general_purpose::STANDARD.encode([1u8; 32]);
+    let list = round_list(vec![
+        listed(|r| r["status"] = 3.into()), // tallied
+        listed(|r| {
+            open(r);
+            r["vote_end_time"] = NOW.into()
+        }), // ended at NOW
+        listed(|r| {
+            open(r);
+            r["vote_round_id"] = unsigned.clone().into()
+        }), // not in the config
+        listed(|r| {
+            open(r);
+            r["ea_pk"] = base64::engine::general_purpose::STANDARD
+                .encode([7u8; 32])
+                .into()
+        }),
+        serde_json::json!({ "status": 1, "vote_round_id": "not base64" }), // unreadable
+        listed(open),
+    ]);
+    let rounds: Value =
+        serde_json::from_str(&open_rounds_json(SOURCE, STATIC, DYNAMIC, &list, NOW).unwrap())
+            .unwrap();
+    let rounds = rounds.as_array().unwrap();
+    assert_eq!(rounds.len(), 1, "{rounds:?}");
+    assert_eq!(rounds[0]["roundId"], round_id().as_str());
+    // The same view round() gives for the round's own response.
+    let single = serde_json::to_vec(&serde_json::json!({ "round": listed(open) })).unwrap();
+    let view: Value = serde_json::from_str(
+        &trusted_round_json(SOURCE, STATIC, DYNAMIC, &round_id(), &single).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rounds[0]["round"], view);
+    // No end time: open while ACTIVE.
+    let endless = round_list(vec![listed(|r| {
+        r["status"] = 1.into();
+        r.as_object_mut().unwrap().remove("vote_end_time");
+    })]);
+    let rounds: Value =
+        serde_json::from_str(&open_rounds_json(SOURCE, STATIC, DYNAMIC, &endless, NOW).unwrap())
+            .unwrap();
+    assert_eq!(rounds.as_array().unwrap().len(), 1);
+    // proto3 JSON leaves an empty list out.
+    assert_eq!(
+        open_rounds_json(SOURCE, STATIC, DYNAMIC, b"{}", NOW).unwrap(),
+        "[]"
+    );
+    assert!(open_rounds_json(SOURCE, STATIC, DYNAMIC, b"<html>", NOW).is_err());
+}
+
+#[test]
+fn a_config_is_verified_once_for_the_same_bytes() {
+    // Distinct bytes from every other test's (a trailing newline), so this one's first call verifies.
+    let dynamic = [DYNAMIC, b"\n"].concat();
+    let timed = |dynamic: &[u8]| {
+        let started = std::time::Instant::now();
+        trusted_round(SOURCE, STATIC, dynamic, &round_id(), ROUND).unwrap();
+        started.elapsed()
+    };
+    let first = timed(&dynamic);
+    let again = timed(&dynamic);
+    assert!(
+        again * 5 < first,
+        "verified again: {first:?} then {again:?}"
+    );
+    // Other bytes are verified on their own: a tampered document is still refused.
+    let mut tampered: Value = serde_json::from_slice(DYNAMIC).unwrap();
+    let rounds = tampered["rounds"].as_object_mut().unwrap();
+    let entry = rounds.get_mut(&round_id()).unwrap();
+    entry["ea_pk"] = base64::engine::general_purpose::STANDARD
+        .encode([7u8; 32])
+        .into();
+    let tampered = serde_json::to_vec(&tampered).unwrap();
+    assert!(trusted_round(SOURCE, STATIC, &tampered, &round_id(), ROUND).is_err());
 }

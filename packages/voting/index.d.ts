@@ -122,7 +122,24 @@ export interface Voting {
   rounds(): readonly { roundId: string; eaPk: string }[];
   /** Rounds the config lists but leaves out: entries that do not decode (`malformed`) or that no trusted key signed (`unauthenticated`). */
   skippedRounds(): readonly { roundId: string; reason: 'malformed' | 'unauthenticated'; detail?: string }[];
+  /**
+   * Fetches the vote chain's metadata for one round, binds it to the signed config, registers the
+   * round in the voting database and returns it. Refetched on every call.
+   */
   round(roundId: string, options?: CallOptions): Promise<Round>;
+  /**
+   * The rounds open for ballots (status `ACTIVE` and `voteEndTime` still ahead of `nowSeconds`,
+   * default now), from one request for the vote chain's round list. Each is bound to the signed
+   * config as `round()` binds it; rounds the config does not authenticate are left out. Nothing is
+   * written to the voting database. Tries the vote servers in order, like `round()`.
+   */
+  openRounds(options?: CallOptions & { nowSeconds?: number }): Promise<readonly { roundId: string; round: Round }[]>;
+  /**
+   * Fetches the dynamic config again (the first mirror that validates), so `rounds()`,
+   * `skippedRounds()` and `openRounds()` see rounds published since `createVoting()`.
+   * The static config stays the one `createVoting()` pinned. Rejects as `createVoting()` does.
+   */
+  refresh(options?: CallOptions): Promise<void>;
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
   /**
    * Rejects with `INVALID_ARGUMENT` for an empty `choices` (skip a proposal with `option: null`) or

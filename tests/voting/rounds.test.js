@@ -19,10 +19,12 @@ const roundId = 'aa'.repeat(32);
 
 // A voting instance on a scripted engine whose round has `round()`'s fields and whose driver stops
 // with `kind`; records engine calls and fetched URLs.
-async function scripted({ round = () => ({ status: 1 }), kind = 'no_work_left' } = {}) {
-  const calls = [], fetched = [];
-  const engine = { start: async (_runtime, name) => {
+async function scripted({ round = () => ({ status: 1 }), kind = 'no_work_left', engineCalls = {}, runtimes } = {}) {
+  const calls = [], fetched = [], onRuntime = [];
+  const engine = { start: async (runtime, name, args) => {
     calls.push(name);
+    onRuntime.push([name, runtime]);
+    if (engineCalls[name]) return engineCalls[name](args);
     return ({
       identity: () => ok({ voting: true }),
       voting_config_static: () => ok({ dynamic_config_urls: ['https://config.invalid/dynamic.json'] }),
@@ -33,8 +35,9 @@ async function scripted({ round = () => ({ status: 1 }), kind = 'no_work_left' }
       voting_ballot: () => ok(),
       voting_host_next: () => ok(),
       voting_advance: () => ok({ quiescence: { kind } }),
+      voting_close: () => ok(),
     })[name]();
-  } };
+  }, ...runtimes };
   const fetch = async url => {
     fetched.push(url);
     await new Promise(resolve => setTimeout(resolve, 5));
@@ -42,7 +45,7 @@ async function scripted({ round = () => ({ status: 1 }), kind = 'no_work_left' }
   };
   const voting = await createVoting({ [ENGINE]: { runtime: 1, generation: 1 }, network: TESTNET }, { engine,
     config: CONFIG, network: 'testnet', walletId: 'w', fetch });
-  return { voting, calls, fetched };
+  return { voting, calls, fetched, onRuntime };
 }
 
 test('round() refreshes the round; concurrent calls share one fetch (#147)', async () => {
@@ -104,4 +107,45 @@ test('a closed round takes no ballot and advance() reports it closed; an empty b
   const ending = await scripted({ round: () => ({ status: 1, voteEndTime: 2000 }), kind: 'needs_ballot' });
   assert.equal((await ending.voting.advance(roundId, { nowSeconds: 1999 })).quiescence.kind, 'needs_ballot');
   assert.equal((await ending.voting.advance(roundId, { nowSeconds: 2000 })).quiescence.kind, 'round_closed');
+});
+
+test('openRounds() lists the open rounds from one request, writing nothing (#298)', async () => {
+  const open = [{ roundId, round: { status: 1, title: 'open' } }];
+  let given;
+  const { voting, calls, fetched } = await scripted({ engineCalls: {
+    voting_open_rounds: args => { given = args; return ok(open); },
+  } });
+  const before = fetched.length;
+  const rounds = await voting.openRounds({ nowSeconds: 1234 });
+  assert.deepEqual(rounds, open);
+  assert.ok(Object.isFrozen(rounds[0]));
+  assert.deepEqual(fetched.slice(before), ['https://vote.invalid/shielded-vote/v1/rounds']);
+  assert.ok(!calls.includes('voting_round_ensure') && !calls.includes('voting_round_trusted'), calls.join());
+  // nowSeconds is the last argument, a u32.
+  assert.deepEqual([...given.subarray(-5)], [1, 0xd2, 0x04, 0, 0]);
+  await assert.rejects(voting.openRounds({ nowSeconds: -1 }), { code: 'INVALID_ARGUMENT', message: /nowSeconds/ });
+  await assert.rejects(voting.openRounds({ signal: AbortSignal.abort() }), { code: 'ABORTED' });
+  await voting.close();
+  await assert.rejects(voting.openRounds(), { code: 'CLOSED' });
+});
+
+test('the config is verified on a runtime of its own, released on close; refresh() fetches it again (#298)', async () => {
+  const created = [], destroyed = [];
+  const { voting, onRuntime, fetched } = await scripted({ runtimes: {
+    createRuntime: () => { created.push(9); return 9; },
+    destroyRuntime: runtime => destroyed.push(runtime),
+  } });
+  const on = name => onRuntime.filter(([n]) => n === name).map(([, runtime]) => runtime);
+  await voting.round(roundId);
+  assert.deepEqual(on('voting_config_resolve'), [9]);
+  assert.deepEqual(on('voting_round_trusted'), [9]);
+  assert.deepEqual(on('voting_round_ensure'), [1], 'registering the round stays on the wallet\'s owner');
+  const configs = () => fetched.filter(url => url.endsWith('/dynamic.json')).length;
+  assert.equal(configs(), 1);
+  await voting.refresh();
+  assert.equal(configs(), 2);
+  assert.deepEqual(on('voting_config_resolve'), [9, 9]);
+  assert.deepEqual(destroyed, []);
+  await voting.close();
+  assert.deepEqual(destroyed, [9]);
 });

@@ -6,6 +6,8 @@
 //! be used at all (malformed, or a static config that fails its checksum pin),
 //! `PROTOCOL_MISMATCH` for one advertising versions this wallet does not support.
 
+use std::sync::{Arc, Mutex};
+
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -40,16 +42,73 @@ pub struct SkippedRound {
     pub detail: Option<String>,
 }
 
+/// A resolved config and the rounds it leaves out.
+pub type Resolved = Arc<(ResolvedVotingConfig, Vec<SkippedRound>)>;
+
+/// Configs this engine authenticated, by the digest of exactly what was
+/// authenticated: the source, both documents and the options (#298). Bounded,
+/// so it never holds more than a handful of documents.
+static RESOLVED: Mutex<Vec<([u8; 32], Resolved)>> = Mutex::new(Vec::new());
+const RESOLVED_KEPT: usize = 4;
+
+fn digest(source: &str, static_bytes: &[u8], dynamic_bytes: &[u8], options: &str) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    // Length-prefixed, so no two inputs share a digest by moving bytes between fields.
+    for part in [
+        source.as_bytes(),
+        static_bytes,
+        dynamic_bytes,
+        options.as_bytes(),
+    ] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    hash.finalize().into()
+}
+
 /// Authenticates a dynamic config document against the static config from
-/// `source`, re-authenticated from its bytes on every call rather than trusted
-/// from an earlier result, so nothing the host stores between calls can widen
-/// trust. Returns the resolved config and the rounds it leaves out.
+/// `source`, and returns the resolved config and the rounds it leaves out.
+///
+/// The host passes the documents' bytes on every call, and they are checked
+/// against these bytes, never against anything the host stored: the engine
+/// reuses its own earlier verification of exactly the same bytes (by SHA-256
+/// of every input), so nothing the host keeps between calls can widen trust,
+/// and a host calling once per round does not pay for verifying the whole
+/// config each time (#298).
 ///
 /// A malformed round entry does not reject the document (#160): it is left out
 /// and reported, and the rest resolve as they would without it. Leaving an entry
 /// out only removes a round; every round that remains is authenticated by
 /// `zcash_voting` itself against the trusted keys.
 pub fn resolve(
+    source: &str,
+    static_bytes: &[u8],
+    dynamic_bytes: &[u8],
+    options: ResolveVotingConfigOptions,
+) -> Result<Resolved, String> {
+    let key = digest(
+        source,
+        static_bytes,
+        dynamic_bytes,
+        &serde_json::to_string(&options).map_err(|e| e.to_string())?,
+    );
+    let cache = || RESOLVED.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, resolved)) = cache().iter().find(|(k, _)| *k == key) {
+        return Ok(Arc::clone(resolved));
+    }
+    // Resolved outside the lock: two first calls may both verify, never block each other.
+    let resolved = Arc::new(verify(source, static_bytes, dynamic_bytes, options)?);
+    let mut cache = cache();
+    if !cache.iter().any(|(k, _)| *k == key) {
+        if cache.len() >= RESOLVED_KEPT {
+            cache.remove(0);
+        }
+        cache.push((key, Arc::clone(&resolved)));
+    }
+    Ok(resolved)
+}
+
+fn verify(
     source: &str,
     static_bytes: &[u8],
     dynamic_bytes: &[u8],
@@ -131,8 +190,8 @@ pub fn resolve_dynamic(
             .map_err(|e| format!("INVALID_ARGUMENT: invalid options: {e}"))?,
         None => ResolveVotingConfigOptions::default(),
     };
-    let (config, skipped) = resolve(source, static_bytes, dynamic_bytes, options)?;
-    let mut json = serde_json::to_value(&config).map_err(|e| e.to_string())?;
-    json["skipped_rounds"] = serde_json::to_value(&skipped).map_err(|e| e.to_string())?;
+    let resolved = resolve(source, static_bytes, dynamic_bytes, options)?;
+    let mut json = serde_json::to_value(&resolved.0).map_err(|e| e.to_string())?;
+    json["skipped_rounds"] = serde_json::to_value(&resolved.1).map_err(|e| e.to_string())?;
     serde_json::to_string(&json).map_err(|e| e.to_string())
 }
