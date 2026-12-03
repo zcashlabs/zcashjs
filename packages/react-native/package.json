@@ -16,6 +16,9 @@
   "main": "index.js",
   "types": "index.d.ts",
   "react-native": "index.js",
+  "scripts": {
+    "prepack": "node ../../scripts/check-react-native-package.js"
+  },
   "files": [
     "index.js",
     "url.js",
