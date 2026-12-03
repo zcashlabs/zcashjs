@@ -35,7 +35,10 @@ native package per platform, never two. With a wallet build, `createVoting` fail
 import { createWalletClient, createLightClient } from '@zcashlabs/zcash.js';
 import { createVoting } from '@zcashlabs/zcash.js-voting';
 
-export async function vote(endpoint: string, directory: string, key: Uint8Array, mnemonic: string) {
+/** The app's secure storage: Keychain or Keystore on React Native (e.g. expo-secure-store), the OS keychain elsewhere. */
+interface Secrets { get(key: string): Promise<Uint8Array | undefined>; set(key: string, value: Uint8Array): Promise<void> }
+
+export async function vote(endpoint: string, directory: string, key: Uint8Array, mnemonic: string, secrets: Secrets) {
   // React Native: an absolute path in app storage. On Node and browsers, see "Engines" below.
   const wallet = await createWalletClient(endpoint, {
     network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
@@ -55,10 +58,17 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
   const [open] = await voting.openRounds();
   if (!open) throw Error('No open round');
   const { roundId, round } = open;
-  const hotkey = await voting.generateHotkey();    // keep hotkey.secret in secure storage
+  // The wallet's hotkey for this round: loaded when this flow ran before (an app restart, say), else made and stored
+  // BEFORE first use. Never make a new one for a round already started: the weight is delegated to the first one.
+  const hotkeyKey = `voting-hotkey.main.${roundId}`;
+  let hotkeySecret = await secrets.get(hotkeyKey);
+  if (!hotkeySecret) {
+    hotkeySecret = (await voting.generateHotkey()).secret;
+    await secrets.set(hotkeyKey, hotkeySecret);
+  }
 
   await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: p.options[0]?.index ?? null })));
-  let report = await voting.advance(roundId, { hotkeySecret: hotkey.secret });
+  let report = await voting.advance(roundId, { hotkeySecret });
   // report.quiescence.kind says what the round needs next, e.g. 'needs_bundle_setup'.
 
   // The account to delegate, and the tree state at the round's snapshot height: the SDK TreeState's
@@ -70,10 +80,10 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
   await wallet.sync({ target: state.point });   // eligibility and setupBundles need the wallet scanned to the snapshot
   const treeState = state.encoded;
 
-  const signerToken = await voting.signer(accountId, mnemonic);
+  const signerToken = await voting.signer(accountId, mnemonic);   // after every app start: the token is not stored
   await voting.setupBundles(roundId, { accountId, treeState });  // the account's notes at the snapshot, in bundles
   report = await voting.advance(roundId, {
-    hotkeySecret: hotkey.secret,
+    hotkeySecret,
     delegation: { accountId, signerToken, treeState },   // roundName defaults to the round title
   });
 
@@ -264,5 +274,8 @@ dry-run command and never broadcasts.
   server can show an open round as closed or the reverse.
 - Requests carry no cookies (`credentials: 'omit'`) or referrer. Servers still see the device's address and timing;
   route `fetch` through Tor or a proxy to hide it.
-- The hotkey secret is app-owned, like a mnemonic. Delegation is signed by the wallet's own key authority for the
+- The hotkey secret is app-owned, like a mnemonic: the engine never stores it. Store it per wallet and round before
+  its first use and load it on every later run; a hotkey made again on a rerun cannot vote with the weight delegated to
+  the first. The guide's voting chapter has a React Native example (secure storage, resume, progress, share passes,
+  errors). Delegation is signed by the wallet's own key authority for the
   account; no spending key leaves the engine.

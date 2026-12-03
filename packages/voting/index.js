@@ -540,7 +540,10 @@ export async function createVoting(wallet, options) {
       const signal = signalOf('options.signal', optionsOf('options', options).signal);
       return (await roundResponse(roundId, { fresh: true, signal })).round;
     }),
-    /** A new voting hotkey. Keep `secret` in secure storage, as you keep a mnemonic. */
+    /**
+     * A new voting hotkey. Store `secret` in secure storage, as you keep a mnemonic, before its first use, and
+     * load it on later runs: a new one for a round already started cannot vote with the delegated weight (#299).
+     */
     generateHotkey: tracked(async () => {
       const hotkey = json(await call('voting_hotkey_generate', [network]));
       return Object.freeze({ secret: unhex(hotkey.secret), address: unhex(hotkey.address) });
