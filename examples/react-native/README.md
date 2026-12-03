@@ -4,16 +4,45 @@ An Expo development build that runs `@zcashlabs/zcash.js` on React Native with t
 native Zakura core (no WebAssembly): viewing keys and addresses, a memory wallet, and
 an encrypted durable wallet that is reopened, using synthetic regtest data.
 
+This example builds against this repository: its dependencies are `file:../..` and
+`file:../../packages/react-native`, and the native package is built locally. Run it from
+a clone; it cannot be copied into another project as is. An app outside the repository
+installs `@zcashlabs/zcash.js@next` and `@zcashlabs/zcash.js-native@next` from npm
+instead (see [Platforms](../../docs/api/platforms.md#react-native)). The example has no
+lockfile, so `npm run setup` resolves the newest versions its ranges allow.
+
+## Prerequisites
+
+- The [source-build prerequisites](../../docs/api/building-locally.md#prerequisites):
+  Node 22.23.4, npm, Git, curl, a C compiler and [rustup](https://rustup.rs/) (the native
+  build runs `rustup target add` for the mobile targets).
+- Android: the Android SDK, a JDK, and NDK r26+ with `ANDROID_NDK_HOME` set.
+- iOS: macOS with Xcode.
+- Expo SDK 53 (React Native 0.79), as pinned in `package.json`. The SDK needs React
+  Native 0.77+ (Expo SDK 53+) and the New Architecture.
+
+## Run
+
 ```sh
-# From the repository root: build the SDK and the native package for your platform.
+# From the repository root: build the SDK and the native package.
 npm ci && npm run build
-(cd bindings && cargo xtask build-mobile --targets android --output /tmp/native)
-node scripts/build-react-native-package.js /tmp/native
+cd bindings
+cargo xtask build-mobile --targets android --output /tmp/native-android   # needs ANDROID_NDK_HOME
+cargo xtask build-mobile --targets ios --output /tmp/native-ios           # macOS with Xcode
+cd ..
+node scripts/build-react-native-package.js /tmp/native-android /tmp/native-ios
 
 cd examples/react-native
 npm run setup       # installs dependencies and generates ios/ and android/ (expo prebuild)
 npm run android     # or: npm run ios (macOS)
 ```
+
+To run one platform, build only its output and pass just that one to
+`build-react-native-package.js` (for example `/tmp/native-android`). Each `--output`
+directory must not exist yet: choose a new one, or remove the old one, before rebuilding.
+
+The app derives its storage directory from Expo's `FileSystem.documentDirectory`, a
+`file://` URI. The SDK takes absolute paths, so `App.js` strips the scheme first.
 
 The screen ends with "All checks passed". CI runs the same flow on an Android emulator
 and an iOS simulator with Maestro (`e2e/offline.yaml`). Expo Go cannot load the native

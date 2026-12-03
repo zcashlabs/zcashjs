@@ -26,7 +26,9 @@ The first build downloads inputs, takes several minutes and needs several GB of
 disk space. Later builds verify and reuse native/proving caches. SDK output is
 regenerated in ignored `dist/`; tracked files stay unchanged.
 
-Run `npm run check` for lint, build and Node tests. See
+Run `npm run check` for lint, build and Node tests. The React Native and voting checks
+(`test:react-native`, `test:hermes`, `test:voting`) are separate; see
+[React Native](#react-native) and [Voting](#voting). See
 [tests/README.md](https://github.com/zcashlabs/zcashjs/blob/main/tests/README.md)
 for browser and optional integration tests.
 
@@ -110,15 +112,25 @@ Use the filename printed by `npm pack` for the current version.
 ## React Native
 
 `npm run build` also writes `dist/react-native/`, the WebAssembly-free bundle Metro
-loads. The native libraries are built from `bindings/`:
+loads. The native libraries for `@zcashlabs/zcash.js-native` are built from `bindings/`.
+Android builds need `ANDROID_NDK_HOME` (NDK r26+), the Android SDK and a JDK; iOS builds
+need macOS with Xcode. Each `--output` directory must not exist yet.
 
 ```sh
 cd bindings
-cargo xtask build-mobile --targets android --output /tmp/native   # needs ANDROID_NDK_HOME
-cargo xtask build-mobile --targets ios --output /tmp/native-ios   # macOS with Xcode
+cargo xtask build-mobile --targets android --output /tmp/native-android   # ANDROID_NDK_HOME
+cargo xtask build-mobile --targets ios --output /tmp/native-ios           # macOS with Xcode
 cd -
-node scripts/build-react-native-package.js /tmp/native            # fills packages/react-native
+npm run build
+node scripts/build-react-native-package.js --require android,ios /tmp/native-android /tmp/native-ios
 ```
+
+The packaging script fills `packages/react-native` from one or more outputs (for example
+the Android and iOS builds, made on different machines) and merges their build receipts.
+Every output must be a wallet build of the same committed `bindings/` revision as
+`dist/react-native`. On macOS with the NDK, `--targets android,ios` builds both platforms
+into one output. A single-platform package works for local testing, but `npm pack` in
+`packages/react-native` refuses a package without both platforms.
 
 `npm run test:react-native` builds the host library (`--targets host`). It runs
 `dist/react-native` in a Node process that lacks WebAssembly, workers and WebCrypto,
@@ -126,12 +138,46 @@ against the actual native library, and checks that encrypted wallets move betwee
 Node and the native library. Device runs use the
 [example app](https://github.com/zcashlabs/zcashjs/tree/main/examples/react-native).
 
+`npm run test:hermes` runs `dist/react-native` on the Hermes engine React Native pins,
+through the real JSI module. It needs `npm run build`, cmake, make, g++, git, ICU
+(`libicu-dev` on Debian/Ubuntu) and network access: the first run clones and builds
+Hermes and installs React Native's Babel preset under `build/hermes-check/`.
+
+## Voting
+
+`@zcashlabs/zcash.js-voting` ships `engine.wasm`, the voting build of the native engine
+for `wasm32-wasip1-threads`. Build and add it with:
+
+```sh
+npm run build
+node scripts/build-voting-package.js          # builds the engine (or reuses .cache/native)
+node scripts/build-voting-package.js OUTPUT   # or uses an existing build-mobile output
+```
+
+The engine comes from `cargo xtask build-mobile --targets wasi --variant voting` on the
+committed `bindings/`. The script copies `engine.wasm`, its `native-build.json` receipt
+and the license notices into `packages/voting`. `npm pack` in `packages/voting` refuses a
+package without a matching `engine.wasm`.
+
+The React Native voting build uses the same command with `--targets android` or
+`--targets ios` and `--variant voting`. Its outputs have the wallet build's layout and
+library names, but `scripts/build-react-native-package.js` accepts only wallet builds.
+
+`npm run test:voting` runs voting against the voting builds: the React Native build on
+the host library, Node, and headless Firefox. It needs `npm run build`, the Rust
+toolchain (it builds the host and WASI voting engines on first use), Firefox and a
+compatible geckodriver on `PATH` (or set `GECKODRIVER`).
+
 ## Documentation
 
 ```sh
 npm run docs:typecheck
 npm run docs:build
+npm run docs:validate   # validates the docs:build output
 npm run docs:dev
 ```
+
+Run `docs:validate` after `docs:build`: it checks whatever is in `docs/.vitepress/dist`,
+so a stale build gives stale results.
 
 Preview at `http://127.0.0.1:4173/`. The guide is published at [zcashlabs.github.io/zcashjs](https://zcashlabs.github.io/zcashjs/). See [Maintain and publish](gitbook.md) for GitHub Pages deployment and production preview instructions.

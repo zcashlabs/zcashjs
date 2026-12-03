@@ -18,8 +18,13 @@ Use the chapter links for examples. The [package entry point](https://github.com
 | `accountFromViewingKey`, `viewing`, `addresses` | Standalone viewing and address operations | [Receiving](receive-addresses.md) |
 | `createCustomSigner`, `pczt` | Signer integration and standalone PCZT tools | [Signing](signing.md) |
 | `isZcashError` | Narrow a structured SDK failure | [Errors](errors-lifecycle.md) |
+| `nativeProving`, `downloadProvingParameters` | React Native proving parameters in an app directory (`RUNTIME_UNAVAILABLE` elsewhere) | [Platforms](platforms.md#react-native) |
 
 `@zcashlabs/zcash.js/grpc-node` additionally exports `createGrpcNodeTransport` for explicit Node byte-transport use.
+
+`@zcashlabs/zcash.js/engine-host` exports `serveNativeWallet`, which a native engine hosted in a browser worker uses to serve a wallet passed as `runtime.engine`. See [Coin-holder voting](voting.md#runtime-engine-and-engine-host).
+
+`@zcashlabs/zcash.js-voting` exports `createVoting` and `createRoundBuilder`, and `@zcashlabs/zcash.js-voting/engine` exports `createEngine`. See [Coin-holder voting](voting.md).
 
 `@zcashlabs/zcash.js/testing` exports the Node-only `withTestTHS` and `createTestTHSClient` helpers for test lifecycle, funding, mining, reorgs, rollback, and direct sandbox RPC. See [Native Regtest tests](testing.md).
 

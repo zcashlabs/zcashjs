@@ -75,6 +75,21 @@ WebAssembly, workers, WebCrypto, `structuredClone`, `TextDecoder`, `AbortSignal.
 and `JSON.parse` source text removed. It also opens an encrypted Node wallet natively
 and back (`tests/react-native/*.check.js`).
 
+`npm run test:hermes` runs `dist/react-native` on the Hermes engine React Native pins,
+through the real JSI module and React Native's Babel preset. It needs `npm run build`,
+cmake, make, g++, git, ICU (`libicu-dev`) and network access; the first run clones and
+builds Hermes under `build/hermes-check/` and reuses it later.
+
+## Voting checks
+
+`npm run test:voting` (after `npm run build`) runs `@zcashlabs/zcash.js-voting` against
+fixtures of Valar's staging config and round: on the React Native build with the host
+voting library (`tests/react-native/voting.check.js`), on Node with the WASI voting engine
+(`tests/voting/node.check.js`), and in headless Firefox (`tests/voting/browser.check.js`).
+It builds the host and WASI voting engines from `bindings/` on first use, so it needs the
+Rust toolchain and a C compiler, plus Firefox and a compatible geckodriver on PATH (or
+`GECKODRIVER`). The unit tests in `tests/voting/*.test.js` run with `npm test`.
+
 ## Optional browser and TLS tests
 
 The Node suite includes mocked browser-runner lifecycle checks and a VM bundle
@@ -116,7 +131,8 @@ PCZT_PROVING_PARAMETERS="$PWD/.cache/proving" node --test tests/wallet/proving.t
 ```
 
 Documentation checks remain available as `npm run docs:typecheck`,
-`npm run docs:check-recovery`, and `npm run docs:build`.
+`npm run docs:check-recovery`, `npm run docs:build` and `npm run docs:validate`. Run
+`docs:validate` after `docs:build`: it checks the existing `docs/.vitepress/dist`.
 
 Advanced wallet runtime runners accept explicitly supplied runtime packages and proving
 parameters through `WALLET_*` variables. Those optional runs are separate from the

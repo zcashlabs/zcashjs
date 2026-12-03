@@ -99,11 +99,35 @@ cargo xtask build-mobile --targets ios --output build/native-ios   # macOS with 
 cargo xtask build-mobile --targets host --output build/native-host # host library + test bridge
 ```
 
+`--targets` takes a comma-separated list of `android`, `ios`, `host` and `wasi` (default
+`android,ios`, which needs macOS with Xcode and the NDK). Each `--output` must not exist yet.
+
 Outputs: `android/jniLibs/<abi>/libzcashjs_bindings_native.so` (arm64-v8a, x86_64),
 `ios/ZakuraNative.xcframework`, `include/`, `js/` and `native-build.json`, which records
-artifact hashes, the source revision, the dependency-graph digest and toolchains.
-The libraries report the same revision and digest at runtime (`identity()`). zcash.js
-packages them as `@zcashlabs/zcash.js-native`.
+artifact hashes, the source revision, the variant, the dependency-graph digest and
+toolchains. The libraries report the same revision and digest at runtime (`identity()`).
+zcash.js packages the Android and iOS outputs as `@zcashlabs/zcash.js-native` with
+`scripts/build-react-native-package.js --require android,ios ANDROID_OUTPUT IOS_OUTPUT`;
+see [Build from source](../docs/api/building-locally.md#react-native).
+
+### Voting variant
+
+`--variant voting` (default `wallet`) builds the same library with Valar Group's
+`zcash_voting` added (the voting calls), for `@zcashlabs/zcash.js-voting`. It has the same
+output layout and library names, and caches apart from the wallet build
+(`target/native-voting`).
+
+```sh
+cargo xtask build-mobile --targets wasi --variant voting --output build/voting-wasi       # Node and browsers
+cargo xtask build-mobile --targets android,ios --variant voting --output build/native-voting # React Native
+cargo xtask build-mobile --targets host --variant voting --output build/native-voting-host  # host tests
+```
+
+The `wasi` target builds `wasi/engine.wasm` for `wasm32-wasip1-threads`, which
+`@zcashlabs/zcash.js-voting/engine` hosts on Node and in browsers. zcash.js ships it in
+`@zcashlabs/zcash.js-voting` with `scripts/build-voting-package.js build/voting-wasi`. The
+React Native voting build is not packaged: `scripts/build-react-native-package.js` takes
+only wallet builds.
 
 Native checks:
 

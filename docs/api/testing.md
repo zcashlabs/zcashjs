@@ -94,3 +94,10 @@ THS_BINARY=/absolute/path/to/ths THS_RUNTIME_DIR=/absolute/path/to/ths-runtime \
 ```
 
 It writes evidence under `.cache/ths-testing/`. The default `npm test` uses disposable local CLI fixtures and does not require THS or a live node.
+
+## Other SDK checks
+
+This page covers testing your application against Regtest. The SDK's own React Native
+and voting checks (`npm run test:react-native`, `test:hermes` and `test:voting`) and their
+prerequisites are described in [Build from source](building-locally.md#react-native) and
+the [test guide](https://github.com/zcashlabs/zcashjs/blob/main/tests/README.md).

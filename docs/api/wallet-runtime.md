@@ -111,13 +111,15 @@ account recovery.
 Encryption covers file contents. It does not hide file sizes, write timing, or
 the `owner.lock` file. It also does not stop an attacker with write access
 from rolling an individual block back to an earlier version of the same block.
-OPFS storage does not support encryption yet. React Native's `native-filesystem`
-storage uses the same format, so encrypted wallets move between Node and devices.
+Node, OPFS and React Native storage use the same format, so an encrypted wallet's
+files move between Node, browsers and devices.
 
 ## React Native
 
 On React Native, storage and proving parameters live in app directories. Give both as
-absolute paths, for example derived from the documents directory:
+absolute paths starting with `/`, for example derived from the documents directory.
+Expo's `FileSystem.documentDirectory` is a `file://` URI: strip the scheme first (see
+[platforms](platforms.md#react-native)), or the path is refused with `INVALID_ARGUMENT`.
 
 ```ts
 import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
@@ -171,6 +173,9 @@ See [proposals](proposals.md) for transaction policy and [operations and
 recovery](operations.md) for recovery options.
 
 An explicit `runtime.baseline` selects a compatible authenticated runtime.
+`runtime.engine` runs the wallet on a native engine instead, such as the voting
+engine on Node or in a browser, with `native-filesystem` storage in that engine's
+file system; see [Coin-holder voting](voting.md#runtime-engine-and-engine-host).
 Custom `proving` supplies reviewed asset requirements and a byte-loading callback;
 lengths and digests are checked. No remote proving service is supplied.
 

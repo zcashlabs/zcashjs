@@ -1,0 +1,269 @@
+# Coin-holder voting
+
+`@zcashlabs/zcash.js-voting` adds shielded coin-holder voting to a wallet. It runs Valar
+Group's [`zcash_voting`](https://github.com/valargroup/zcash_voting) (draft ZIPs 1198, 1200
+and 1244): eligibility at a snapshot, delegation, ballots and the round driver. Voting
+runs inside the wallet's own engine and uses the wallet database that engine already owns.
+Delegation is signed by the wallet's key authority, so no spending key leaves the engine.
+
+The engine opens no connections. The package makes every request the engine needs (vote
+chain, helpers, vote-tree sync, PIR) with `fetch`, on the JavaScript thread.
+
+The package is an experimental prerelease. The full package README is in the
+[repository](https://github.com/zcashlabs/zcashjs/blob/main/packages/voting/README.md).
+
+## Install
+
+The three packages share one version, install from the `next` tag, and pin each
+other's exact version. Install them together:
+
+```sh
+# Node and browsers
+npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next
+# React Native also needs the native companion
+npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next @zcashlabs/zcash.js-voting@next
+```
+
+## Where it runs
+
+| Platform | Engine | Notes |
+| --- | --- | --- |
+| Node | `engine.wasm` (the voting engine for `wasm32-wasip1-threads`) in worker threads | Shipped in the package |
+| Browsers | The same `engine.wasm` in dedicated workers, files in OPFS | Needs a bundler and cross-origin isolation |
+| React Native | The voting build of the native library | Built from source; see [React Native](#react-native) |
+
+On Node and in browsers, the wallet does not use the SDK's bundled WebAssembly runtime.
+It runs on the voting engine, passed as `runtime.engine`, with `native-filesystem` storage
+whose paths are inside the engine's own file system.
+
+## Start the engine on Node
+
+`engine.wasm` (about 32 MB) ships in `@zcashlabs/zcash.js-voting` and is exported as
+`@zcashlabs/zcash.js-voting/engine.wasm`. The package's `native-build.json` records its
+SHA-256 and the `bindings/` revision it was built from.
+
+```js
+import { fileURLToPath } from 'node:url';
+import { createWalletClient } from '@zcashlabs/zcash.js';
+import { createEngine } from '@zcashlabs/zcash.js-voting/engine';
+import { createVoting } from '@zcashlabs/zcash.js-voting';
+
+const engine = await createEngine({
+  wasm: fileURLToPath(import.meta.resolve('@zcashlabs/zcash.js-voting/engine.wasm')),
+  root: '/var/lib/my-app/zcash', // an existing directory; the engine sees it as `/`
+});
+const wallet = await createWalletClient(endpoint, {
+  network: 'testnet',
+  runtime: { engine },
+  storage: { kind: 'native-filesystem', path: '/wallet', encryptionKey: key }, // `<root>/wallet`
+});
+const voting = await createVoting(wallet, { engine, config, network: 'testnet', walletId: 'main' });
+```
+
+`createEngine` returns a promise on Node and in browsers; await it. `wasm` is a path, a
+`file:` URL, a `Uint8Array` or an `ArrayBuffer`. `root` must be an existing directory.
+Bad options reject with `INVALID_ARGUMENT`. The optional `maximumPages` is capped at the
+module's declared maximum memory.
+
+Wallet and voting paths are absolute paths inside `root`. A path that leads out of the
+root, for example through a symlink, is refused. A second engine is a second owner with
+its own root.
+
+## Start the engine in a browser
+
+```js
+import { createEngine } from '@zcashlabs/zcash.js-voting/engine';
+
+const engine = await createEngine({
+  wasm: new URL('@zcashlabs/zcash.js-voting/engine.wasm', import.meta.url),
+  directory: 'zcash-voting', // the OPFS directory the engine sees as `/` (the default)
+});
+```
+
+The browser engine needs:
+
+- **A bundler.** The engine's host worker imports the bare specifier
+  `@zcashlabs/zcash.js/engine-host`, and the engine starts its workers with
+  `new Worker(new URL('./x.js', import.meta.url), { type: 'module' })`. webpack 5 and Vite
+  handle both without configuration. Plain rolldown or Rollup need a worker plugin.
+  Without a bundler, the bare `engine-host` import does not resolve.
+- **The engine module as an asset.** Pass `engine.wasm` as a URL, a `Response`, bytes or a
+  compiled `WebAssembly.Module`. With a bundler, `new URL('@zcashlabs/zcash.js-voting/engine.wasm', import.meta.url)`
+  emits it. With Vite you can also `import wasm from '@zcashlabs/zcash.js-voting/engine.wasm?url'`.
+  Or copy the file to your static assets and pass its URL.
+- **Cross-origin isolation.** Engine threads share WebAssembly memory, which needs
+  `SharedArrayBuffer`. Serve the page with `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp` (or `credentialless`). Without it,
+  `createEngine` throws.
+
+Then open the wallet and voting as on Node, with `runtime: { engine }` and
+`native-filesystem` paths inside the OPFS directory.
+
+### `runtime.engine` and `engine-host`
+
+`runtime.engine` on `createWalletClient` runs the wallet on a native engine instead of
+the bundled WebAssembly runtime. It accepts an engine transport (the Node engine, which
+the SDK calls directly) or an engine host (the browser engine, which runs in a worker:
+the SDK hands it a `MessagePort` with `connect(port)`). The wallet then takes
+`native-filesystem` storage.
+
+`@zcashlabs/zcash.js/engine-host` exports `serveNativeWallet(port, transport)`, which the
+browser engine's worker uses to serve the wallet owner over that port. Applications that
+use the voting engine do not call it themselves.
+
+### Engine failures and closing
+
+The WebAssembly engine cannot unwind. A Rust panic on any engine thread aborts it, and
+with it every wallet and voting run in that engine. Calls in flight and later calls then
+reject with `WORKER_CRASHED` instead of waiting forever. Close the engine and create a new
+one; wallet and voting databases are intact and reopen.
+
+`engine.close()` returns a promise and stops every engine thread. Close voting and
+wallets first. Calls on a closed engine, and calls the close interrupts, fail with
+`CLOSED`.
+
+## React Native
+
+On React Native the wallet runs on `@zcashlabs/zcash.js-native` directly; `createVoting`
+needs no `engine` option. But voting needs the **voting build** of the native library,
+and `@zcashlabs/zcash.js-native` on npm is the wallet build. With it,
+`createVoting` fails with `RUNTIME_UNAVAILABLE` ("The native engine was built without
+voting").
+
+Build the voting libraries from source with `--variant voting` (see
+[Build from source](building-locally.md#voting)):
+
+```sh
+cd bindings
+cargo xtask build-mobile --targets android --variant voting --output /tmp/native-voting-android
+cargo xtask build-mobile --targets ios --variant voting --output /tmp/native-voting-ios   # macOS
+```
+
+The outputs have the same layout and library names as the wallet build. The packaging
+script (`scripts/build-react-native-package.js`) accepts only wallet builds, so there is
+no packaged voting build of `-native` yet.
+
+## Open voting
+
+```js
+const voting = await createVoting(wallet, {
+  // A pinned static config: the checksum authenticates it, and it names the keys that sign each round.
+  config: 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:…',
+  network: 'testnet',
+  walletId: 'main',
+  // engine,  // Node and browsers: the engine the wallet runs on
+});
+```
+
+- `config` must be an absolute `http(s)` URL of a static config pinned by its SHA-256
+  checksum. The static config names the dynamic config and vote servers, and the keys that
+  must sign each round's election key.
+- `path` is the voting database. Omit it: it defaults to `voting.db` in the wallet's
+  directory. An **encrypted** wallet requires the default, because its voting data is
+  encrypted with the wallet's key; passing a `path` for an encrypted wallet fails with
+  `INVALID_ARGUMENT`. An unencrypted wallet may choose another path inside the engine's
+  file system.
+- `walletId` scopes this wallet's voting state within the database.
+- `fetch` replaces the global `fetch` for every request. `signal` cancels only
+  `createVoting`'s own config fetches; later calls take their own signal.
+
+A round in the dynamic config that is malformed is skipped and reported, and the other
+rounds stay usable. If no round in the config is valid, `createVoting` fails with
+`CONFIG_INVALID`.
+
+## Vote
+
+```js
+const [{ roundId }] = voting.rounds();        // rounds the signed config authenticates
+const round = await voting.round(roundId);     // proposals and timing from the vote chain, refetched on every call
+const hotkey = await voting.generateHotkey();  // keep hotkey.secret in secure storage, like a mnemonic
+
+await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
+let report = await voting.advance(roundId, { hotkeySecret: hotkey.secret });
+// report.quiescence.kind says what the round needs next, for example 'needs_bundle_setup'.
+```
+
+Delegating the account's notes needs the account's ID, a signer token from its mnemonic,
+and the tree state at the round's snapshot height:
+
+```js
+const [account] = await wallet.accounts.list();
+const accountId = account.id;                                  // the wallet's account UUID
+const height = round.roundParams.snapshot_height;              // the round's snapshot
+const treeState = (await light.getTreeState({ height })).encoded; // TreeState protobuf bytes
+
+const signerToken = await voting.signer(accountId, mnemonic);
+const eligibility = await voting.eligibility(roundId, { accountId, treeState });
+await voting.setupBundles(roundId, { accountId, treeState }); // the account's notes at the snapshot, in bundles
+report = await voting.advance(roundId, {
+  hotkeySecret: hotkey.secret,
+  delegation: { accountId, signerToken, treeState },
+});
+
+await voting.close();
+```
+
+`light` is a [light client](light-client.md) on the same network. Pass the `encoded`
+bytes of the SDK's `TreeState`, not the object itself.
+
+Byte inputs must be `Uint8Array`s: `hotkeySecret` (64 bytes) and `treeState` for
+`eligibility`, `setupBundles` and `delegation`. A string, an object or another array
+type fails with `INVALID_ARGUMENT` naming the field.
+
+`delegation.roundName` defaults to the round's title.
+
+### The round driver
+
+`advance(roundId, options)` runs the round's driver in the engine until it has nothing
+more to do, performing its network requests meanwhile. It returns a report;
+`report.quiescence.kind` says why it stopped, for example `needs_ballot`,
+`needs_bundle_setup`, `needs_delegation_signatures`, `no_work_left` or `chain_terminal`.
+Call it again later to make progress, for example when the round enters a new phase.
+
+Pass `signal` to stop a run:
+
+```js
+const controller = new AbortController();
+const run = voting.advance(roundId, { hotkeySecret: hotkey.secret, signal: controller.signal });
+controller.abort(); // run rejects with ABORTED once the driver has stopped
+```
+
+`voting.close()` stops every running `advance()`; those calls reject with `CLOSED`. It
+waits for their drivers to end, then closes the voting database.
+
+## Errors
+
+Failures are `Error`s with a `code`:
+
+| Code | Meaning |
+| --- | --- |
+| `INVALID_ARGUMENT` | A bad option or input; the message names the field. |
+| `TRANSPORT_ERROR` | A request failed, was redirected or returned an HTTP error; the message names the URL, with the original error as `cause`. |
+| `PROTOCOL_MISMATCH` | A malformed config, a config with no dynamic config URLs or vote servers, or a malformed engine result. |
+| `CONFIG_INVALID` | No round in the dynamic config is valid. |
+| `RUNTIME_UNAVAILABLE` | The wallet does not run on a voting engine, or `options.engine` is missing on Node or in a browser. |
+| `ABORTED` | A `signal` aborted the call. |
+| `CLOSED` | Voting or the engine was closed. |
+| `WORKER_CRASHED` | The WebAssembly engine aborted; create a new engine. |
+
+Known limitation: a wallet running on a different engine from `options.engine` is not
+detected.
+
+## Building a round
+
+`createRoundBuilder({ engine, fetch })` covers what a round operator can do without keys:
+resolve the snapshot anchor, describe the ballot, print the proposal command and attest
+the round. See the [package README](https://github.com/zcashlabs/zcashjs/blob/main/packages/voting/README.md#building-a-round)
+for the proposal shape and limits.
+
+Creating a round on the vote chain needs coordinator approval, and publishing it to
+wallets that pin Valar's static config needs one of Valar's keys. The builder prints the
+dry-run command and never broadcasts.
+
+## Trust
+
+- The static config is pinned by its SHA-256 checksum, and each round's election key
+  must be signed by a key it names.
+- Vote-chain round metadata supplies the snapshot height and roots. A server
+  advertising an election key the config did not sign is refused.
+- The hotkey secret is application-owned, like a mnemonic.

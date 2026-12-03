@@ -2,12 +2,12 @@
 
 | Capability | Node | Browser | React Native |
 | --- | --- | --- | --- |
-| Package imports | Node 22.23.4+, 24.22.1+ or 26.12.1+ | ESM bundler with modern WebAssembly support | Metro, React Native 0.77+ (New Architecture), Hermes |
+| Package imports | Node 22.23.4+, 24.22.1+ or 26.12.1+ | ESM bundler with modern WebAssembly support | Metro, React Native 0.77+ or Expo SDK 53+ (New Architecture), Hermes |
 | Zakura core | WebAssembly | WebAssembly | Native library (`@zcashlabs/zcash.js-native`) |
 | Public queries | HTTP JSON-RPC | HTTP JSON-RPC with CORS | HTTP JSON-RPC |
 | Light queries | Native gRPC | gRPC-Web endpoint with CORS | gRPC-Web; streams need a streaming `fetch` |
 | Durable wallet storage | `node-filesystem` on Linux with `/usr/bin/flock` | `browser-opfs` in a secure context | `native-filesystem` in app storage |
-| At-rest encryption | Yes | No | Yes (same format as Node) |
+| At-rest encryption | Yes | Yes (`browser-opfs`) | Yes |
 | Disposable wallet | `memory` | `memory` | `memory` |
 | Wallet execution | Worker threads | Dedicated workers | Native threads (one owner thread per runtime) |
 | Proving parameters | Bundled | Bundled assets | App directory, verified natively |
@@ -34,13 +34,17 @@ includes the asset configuration and an offline OPFS wallet check.
 Install both packages; the app imports only `@zcashlabs/zcash.js`:
 
 ```sh
-npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-native
+npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
 ```
+
+Use the `next` tag for both: a bare `@zcashlabs/zcash.js` resolves an older release
+without React Native support, which then conflicts with `-native`'s exact peer pin.
 
 `@zcashlabs/zcash.js-native` holds the prebuilt Zakura core (an iOS XCFramework and
 Android libraries for `arm64-v8a` and `x86_64`) and a C++ TurboModule, so it needs the
-New Architecture (the default from React Native 0.76) and iOS 15.1+ / Android API 24+.
-Both packages must have the same version. With Expo, add `@zcashlabs/zcash.js-native` to
+New Architecture and iOS 15.1+ / Android API 24+. The minimum is React Native 0.77 (the
+peer dependency). With Expo that means SDK 53 or newer (React Native 0.79); SDK 52 ships
+React Native 0.76 and fails the peer dependency. Both packages must have the same version. With Expo, add `@zcashlabs/zcash.js-native` to
 `plugins` and use a development build; Expo Go cannot load native modules. The plugin also
 limits the Android build to the 64-bit ABIs. Bare React Native apps set
 `reactNativeArchitectures=arm64-v8a,x86_64` in `android/gradle.properties`. 32-bit Android
@@ -53,8 +57,18 @@ errors and storage behavior match the other platforms, and a native/WebAssembly 
 suite checks this. Scanning and proving run on native threads off the JavaScript thread.
 
 Storage is a directory in app storage, given as an absolute path (for example under
-the documents directory): `{ kind: 'native-filesystem', path, encryptionKey? }`. It holds
-`wallet.db`, its rollback journal and `owner.lock`, like Node. With a 32-byte key the
+the documents directory): `{ kind: 'native-filesystem', path, encryptionKey? }`.
+Paths for storage and proving must start with `/`. Expo's `FileSystem.documentDirectory`
+is a `file://` URI, which is refused with `INVALID_ARGUMENT`; strip the scheme first:
+
+```ts
+export function appDirectory(documentDirectory: string): string {
+  // 'file:///data/user/0/app/files/' -> '/data/user/0/app/files'
+  return decodeURI(documentDirectory.replace(/^file:\/\//, '')).replace(/\/$/, '');
+}
+```
+
+The storage directory holds `wallet.db`, its rollback journal and `owner.lock`, like Node. With a 32-byte key the
 files use the [Node encryption format](wallet-runtime.md#encrypt-storage-at-rest), so
 an encrypted wallet can move between Node and a device. Keep the key in the Keychain
 or Keystore. The app decides whether the directory is included in backups.
@@ -64,6 +78,12 @@ Proving parameters are not in the JavaScript bundle. Place `sapling-spend.params
 them into one. Then pass `proving: nativeProving({ directory })`. The native library
 checks each file's length and SHA-256 when a proof needs it, and the parameters never
 pass through JavaScript.
+
+`nativeProving` and `downloadProvingParameters` are exported from every entry but work
+only on React Native. On Node and in browsers `downloadProvingParameters` fails with
+`RUNTIME_UNAVAILABLE`, and `nativeProving(...)` returns options without error, but a
+proof made with them fails. Node and browser wallets use the bundled proving parameters; omit
+`proving` there.
 
 React Native's default `fetch` cannot stream. Queries work with it, but light-client
 block streams need a streaming implementation such as `expo/fetch`, passed as
@@ -75,12 +95,18 @@ checks the size after buffering. But a hostile server that omits the length can 
 make the platform buffer a large body. Use a streaming fetch when you connect to
 servers you do not trust.
 
-A [runnable Expo example](https://github.com/zcashlabs/zcashjs/tree/main/examples/react-native)
+The repository's [Expo example](https://github.com/zcashlabs/zcashjs/tree/main/examples/react-native)
 runs offline checks on a device: viewing keys, memory and encrypted wallets, and reopening.
+It builds against the repository checkout (`file:` dependencies and a locally built native
+package), so run it from a clone rather than copying it into another project. Its
+`App.js` shows the `file://` handling above.
+
+Voting on React Native needs the voting build of the native library; see
+[Coin-holder voting](voting.md#react-native).
 
 ## Current limits
 
-The package is an experimental prerelease. Endpoint factories default to mainnet, but require an explicit provider endpoint (see [wallet defaults](wallet-runtime.md#defaults)). It has no managed artifact hosting, persistent secret vault, database backup API, remote proving integration, or concrete hardware signer integration. Node filesystem storage can be [encrypted at rest](wallet-runtime.md#encrypt-storage-at-rest) with an application-supplied key; OPFS and memory storage are not encrypted.
+The package is an experimental prerelease. Endpoint factories default to mainnet, but require an explicit provider endpoint (see [wallet defaults](wallet-runtime.md#defaults)). It has no managed artifact hosting, persistent secret vault, database backup API, remote proving integration, or concrete hardware signer integration. Node filesystem, OPFS and React Native storage can be [encrypted at rest](wallet-runtime.md#encrypt-storage-at-rest) with an application-supplied key; memory storage is not encrypted.
 
 The current persistent Node adapter is Linux-specific and uses the operating
 system's `flock` utility for crash-safe ownership. macOS and Windows persistent
