@@ -93,21 +93,40 @@ const nodeHost = (globalThis as {
 const getBuiltin = nodeHost?.getBuiltinModule?.bind(nodeHost);
 const nodeRuntime = typeof nodeHost?.versions?.node === 'string';
 
-// Web IDL rejects signal proxies intrinsically; Node needs its proxy-proof check.
+/**
+ * Whether a signal is a Proxy the SDK must refuse. A Proxy around a signal runs caller code
+ * inside the SDK's captured `aborted`/listener calls (and can report a different state on
+ * each read), which input ownership forbids.
+ * - Web IDL signals (browsers, Bun) and React Native's older WeakMap-backed polyfill
+ *   brand-check intrinsically: the probe below throws, so nothing extra is needed.
+ * - Node's signal keeps its state on a symbol, which a Proxy forwards: `node:util` detects it,
+ *   and without it the check fails closed.
+ * - Other runtimes with a plain-JS signal (React Native 0.88 keeps state on
+ *   `Symbol('aborted')`) cannot detect a Proxy, and refusing one gains nothing: that symbol
+ *   is reachable with `Object.getOwnPropertySymbols`, so an ordinary signal can already carry
+ *   a caller accessor. Failing closed there rejected every signal, the SDK's own included
+ *   (#216). The SDK still acts only on its own bridged/dependent signals.
+ */
 export const unsupportedSignalProxy: (value: unknown) => boolean = (() => {
   try {
     signalAborted.call(new Proxy(new NativeController().signal, {}));
   } catch {
     return () => false;
   }
+  if (!nodeRuntime) return () => false;
   return (getBuiltin?.('node:util') as typeof import('node:util') | undefined)?.types.isProxy ?? (() => true);
 })();
 
+/** Refuse a signal Proxy with its own detail, so callers see more than "Invalid argument". */
+export function refuseSignalProxy(signal: unknown): void {
+  if (unsupportedSignalProxy(signal)) throw invalidArgument('SIGNAL_PROXY');
+}
+
 export function admitSignal(signal: unknown): asserts signal is AbortSignal | undefined {
   if (signal === undefined) return;
+  refuseSignalProxy(signal);
   try {
     if (typeof signal !== 'object' || signal === null
-      || unsupportedSignalProxy(signal)
       || Object.getPrototypeOf(signal) !== AbortSignal.prototype
       || Object.hasOwn(signal, 'aborted') || Object.hasOwn(signal, 'reason')) throw invalidArgument();
     signalAborted.call(signal);
@@ -121,8 +140,8 @@ export function admitSignal(signal: unknown): asserts signal is AbortSignal | un
 // Other adapters require a native signal without own aborted/reason properties.
 export async function bridgeSignal(original?: AbortSignal, protect = false) {
   if (original === undefined) return { signal: undefined, close() { } };
+  refuseSignalProxy(original);
   try {
-    if (unsupportedSignalProxy(original)) throw invalidArgument();
     signalAborted.call(original);
     const controller = new NativeController();
     const signal: AbortSignal = nativeSignal.call(controller);

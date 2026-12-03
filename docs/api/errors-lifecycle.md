@@ -47,7 +47,8 @@ contain fixed SDK guidance, not supplied URLs, credentials, or secret values.
 Branch on `code`; message wording is diagnostic text, not a stable API.
 
 Where one public code groups several causes, `detail` carries the runtime's own tag:
-for example `SCAN_FAILED` or `CHAIN_MISMATCH` under `PROTOCOL_MISMATCH`. It is a fixed
+for example `SCAN_FAILED` or `CHAIN_MISMATCH` under `PROTOCOL_MISMATCH`, or `SIGNAL_PROXY`
+under `INVALID_ARGUMENT` for an `AbortSignal` wrapped in a `Proxy` on Node. It is a fixed
 vocabulary, never server or file text. Use it for diagnostics and support, and keep
 branching on `code`.
 

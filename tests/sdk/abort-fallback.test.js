@@ -81,3 +81,76 @@ test('SDK modules load and cancel without AbortSignal.any', () => {
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', cwd: fileURLToPath(new URL('../..', import.meta.url)) });
   assert.equal(run.status, 0, run.stderr);
 });
+
+test('Node refuses an AbortSignal Proxy with the SIGNAL_PROXY detail', async () => {
+  const { admitSignal, bridgeSignal } = await import('../../dist/src/abort.js');
+  const proxy = new Proxy(new AbortController().signal, {});
+  for (const refuse of [() => admitSignal(proxy), () => bridgeSignal(proxy)]) {
+    await assert.rejects(async () => refuse(), { code: 'INVALID_ARGUMENT', detail: 'SIGNAL_PROXY' });
+  }
+  admitSignal(new AbortController().signal);
+  assert.throws(() => admitSignal({}), error => error.code === 'INVALID_ARGUMENT' && error.detail === undefined);
+});
+
+// React Native 0.88 reimplements AbortSignal in JS with its state on Symbol('aborted')
+// (src/private/webapis/dom/abort-api/AbortSignal.js), and Hermes has no getBuiltinModule (#216).
+test('a symbol-backed AbortSignal outside Node is admitted and cancels', () => {
+  const script = `
+    delete process.getBuiltinModule;
+    Object.defineProperty(process, 'versions', { value: {}, configurable: true });
+    const LISTENERS = Symbol('listeners'), ABORTED = Symbol('aborted'), REASON = Symbol('reason');
+    class EventTarget {
+      [LISTENERS] = new Map();
+      addEventListener(type, listener, options) {
+        if (!this[LISTENERS].has(type)) this[LISTENERS].set(type, new Map());
+        this[LISTENERS].get(type).set(listener, typeof options === 'object' && options !== null && options.once);
+      }
+      removeEventListener(type, listener) { this[LISTENERS].get(type)?.delete(listener); }
+      dispatchEvent(event) {
+        for (const [listener, once] of [...(this[LISTENERS].get(event.type) ?? [])]) {
+          if (once) this.removeEventListener(event.type, listener);
+          listener.call(this, event);
+        }
+        return true;
+      }
+    }
+    class AbortSignal extends EventTarget {
+      [ABORTED] = false;
+      [REASON] = undefined;
+      get aborted() { return this[ABORTED]; }
+      get reason() { return this[REASON]; }
+    }
+    class AbortController {
+      #signal = Reflect.construct(EventTarget, [], AbortSignal);
+      get signal() { return this.#signal; }
+      abort(reason) {
+        if (this.#signal[ABORTED]) return;
+        this.#signal[ABORTED] = true;
+        this.#signal[REASON] = reason;
+        this.#signal.dispatchEvent({ type: 'abort' });
+      }
+    }
+    Object.defineProperties(globalThis, {
+      AbortSignal: { value: AbortSignal, configurable: true, writable: true },
+      AbortController: { value: AbortController, configurable: true, writable: true },
+    });
+    const { admitSignal, bridgeSignal, unsupportedSignalProxy } = await import(${JSON.stringify(new URL('../../dist/src/abort.js', import.meta.url).href)});
+    // A Proxy forwards symbol lookups, so it passes this AbortSignal's own brand check.
+    new AbortController().signal.aborted;
+    Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted').get.call(new Proxy(new AbortController().signal, {}));
+    const outer = new AbortController();
+    admitSignal(outer.signal);
+    if (unsupportedSignalProxy(outer.signal)) throw new Error('ordinary signal refused');
+    admitSignal(new Proxy(new AbortController().signal, {}));
+    const bridged = await bridgeSignal(outer.signal, true);
+    if (bridged.signal.aborted) throw new Error('bridged signal aborted early');
+    outer.abort('stop');
+    if (!bridged.signal.aborted) throw new Error('bridge did not propagate cancellation');
+    bridged.close();
+    let refused;
+    try { admitSignal({}); } catch (error) { refused = error; }
+    if (refused?.code !== 'INVALID_ARGUMENT') throw new Error('non-signal admitted');
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', cwd: fileURLToPath(new URL('../..', import.meta.url)) });
+  assert.equal(run.status, 0, run.stderr);
+});
