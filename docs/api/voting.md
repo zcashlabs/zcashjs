@@ -178,6 +178,12 @@ export async function openVoting(wallet: WalletClient) {
 - `fetch` replaces the global `fetch` for every request. `signal` cancels only
   `createVoting`'s own config fetches; later calls take their own signal.
 
+Every method that can make network requests takes `{ signal }` in its options:
+`createVoting`, `round`, `ballot`, `eligibility`, `setupBundles`, `advance` and the
+round builder's `resolveAnchor`. An aborted call rejects with `ABORTED`. Round fetches
+also stop at a default timeout, so a vote server that never answers cannot hold a call
+forever.
+
 A round entry in the config that does not decode, or that no trusted key signed, is left
 out of `rounds()`. `voting.skippedRounds()` lists it as
 `{ roundId, reason: 'malformed' | 'unauthenticated', detail? }`, and the other rounds stay
