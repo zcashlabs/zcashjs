@@ -157,7 +157,18 @@ fn directories_must_be_private_and_absolute() {
         let shared = root.join("shared");
         std::fs::create_dir(&shared).unwrap();
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(open(runtime, &shared, None), Err("STORAGE_ERROR".into()));
+        let unsafe_directory = Err("STORAGE_DIRECTORY_UNSAFE".to_string());
+        assert_eq!(open(runtime, &shared, None), unsafe_directory);
+        // Group or world write as much as read, and a symlink to a private directory.
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o722)).unwrap();
+        assert_eq!(open(runtime, &shared, None), unsafe_directory);
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&shared, &link).unwrap();
+        assert_eq!(open(runtime, &link, None), unsafe_directory);
+        // The SDK's own directory, created 0700, opens.
+        let generation = open(runtime, &root.join("created"), None).unwrap();
+        close(runtime, generation);
     }
     zcashjs_bindings_native::runtime_destroy(runtime);
     std::fs::remove_dir_all(&root).unwrap();

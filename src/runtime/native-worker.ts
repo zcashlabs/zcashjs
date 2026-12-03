@@ -16,6 +16,8 @@ import { walletProfile } from './wallet-profile.js';
 const knownFailures = new Set(['STORAGE_KEY_MISMATCH', 'STORAGE_BUSY', 'STORAGE_QUOTA', 'STORAGE_ERROR',
   'INVALID_ARGUMENT', 'PROTOCOL_MISMATCH', 'RESOURCE_LIMIT', 'NETWORK_MISMATCH', 'SCHEMA_MISMATCH',
   'VIEWING_SCHEMA_REQUIRED', 'MIGRATION_REQUIRED']);
+// Native tags reported as a public code with the tag as its `detail` (#285).
+const detailedFailures: Record<string, string> = { STORAGE_DIRECTORY_UNSAFE: 'STORAGE_ERROR' };
 
 /** Runtime identity reported to the host; native code is identified, not hash-checked. */
 export function nativeRuntimeIdentity(transport: NativeTransport) {
@@ -37,9 +39,9 @@ export function startNativeWorker(control: LocalPort | MessagePort, transport: N
   let runtime: NativeWalletRuntime | undefined;
   let signerPort = false;
   const post = (value: Record<string, unknown>) => control.postMessage(value);
-  const fail = (id: unknown, code: string, fatal: boolean) => {
+  const fail = (id: unknown, code: string, fatal: boolean, detail?: string) => {
     if (fatal) phase = 'failed';
-    post({ type: 'failure', code, id, fatal });
+    post({ type: 'failure', code, id, fatal, ...(detail ? { detail } : {}) });
   };
   // In-process ports, or real ones when the engine lives in a worker (browsers).
   const isPort = (value: unknown): value is MessagePort => value instanceof LocalPort
@@ -85,11 +87,13 @@ export function startNativeWorker(control: LocalPort | MessagePort, transport: N
       post({ type: 'opened', id: data.id, engine: { runtime: runtimeId, generation: owner.generation } });
     } catch (error) {
       const tag = errorTag(error);
+      const detailed = typeof tag === 'string' && Object.hasOwn(detailedFailures, tag) ? tag : undefined;
       const known = typeof tag === 'string' && knownFailures.has(tag);
       try {
         if (owner) owner.close(owner.generation, owner.instance);
       } catch { /* Report the original failure. */ }
-      fail(data.id, known ? tag : fallback, runtime?.invalid === true || (!known && fallback !== 'STORAGE_ERROR'));
+      if (detailed) fail(data.id, detailedFailures[detailed]!, runtime?.invalid === true, detailed);
+      else fail(data.id, known ? tag : fallback, runtime?.invalid === true || (!known && fallback !== 'STORAGE_ERROR'));
     } finally {
       if (key instanceof Uint8Array) key.fill(0);
     }

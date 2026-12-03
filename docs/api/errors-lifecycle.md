@@ -74,6 +74,12 @@ and `RESOURCE_LIMIT` for server cancellation, deadline and resource exhaustion.
 
 `STORAGE_QUOTA` identifies capacity failures recognized during storage acquisition;
 later native database writes may report `STORAGE_ERROR` instead.
+On React Native, opening a wallet in an existing directory that is a symlink, belongs to
+another user, or is open to group or other users (any of the mode bits `0o077`, such as a
+`0755` directory created by `NSFileManager` or `expo-file-system`) fails with
+`STORAGE_ERROR` and `detail: 'STORAGE_DIRECTORY_UNSAFE'`. Pass a path that does not exist
+yet so the SDK creates it with mode `0700`, or restrict the directory to its owner first
+(see [Platforms](platforms.md#storage-directories-file-protection-and-background-work)).
 Opening a damaged wallet file (truncated, overwritten, or not a database) fails
 closed with `STORAGE_ERROR`: the file is left unchanged, and the fix is to restore it
 from a backup or rebuild the wallet from its seed. `MIGRATION_REQUIRED` means only that

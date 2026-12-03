@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use zcashjs_bindings_core::{api, host::Host};
 
 pub const KEY_MISMATCH: &str = "STORAGE_KEY_MISMATCH";
+/// An existing storage directory that is a symlink, another user's, or open to group or
+/// world access (a STORAGE_ERROR detail).
+pub const DIRECTORY_UNSAFE: &str = "STORAGE_DIRECTORY_UNSAFE";
 
 struct NativeHost;
 impl Host for NativeHost {
@@ -80,13 +83,16 @@ fn prepare_directory(directory: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(io_code(&e).into()),
     }
-    // Refuse symlinks, other owners and group/world access, like the Node host.
+    // Refuse symlinks, other owners and group/world access, like the Node host: the
+    // wallet database is plaintext unless a key is given. A directory the app created
+    // itself (0755 from NSFileManager or expo-file-system) is refused too, with its own
+    // tag, reported as STORAGE_ERROR with that detail (#285).
     let meta = std::fs::symlink_metadata(directory).map_err(|e| io_code(&e))?;
     if !meta.is_dir()
         || meta.uid() != unsafe { libc::geteuid() }
         || meta.permissions().mode() & 0o077 != 0
     {
-        return Err("STORAGE_ERROR".into());
+        return Err(DIRECTORY_UNSAFE.into());
     }
     Ok(())
 }
