@@ -75,10 +75,10 @@ export function buildNative() {
   return { source, output, revision };
 }
 
-/** The host build of the native front-end React Native links (tests and the Hermes run). */
 /**
- * The host build of the native front-end (cached per bindings/ tree). `voting: true`
- * builds the voting engine instead (`build-mobile --variant voting`), cached apart.
+ * The host build of the native front-end React Native links (tests and the Hermes run),
+ * cached per bindings/ tree. `voting: true` builds the voting engine instead
+ * (`build-mobile --variant voting`), cached apart.
  */
 export function buildMobileHost({ voting = false } = {}) {
   const { source, revision, mobileHost: walletHost, cargoCache } = nativeSource();
