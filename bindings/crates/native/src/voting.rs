@@ -174,7 +174,7 @@ struct Delegation {
 }
 
 /// Round drivers started on this process's owner threads, by request channel: each
-/// keeps the control that cancels it and, once it has ended, its outcome until
+/// keeps the control that cancels it (#297) and, once it has ended, its outcome until
 /// the host takes it with `voting_advance_result`.
 struct Drive {
     owner: std::thread::ThreadId,
@@ -208,6 +208,7 @@ struct Run {
 impl Drop for Run {
     fn drop(&mut self) {
         let mut drives = drives();
+        // Under DRIVES, so a concurrent `voting_cancel` cannot reopen the channel.
         route::close(&self.channel);
         if self.started {
             let outcome = self
@@ -233,9 +234,10 @@ fn stop_drives(handles: &[u32]) {
         drive.owner == owner && handles.contains(&drive.database) && drive.outcome.is_none()
     };
     let mut drives = drives();
-    for drive in drives.values() {
+    for (channel, drive) in drives.iter() {
         if ours(drive) {
             drive.control.cancel();
+            route::cancel(channel);
         }
     }
     while drives.values().any(ours) {
@@ -288,7 +290,7 @@ fn start(run: Run, work: impl FnOnce() -> Outcome + Send + 'static) -> Outcome {
 /// returns once it has started: the owner thread stays free for the wallet's other
 /// calls while the driver proves (#296). JavaScript serves the driver's requests
 /// through `voting_host_next` / `voting_host_reply`, takes its JSON report with
-/// `voting_advance_result`.
+/// `voting_advance_result`, and stops it with `voting_cancel`.
 fn advance(a: &Args) -> Outcome {
     let network_name = a.str(1)?;
     let network = session::network(network_name)?;
@@ -400,6 +402,7 @@ fn track_shares(a: &Args) -> Outcome {
     let database = a.u32(0)?;
     let endpoints = chain_endpoints(source, static_bytes, dynamic_bytes)?;
     let voting_db = session::database(database)?;
+    // Tracking takes no control of its own: cancelling the run cancels its requests.
     let run = reserve(&context.channel, database, &ChainSubmissionControl::new(1))?;
     let route = Arc::new(route::HostRoute::new(route::Queue::new(
         context.channel.clone(),
@@ -437,6 +440,21 @@ fn advance_result(channel: &str) -> Outcome {
             .remove(channel)
             .and_then(|drive| drive.outcome)
             .unwrap_or_else(|| Err("STALE_HANDLE".into())),
+    }
+}
+
+/// Cancels the driver on `channel` (#297): its pending and later requests fail at
+/// once, and it stops at its next checkpoint (between proofs and steps; a proof
+/// already running completes first). Whether a running driver was found.
+fn cancel(channel: &str) -> bool {
+    let drives = drives();
+    match drives.get(channel) {
+        Some(drive) if drive.outcome.is_none() => {
+            drive.control.cancel();
+            route::cancel(channel);
+            true
+        }
+        _ => false,
     }
 }
 
@@ -484,6 +502,8 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
         })),
         // (channel) -> none while the driver runs; then, once, its JSON report or its error (#296)
         "voting_advance_result" => a.check(1).and_then(|()| advance_result(a.str(0)?)),
+        // (channel) -> whether a running driver was cancelled (#297)
+        "voting_cancel" => a.check(1).and_then(|()| Ok(Value::Bool(cancel(a.str(0)?)))),
         // (channel, id, replyJson): {status, headers, body (hex)} or {failure: "before"|"after"|"read", message}
         "voting_host_reply" => a.check(3).and_then(|()| {
             #[derive(serde::Deserialize)]

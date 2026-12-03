@@ -267,9 +267,9 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
  * sleeps until the request settles or a timer fires, polling fast while requests flow and
  * backing off to 200 ms while the driver works.
  *
- * Once `stop` aborts, the request in flight is aborted through its signal, requests
- * still queued are refused unperformed, so the driver ends, and this keeps serving until
- * it has, so it never outlives advance().
+ * Once `stop` aborts, the driver is cancelled (#297): requests in flight are aborted
+ * through their signal, requests still queued are refused unperformed, and this keeps
+ * serving until the driver has ended, so it never outlives advance().
  *
  * `onTurn`, when given, runs at the start of every turn (advance() takes the driver's
  * progress events there, #295).
@@ -284,8 +284,9 @@ async function serveDriver({ call, fetchImpl, channel, stop, onTurn }) {
   let wake, woken;
   const arm = () => { woken = new Promise(resolve => { wake = resolve; }); };
   arm();
-  let hostError, ended = false;
-  const onStop = () => { local.abort(); wake(); };
+  let hostError, cancelled, ended = false;
+  const cancelDriver = () => { cancelled ??= call('voting_cancel', [channel]).catch(() => {}); };
+  const onStop = () => { local.abort(); cancelDriver(); wake(); };
   if (stop.aborted) onStop();
   else stop.addEventListener('abort', onStop);
   const answer = async request => {
@@ -306,7 +307,7 @@ async function serveDriver({ call, fetchImpl, channel, stop, onTurn }) {
     for (let delay = 10; ;) {
       await onTurn?.();
       let took = 0;
-      // A stopped run refuses one queued request per turn.
+      // A stopped run refuses one queued request per turn: the cancelled engine queues no more.
       while (local.signal.aborted ? !took : active.size < limit) {
         const next = await call('voting_host_next', [channel]);
         if (next === undefined) break;
@@ -328,12 +329,14 @@ async function serveDriver({ call, fetchImpl, channel, stop, onTurn }) {
   } finally {
     stop.removeEventListener('abort', onStop);
     local.abort();
-    // A host failure leaves the driver running: wait for it to end (its requests now go
-    // unanswered until their deadlines), unless the engine itself has stopped answering.
+    // A host failure leaves the driver running: cancel it and wait for it to end, unless
+    // the engine itself has stopped answering.
     if (!ended) {
+      cancelDriver();
       try { while (await outcome() === undefined) await sleep(10); } catch {}
     }
     await Promise.all(active);
+    await cancelled;
   }
 }
 
