@@ -69,7 +69,10 @@ that means SDK 53 or newer (React Native 0.79); SDK 52 ships React Native 0.76. 
 packages must have the same version. With Expo, add the native package you installed to
 `plugins` and use a development build; Expo Go cannot load native modules. Expo SDK 53
 and newer already target iOS 15.1 or later, so the app needs no `deploymentTarget`
-setting; the plugin only refuses one set below 15.1. The plugin also
+setting. The plugin refuses an app that turns the New Architecture off on a platform it
+builds (`newArchEnabled: false` at the top level, under `ios` or `android`, or in
+`expo-build-properties`), an iOS deployment target below 15.1, or an Android
+`minSdkVersion` below 24, as the app config or `expo-build-properties` sets them. It also
 limits the Android build to the 64-bit ABIs. Bare React Native apps set
 `reactNativeArchitectures=arm64-v8a,x86_64` in `android/gradle.properties`. 32-bit Android
 devices are not supported.
