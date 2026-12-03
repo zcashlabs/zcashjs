@@ -8,8 +8,8 @@
 // Needs cross-origin isolation (COOP: same-origin, COEP: require-corp or credentialless)
 // for shared memory. Pass the engine as `runtime.engine` to createWalletClient (storage
 // `native-filesystem`, paths inside the engine's directory) and as `engine` to createVoting.
-import { failureLatch } from './failure.js';
-import { declaredMemoryPages } from './abi.js';
+import { engineError, failureLatch } from './failure.js';
+import { declaredMemory, sharedMemory } from './abi.js';
 
 const once = (target, label) => new Promise((resolve, reject) => {
   target.onmessage = ({ data }) => {
@@ -23,7 +23,12 @@ const once = (target, label) => new Promise((resolve, reject) => {
  * Starts the engine. `wasm`: the engine module (URL, Response or bytes); `directory`:
  * the OPFS directory the engine sees as `/`.
  */
-export async function createEngine({ wasm, directory = 'zcash-voting', maximumPages = 16384, initialPages }) {
+export async function createEngine(options) {
+  const invalid = message => engineError('INVALID_ARGUMENT', `createEngine: ${message}`);
+  if (typeof options !== 'object' || options === null) throw invalid('pass { wasm, directory }');
+  const { wasm, directory = 'zcash-voting', maximumPages = 16384, initialPages } = options;
+  if (wasm === undefined || wasm === null) throw invalid('`wasm`, the engine module, is required');
+  if (typeof directory !== 'string' || directory === '') throw invalid('`directory` must be a non-empty string');
   if (!globalThis.crossOriginIsolated) {
     throw new Error('The voting engine needs cross-origin isolation (COOP and COEP headers) for shared memory.');
   }
@@ -34,16 +39,22 @@ export async function createEngine({ wasm, directory = 'zcash-voting', maximumPa
     : wasm instanceof Uint8Array || wasm instanceof ArrayBuffer ? wasm
       : new Uint8Array(await (wasm instanceof Response ? wasm : await fetch(wasm)).arrayBuffer());
   const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(bytes);
-  const initial = initialPages ?? (bytes ? declaredMemoryPages(bytes) : undefined) ?? 1024;
-  const memory = new WebAssembly.Memory({ initial, maximum: maximumPages, shared: true });
+  const declared = bytes ? declaredMemory(bytes) : undefined;
+  const memory = sharedMemory(initialPages ?? declared?.initial ?? 1024, declared?.maximum, maximumPages);
   const threads = new SharedArrayBuffer(4);
   const workers = new Set();
+  const stop = () => {
+    for (const target of workers) target.terminate();
+    workers.clear();
+  };
   // One literal `new Worker(new URL(...))` per worker, so bundlers emit each one.
   const files = new Worker(new URL('./browser-fs.js', import.meta.url), { type: 'module' });
   workers.add(files);
   const filesReady = once(files, 'voting engine file system');
   files.postMessage({ type: 'init', memory, directory });
-  await filesReady;
+  // A failed start stops every worker it started: the file system's exclusive OPFS handles
+  // would otherwise keep a retry on the same directory out.
+  try { await filesReady; } catch (error) { stop(); throw error; }
   // A port and wake-up cell to the file-system worker, for one engine thread.
   const fileChannel = () => {
     const { port1, port2 } = new MessageChannel();
@@ -72,7 +83,7 @@ export async function createEngine({ wasm, directory = 'zcash-voting', maximumPa
   const hostReady = once(host, 'voting engine');
   const { port, cell } = fileChannel();
   host.postMessage({ type: 'init', module, memory, threads, port, cell }, [port]);
-  await hostReady;
+  try { await hostReady; } catch (error) { stop(); throw error; }
   const pending = new Map();
   let nextId = 0, closed = false;
   const spawn = spawner(host);
@@ -107,8 +118,7 @@ export async function createEngine({ wasm, directory = 'zcash-voting', maximumPa
     /** Stops every engine worker. Close wallets and voting first. */
     async close() {
       closed = true;
-      for (const target of workers) target.terminate();
-      workers.clear();
+      stop();
       for (const call of pending.values()) call.reject(new Error('voting engine closed'));
       pending.clear();
     },

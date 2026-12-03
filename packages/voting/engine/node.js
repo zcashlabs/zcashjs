@@ -2,11 +2,11 @@
 // wasm32-wasip1-threads, with WASI over node:fs and engine threads as worker_threads.
 // Pass the returned transport as `runtime.engine` to createWalletClient and as
 // `engine` to createVoting.
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
 import { wasiImports, createShared } from './wasi.js';
-import { bindAbi, declaredMemoryPages, initialize } from './abi.js';
-import { failureLatch } from './failure.js';
+import { bindAbi, declaredMemory, initialize, sharedMemory } from './abi.js';
+import { engineError, failureLatch } from './failure.js';
 
 const thread = new URL('./thread.js', import.meta.url);
 
@@ -32,11 +32,20 @@ export function instantiate({ module, memory, root, shared, threads }, spawn) {
  * Starts the engine. `wasm`: the engine module (path, URL or bytes); `root`: the
  * directory the engine sees as `/`, holding its wallets and voting databases.
  */
-export async function createEngine({ wasm, root, maximumPages = 16384 }) {
-  const bytes = wasm instanceof Uint8Array ? wasm : await readFile(wasm);
+export async function createEngine(options) {
+  const invalid = message => engineError('INVALID_ARGUMENT', `createEngine: ${message}`);
+  if (typeof options !== 'object' || options === null) throw invalid('pass { wasm, root }');
+  const { wasm, root, maximumPages = 16384 } = options;
+  if (typeof root !== 'string' || root === '') throw invalid('`root`, the directory the engine sees as /, is required');
+  if (!(await stat(root).catch(() => undefined))?.isDirectory()) throw invalid(`\`root\` ${root} is not a directory`);
+  const bytes = wasm instanceof Uint8Array ? wasm : wasm instanceof ArrayBuffer ? new Uint8Array(wasm)
+    : typeof wasm === 'string' || wasm instanceof URL ? await readFile(wasm)
+      : undefined;
+  if (!bytes) throw invalid('`wasm` must be a path, file URL, Uint8Array or ArrayBuffer');
   const module = await WebAssembly.compile(bytes);
-  // The engine's own declared minimum: it grows as the engine does.
-  const memory = new WebAssembly.Memory({ initial: declaredMemoryPages(bytes) ?? 80, maximum: maximumPages, shared: true });
+  // The engine's own declared limits: it grows as the engine does.
+  const declared = declaredMemory(bytes);
+  const memory = sharedMemory(declared?.initial ?? 80, declared?.maximum, maximumPages);
   const workers = new Set();
   const latch = failureLatch();
   const context = { module, memory, root, shared: createShared(), threads: new SharedArrayBuffer(4) };
@@ -52,9 +61,20 @@ export async function createEngine({ wasm, root, maximumPages = 16384 }) {
     worker.on('error', error => latch.trip(error));
     workers.add(worker);
   };
-  const x = instantiate(context, spawn).exports;
-  initialize(x);
-  const abi = bindAbi(x, memory);
+  const stop = async () => {
+    await Promise.all([...workers].map(worker => worker.terminate()));
+    workers.clear();
+  };
+  let abi;
+  try {
+    const x = instantiate(context, spawn).exports;
+    initialize(x);
+    abi = bindAbi(x, memory);
+  } catch (error) {
+    // Threads the engine started while initializing must not outlive the failure.
+    await stop();
+    throw error;
+  }
   let closed = false;
   const open = () => { if (closed) throw new Error('voting engine closed'); latch.check(); };
   // A trap on this thread fails the engine the same way.
@@ -79,8 +99,7 @@ export async function createEngine({ wasm, root, maximumPages = 16384 }) {
     /** Stops every engine thread. Close wallets and voting first. */
     async close() {
       closed = true;
-      await Promise.all([...workers].map(worker => worker.terminate()));
-      workers.clear();
+      await stop();
     },
   });
 }
