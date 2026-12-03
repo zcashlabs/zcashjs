@@ -201,7 +201,14 @@ export async function createVoting(wallet, options) {
   const call = async (name, args) => decodeResult(await transport.start(0, name, encodeArgs(args)));
   const identity = json(await call('identity', []));
   if (identity.voting !== true) throw failure('RUNTIME_UNAVAILABLE', 'The native engine was built without voting.');
-  const owned = async (name, args) => decodeResult(await transport.start(engine.runtime, name, encodeArgs(args)));
+  let closed = false;
+  const open = () => { if (closed) throw failure('CLOSED'); };
+  // Calls on the owner runtime, refused once close() has begun: a call that was waiting
+  // (on a round fetch, say) when close() ran never reaches the closed database (#195).
+  const owned = async (name, args) => {
+    open();
+    return decodeResult(await transport.start(engine.runtime, name, encodeArgs(args)));
+  };
 
   // Static config (pinned by its source), then the first dynamic mirror that resolves.
   const staticUrl = source.split('?')[0];
@@ -226,10 +233,18 @@ export async function createVoting(wallet, options) {
         + 'in its own directory (omit options.path).');
   });
   const rounds = new Map();
-  let closed = false;
-  const open = () => { if (closed) throw failure('CLOSED'); };
-  // Running advance() calls: close() stops each and waits for its driver to end.
+  // Running advance() calls, by their halt(): close() stops each.
   const runs = new Set();
+  // Every call in flight, settled however it ends: close() waits for them all (#195).
+  const inFlight = new Set();
+  const tracked = fn => (...args) => {
+    const promise = (async () => { open(); return fn(...args); })();
+    const settled = promise.then(() => {}, () => {});
+    inFlight.add(settled);
+    settled.then(() => inFlight.delete(settled));
+    return promise;
+  };
+  let closing;
 
   // A round's response, bound to the config and registered locally. Concurrent callers
   // share one fetch; `fresh` (round()) fetches again unless one is in flight, so the app
@@ -258,7 +273,10 @@ export async function createVoting(wallet, options) {
         const round = json(await call('voting_round_trusted', [source, staticBytes, dynamicBytes, roundId, response]));
         await owned('voting_round_ensure', [database, network, source, staticBytes, dynamicBytes, roundId, response, round.title || roundId]);
         return { response, round };
-      } catch (error) { lastFailure = error; }
+      } catch (error) {
+        open();
+        lastFailure = error;
+      }
     }
     throw lastFailure;
   }
@@ -290,29 +308,27 @@ export async function createVoting(wallet, options) {
       return (config.skipped_rounds ?? []).map(({ round_id: roundId, reason, detail }) => Object.freeze({ roundId, reason, ...(detail ? { detail } : {}) }));
     },
     /** A round's metadata from the vote chain, bound to the signed config, and registered locally. */
-    round: async roundId => (await roundResponse(roundId, true)).round,
+    round: tracked(async roundId => (await roundResponse(roundId, true)).round),
     /** A new voting hotkey. Keep `secret` in secure storage, as you keep a mnemonic. */
-    generateHotkey: async () => {
-      open();
+    generateHotkey: tracked(async () => {
       const hotkey = json(await call('voting_hotkey_generate', [network]));
       return Object.freeze({ secret: unhex(hotkey.secret), address: unhex(hotkey.address) });
-    },
+    }),
     /** Records the voter's choices: `[{ proposalId, option }]`, `option: null` to skip. */
-    ballot: async (roundId, choices) => { open(); await owned('voting_ballot', await roundArgs(roundId, JSON.stringify(choices))); },
+    ballot: tracked(async (roundId, choices) => { await owned('voting_ballot', await roundArgs(roundId, JSON.stringify(choices))); }),
     /** Whether `accountId` can vote in the round, given the snapshot `treeState` (TreeState protobuf bytes). */
-    eligibility: async (roundId, input) => json(await owned('voting_eligibility', await pipelineArgs(roundId, input))),
+    eligibility: tracked(async (roundId, input) => json(await owned('voting_eligibility', await pipelineArgs(roundId, input)))),
     /**
      * Splits the account's eligible notes at the snapshot into the round's bundles,
      * which the round driver then delegates (see `advance`). Returns the layout.
      */
-    setupBundles: async (roundId, input) => { open(); return json(await owned('voting_setup_bundles', await pipelineArgs(roundId, input))); },
+    setupBundles: tracked(async (roundId, input) => json(await owned('voting_setup_bundles', await pipelineArgs(roundId, input)))),
     /**
      * Runs the round until only the app can make progress, serving the engine's
      * network requests meanwhile, and returns why it stopped (`report.quiescence`).
      * Pass `hotkeySecret` once votes may be cast, and `delegation` to delegate.
      */
-    advance: async (roundId, { hotkeySecret, delegation, nowSeconds, signal: cancel } = {}) => {
-      open();
+    advance: tracked(async (roundId, { hotkeySecret, delegation, nowSeconds, signal: cancel } = {}) => {
       // This run's own request channel: another voter's advance() never performs its
       // requests through its own fetch, and the reverse (#109). It only has to be unique in
       // this process, so a counter does; Hermes has no Web Crypto to draw on.
@@ -329,8 +345,7 @@ export async function createVoting(wallet, options) {
       if (stopReason) throw stopReason;
       cancel?.addEventListener('abort', onCancel);
       const stopped = new Promise(resolve => stop.signal.addEventListener('abort', resolve));
-      const entry = { halt, finished: undefined };
-      runs.add(entry);
+      runs.add(halt);
       try {
         const { round } = await Promise.race([roundResponse(roundId), stopped.then(() => { throw stopReason; })]);
         const context = JSON.stringify({
@@ -348,7 +363,7 @@ export async function createVoting(wallet, options) {
         // Handled at once: a driver failure while the loop below sleeps or fetches must
         // reject advance(), not surface as an unhandled rejection that ends the process (#101).
         let done = false;
-        const finished = entry.finished = run.then(() => { done = true; }, () => { done = true; });
+        const finished = run.then(() => { done = true; }, () => { done = true; });
         let hostError;
         // Polls fast while requests flow, backing off to 200 ms while the driver works. Once
         // stopped, every turn waits on a timer: the engine's calls can settle through
@@ -381,30 +396,30 @@ export async function createVoting(wallet, options) {
         return json(await run);
       } finally {
         cancel?.removeEventListener('abort', onCancel);
-        runs.delete(entry);
+        runs.delete(halt);
       }
-    },
+    }),
     /**
      * The signing authority for `accountId`, re-derived from the app's mnemonic on
      * the wallet's engine and bound to the account (which checks it covers the
      * account's viewing key). Pass the token as `delegation.signerToken`.
      */
-    signer: async (accountId, mnemonic, passphrase = '') => {
-      open();
+    signer: tracked(async (accountId, mnemonic, passphrase = '') => {
       const restored = json(await owned('signer_create_account', [engine.generation, 'account_restore_signer',
         JSON.stringify({ accountId }), encoder.encode(mnemonic), encoder.encode(passphrase)]));
       await owned('signer_bind', [restored.signerToken, engine.generation, accountId]);
       return restored.signerToken;
-    },
-    /** Stops any running advance(), waits for its driver to end, then closes the voting database. */
-    close: async () => {
-      if (closed) return;
+    }),
+    /**
+     * Stops any running advance(), waits for every call in flight to end, then closes the
+     * voting database. Every close() returns the first one's promise.
+     */
+    close: () => closing ??= (async () => {
       closed = true;
-      const running = [...runs];
-      for (const run of running) run.halt(failure('CLOSED', 'Voting closed during advance().'));
-      await Promise.all(running.map(run => run.finished));
-      await owned('voting_close', [database]);
-    },
+      for (const halt of runs) halt(failure('CLOSED', 'Voting closed during advance().'));
+      await Promise.all(inFlight);
+      decodeResult(await transport.start(engine.runtime, 'voting_close', encodeArgs([database])));
+    })(),
   });
 }
 
