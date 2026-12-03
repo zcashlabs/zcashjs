@@ -192,6 +192,8 @@ export async function openVoting(wallet: WalletClient) {
   encrypted with the wallet's key; passing a `path` for an encrypted wallet fails with
   `INVALID_ARGUMENT`. An unencrypted wallet may choose another path inside the engine's
   file system.
+- `network` must be the wallet's network: a wallet on another network (a custom wallet
+  network is never `mainnet`) rejects with `NETWORK_MISMATCH`.
 - `walletId` scopes this wallet's voting state within the database.
 - `fetch` replaces the global `fetch` for every request. `signal` cancels only
   `createVoting`'s own config fetches; later calls take their own signal.
@@ -313,7 +315,7 @@ Failures are `Error`s with a `code`:
 | `TRANSPORT_ERROR` | A request failed, was redirected, returned an HTTP error or had no full response within 30 seconds; the message names the URL, with the original error as `cause`. Also the result when every dynamic config mirror fails to fetch. |
 | `CONFIG_INVALID` | A static or dynamic config fails to decode or validate (an empty mirror or vote-server list included), or the static checksum does not match. The message carries the detail. |
 | `PROTOCOL_MISMATCH` | A config version this build does not support, or a malformed engine result. From `resolveAnchor`: a PIR fleet that does not serve Ironwood, serves a malformed snapshot, an unsupported dataset version or no valid layout, or a tree state for another height. |
-| `NETWORK_MISMATCH` | From `resolveAnchor`: the PIR fleet serves another network. |
+| `NETWORK_MISMATCH` | `options.network` is not the wallet's network; or, from `resolveAnchor`, the PIR fleet serves another network. |
 | `RUNTIME_UNAVAILABLE` | The wallet does not run on a voting engine, the engine was built without voting, or `options.engine` is missing on Node or in a browser. From `createEngine`: no cross-origin isolation, an unbundled worker, a module that is not the voting engine, or an ABI mismatch. |
 | `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error; the message names the URL and status. |
 | `STORAGE_ERROR` | From `createEngine` in a browser: the OPFS directory could not be opened. |
