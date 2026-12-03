@@ -97,6 +97,8 @@ test('createVoting failures carry codes (#150)', async () => {
   const refused = () => { const out = ok('INVALID_ARGUMENT'); out[0] = 1; return out; };
   await assert.rejects(createVoting(wallet, { ...options(scripted({ voting_open: refused })), path: '/tmp/v.db' }),
     { code: 'INVALID_ARGUMENT', message: /options\.path/ });
+  await assert.rejects(createVoting(wallet, options(scripted({ identity: () => ok({ voting: false }) }))),
+    { code: 'RUNTIME_UNAVAILABLE', message: /zcash\.js-native-voting.*zcash\.js-voting\/engine/ });
   for (const bad of [Uint8Array.of(0, 2, 9, 0, 0, 0, 1), Uint8Array.of(0, 1, 1), Uint8Array.of(0, 2, 1, 0, 0, 0, 0x7b, 0x7d)]) {
     await assert.rejects(createVoting(wallet, options(scripted({ identity: () => bad }))), { code: 'PROTOCOL_MISMATCH' });
   }
