@@ -23,7 +23,10 @@ export interface VotingOptions {
   /** Scopes this wallet's voting state within the database. */
   walletId: string;
   fetch?: typeof fetch;
-  /** Cancels createVoting's own config fetches; later calls take their own signal. */
+  /**
+   * Cancels createVoting's own config fetches (`ABORTED`); later calls take their own signal.
+   * Each config, round or PIR request fails with `TRANSPORT_ERROR` after 30 s without a full response.
+   */
   signal?: AbortSignal;
   /** The engine the wallet runs on, on Node and browsers (`createEngine` from `@zcashlabs/zcash.js-voting/engine`). */
   engine?: Pick<EngineTransport, 'start'>;
@@ -47,8 +50,16 @@ export type QuiescenceKind =
   | 'needs_delegation_signatures' | 'background_share_work_only' | 'cancelled' | 'chain_terminal'
   | 'chain_recovery_stalled' | 'failures' | 'pass_budget_exhausted';
 export interface RoundReport { quiescence: { kind: QuiescenceKind; [key: string]: unknown }; [key: string]: unknown }
-/** The account at the round's snapshot. `generation` overrides the wallet's engine generation. */
-export interface PipelineInput { accountId: string; treeState: Uint8Array; generation?: number }
+/**
+ * The account at the round's snapshot. `generation` overrides the wallet's engine generation.
+ * `signal` cancels the wait for the round's metadata (`ABORTED`), before the engine call.
+ */
+export interface PipelineInput { accountId: string; treeState: Uint8Array; generation?: number; signal?: AbortSignal }
+/**
+ * `signal` cancels the wait for the round's metadata from the vote server: the call rejects with
+ * `ABORTED`. Calls sharing one fetch keep it until the last of them aborts.
+ */
+export interface CallOptions { signal?: AbortSignal }
 export interface Eligibility {
   distinctNotes: number;
   eligibleWeightZatoshi: number;
@@ -75,9 +86,9 @@ export interface Voting {
   rounds(): readonly { roundId: string; eaPk: string }[];
   /** Rounds the config lists but leaves out: entries that do not decode (`malformed`) or that no trusted key signed (`unauthenticated`). */
   skippedRounds(): readonly { roundId: string; reason: 'malformed' | 'unauthenticated'; detail?: string }[];
-  round(roundId: string): Promise<Round>;
+  round(roundId: string, options?: CallOptions): Promise<Round>;
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
-  ballot(roundId: string, choices: readonly Choice[]): Promise<void>;
+  ballot(roundId: string, choices: readonly Choice[], options?: CallOptions): Promise<void>;
   /** Splits the account's eligible notes at the snapshot into the round's bundles; the driver then delegates them. */
   setupBundles(roundId: string, input: PipelineInput): Promise<BundleLayout>;
   eligibility(roundId: string, input: PipelineInput): Promise<Eligibility>;

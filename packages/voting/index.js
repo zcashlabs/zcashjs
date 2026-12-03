@@ -77,18 +77,48 @@ function entries(list, field) {
   return list;
 }
 
-/** Fetches bytes from `url`, refusing anything but a 2xx response. */
+/** How long one config, round or PIR request may take, body included, before it fails (#197). */
+const FETCH_TIMEOUT_MS = 30_000;
+
+/** `signal`, when given, must be an AbortSignal. */
+function signalOf(field, signal) {
+  if (signal !== undefined && typeof signal?.addEventListener !== 'function') throw invalid(`${field} must be an AbortSignal.`);
+  return signal;
+}
+const checkAborted = (signal, what) => {
+  if (signal?.aborted) throw failure('ABORTED', `${what} was aborted.`, signal.reason);
+};
+
+/**
+ * Fetches bytes from `url`, refusing anything but a 2xx response. Fails with ABORTED when
+ * `signal` aborts and TRANSPORT_ERROR past FETCH_TIMEOUT_MS, even if `fetchImpl` ignores its signal.
+ */
 async function bytesFrom(fetchImpl, url, signal) {
-  let response;
+  const controller = new AbortController();
+  let timedOut = false;
+  const abort = () => controller.abort();
+  const timer = setTimeout(() => { timedOut = true; abort(); }, FETCH_TIMEOUT_MS);
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort);
+  const aborted = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+  aborted.catch(() => {});
+  const failed = error => timedOut ? failure('TRANSPORT_ERROR', `${url}: no response within ${FETCH_TIMEOUT_MS} ms.`, error)
+    : signal?.aborted ? failure('ABORTED', `${url}: request aborted.`, error)
+      : failure('TRANSPORT_ERROR', `${url}: ${error?.message ?? error}`, error);
   try {
-    response = await fetchImpl(url, { signal, redirect: 'error' });
-  } catch (error) {
-    if (signal?.aborted) throw failure('ABORTED', `${url}: request aborted.`, error);
-    throw failure('TRANSPORT_ERROR', `${url}: ${error?.message ?? error}`, error);
+    let response;
+    try {
+      response = await Promise.race([fetchImpl(url, { signal: controller.signal, redirect: 'error' }), aborted]);
+    } catch (error) { throw failed(error); }
+    if (redirected(response, url)) throw failure('TRANSPORT_ERROR', `${url}: redirected.`);
+    if (!response.ok) throw failure('TRANSPORT_ERROR', `${url}: HTTP ${response.status}`);
+    try {
+      return new Uint8Array(await Promise.race([response.arrayBuffer(), aborted]));
+    } catch (error) { throw failed(error); }
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
   }
-  if (redirected(response, url)) throw failure('TRANSPORT_ERROR', `${url}: redirected.`);
-  if (!response.ok) throw failure('TRANSPORT_ERROR', `${url}: HTTP ${response.status}`);
-  return new Uint8Array(await response.arrayBuffer());
 }
 
 /** The body of `response`, or undefined past `limit` bytes, read no further than that. */
@@ -182,7 +212,8 @@ export async function createVoting(wallet, options) {
   if (typeof transport?.start !== 'function') {
     throw failure('RUNTIME_UNAVAILABLE', 'Pass the engine the wallet runs on as options.engine.');
   }
-  const { config: source, network, path, walletId, fetch: fetchImpl = globalThis.fetch, signal, allowUnpinnedConfig } = options;
+  const { config: source, network, path, walletId, fetch: fetchImpl = globalThis.fetch, allowUnpinnedConfig } = options;
+  const signal = signalOf('options.signal', options.signal);
   if (typeof source !== 'string' || !/^https?:\/\//i.test(source)) throw invalid('options.config must be an absolute http(s) URL.');
   if (allowUnpinnedConfig !== undefined && typeof allowUnpinnedConfig !== 'boolean') {
     throw invalid('options.allowUnpinnedConfig must be a boolean.');
@@ -248,33 +279,50 @@ export async function createVoting(wallet, options) {
 
   // A round's response, bound to the config and registered locally. Concurrent callers
   // share one fetch; `fresh` (round()) fetches again unless one is in flight, so the app
-  // sees the round's current phase, and later calls use what it fetched.
-  function roundResponse(roundId, fresh = false) {
+  // sees the round's current phase, and later calls use what it fetched. A caller's
+  // `signal` ends its own wait, and the fetch once no caller is left waiting (#197).
+  function roundResponse(roundId, { fresh = false, signal } = {}) {
     open();
     // The id goes into the vote server's URL: only a round id, never a path the caller picks (#196).
     if (typeof roundId !== 'string' || !/^[0-9a-f]{64}$/.test(roundId)) {
       throw invalid('roundId must be a round id: 64 lowercase hex characters.');
     }
-    const cached = rounds.get(roundId);
-    if (cached && (!fresh || cached.pending)) return cached.promise;
-    const entry = { pending: true };
-    entry.promise = fetchRound(roundId).then(value => { entry.pending = false; return value; }, error => {
-      if (rounds.get(roundId) === entry) rounds.delete(roundId);
-      throw error;
+    checkAborted(signal, 'The round fetch');
+    let entry = rounds.get(roundId);
+    if (!entry || (fresh && !entry.pending)) {
+      const current = entry = { pending: true, waiting: 0, controller: new AbortController() };
+      entry.promise = fetchRound(roundId, entry.controller.signal).then(value => { current.pending = false; return value; }, error => {
+        if (rounds.get(roundId) === current) rounds.delete(roundId);
+        throw error;
+      });
+      // Every caller handles it; this keeps one whose callers all aborted from going unhandled.
+      entry.promise.catch(() => {});
+      rounds.set(roundId, entry);
+    }
+    if (!entry.pending) return entry.promise;
+    entry.waiting++;
+    if (!signal) return entry.promise;
+    const shared = entry;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        if (--shared.waiting === 0 && shared.pending) shared.controller.abort();
+        reject(failure('ABORTED', 'The round fetch was aborted.', signal.reason));
+      };
+      signal.addEventListener('abort', onAbort);
+      shared.promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
     });
-    rounds.set(roundId, entry);
-    return entry.promise;
   }
-  async function fetchRound(roundId) {
+  async function fetchRound(roundId, signal) {
     let lastFailure;
     for (const server of config.vote_servers) {
       try {
-        const response = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/round/${encodeURIComponent(roundId)}`);
+        const response = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/round/${encodeURIComponent(roundId)}`, signal);
         const round = json(await call('voting_round_trusted', [source, staticBytes, dynamicBytes, roundId, response]));
         await owned('voting_round_ensure', [database, network, source, staticBytes, dynamicBytes, roundId, response, round.title || roundId]);
         return { response, round };
       } catch (error) {
         open();
+        if (signal.aborted) throw error;
         lastFailure = error;
       }
     }
@@ -286,13 +334,16 @@ export async function createVoting(wallet, options) {
     const { accountId, treeState, generation = engine.generation } = input;
     if (typeof accountId !== 'string' || !accountId) throw invalid('input.accountId must be a non-empty string.');
     const anchorTreeState = hexOf('input.treeState', treeState);
-    const { round } = await roundResponse(roundId);
+    const signal = signalOf('input.signal', input.signal);
+    const { round } = await roundResponse(roundId, { signal });
+    checkAborted(signal, 'The call');
     return [generation, database, JSON.stringify({
       network, roundParams: round.roundParams, roundName: round.title || roundId, anchorTreeState, accountUuid: accountId,
     })];
   };
-  const roundArgs = async (roundId, last) => {
-    const { response } = await roundResponse(roundId);
+  const roundArgs = async (roundId, last, signal) => {
+    const { response } = await roundResponse(roundId, { signal });
+    checkAborted(signal, 'The call');
     return [database, network, source, staticBytes, dynamicBytes, roundId, response, last];
   };
 
@@ -308,14 +359,16 @@ export async function createVoting(wallet, options) {
       return (config.skipped_rounds ?? []).map(({ round_id: roundId, reason, detail }) => Object.freeze({ roundId, reason, ...(detail ? { detail } : {}) }));
     },
     /** A round's metadata from the vote chain, bound to the signed config, and registered locally. */
-    round: tracked(async roundId => (await roundResponse(roundId, true)).round),
+    round: tracked(async (roundId, { signal } = {}) => (await roundResponse(roundId, { fresh: true, signal: signalOf('signal', signal) })).round),
     /** A new voting hotkey. Keep `secret` in secure storage, as you keep a mnemonic. */
     generateHotkey: tracked(async () => {
       const hotkey = json(await call('voting_hotkey_generate', [network]));
       return Object.freeze({ secret: unhex(hotkey.secret), address: unhex(hotkey.address) });
     }),
     /** Records the voter's choices: `[{ proposalId, option }]`, `option: null` to skip. */
-    ballot: tracked(async (roundId, choices) => { await owned('voting_ballot', await roundArgs(roundId, JSON.stringify(choices))); }),
+    ballot: tracked(async (roundId, choices, { signal } = {}) => {
+      await owned('voting_ballot', await roundArgs(roundId, JSON.stringify(choices), signalOf('signal', signal)));
+    }),
     /** Whether `accountId` can vote in the round, given the snapshot `treeState` (TreeState protobuf bytes). */
     eligibility: tracked(async (roundId, input) => json(await owned('voting_eligibility', await pipelineArgs(roundId, input)))),
     /**
@@ -328,7 +381,8 @@ export async function createVoting(wallet, options) {
      * network requests meanwhile, and returns why it stopped (`report.quiescence`).
      * Pass `hotkeySecret` once votes may be cast, and `delegation` to delegate.
      */
-    advance: tracked(async (roundId, { hotkeySecret, delegation, nowSeconds, signal: cancel } = {}) => {
+    advance: tracked(async (roundId, { hotkeySecret, delegation, nowSeconds, signal } = {}) => {
+      const cancel = signalOf('signal', signal);
       // This run's own request channel: another voter's advance() never performs its
       // requests through its own fetch, and the reverse (#109). It only has to be unique in
       // this process, so a counter does; Hermes has no Web Crypto to draw on.
@@ -347,7 +401,7 @@ export async function createVoting(wallet, options) {
       const stopped = new Promise(resolve => stop.signal.addEventListener('abort', resolve));
       runs.add(halt);
       try {
-        const { round } = await Promise.race([roundResponse(roundId), stopped.then(() => { throw stopReason; })]);
+        const { round } = await roundResponse(roundId, { signal: stop.signal }).catch(error => { throw stopReason ?? error; });
         const context = JSON.stringify({
           channel,
           ...(nowSeconds === undefined ? {} : { nowSeconds }),
@@ -357,8 +411,7 @@ export async function createVoting(wallet, options) {
             roundName: delegation.roundName ?? (round.title || roundId), anchorTreeState,
           } } : {}),
         });
-        const args = await roundArgs(roundId, context);
-        if (stopReason) throw stopReason;
+        const args = await roundArgs(roundId, context, stop.signal).catch(error => { throw stopReason ?? error; });
         const run = owned('voting_advance', args);
         // Handled at once: a driver failure while the loop below sleeps or fetches must
         // reject advance(), not surface as an unhandled rejection that ends the process (#101).
@@ -416,6 +469,8 @@ export async function createVoting(wallet, options) {
      */
     close: () => closing ??= (async () => {
       closed = true;
+      // Round fetches stop at once: their callers then reject with CLOSED.
+      for (const entry of rounds.values()) entry.controller.abort();
       for (const halt of runs) halt(failure('CLOSED', 'Voting closed during advance().'));
       await Promise.all(inFlight);
       decodeResult(await transport.start(engine.runtime, 'voting_close', encodeArgs([database])));
