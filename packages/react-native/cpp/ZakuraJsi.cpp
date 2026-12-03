@@ -13,6 +13,25 @@ using namespace facebook;
 namespace zakura {
 namespace {
 
+// Argument bytes copied out of JS. They can hold a mnemonic, seed, passphrase or
+// storage key, so they are wiped before the memory is freed (#285).
+class Secret {
+ public:
+  explicit Secret(std::vector<uint8_t> bytes) : bytes_(std::move(bytes)) {}
+  Secret(const Secret &) = delete;
+  Secret &operator=(const Secret &) = delete;
+  ~Secret() {
+    // Volatile stores, which the compiler may not drop as dead before the free.
+    volatile uint8_t *bytes = bytes_.data();
+    for (size_t i = 0; i < bytes_.size(); i++) bytes[i] = 0;
+  }
+  const uint8_t *data() const { return bytes_.data(); }
+  size_t size() const { return bytes_.size(); }
+
+ private:
+  std::vector<uint8_t> bytes_;
+};
+
 // Copy a Uint8Array argument (handles views at any offset).
 std::vector<uint8_t> bytesOf(jsi::Runtime &rt, const jsi::Value &value) {
   if (!value.isObject()) throw jsi::JSError(rt, "INVALID_ARGUMENT");
@@ -200,7 +219,7 @@ std::shared_ptr<Session> install(jsi::Runtime &rt, std::shared_ptr<react::CallIn
         if (count != 3 || !args[1].isString()) throw jsi::JSError(rt, "INVALID_ARGUMENT");
         const uint64_t runtime = idOf(rt, args[0]);
         const std::string name = args[1].asString(rt).utf8(rt);
-        const std::vector<uint8_t> bytes = bytesOf(rt, args[2]);
+        const Secret bytes(bytesOf(rt, args[2]));
         return toUint8Array(rt, std::make_shared<Result>(zb_call(runtime, reinterpret_cast<const uint8_t *>(name.data()),
                                                                  name.size(), bytes.data(), bytes.size())));
       }));
@@ -212,7 +231,7 @@ std::shared_ptr<Session> install(jsi::Runtime &rt, std::shared_ptr<react::CallIn
         if (count != 3 || !args[1].isString()) throw jsi::JSError(rt, "INVALID_ARGUMENT");
         const uint64_t runtime = idOf(rt, args[0]);
         const std::string name = args[1].asString(rt).utf8(rt);
-        const std::vector<uint8_t> bytes = bytesOf(rt, args[2]);
+        const Secret bytes(bytesOf(rt, args[2]));
         return Session::start(rt, session, runtime, name, bytes.data(), bytes.size());
       }));
 
