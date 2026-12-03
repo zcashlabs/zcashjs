@@ -229,6 +229,21 @@ SDK combines signals itself instead of calling `AbortSignal.any`: React Native 0
 later implement it in JavaScript and keep every combined signal reachable from its
 sources until one aborts, so each wallet call would stay in memory until `close()`.
 
+The React Native build installs these globals when the engine lacks them or has a
+nonconforming one. They are app-wide, so other code in the app sees them too:
+
+- `Symbol.asyncIterator` (Hermes has none), as `Symbol.for('Symbol.asyncIterator')`.
+- `TextDecoder` (UTF-8 with `fatal`, `ignoreBOM` and `stream`, and windows-1252 for the
+  `ascii`, `latin1` and `windows-1252` labels) and `TextEncoder`.
+- `structuredClone`, for the plain data the SDK passes.
+- On React Native 0.86 and older, whose `abort-controller` polyfill predates abort
+  reasons: `AbortController.prototype.abort` is wrapped to record the reason, and
+  `AbortSignal.prototype.reason`, `AbortSignal.prototype.throwIfAborted` and
+  `AbortSignal.abort` are added.
+
+The native package also replaces React Native's partial `URL` and `URLSearchParams` with
+`react-native-url-polyfill` when it loads.
+
 The repository's [Expo example](https://github.com/zcashlabs/zcashjs/tree/main/examples/react-native)
 runs offline checks on a device: viewing keys, memory and encrypted wallets, and reopening.
 It builds against the repository checkout (`file:` dependencies and a locally built native

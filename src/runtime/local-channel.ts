@@ -1,6 +1,9 @@
 // In-process MessageChannel for platforms without workers (React Native). Delivery is
-// asynchronous (one task per message) and payloads are cloned like structured clone,
-// so either side may zero or reuse its buffers without affecting the other.
+// asynchronous, one scheduled callback per message: a macrotask where setImmediate or
+// setTimeout is one, but React Native's setImmediate runs as a microtask (#303), so
+// there a busy channel delays timers and rendering until its queue drains. Payloads are
+// cloned like structured clone, so either side may zero or reuse its buffers without
+// affecting the other.
 
 type Listener = ((event: { data: unknown }) => unknown) | null;
 
