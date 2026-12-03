@@ -2,7 +2,7 @@
 
 | Capability | Node | Browser | React Native |
 | --- | --- | --- | --- |
-| Package imports | Node 22.23.4+, 24.22.1+ or 26.12.1+ | ESM bundler with modern WebAssembly support | Metro, React Native 0.79+ or Expo SDK 53+ (New Architecture), Hermes |
+| Package imports | Node 22.23.4+, 24.22.1+ or 26.12.1+ (older Node 22.3+ runs with a `ZCASHJS_NODE_SECURITY` warning) | ESM bundler with modern WebAssembly support | Metro, React Native 0.79+ or Expo SDK 53+ (New Architecture), Hermes |
 | Zakura core | WebAssembly | WebAssembly | Native library (`@zcashlabs/zcash.js-native`) |
 | Public queries | HTTP JSON-RPC | HTTP JSON-RPC with CORS | HTTP JSON-RPC |
 | Light queries | Native gRPC | gRPC-Web endpoint with CORS | Native gRPC (HTTP/2, in the native library); gRPC-Web with a supplied `fetch` |

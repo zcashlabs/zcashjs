@@ -2,7 +2,7 @@
 
 ## Install from npm
 
-Use Node **22.23.4+, 24.22.1+ or 26.12.1+** (the package engine is `^22.23.4 || ^24.22.1 || >=26.12.1`). These are the first releases on each line with the fix for the Brotli decoder flaw CVE-2026-111497 (October 2026 Node security release), which is reachable through `fetch()` and `node:zlib`; earlier patches are refused. CI tests all three lines. The repository pins 22.23.4 in `.nvmrc` for development.
+Use Node **22.23.4+, 24.22.1+ or 26.12.1+**: the first versions on each line with the fix for the Brotli decoder flaw CVE-2026-111497, which is reachable through `fetch()` and `node:zlib`. The package's `engines` field is `>=22.3.0`, what the code itself needs, so that React Native apps built under any Node are not refused. On Node below the security floor the SDK runs but emits a `ZCASHJS_NODE_SECURITY` process warning; upgrade Node when you see it. CI tests all three lines. The repository pins 22.23.4 in `.nvmrc` for development.
 
 ```sh
 npm install @zcashlabs/zcash.js@next
