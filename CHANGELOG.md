@@ -5,8 +5,10 @@
 Fixes from a fresh-eyes review of React Native and voting (#159).
 
 ### Voting (`@zcashlabs/zcash.js-voting`)
-- `engine.wasm` ships in the package, exported as `@zcashlabs/zcash.js-voting/engine.wasm`,
-  with its `native-build.json` receipt, so Node and browser voting work from npm (#144).
+- The bundled engine (`engine/engine.wasm`) is also exported as
+  `@zcashlabs/zcash.js-voting/engine.wasm`, and the package carries the third-party license
+  notices. `npm pack` checks the engine build's receipt (voting variant, committed
+  `bindings/` revision, SHA-256) and stops if it does not match (#144).
 - `createEngine` returns a promise on Node and in browsers, and `close()` does too; one
   type declaration (`engine/index.d.ts`) serves every `moduleResolution` (#146). Bad
   options reject with `INVALID_ARGUMENT`, and a failed start stops the threads it
@@ -47,8 +49,10 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
 
 ## 1.0.0-rc.2
 
-Packaging only; the code is unchanged from 1.0.0-rc.1.
-
+- `@zcashlabs/zcash.js-voting` now ships the voting engine (`engine/engine.wasm`, the
+  `wasm32-wasip1-threads` build), so voting on Node and in browsers no longer needs a Rust
+  build. `createEngine`'s `wasm` option is optional and defaults to it. `engine/build.json`
+  records the engine's native revision and SHA-256.
 - The packages carry this complete changelog and their `next` publish configuration.
 
 ## 1.0.0-rc.1

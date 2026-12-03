@@ -12,10 +12,14 @@ const CONSUMER = `
 import { createEngine, type BrowserVotingEngine, type NodeVotingEngine } from '@zcashlabs/zcash.js-voting/engine';
 const node: NodeVotingEngine = await createEngine({ wasm: 'engine.wasm', root: '/srv/voting' });
 const browser: BrowserVotingEngine = await createEngine({ wasm: new URL('https://app.test/engine.wasm'), directory: 'voting' });
+const bundled: NodeVotingEngine = await createEngine({ root: '/srv/voting' });
+const defaults: BrowserVotingEngine = await createEngine();
 node.call(0, 'version', new Uint8Array());
 browser.connect(new MessageChannel().port1);
 await node.close();
 await browser.close();
+await bundled.close();
+await defaults.close();
 // @ts-expect-error createEngine resolves with the engine on every host
 createEngine({ wasm: 'engine.wasm', root: '/srv/voting' }).call(0, 'version', new Uint8Array());
 // @ts-expect-error an unknown option

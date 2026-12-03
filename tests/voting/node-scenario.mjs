@@ -24,7 +24,7 @@ const { createVoting } = await import('../../packages/voting/index.js');
 const { createEngine } = await import('../../packages/voting/engine/node.js');
 const root = mkdtempSync(join(tmpdir(), 'zcash-node-voting-'));
 const outside = mkdtempSync(join(tmpdir(), 'zcash-node-voting-outside-'));
-const engine = await createEngine({ wasm: process.env.ZAKURA_VOTING_WASM, root });
+const engine = await createEngine({ root });
 const results = {};
 try {
   const wallet = await sdk.createWalletClient('http://127.0.0.1:1', {
@@ -67,7 +67,7 @@ try {
   } finally { await wallet.close(); }
   // A second engine is a second owner: its wallet opens in its own root (#103).
   const root2 = mkdtempSync(join(tmpdir(), 'zcash-node-voting-2-'));
-  const engine2 = await createEngine({ wasm: process.env.ZAKURA_VOTING_WASM, root: root2 });
+  const engine2 = await createEngine({ root: root2 });
   try {
     const other = await sdk.createWalletClient('http://127.0.0.1:1', {
       network: 'testnet', runtime: { engine: engine2 }, storage: { kind: 'native-filesystem', path: '/second' },

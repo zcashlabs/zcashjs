@@ -19,16 +19,19 @@ export interface BrowserVotingEngine extends EngineHost {
 export type VotingEngine = NodeVotingEngine | BrowserVotingEngine;
 
 export interface NodeEngineOptions {
-  /** The engine module (`engine.wasm` from the voting engine build), as a path, URL or bytes. */
-  wasm: string | URL | Uint8Array | ArrayBuffer;
+  /** The engine module, as a path, `file:` URL or bytes. Defaults to the `engine/engine.wasm` this package ships. */
+  wasm?: string | URL | Uint8Array | ArrayBuffer;
   /** The directory the engine sees as `/`; wallet and voting paths are absolute paths inside it. */
   root: string;
   maximumPages?: number;
 }
 
 export interface BrowserEngineOptions {
-  /** The engine module (`engine.wasm` from the voting engine build). */
-  wasm: string | URL | Response | Uint8Array | ArrayBuffer | WebAssembly.Module;
+  /**
+   * The engine module. Defaults to the `engine/engine.wasm` this package ships, which bundlers that
+   * resolve `new URL(…, import.meta.url)` emit as an asset; pass a URL to serve it yourself.
+   */
+  wasm?: string | URL | Response | Uint8Array | ArrayBuffer | WebAssembly.Module;
   /** The OPFS directory the engine sees as `/` (default `zcash-voting`). */
   directory?: string;
   maximumPages?: number;
@@ -39,4 +42,4 @@ export interface BrowserEngineOptions {
 /** Starts the voting engine on Node. */
 export function createEngine(options: NodeEngineOptions): Promise<NodeVotingEngine>;
 /** Starts the voting engine in a browser. Needs cross-origin isolation (COOP and COEP). */
-export function createEngine(options: BrowserEngineOptions): Promise<BrowserVotingEngine>;
+export function createEngine(options?: BrowserEngineOptions): Promise<BrowserVotingEngine>;

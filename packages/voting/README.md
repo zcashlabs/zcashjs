@@ -89,27 +89,24 @@ voting engine), `ABORTED` and `CLOSED`.
 ## Engines on Node and in browsers
 
 ```js
-import { fileURLToPath } from 'node:url';
 import { createEngine } from '@zcashlabs/zcash.js-voting/engine';
 
-// Node: `root` is an existing directory the engine sees as `/`.
-const engine = await createEngine({
-  wasm: fileURLToPath(import.meta.resolve('@zcashlabs/zcash.js-voting/engine.wasm')), root,
-});
-// Browsers: await createEngine({ wasm: new URL('@zcashlabs/zcash.js-voting/engine.wasm', import.meta.url), directory })
+const engine = await createEngine({ root });   // Node: `root` is an existing directory the engine sees as `/`
+// Browsers: const engine = await createEngine({ directory });   // an OPFS directory, default `zcash-voting`
 const wallet = await createWalletClient(endpoint, { network: 'testnet',
   storage: { kind: 'native-filesystem', path: '/wallet' }, runtime: { engine } });
 const voting = await createVoting(wallet, { engine, config, network: 'testnet', walletId: 'main' });
 ```
 
-`createEngine` returns a promise on both hosts, and `close()` does too. `engine.wasm` (about 32 MB) is exported as
-`@zcashlabs/zcash.js-voting/engine.wasm`; `native-build.json` records its SHA-256 and source revision.
+`createEngine` returns a promise on both hosts, and `close()` does too. The engine (`engine/engine.wasm`, about
+34 MB) ships in this package and is the default; `engine/build.json` records its SHA-256 and source revision. Pass
+`wasm` (a path, URL or bytes; in browsers also a `Response` or compiled `WebAssembly.Module`) to load it from
+elsewhere, for example a CDN. The file is also exported as `@zcashlabs/zcash.js-voting/engine.wasm`.
 
 In browsers the engine runs in module workers and imports the bare `@zcashlabs/zcash.js/engine-host`, so it needs
-a bundler: webpack 5 and Vite work without configuration; plain rolldown or Rollup need a worker plugin. Pass
-`engine.wasm` as a bundler asset URL (or Vite's `?url` import), or serve the file yourself. The page needs
-cross-origin isolation (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`)
-for shared memory.
+a bundler: webpack 5 and Vite work without configuration, and emit the default `engine.wasm` as an asset; plain
+rolldown or Rollup need a worker plugin. The page needs cross-origin isolation
+(`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`) for shared memory.
 
 The WebAssembly engine cannot unwind: a Rust panic on any engine thread aborts it, and with it every wallet and
 voting run in that engine. The engine then fails fast. Calls in flight and later calls reject with

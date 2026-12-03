@@ -1,6 +1,6 @@
 // Bundles the browser voting engine (`@zcashlabs/zcash.js-voting/engine`) as an app would:
 // from a consumer with both packages installed, through the package exports.
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -44,7 +44,10 @@ export function engineConsumer() {
   const consumer = mkdtempSync(join(tmpdir(), 'voting-engine-consumer-'));
   const scope = join(consumer, 'node_modules/@zcashlabs');
   mkdirSync(scope, { recursive: true });
-  cpSync(join(repository, 'packages/voting'), join(scope, 'zcash.js-voting'), { recursive: true });
+  const voting = join(scope, 'zcash.js-voting');
+  cpSync(join(repository, 'packages/voting'), voting, { recursive: true });
+  // A packed package always has its engine; a checkout gets it at prepack. A stand-in module will do.
+  if (!existsSync(join(voting, 'engine/engine.wasm'))) writeFileSync(join(voting, 'engine/engine.wasm'), Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
   symlinkSync(repository, join(scope, 'zcash.js'), 'dir');
   writeFileSync(join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   return consumer;

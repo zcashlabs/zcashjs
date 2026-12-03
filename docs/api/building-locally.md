@@ -147,8 +147,8 @@ Hermes and installs React Native's Babel preset under `build/hermes-check/`.
 
 ## Voting
 
-`@zcashlabs/zcash.js-voting` ships `engine.wasm`, the voting build of the native engine
-for `wasm32-wasip1-threads`. Build and add it with:
+`@zcashlabs/zcash.js-voting` ships `engine/engine.wasm`, the voting build of the native
+engine for `wasm32-wasip1-threads`, and `createEngine` loads it by default. Build and add it with:
 
 ```sh
 npm run build
@@ -157,9 +157,10 @@ node scripts/build-voting-package.js OUTPUT   # or uses an existing build-mobile
 ```
 
 The engine comes from `cargo xtask build-mobile --targets wasi --variant voting` on the
-committed `bindings/`. The script copies `engine.wasm`, its `native-build.json` receipt
-and the license notices into `packages/voting`. `npm pack` in `packages/voting` refuses a
-package without a matching `engine.wasm`.
+committed `bindings/`. The script checks the build's receipt (the voting variant, the
+committed `bindings/` revision and the engine's SHA-256), then writes `engine/engine.wasm`,
+`engine/build.json` (revision and SHA-256) and the license notices into `packages/voting`.
+`npm pack` in `packages/voting` runs it first and stops if the check fails.
 
 The React Native voting build uses the same command with `--targets android` or
 `--targets ios` and `--variant voting`. Its outputs have the wallet build's layout and
