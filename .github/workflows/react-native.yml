@@ -108,6 +108,37 @@ jobs:
           path: .cache/native
       - run: npm run test:hermes
 
+  # The same run on a current React Native: Hermes V1 (.hermesv1version, React Native
+  # 0.84+) and React Native's own AbortController/AbortSignal (0.87+, #301).
+  hermes-v1:
+    needs: simulate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            build/hermes-check
+            build/rn-abort-api
+          key: rn-hermes-v1-${{ runner.os }}-${{ hashFiles('scripts/test-hermes.sh', 'tests/react-native/rn-abort-api.mjs') }}
+          restore-keys: rn-hermes-v1-${{ runner.os }}-
+      - run: sudo apt-get update && sudo apt-get install -y cmake libicu-dev
+      - run: npm ci
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sdk-dist
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-host
+          path: .cache/native
+      - run: npm run test:hermes -- --rn 0.88.1
+
   # Native libraries built from bindings/.
   mobile:
     name: Native ${{ matrix.target }}
