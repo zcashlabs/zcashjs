@@ -89,7 +89,11 @@ export interface Voting {
   advance(roundId: string, input?: {
     hotkeySecret?: Uint8Array; delegation?: Delegation; nowSeconds?: number; signal?: AbortSignal;
   }): Promise<RoundReport>;
-  /** Stops any running advance(), waits for it, then closes the voting database. */
+  /**
+   * Stops any running advance(), waits for every call in flight to end, then closes the voting
+   * database. Calls waiting when close() runs, and later calls, reject with `CLOSED`.
+   * Every close() returns the first one's promise.
+   */
   close(): Promise<void>;
 }
 
