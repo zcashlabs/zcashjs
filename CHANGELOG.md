@@ -39,6 +39,10 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
   `packages/react-native-voting`, and its `npm pack` checks it with
   `check-react-native-package.js --variant voting`. `@zcashlabs/zcash.js-voting`'s
   optional peer is now `-native-voting` (#190).
+- The SDK loads whichever native package is installed, `-native` or `-native-voting`;
+  the app imports neither. Metro needs `allowOptionalDependencies` (Expo's config sets
+  it), and with pnpm or Yarn Plug'n'Play the native packages are optional peers of
+  `@zcashlabs/zcash.js` (#205).
 - `scripts/build-react-native-package.js` merges Android and iOS `build-mobile` outputs
   into one package, and `npm pack` refuses a package without both platforms or with
   stale libraries (#162). It refuses a voting build, and the companion peer pins are

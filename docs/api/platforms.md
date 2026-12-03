@@ -37,8 +37,19 @@ Install both packages; the app imports only `@zcashlabs/zcash.js`:
 npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
 ```
 
-Use the `next` tag for both: a bare `@zcashlabs/zcash.js` resolves an older release
+Use the `next` tag for both: a bare `@zcashlabs/zcash.js` resolves an older version
 without React Native support, which then conflicts with `-native`'s exact peer pin.
+
+An app that votes installs `@zcashlabs/zcash.js-native-voting` in place of
+`@zcashlabs/zcash.js-native` (see [Coin-holder voting](voting.md#react-native)). The app
+imports neither and needs no code change: the SDK loads whichever native package is
+installed. Both are optional dependencies of `@zcashlabs/zcash.js`, so:
+
+- Metro must keep `allowOptionalDependencies` on. Expo's Metro config does; in a bare
+  React Native app whose preset does not, set `resolver.allowOptionalDependencies: true`
+  in `metro.config.js`.
+- With pnpm or Yarn Plug'n'Play, the native packages are optional peers of
+  `@zcashlabs/zcash.js`; install the one you use as a direct dependency of the app.
 
 `@zcashlabs/zcash.js-native` holds the prebuilt Zakura core (an iOS XCFramework and
 Android libraries for `arm64-v8a` and `x86_64`) and a C++ TurboModule, so it needs the
