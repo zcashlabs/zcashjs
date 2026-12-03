@@ -53,7 +53,11 @@ Install exactly one package per platform: a two-platform package, or the Android
 and/or iOS package. Never two for the same platform: the Expo plugin and the package's
 JavaScript refuse that. After changing which native package the app has, rebuild the
 native app. The app imports none of them and needs no code change: the SDK loads
-whichever is installed. They are optional dependencies of `@zcashlabs/zcash.js`, so:
+whichever is installed. It skips only the packages that are not installed: an error
+inside an installed one (a missing file, a module the app's Jest setup does not
+transform, a native module that fails to install) is thrown as it is when the SDK is
+imported, rather than reported later as `RUNTIME_UNAVAILABLE`. They are optional
+dependencies of `@zcashlabs/zcash.js`, so:
 
 - Metro must keep `allowOptionalDependencies` on. Expo's Metro config does; in a bare
   React Native app whose preset does not, set `resolver.allowOptionalDependencies: true`
