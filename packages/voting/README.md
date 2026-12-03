@@ -33,7 +33,7 @@ native package per platform, never two. With a wallet build, `createVoting` fail
 
 ```ts
 import { createWalletClient, createLightClient } from '@zcashlabs/zcash.js';
-import { createVoting } from '@zcashlabs/zcash.js-voting';
+import { createVoting, RoundStatus } from '@zcashlabs/zcash.js-voting';
 
 export async function vote(endpoint: string, directory: string, key: Uint8Array, mnemonic: string) {
   // React Native: an absolute path in app storage. On Node and browsers, see "Engines" below.
@@ -50,9 +50,14 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
     // this (its voting data is encrypted with the wallet's key), and refuses a `path` with INVALID_ARGUMENT.
   });
 
-  const roundId = voting.rounds()[0]?.roundId;     // rounds the signed config authenticates
-  if (!roundId) throw Error('No round to vote in');
-  const round = await voting.round(roundId);       // proposals and timing, bound to the signed config
+  // An open round: ACTIVE on the vote chain, and its end (Unix seconds) still ahead.
+  let open;
+  for (const { roundId } of voting.rounds()) {     // rounds the signed config authenticates
+    const round = await voting.round(roundId);     // proposals and timing, bound to the signed config
+    if (round.status === RoundStatus.ACTIVE && round.voteEndTime > Date.now() / 1000) { open = { roundId, round }; break; }
+  }
+  if (!open) throw Error('No open round');
+  const { roundId, round } = open;
   const hotkey = await voting.generateHotkey();    // keep hotkey.secret in secure storage
 
   await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
@@ -89,6 +94,11 @@ why), and one advertising versions this build does not support with `PROTOCOL_MI
 `createVoting` tries the dynamic config mirrors in order. When every mirror fails, it rejects with the last
 mirror's error: `TRANSPORT_ERROR` if it could not be fetched, `CONFIG_INVALID` or `PROTOCOL_MISMATCH` if it was
 refused. `round()` tries the vote servers the same way.
+
+`round.status` is a `RoundStatus` (`PENDING` 4, `ACTIVE` 1, `TALLYING` 2, `FINALIZED` 3, `CEREMONY_FAILED` 5);
+ballots are taken only while it is `ACTIVE` and before `voteEndTime`. `ballot` rejects with `INVALID_ARGUMENT` for an
+empty `choices` (skip a proposal with `option: null`) or a closed round. After voting ends, `advance` returns
+`{ quiescence: { kind: 'round_closed', status, unmet? } }`.
 
 Round ids are 64 hex digits, as `rounds()` returns them; any other `roundId` fails with `INVALID_ARGUMENT`.
 
