@@ -13,9 +13,25 @@ cmake="${CMAKE:-cmake}"
 
 # Prerequisites, all reported at once. cmake, make and ICU only build Hermes, so a
 # cached libhermes.so runs without them.
+report() {
+  if [ "${#missing[@]}" -gt 0 ]; then
+    echo "test:hermes: missing prerequisites:" >&2
+    printf '  - %s\n' "${missing[@]}" >&2
+    exit 1
+  fi
+}
 missing=()
 for tool in git g++; do command -v "$tool" >/dev/null || missing+=("$tool"); done
-if [ ! -f "$work/hermes-build/API/hermes/libhermes.so" ]; then
+report
+
+# React Native package (CallInvoker headers, pinned Hermes commit), cached per RN_VERSION.
+RN_VERSION="$RN_VERSION" "$root/scripts/check-react-native-cpp.sh" >/dev/null
+rn="$root/build/rn-cpp-check/$RN_VERSION/rn"
+hermes_commit="$(sed -n 's/.*-\([0-9a-f]\{40\}\)$/\1/p' "$rn/sdks/.hermesversion")"
+[ -n "$hermes_commit" ]
+# One Hermes build per commit, so another RN_VERSION never reuses it.
+hermes_build="$work/hermes-build/$hermes_commit"
+if [ ! -f "$hermes_build/API/hermes/libhermes.so" ]; then
   command -v "$cmake" >/dev/null || missing+=("$cmake")
   command -v make >/dev/null || missing+=(make)
   if [ -n "${ICU_INCLUDE_DIR:-}" ]; then
@@ -24,29 +40,19 @@ if [ ! -f "$work/hermes-build/API/hermes/libhermes.so" ]; then
     && ! printf '#include <unicode/uchar.h>\n' | g++ -x c++ -fsyntax-only - 2>/dev/null; then
     missing+=("ICU headers (libicu-dev, or set ICU_INCLUDE_DIR, ICU_UC, ICU_I18N, ICU_DATA)")
   fi
+  report
 fi
-if [ "${#missing[@]}" -gt 0 ]; then
-  echo "test:hermes: missing prerequisites:" >&2
-  printf '  - %s\n' "${missing[@]}" >&2
-  exit 1
-fi
-
-# React Native package (CallInvoker headers, pinned Hermes commit).
-RN_VERSION="$RN_VERSION" "$root/scripts/check-react-native-cpp.sh" >/dev/null
-rn="$root/build/rn-cpp-check/$RN_VERSION/rn"
-hermes_commit="$(sed -n 's/.*-\([0-9a-f]\{40\}\)$/\1/p' "$rn/sdks/.hermesversion")"
-[ -n "$hermes_commit" ]
 if [ ! -d "$work/hermes-src" ]; then
   git clone -q https://github.com/facebook/hermes.git "$work/hermes-src"
 fi
-git -C "$work/hermes-src" checkout -q "$hermes_commit"
-if [ ! -f "$work/hermes-build/API/hermes/libhermes.so" ]; then
+git -C "$work/hermes-src" -c advice.detachedHead=false checkout -q "$hermes_commit"
+if [ ! -f "$hermes_build/API/hermes/libhermes.so" ]; then
   icu=()
   [ -n "${ICU_INCLUDE_DIR:-}" ] && icu=(-DICU_INCLUDE_DIR="$ICU_INCLUDE_DIR" -DICU_UC_LIBRARY_RELEASE="$ICU_UC" \
     -DICU_I18N_LIBRARY_RELEASE="$ICU_I18N" -DICU_DATA_LIBRARY_RELEASE="$ICU_DATA")
-  "$cmake" -S "$work/hermes-src" -B "$work/hermes-build" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+  "$cmake" -S "$work/hermes-src" -B "$hermes_build" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
     -DHERMES_ENABLE_INTL=OFF -DHERMES_ENABLE_TEST_SUITE=OFF -DHERMES_ENABLE_DEBUGGER=OFF "${icu[@]}" >/dev/null
-  "$cmake" --build "$work/hermes-build" --target libhermes -j"$(nproc)" >/dev/null
+  "$cmake" --build "$hermes_build" --target libhermes -j"$(nproc)" >/dev/null
 fi
 
 # What React Native installs around Hermes, and Metro's Babel preset.
@@ -54,13 +60,14 @@ if [ ! -d "$work/polyfills/node_modules/react-native-url-polyfill" ]; then
   mkdir -p "$work/polyfills" && (cd "$work/polyfills" && printf '{"private":true}\n' > package.json \
     && npm install --ignore-scripts --no-audit --no-fund abort-controller@3.0.0 react-native-url-polyfill@2.0.0 >/dev/null)
 fi
-if [ ! -d "$work/babel/node_modules/@react-native/babel-preset" ]; then
-  mkdir -p "$work/babel" && (cd "$work/babel" && printf '{"private":true}\n' > package.json \
+babel="$work/babel/$RN_VERSION"
+if [ ! -d "$babel/node_modules/@react-native/babel-preset" ]; then
+  mkdir -p "$babel" && (cd "$babel" && printf '{"private":true}\n' > package.json \
     && npm install --ignore-scripts --no-audit --no-fund @babel/core@7 "@react-native/babel-preset@$RN_VERSION" >/dev/null)
 fi
 
 # The native library built from bindings/ (host build, cached per bindings/ tree).
 native="$(cd "$root" && node --input-type=module -e "import { buildMobileHost } from './scripts/build-native-wallet.js'; console.log(buildMobileHost());")"
 
-HERMES_SRC="$work/hermes-src" HERMES_BUILD="$work/hermes-build" RN_ROOT="$rn" POLYFILLS="$work/polyfills/node_modules" \
-  NATIVE="$native" BABEL="$work/babel/node_modules" node "$root/tests/react-native/hermes/run.mjs"
+HERMES_SRC="$work/hermes-src" HERMES_BUILD="$hermes_build" RN_ROOT="$rn" POLYFILLS="$work/polyfills/node_modules" \
+  NATIVE="$native" BABEL="$babel/node_modules" node "$root/tests/react-native/hermes/run.mjs"

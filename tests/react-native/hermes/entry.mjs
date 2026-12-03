@@ -7,7 +7,7 @@ import { viewingChecks } from '../../sdk/viewing-checks.js';
 import { birthdayChecks } from '../../sdk/birthday-checks.js';
 import { pcztChecks } from '../../sdk/pczt-checks.js';
 import { signerChecks } from '../../sdk/signer-checks.js';
-import { checks } from '../../../examples/react-native/checks.js';
+import { checks } from '../../../examples/react-native/checks/index.js';
 
 const directory = globalThis.__hostScratch;
 (async () => {

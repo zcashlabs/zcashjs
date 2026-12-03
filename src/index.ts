@@ -1,3 +1,8 @@
+import { checkNodeSecurityFloor } from './runtime/node-version.js';
+
+// On Node, warn when the running release lacks the security fix the SDK requires.
+checkNodeSecurityFloor();
+
 export { createWalletClient, createZcashClient } from './wallet.js';
 export { createCustomSigner } from './signer.js';
 export { pczt } from './pczt.js';
