@@ -103,10 +103,12 @@ Errors carry a `code`:
 | `CONFIG_INVALID` | A static or dynamic config that fails to decode or validate, or a checksum mismatch. |
 | `PROTOCOL_MISMATCH` | An unsupported config version, a malformed engine result, or (from `resolveAnchor`) a PIR fleet that is not Ironwood or serves a malformed or unsupported snapshot. |
 | `NETWORK_MISMATCH` | From `resolveAnchor`: the PIR fleet serves another network. |
-| `RUNTIME_UNAVAILABLE` | No voting engine: the wallet is not on one, it was built without voting, or `options.engine` is missing. |
+| `RUNTIME_UNAVAILABLE` | No voting engine: the wallet is not on one, it was built without voting, or `options.engine` is missing. From `createEngine`: no cross-origin isolation, an unbundled worker, a module that is not the voting engine, or an ABI mismatch. |
+| `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error (the message names the URL and status). |
+| `STORAGE_ERROR` | From `createEngine` in a browser: the OPFS directory could not be opened. |
 | `ABORTED` | A `signal` aborted the call. |
 | `CLOSED` | Voting, the wallet or the engine was closed. |
-| `WORKER_CRASHED` | The WebAssembly engine aborted; create a new engine. |
+| `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked; later calls on that runtime fail with `DOMAIN_INVALID`. |
 | `STALE_HANDLE` | A call reached the engine after `close()` had closed the voting database. |
 | `VOTING_FAILED` | Any other engine failure; the message is the engine's text. |
@@ -133,13 +135,18 @@ export async function openOnNode(root: string, endpoint: string, config: string)
 `createEngine` returns a promise on both hosts, and `close()` does too. The engine (`engine/engine.wasm`, about
 34 MB) ships in this package and is the default; `engine/build.json` records its SHA-256 and source revision. Pass
 `wasm` (a path, URL or bytes; in browsers also a `Response` or compiled `WebAssembly.Module`) to load it from
-elsewhere, for example a CDN. The file is also exported as `@zcashlabs/zcash.js-voting/engine.wasm`.
+elsewhere, for example a CDN; on Node, `wasm` must be a path, `file:` URL or bytes, and an `http(s)` URL fails
+with `INVALID_ARGUMENT`. The file is also exported as `@zcashlabs/zcash.js-voting/engine.wasm`, and
+`./package.json` is exported too. `./engine` has a `browser` condition, so `--conditions=browser` selects the
+browser engine. `engine.start()` always returns a promise, rejecting with `CLOSED` or `WORKER_CRASHED` on a closed
+or failed engine. A `wasm` that is not WebAssembly at all rejects with the platform's `CompileError`.
 
 In browsers the engine runs in module workers and imports the bare `@zcashlabs/zcash.js/engine-host`, so it needs
 a bundler: webpack 5 and Vite work without configuration, and emit the default `engine.wasm` as an asset; plain
-rolldown or Rollup need a worker plugin. The page needs cross-origin isolation
+rolldown or Rollup need a worker plugin, and without one `createEngine` rejects with `RUNTIME_UNAVAILABLE` and a
+message naming the bundler requirement. The page needs cross-origin isolation
 (`Cross-Origin-Opener-Policy: same-origin`, and `Cross-Origin-Embedder-Policy: require-corp` or
-`credentialless`) for shared memory.
+`credentialless`) for shared memory; without it `createEngine` rejects with `RUNTIME_UNAVAILABLE`.
 
 The WebAssembly engine cannot unwind: a Rust panic on any engine thread aborts it, and with it every wallet and
 voting run in that engine. The engine then fails fast. Calls in flight and later calls reject with
