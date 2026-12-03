@@ -57,9 +57,12 @@ cargo xtask build --output build/sdk-next
 
 Use `--cache /absolute/path` to select another dedicated cache, including an empty
 one for clean-cache verification. Output directories must be new and separate
-from the cache. Failed builds do not receive a successful root `build.json`;
-choose a new output path when retrying. Do not run two builds against the same
-checkout/cache concurrently. Both default output and cache directories are ignored.
+from the cache. The build fills a hidden directory beside the output and renames
+it into place when complete, so a failed build leaves no output; if the output
+appears meanwhile, another build owns it and this one fails naming the path.
+`npm run build` serializes builds of one revision; do not otherwise run two
+builds against the same checkout/cache concurrently. Both default output and cache
+directories are ignored.
 Commit source changes before building so the receipt identifies their exact revision.
 
 The build verifies native unit tests, primitive JS tests, codec source/graph checks

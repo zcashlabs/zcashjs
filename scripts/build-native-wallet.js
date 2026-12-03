@@ -6,9 +6,25 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { acquireLock } from './build-lock.js';
 
 const root = resolve(import.meta.dirname, '..');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+
+/**
+ * Runs `build` unless `output` has its receipt; an interrupted attempt has none and is
+ * removed first. Builds of one bindings/ revision take turns, since each removes and
+ * rebuilds an output another may be writing. Returns whether it built.
+ */
+function buildOnce({ cache, revision }, output, receipt, build) {
+  const release = acquireLock(join(cache, revision, 'build.lock'), `bindings/ ${revision}`);
+  try {
+    if (existsSync(join(output, receipt))) return false;
+    rmSync(output, { recursive: true, force: true });
+    build();
+    return true;
+  } finally { release(); }
+}
 
 /**
  * The committed bindings/ source and its cache locations. The identity is the git tree
@@ -54,10 +70,8 @@ export function verifyNativeBuild(output, revision) {
 }
 
 export function buildNative() {
-  const { source, revision, sdk: output, cargoCache } = nativeSource();
-  if (!existsSync(join(output, 'build.json'))) {
-    // This directory is owned by the build; an interrupted attempt has no receipt.
-    rmSync(output, { recursive: true, force: true });
+  const native = nativeSource(), { source, revision, sdk: output, cargoCache } = native;
+  const built = buildOnce(native, output, 'build.json', () => {
     console.error('Building native components from bindings/; the first build takes several minutes.');
     try {
       execFileSync('cargo', ['xtask', 'build', '--output', output, '--cache', cargoCache],
@@ -66,9 +80,8 @@ export function buildNative() {
       if (error.code === 'ENOENT') throw new Error('cargo not found: install Rust (rustup), which reads bindings/rust-toolchain.toml');
       throw error;
     }
-  } else {
-    console.error('Verifying cached native build.');
-  }
+  });
+  if (!built) console.error('Verifying cached native build.');
   const receipt = verifyNativeBuild(output, revision);
   assert.equal(receipt.tree, revision, 'native source tree');
   assert.equal(receipt.lockSha256, sha(readFileSync(join(source, 'Cargo.lock'))), 'native dependency lock');
@@ -117,26 +130,24 @@ export function checkCompanionPackages(base = root) {
  * (`build-mobile --variant voting`), cached apart.
  */
 export function buildMobileHost({ voting = false } = {}) {
-  const { source, revision, mobileHost: walletHost, cargoCache } = nativeSource();
+  const native = nativeSource(), { source, revision, mobileHost: walletHost, cargoCache } = native;
   const mobileHost = voting ? `${walletHost}-voting` : walletHost;
-  if (!existsSync(join(mobileHost, 'native-build.json'))) {
-    rmSync(mobileHost, { recursive: true, force: true });
+  buildOnce(native, mobileHost, 'native-build.json', () => {
     execFileSync('cargo', ['xtask', 'build-mobile', '--targets', 'host', '--output', mobileHost, '--cache', cargoCache,
       ...(voting ? ['--variant', 'voting'] : [])], { cwd: source, stdio: ['ignore', 2, 2] });
-  }
+  });
   verifyMobileBuild(mobileHost, { revision, variant: voting ? 'voting' : 'wallet' });
   return mobileHost;
 }
 
 /** Builds (or reuses) the voting engine for browsers and Node (wasm32-wasip1-threads). */
 export function buildVotingEngine() {
-  const { source, revision, mobileHost, cargoCache } = nativeSource();
+  const native = nativeSource(), { source, revision, mobileHost, cargoCache } = native;
   const output = `${mobileHost}-voting-wasi`;
-  if (!existsSync(join(output, 'native-build.json'))) {
-    rmSync(output, { recursive: true, force: true });
+  buildOnce(native, output, 'native-build.json', () => {
     execFileSync('cargo', ['xtask', 'build-mobile', '--targets', 'wasi', '--variant', 'voting', '--output', output,
       '--cache', cargoCache], { cwd: source, stdio: ['ignore', 2, 2] });
-  }
+  });
   const receipt = verifyMobileBuild(output, { revision, variant: 'voting' });
   assert.ok(receipt.artifacts['wasi/engine.wasm'], 'voting engine build has no wasi/engine.wasm');
   return join(output, 'wasi/engine.wasm');
