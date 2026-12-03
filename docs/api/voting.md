@@ -236,6 +236,9 @@ const report = await voting.advance(roundId, {
 await voting.close();
 ```
 
+Round ids are 64 hex digits, as `rounds()` returns them. Any other `roundId` fails with
+`INVALID_ARGUMENT` before a request is made.
+
 `light` is a [light client](light-client.md) on the same network. Pass the `encoded`
 bytes of the SDK's `TreeState`, not the object itself.
 
