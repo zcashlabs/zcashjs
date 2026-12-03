@@ -1,8 +1,10 @@
 //! Voting calls (feature `voting`), on the runtime's owner thread, where the
-//! wallet domain and the voting databases live. Structured results are JSON;
-//! byte strings in JSON are hex.
+//! wallet domain and the voting databases live. The round driver itself runs on
+//! a thread of its own (#296). Structured results are JSON; byte strings in JSON
+//! are hex.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use crate::wire::{Args, Value};
 use zcashjs_bindings_voting::zcash_voting::{
@@ -51,10 +53,14 @@ thread_local! {
 /// closes. An encrypted wallet's voting database is only encrypted while the wallet's
 /// keys are registered; once the wallet closes, a still-open handle would write its
 /// rollback journal in plaintext. Later calls on those handles get STALE_HANDLE.
+///
+/// Drivers still running on those databases are cancelled first, and this waits for
+/// them to end: none may write after the wallet's keys are gone.
 pub fn close_for_wallet(generation: u32) {
     let handles = BOUND
         .with(|b| b.borrow_mut().remove(&generation))
         .unwrap_or_default();
+    stop_drives(&handles);
     for handle in handles {
         let _ = session::close(handle);
     }
@@ -77,9 +83,11 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
             }
             Ok(Value::U32(handle))
         }),
-        "voting_close" => a
-            .check(1)
-            .and_then(|()| session::close(a.u32(0)?).map(|()| Value::None)),
+        "voting_close" => a.check(1).and_then(|()| {
+            let handle = a.u32(0)?;
+            stop_drives(&[handle]);
+            session::close(handle).map(|()| Value::None)
+        }),
         // (database, network, source, staticConfig, dynamicConfig, roundId, roundResponse, roundName)
         "voting_round_ensure" => a.check(8).and_then(|()| {
             let network = session::network(a.str(1)?)?;
@@ -117,8 +125,11 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
             Ok(Value::Str(summary.to_string()))
         }),
         // (database, network, source, staticConfig, dynamicConfig, roundId, roundResponse, hotkeySecret, contextJson)
+        // Starts the driver on its own thread and returns at once; the host then polls
+        // `voting_advance_result` with the context's channel (#296).
         "voting_advance" => a.check(9).and_then(|()| advance(a)),
-        // The same arguments (the hotkey unused): one pass of share tracking (#295).
+        // The same arguments (the hotkey unused): one pass of share tracking (#295), started
+        // the same way, its pass report taken with `voting_advance_result`.
         "voting_track_shares" => a.check(9).and_then(|()| track_shares(a)),
         _ => return None,
     };
@@ -162,9 +173,122 @@ struct Delegation {
     anchor_tree_state: String,
 }
 
-/// Runs the round driver on this owner thread over the polled host route;
-/// JavaScript serves its requests through `voting_host_next` / `voting_host_reply`
-/// meanwhile. Returns the driver's report as JSON.
+/// Round drivers started on this process's owner threads, by request channel: each
+/// keeps the control that cancels it and, once it has ended, its outcome until
+/// the host takes it with `voting_advance_result`.
+struct Drive {
+    owner: std::thread::ThreadId,
+    database: u32,
+    control: ChainSubmissionControl,
+    outcome: Option<Outcome>,
+}
+
+static DRIVES: Mutex<BTreeMap<String, Drive>> = Mutex::new(BTreeMap::new());
+/// Signalled whenever a driver ends.
+static ENDED: Condvar = Condvar::new();
+/// Running drivers plus outcomes not yet taken.
+const MAX_DRIVES: usize = 64;
+/// The driver's stack: proving orchestration and SQLite need more than the default.
+const DRIVER_STACK: usize = 16 * 1024 * 1024;
+
+fn drives() -> MutexGuard<'static, BTreeMap<String, Drive>> {
+    DRIVES.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A channel's run from its reservation until it ends. Dropped before its driver
+/// starts, it frees the channel; dropped by the driver thread, it records the
+/// outcome (a panic's, if the driver unwound). Either way the channel closes, so
+/// whatever the run leaves unanswered is dropped, never performed later.
+struct Run {
+    channel: String,
+    started: bool,
+    outcome: Option<Outcome>,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        let mut drives = drives();
+        route::close(&self.channel);
+        if self.started {
+            let outcome = self
+                .outcome
+                .take()
+                .unwrap_or_else(|| Err("RUNTIME_PANIC".into()));
+            if let Some(drive) = drives.get_mut(&self.channel) {
+                drive.outcome = Some(outcome);
+            }
+        } else {
+            drives.remove(&self.channel);
+        }
+        drop(drives);
+        ENDED.notify_all();
+    }
+}
+
+/// Cancels the drivers started on this owner thread over `handles`, and waits for
+/// them to end.
+fn stop_drives(handles: &[u32]) {
+    let owner = std::thread::current().id();
+    let ours = |drive: &Drive| {
+        drive.owner == owner && handles.contains(&drive.database) && drive.outcome.is_none()
+    };
+    let mut drives = drives();
+    for drive in drives.values() {
+        if ours(drive) {
+            drive.control.cancel();
+        }
+    }
+    while drives.values().any(ours) {
+        drives = ENDED.wait(drives).unwrap_or_else(|p| p.into_inner());
+    }
+}
+
+/// Reserves `channel` for a run on `database`: INVALID_ARGUMENT while another run holds
+/// it (or its outcome is not yet taken). The run frees the channel if it drops unstarted.
+fn reserve(channel: &str, database: u32, control: &ChainSubmissionControl) -> Result<Run, String> {
+    let mut drives = drives();
+    if drives.contains_key(channel) {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    if drives.len() >= MAX_DRIVES {
+        return Err("RESOURCE_LIMIT".into());
+    }
+    drives.insert(
+        channel.to_string(),
+        Drive {
+            owner: std::thread::current().id(),
+            database,
+            control: control.clone(),
+            outcome: None,
+        },
+    );
+    Ok(Run {
+        channel: channel.to_string(),
+        started: false,
+        outcome: None,
+    })
+}
+
+/// Runs `work` on a thread of its own as `run`'s driver, and returns once it has
+/// started. A spawn that fails drops `run` unstarted with the closure, freeing the channel.
+fn start(run: Run, work: impl FnOnce() -> Outcome + Send + 'static) -> Outcome {
+    std::thread::Builder::new()
+        .name("zakura-voting-driver".into())
+        .stack_size(DRIVER_STACK)
+        .spawn(move || {
+            let mut run = run;
+            run.started = true;
+            run.outcome = Some(work());
+        })
+        .map(|_| Value::None)
+        .map_err(|_| "RUNTIME_UNAVAILABLE".into())
+}
+
+/// Starts the round driver on a thread of its own over the polled host route, and
+/// returns once it has started: the owner thread stays free for the wallet's other
+/// calls while the driver proves (#296). JavaScript serves the driver's requests
+/// through `voting_host_next` / `voting_host_reply`, takes its JSON report with
+/// `voting_advance_result`.
 fn advance(a: &Args) -> Outcome {
     let network_name = a.str(1)?;
     let network = session::network(network_name)?;
@@ -184,14 +308,9 @@ fn advance(a: &Args) -> Outcome {
         return Err("INVALID_ARGUMENT".into());
     }
     let channel = context.channel.clone();
-    // Whatever the run leaves unanswered is dropped when it ends, never performed later.
-    struct Close(String);
-    impl Drop for Close {
-        fn drop(&mut self) {
-            route::close(&self.0);
-        }
-    }
-    let _close = Close(channel.clone());
+    let database = a.u32(0)?;
+    let control = ChainSubmissionControl::new(1);
+    let run = reserve(&channel, database, &control)?;
     let route = Arc::new(route::HostRoute::new(route::Queue::new(channel)));
     // The app's hotkey secret, once votes may be cast: bytes, never text, so the argument
     // (zeroed when the call's arguments drop) is its only copy outside the driver's (#300).
@@ -217,7 +336,7 @@ fn advance(a: &Args) -> Outcome {
         Some(n @ 1..=MAX_PROOF_CONCURRENCY) => n,
         Some(_) => return Err("INVALID_ARGUMENT".into()),
     };
-    let events: Box<dyn RoundDriveReporter> = if context.progress {
+    let events: Box<dyn RoundDriveReporter + Send> = if context.progress {
         Box::new(progress::Reporter::new(context.channel.clone()))
     } else {
         Box::new(NoopRoundDriveReporter {})
@@ -240,30 +359,35 @@ fn advance(a: &Args) -> Outcome {
         chain_policy: Default::default(),
         max_proof_concurrency: proofs,
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .map_err(|e| e.to_string())?;
-    let report = runtime.block_on(drive::advance_round(
-        session::database(a.u32(0)?)?,
-        network,
-        servers,
-        route,
-        HelperHealth::default(),
-        round::binding(&trusted, network, hotkey),
-        host,
-        RoundDrivePolicy::default(),
-        &ChainSubmissionControl::new(1),
-        events.as_ref(),
-    ))?;
-    let view = RoundRunReportView::try_from(report).map_err(|e| format!("{e:?}"))?;
-    serde_json::to_string(&view)
-        .map(Value::Str)
-        .map_err(|e| e.to_string())
+    let voting_db = session::database(database)?;
+    let binding = round::binding(&trusted, network, hotkey);
+    start(run, move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let report = runtime.block_on(drive::advance_round(
+            voting_db,
+            network,
+            servers,
+            route,
+            HelperHealth::default(),
+            binding,
+            host,
+            RoundDrivePolicy::default(),
+            &control,
+            events.as_ref(),
+        ))?;
+        let view = RoundRunReportView::try_from(report).map_err(|e| format!("{e:?}"))?;
+        serde_json::to_string(&view)
+            .map(Value::Str)
+            .map_err(|e| e.to_string())
+    })
 }
 
-/// One pass of share tracking for the round (#295), serving its helper requests
-/// through the host like [`advance`]. Returns `zcash_voting`'s pass report as JSON
+/// Starts one pass of share tracking for the round (#295) on a thread of its own,
+/// serving its helper requests through the host like [`advance`]. Its outcome, taken
+/// with `voting_advance_result`, is `zcash_voting`'s pass report as JSON
 /// (`next_delay_seconds`: when to run the next pass, absent when nothing is pending).
 fn track_shares(a: &Args) -> Outcome {
     let (source, static_bytes, dynamic_bytes) = (a.str(2)?, a.bytes(3)?, a.bytes(4)?);
@@ -273,13 +397,10 @@ fn track_shares(a: &Args) -> Outcome {
     if context.channel.is_empty() || context.channel.len() > 64 {
         return Err("INVALID_ARGUMENT".into());
     }
-    struct Close(String);
-    impl Drop for Close {
-        fn drop(&mut self) {
-            route::close(&self.0);
-        }
-    }
-    let _close = Close(context.channel.clone());
+    let database = a.u32(0)?;
+    let endpoints = chain_endpoints(source, static_bytes, dynamic_bytes)?;
+    let voting_db = session::database(database)?;
+    let run = reserve(&context.channel, database, &ChainSubmissionControl::new(1))?;
     let route = Arc::new(route::HostRoute::new(route::Queue::new(
         context.channel.clone(),
     )));
@@ -289,21 +410,34 @@ fn track_shares(a: &Args) -> Outcome {
             .map(|d| d.as_secs())
             .unwrap_or(0)
     });
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .map_err(|e| e.to_string())?;
-    let report = runtime.block_on(drive::track_shares(
-        session::database(a.u32(0)?)?,
-        route,
-        chain_endpoints(source, static_bytes, dynamic_bytes)?,
-        &trusted.params.vote_round_id,
-        now,
-        (trusted.vote_end_time > 0).then_some(trusted.vote_end_time),
-    ))?;
-    serde_json::to_string(&ShareTrackingPassReportView::from(report))
-        .map(Value::Str)
-        .map_err(|e| e.to_string())
+    let round_id = trusted.params.vote_round_id.clone();
+    let vote_end = (trusted.vote_end_time > 0).then_some(trusted.vote_end_time);
+    start(run, move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let report = runtime.block_on(drive::track_shares(
+            voting_db, route, endpoints, &round_id, now, vote_end,
+        ))?;
+        serde_json::to_string(&ShareTrackingPassReportView::from(report))
+            .map(Value::Str)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// The outcome of the driver on `channel`: none while it runs; then, once, its JSON
+/// report or its error. STALE_HANDLE for a channel with no driver.
+fn advance_result(channel: &str) -> Outcome {
+    let mut drives = drives();
+    match drives.get(channel) {
+        None => Err("STALE_HANDLE".into()),
+        Some(Drive { outcome: None, .. }) => Ok(Value::None),
+        Some(_) => drives
+            .remove(channel)
+            .and_then(|drive| drive.outcome)
+            .unwrap_or_else(|| Err("STALE_HANDLE".into())),
+    }
 }
 
 /// Calls JavaScript makes on its own thread while the driver runs.
@@ -348,6 +482,8 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
             }).to_string()),
             None => Value::None,
         })),
+        // (channel) -> none while the driver runs; then, once, its JSON report or its error (#296)
+        "voting_advance_result" => a.check(1).and_then(|()| advance_result(a.str(0)?)),
         // (channel, id, replyJson): {status, headers, body (hex)} or {failure: "before"|"after"|"read", message}
         "voting_host_reply" => a.check(3).and_then(|()| {
             #[derive(serde::Deserialize)]

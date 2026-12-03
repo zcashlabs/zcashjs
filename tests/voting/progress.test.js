@@ -1,6 +1,7 @@
 // advance()'s progress callback and proof concurrency, and trackShares(), against a scripted engine (#295).
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { driverCalls } from './driver.js';
 import { createVoting } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
@@ -43,7 +44,9 @@ function scripted({ status = 1, overrides = {} } = {}) {
     voting_close: () => ok(),
     ...overrides,
   };
-  return { calls, start: async (_runtime, name, args) => { calls.push({ name, args: args.slice() }); return answers[name](); } };
+  // The driver runs on its own thread: its outcome is polled (#296).
+  Object.assign(answers, driverCalls(answers.voting_advance, answers.voting_track_shares));
+  return { calls, start: async (_runtime, name, args) => { calls.push({ name, args: args.slice() }); return answers[name](args); } };
 }
 const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
 const open = engine => createVoting({ [ENGINE]: { runtime: 1, generation: 1 }, network: TESTNET },
