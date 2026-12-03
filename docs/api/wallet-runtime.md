@@ -118,10 +118,11 @@ files move between Node, browsers and devices.
 ## React Native
 
 On React Native, storage and proving parameters live in app directories. Give both as
-absolute paths starting with `/`, for example derived from the documents directory.
-Expo's document directory (`Paths.document.uri` in current `expo-file-system`) is a
-`file://` URI: strip the scheme first (see
-[platforms](platforms.md#react-native)), or the path is refused with `INVALID_ARGUMENT`.
+absolute paths starting with `/`, in a directory the OS does not back up, such as
+`noBackupDirectory()` from the native package (see
+[platforms](platforms.md#react-native) for why, and for other locations). Expo's
+directories (`Paths.cache.uri` in current `expo-file-system`) are `file://` URIs: strip
+the scheme first, or the path is refused with `INVALID_ARGUMENT`.
 
 ```ts
 import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';

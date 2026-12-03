@@ -2,8 +2,9 @@
 
 The native Zakura core for [`@zcashlabs/zcash.js`](https://github.com/zcashlabs/zcashjs) on React Native
 (iOS and Android). It holds the prebuilt Rust core (an iOS XCFramework and Android libraries for `arm64-v8a`
-and `x86_64`) and a C++ TurboModule. Your app imports only `@zcashlabs/zcash.js`; on React Native it runs on
-this package instead of WebAssembly, with the same results, errors and storage format.
+and `x86_64`) and a C++ TurboModule. Your app uses the SDK through `@zcashlabs/zcash.js`; on React Native it runs on this
+package instead of WebAssembly, with the same results, errors and storage format. From this package the app
+imports only `noBackupDirectory()`, for where to keep the wallet (see [Use](#use)).
 
 It comes as six packages, all built from the same source:
 
@@ -68,19 +69,27 @@ package ships. Bare React Native apps set
 
 ## Use
 
-Storage and proving parameters live in app directories, given as absolute paths starting with `/`. Expo's
-document directory (`Paths.document.uri` in current `expo-file-system`) is a `file://` URI: strip the scheme
-first.
+Storage and proving parameters live in app directories, given as absolute paths starting with `/`. Keep them
+out of the documents directory, which iOS and Android back up: `noBackupDirectory()` returns a directory the
+OS keeps but never backs up (`Library/Application Support/zcash.js`, excluded with
+`NSURLIsExcludedFromBackupKey`, on iOS; `zcash.js` in `noBackupFilesDir` on Android). A wallet is then not
+restored onto a new device; the app recovers the account from its mnemonic instead.
 
 ```js
 import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
+import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
 
+const directory = noBackupDirectory();
 const wallet = await createWalletClient(endpoint, {
   network: 'testnet',
   storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
   proving: nativeProving({ directory: `${directory}/zcash-params` }),
 });
 ```
+
+The Expo plugin does not change the app's backup settings (`android:allowBackup` and its backup rules). See
+[storage and backups](https://zcashlabs.github.io/zcashjs/api/platforms.html#react-native) for the reasons, for
+other locations such as Expo's `Paths.cache`, and for `file://` URIs.
 
 Hermes has no `crypto.getRandomValues`: generate a new mnemonic from native entropy, for example
 `entropyToMnemonic(Crypto.getRandomBytes(32), wordlist)` with `expo-crypto` and `@scure/bip39`, or install
@@ -96,7 +105,7 @@ With a wallet build, `createVoting` fails with `RUNTIME_UNAVAILABLE`; voting nee
 ## Documentation
 
 The developer guide's [React Native section](https://zcashlabs.github.io/zcashjs/api/platforms.html#react-native)
-covers setup, storage paths, proving parameters and streaming `fetch`, and
+covers setup, storage paths and backups, proving parameters and streaming `fetch`, and
 [Coin-holder voting](https://zcashlabs.github.io/zcashjs/api/voting.html#react-native) covers voting. The
 [full guide](https://zcashlabs.github.io/zcashjs/) covers the SDK itself.
 

@@ -2,9 +2,10 @@
 // browsers, with the Zakura core running natively (no WebAssembly).
 import { useEffect, useState } from 'react';
 import { ScrollView, Text } from 'react-native';
-// expo-file-system's current API: `expo-file-system/next` in Expo SDK 53 (18.x), the
-// package's main export from SDK 54 (19.x) on.
-import { Paths } from 'expo-file-system/next';
+// The wallet database and proving parameters go in a directory the OS keeps out of
+// iCloud, device and Android Auto Backup (Library/Application Support/zcash.js, excluded
+// from backup, on iOS; noBackupFilesDir/zcash.js on Android), not in Documents.
+import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
 import * as zcash from '@zcashlabs/zcash.js';
 import { checks } from './checks';
 
@@ -12,12 +13,12 @@ export default function App() {
   const [lines, setLines] = useState(['Running…']);
   const [result, setResult] = useState(undefined);
   useEffect(() => {
-    const directory = decodeURI(Paths.document.uri.replace(/^file:\/\//, '')).replace(/\/$/, '');
     const add = line => {
       console.log(`[zcash-example] ${line}`);
       setLines(previous => [...previous, line]);
     };
-    checks(zcash, directory, add)
+    // In the chain, so that a failure to prepare the directory is reported like the others.
+    Promise.resolve().then(() => checks(zcash, noBackupDirectory(), add))
       .then(() => setResult('All checks passed'))
       .catch(error => {
         const text = `FAILED: ${error?.code ?? ''} ${error?.message ?? error}`;

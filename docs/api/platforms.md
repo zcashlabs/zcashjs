@@ -31,7 +31,8 @@ includes the asset configuration and an offline OPFS wallet check.
 
 ## React Native
 
-Install the SDK and one native package; the app imports only `@zcashlabs/zcash.js`:
+Install the SDK and one native package. The app imports the SDK, `@zcashlabs/zcash.js`, and
+from the native package only `noBackupDirectory()` (see storage below):
 
 ```sh
 npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
@@ -83,27 +84,89 @@ WebAssembly build calls the native library, which runs the same Rust core. Resul
 errors and storage behavior match the other platforms, and a native/WebAssembly parity
 suite checks this. Scanning and proving run on native threads off the JavaScript thread.
 
-Storage is a directory in app storage, given as an absolute path (for example under
-the documents directory): `{ kind: 'native-filesystem', path, encryptionKey? }`.
-Paths for storage and proving must start with `/`. Expo's document directory,
-`Paths.document.uri` in current `expo-file-system` (`FileSystem.documentDirectory` in
-older versions), is a `file://` URI, which is refused with `INVALID_ARGUMENT`; strip the
-scheme first:
+Storage is a directory in app storage, given as an absolute path:
+`{ kind: 'native-filesystem', path, encryptionKey? }`. Paths for storage and proving
+must start with `/`. Keep the wallet and the proving parameters out of the documents
+directory: iOS backs it up to iCloud and to computer backups, and Android Auto Backup
+copies it (Expo apps allow backups unless `android.allowBackup` is `false`). The native
+package's `noBackupDirectory()` returns a directory the OS keeps and never backs up,
+creating it if needed:
+
+- iOS: `Library/Application Support/zcash.js`, marked with `NSURLIsExcludedFromBackupKey`
+  (which covers everything inside it). Unlike `Library/Caches`, the system does not
+  delete it to free space.
+- Android: `zcash.js` in the app's `noBackupFilesDir`, which Auto Backup and
+  device-to-device transfer always leave out, whatever the app's backup rules say.
+
+It is a plain path (no `file://` scheme). Import it from the native package the app
+installed (`@zcashlabs/zcash.js-native`, `-native-voting`, or their `-android` and `-ios`
+builds); the app needs a native rebuild after upgrading to a version that has it.
 
 ```ts
-export function appDirectory(documentDirectory: string): string {
-  // 'file:///data/user/0/app/files/' -> '/data/user/0/app/files'
-  return decodeURI(documentDirectory.replace(/^file:\/\//, '')).replace(/\/$/, '');
+import { createWalletClient, downloadProvingParameters, nativeProving } from '@zcashlabs/zcash.js';
+import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
+
+export async function openOnDevice(key: Uint8Array, streamingFetch: typeof fetch) {
+  const directory = noBackupDirectory();
+  await downloadProvingParameters({ directory: `${directory}/zcash-params`, fetch: streamingFetch });
+  return createWalletClient('https://testnet.zec.rocks:443', {
+    network: 'testnet',
+    storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
+    proving: nativeProving({ directory: `${directory}/zcash-params` }),
+  });
+}
+```
+
+Keeping both out of backups matters for three reasons:
+
+- About 51 MB of proving parameters that can be downloaded again do not belong in
+  backed-up storage: Apple's data storage guidelines forbid it, and App Review rejects
+  apps that do it.
+- The wallet database holds viewing keys, transaction history and memos. A backup
+  copies it off the device, in plaintext unless the wallet uses `encryptionKey`.
+- The key of an encrypted wallet usually stays in the Keychain or Keystore of the
+  device that made it (a `ThisDeviceOnly` Keychain item; Android Keystore keys never
+  leave the device). A database restored on another device comes back without its
+  key, and opening it fails with `STORAGE_KEY_MISMATCH`.
+
+A new or restored device therefore starts without the wallet: the app
+[recovers the account](accounts-signers.md#recover-an-existing-mnemonic-account) from
+its mnemonic (or its viewing key, for a view-only account) and syncs again. Handle a
+wallet directory the app has no key for the same way, for example one an earlier
+version left in a backed-up directory and a restore brought back (opening it with a new
+key fails with `STORAGE_KEY_MISMATCH`): remove the directory, then create the wallet
+again and recover the account. Do this only when the key is gone (the Keychain or
+Keystore has no such item), not when reading it fails while the device is locked. An app that kept its wallet in the documents
+directory moves the wallet directory, while no wallet has it open, into
+`noBackupDirectory()`; the files do not record their location.
+
+Other locations work if the app handles backups itself. Expo's `Paths.cache`
+(`Library/Caches` on iOS, the cache directory on Android) is never backed up and suits
+the proving parameters, but not the wallet: the system may delete it when storage runs
+low, so call `downloadProvingParameters` before proving in each session (it skips files
+that are present and valid, and downloads missing ones). For a directory under the
+documents or files directory, set `NSURLIsExcludedFromBackupKey` on it on iOS, and on
+Android exclude it in the app's backup rules (`android:fullBackupContent` up to Android
+11, `android:dataExtractionRules` from Android 12) or turn backups off with
+`android:allowBackup="false"` (`android.allowBackup: false` in an Expo app config). The
+Expo plugin leaves these app settings alone. Expo's directories are `file://` URIs
+(`Paths.cache.uri` in current `expo-file-system`, `FileSystem.cacheDirectory` in older
+versions), which are refused with `INVALID_ARGUMENT`; strip the scheme first:
+
+```ts
+export function appDirectory(directoryUri: string): string {
+  // 'file:///data/user/0/app/cache/' -> '/data/user/0/app/cache'
+  return decodeURI(directoryUri.replace(/^file:\/\//, '')).replace(/\/$/, '');
 }
 ```
 
 The storage directory holds `wallet.db`, its rollback journal and `owner.lock`, like Node. With a 32-byte key the
 files use the [Node encryption format](wallet-runtime.md#encrypt-storage-at-rest), so
 an encrypted wallet can move between Node and a device. Keep the key in the Keychain
-or Keystore. The app decides whether the directory is included in backups.
+or Keystore.
 
 Proving parameters are not in the JavaScript bundle. Place `sapling-spend.params` and
-`sapling-output.params` in an app directory, or let `downloadProvingParameters` fetch
+`sapling-output.params` in an app directory (see above), or let `downloadProvingParameters` fetch
 them into one. Then pass `proving: nativeProving({ directory })`. The native library
 checks each file's length and SHA-256 when a proof needs it, and the parameters never
 pass through JavaScript.
@@ -122,7 +185,7 @@ The repository's [Expo example](https://github.com/zcashlabs/zcashjs/tree/main/e
 runs offline checks on a device: viewing keys, memory and encrypted wallets, and reopening.
 It builds against the repository checkout (`file:` dependencies and a locally built native
 package), so run it from a clone rather than copying it into another project. Its
-`App.js` shows the `file://` handling above.
+`App.js` keeps its wallets and parameters under `noBackupDirectory()`.
 
 Voting on React Native needs a voting build of the native library
 (`@zcashlabs/zcash.js-native-voting` or its single-platform packages), installed instead

@@ -1,7 +1,9 @@
 // Expo config plugin. Expo Go cannot load native modules: use a development build
 // (`npx expo prebuild` / `eas build`). The module needs the New Architecture on both
 // platforms, iOS 15.1+ and Android API 24+; this plugin checks them, and limits Android
-// to the 64-bit ABIs the native library ships (arm64-v8a, x86_64).
+// to the 64-bit ABIs the native library ships (arm64-v8a, x86_64). It leaves the app's
+// backup settings (android:allowBackup and its backup rules) alone: the wallet belongs in
+// noBackupDirectory(), which no backup includes whatever those settings say.
 // Resolved from the app (Expo runs prebuild in the project root), so a linked or
 // hoisted copy of this package uses the app's own Expo.
 const { withGradleProperties } = require(require.resolve('expo/config-plugins', { paths: [process.cwd(), __dirname] }));
