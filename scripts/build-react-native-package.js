@@ -19,7 +19,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkCompanionPackages, nativeSource, verifyMobileBuild } from './build-native-wallet.js';
-import { PACKAGES, PLATFORMS, VARIANTS, checkReactNativePackage, packageSources } from './check-react-native-package.js';
+import { PACKAGES, PLATFORMS, VARIANTS, checkReactNativePackage, oneLine, packageSources } from './check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '..');
 
@@ -111,10 +111,17 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values: options, positionals } = parseArgs({ allowPositionals: true,
-    options: { require: { type: 'string' }, variant: { type: 'string', default: 'wallet' } } });
-  assert.ok(positionals.length,
-    'usage: node scripts/build-react-native-package.js [--variant voting] [--require android,ios] MOBILE_BUILD_OUTPUT...');
-  buildReactNativePackage({ outputs: positionals, variant: options.variant,
-    require: options.require?.split(',').map(platform => platform.trim()) ?? [] });
+  // A one-line reason and exit status 1, not a stack trace: the causes are the inputs.
+  try {
+    const { values: options, positionals } = parseArgs({ allowPositionals: true,
+      options: { require: { type: 'string' }, variant: { type: 'string', default: 'wallet' } } });
+    if (!positionals.length) {
+      throw new Error('usage: node scripts/build-react-native-package.js [--variant voting] [--require android,ios] MOBILE_BUILD_OUTPUT...');
+    }
+    buildReactNativePackage({ outputs: positionals, variant: options.variant,
+      require: options.require?.split(',').map(platform => platform.trim()) ?? [] });
+  } catch (error) {
+    console.error(`React Native package not built: ${oneLine(error)}`);
+    process.exitCode = 1;
+  }
 }

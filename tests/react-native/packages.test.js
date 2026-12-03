@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -197,6 +197,24 @@ test('packaging refuses outputs of the other variant', () => {
     assert.throws(() => buildReactNativePackage({ base, outputs: [voting, ios('ios-wallet', 'wallet')], variant: 'voting' }),
       /ios-wallet is a wallet build, not voting/);
     assert.throws(() => buildReactNativePackage({ base, outputs: [voting], variant: 'governance' }), /unknown variant governance/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('the packaging scripts report a failure as one line and exit 1', () => {
+  const { base, cleanup } = packagingFixture();
+  try {
+    for (const [script, args, pattern] of [
+      ['build-react-native-package.js', [join(base, 'missing')], /^React Native package not built: ENOENT: .*missing\/native-build\.json'$/],
+      ['build-react-native-package.js', [], /^React Native package not built: usage: /],
+      ['check-react-native-package.js', ['--variant', 'governance'], /^@zcashlabs\/zcash.js-native cannot be packed: unknown variant governance/],
+    ]) {
+      const { status, stderr } = spawnSync(process.execPath, [join(root, 'scripts', script), ...args], { cwd: base, encoding: 'utf8' });
+      assert.equal(status, 1, script);
+      assert.equal(stderr.trim().split('\n').length, 1, stderr);
+      assert.match(stderr.trim(), pattern);
+    }
   } finally {
     cleanup();
   }

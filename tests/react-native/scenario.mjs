@@ -96,7 +96,7 @@ try {
   } finally { rmSync(empty, { recursive: true, force: true }); }
 
   // The example app's device checks, unchanged.
-  const { checks } = await import('../../examples/react-native/checks.js');
+  const { checks } = await import('../../examples/react-native/checks/index.js');
   const exampleRoot = mkdtempSync(join(tmpdir(), 'zcash-rn-example-'));
   const lines = [];
   try { await checks(sdk, exampleRoot, line => lines.push(line)); } finally { rmSync(exampleRoot, { recursive: true, force: true }); }

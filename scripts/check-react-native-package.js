@@ -101,14 +101,20 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', requi
   return { ...receipt, variant };
 }
 
+/** An error as one line for the command line: its message's first line, or its code. */
+export function oneLine(error) {
+  return String(error?.message ?? error).split('\n')[0] || String(error?.code ?? error);
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values: { variant } } = parseArgs({ options: { variant: { type: 'string', default: 'wallet' } } });
-  const name = variant === 'voting' ? '@zcashlabs/zcash.js-native-voting' : '@zcashlabs/zcash.js-native';
+  let name = '@zcashlabs/zcash.js-native';
   try {
+    const { values: { variant } } = parseArgs({ options: { variant: { type: 'string', default: 'wallet' } } });
+    if (variant === 'voting') name = '@zcashlabs/zcash.js-native-voting';
     const { revision, targets } = checkReactNativePackage({ variant });
     console.error(`${name}: packing the ${variant} build of bindings/ ${revision} (${targets.join(' + ')})`);
   } catch (error) {
-    console.error(`${name} cannot be packed: ${error.message}`);
+    console.error(`${name} cannot be packed: ${oneLine(error)}`);
     process.exitCode = 1;
   }
 }
