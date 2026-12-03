@@ -1,5 +1,5 @@
 // Runs in the page (see browser.check.js): the SDK's browser build with the wallet on
-// the voting engine in workers and OPFS, and fetch serving Valar's staging fixtures.
+// the voting engine (bundled by rolldown, served at /engine/) in workers and OPFS, and fetch serving Valar's staging fixtures.
 const check = (ok, label) => { if (!ok) throw Error(label); };
 const SOURCE = 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f';
 const ROUND_ID = 'feb05137d34830ee7af826965b187bab1ee427f1db7af99df9bfade66331a72d';
@@ -16,7 +16,7 @@ export async function run() {
   };
   const sdk = await import('/dist/src/index.js');
   const { createVoting } = await import('/packages/voting/index.js');
-  const { createEngine } = await import('/packages/voting/engine/browser.js');
+  const { createEngine } = await import('/engine/entry.js');
   const directory = `voting-test-${crypto.randomUUID()}`;
   const results = { crossOriginIsolated };
   const engine = await createEngine({ wasm: '/engine.wasm', directory });

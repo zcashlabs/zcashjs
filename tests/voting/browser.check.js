@@ -2,12 +2,13 @@
 // the voting engine (wasm32-wasip1-threads) in workers, with files in OPFS.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { buildVotingEngine } from '../../scripts/build-native-wallet.js';
 import { firefoxOptions } from '../support/firefox-options.js';
+import { bundleEngine } from './bundle-engine.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const SERVED = ['/dist/', '/packages/voting/', '/bindings/crates/voting/tests/fixtures/', '/tests/voting/'];
@@ -17,6 +18,8 @@ const pause = ms => new Promise(done => setTimeout(done, ms));
 test('voting runs in a browser in the voting engine with JavaScript serving its network', { timeout: 3600000 }, async () => {
   assert.ok(existsSync(join(root, 'dist/src/index.js')), 'run npm run build first');
   const wasm = buildVotingEngine();
+  // The engine as an app ships it: bundled, its workers emitted as chunks (#145).
+  const { out: engine } = await bundleEngine('rolldown');
   const page = '<!doctype html><meta charset="utf-8"><title>voting</title><script type="module">'
     + "import { run } from '/tests/voting/browser-scenario.js';"
     + 'run().then(value => { window.votingResult = { value }; }, error => { window.votingResult = { error: String(error), stack: error.stack }; });'
@@ -29,12 +32,11 @@ test('voting runs in a browser in the voting engine with JavaScript serving its 
     let body;
     if (path === '/') body = page;
     else if (path === '/engine.wasm') body = readFileSync(wasm);
-    else if (SERVED.some(prefix => path.startsWith(prefix)) && !path.includes('..')) {
+    else if (path.includes('..')) body = undefined;
+    else if (path.startsWith('/engine/')) {
+      try { body = readFileSync(join(engine, path.slice('/engine/'.length))); } catch { /* 404 */ }
+    } else if (SERVED.some(prefix => path.startsWith(prefix))) {
       try { body = readFileSync(join(root, path)); } catch { /* 404 */ }
-      // The engine's host worker imports the SDK by package name; a bundler resolves it in apps.
-      if (body && path.endsWith('/browser-host.js')) {
-        body = body.toString().replace("'@zcashlabs/zcash.js/engine-host'", "'/dist/src/engine-host.js'");
-      }
     }
     if (body === undefined) { res.writeHead(404).end(); return; }
     res.writeHead(200, { 'content-type': path === '/' ? 'text/html' : TYPES[extname(path)] ?? 'application/octet-stream' });
@@ -80,5 +82,6 @@ test('voting runs in a browser in the voting engine with JavaScript serving its 
     if (session) await fetch(`http://${endpoint}/session/${session}`, { method: 'DELETE' }).catch(() => {});
     driver.kill();
     server.close();
+    rmSync(engine, { recursive: true, force: true });
   }
 });
