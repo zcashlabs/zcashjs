@@ -13,6 +13,7 @@ export interface VotingOptions {
   /** Scopes this wallet's voting state within the database. */
   walletId: string;
   fetch?: typeof fetch;
+  /** Cancels createVoting's own config fetches; later calls take their own signal. */
   signal?: AbortSignal;
   /** The engine the wallet runs on, on Node and browsers (`createEngine` from `@zcashlabs/zcash.js-voting/engine`). */
   engine?: Pick<EngineTransport, 'start'>;
@@ -42,7 +43,14 @@ export interface Voting {
     distinctNotes: number; eligibleWeightZatoshi: number; eligible: boolean;
   }>;
   signer(accountId: string, mnemonic: string, passphrase?: string): Promise<number>;
-  advance(roundId: string, input?: { hotkeySecret?: Uint8Array; delegation?: Delegation; nowSeconds?: number }): Promise<RoundReport>;
+  /**
+   * Rejects with `ABORTED` when `signal` aborts (or `CLOSED` when close() is called),
+   * once the round driver has stopped.
+   */
+  advance(roundId: string, input?: {
+    hotkeySecret?: Uint8Array; delegation?: Delegation; nowSeconds?: number; signal?: AbortSignal;
+  }): Promise<RoundReport>;
+  /** Stops any running advance(), waits for it, then closes the voting database. */
   close(): Promise<void>;
 }
 
