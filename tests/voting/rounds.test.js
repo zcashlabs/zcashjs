@@ -1,0 +1,51 @@
+// Round responses against a scripted engine: shared while in flight, refreshed by round().
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createVoting } from '../../packages/voting/index.js';
+
+const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+const encoder = new TextEncoder();
+const ok = value => {
+  if (value === undefined) return Uint8Array.of(0, 0);
+  const bytes = encoder.encode(JSON.stringify(value)), out = new Uint8Array(6 + bytes.length);
+  out[1] = 2; new DataView(out.buffer).setUint32(2, bytes.length, true); out.set(bytes, 6);
+  return out;
+};
+const roundId = 'aa'.repeat(32);
+
+test('round() refreshes the round; concurrent calls share one fetch (#147)', async () => {
+  const calls = [];
+  let status = 1;
+  const engine = { start: async (_runtime, name) => {
+    calls.push(name);
+    return ({
+      identity: () => ok({ voting: true }),
+      voting_config_static: () => ok({ dynamic_config_urls: ['https://config.invalid/dynamic.json'] }),
+      voting_config_resolve: () => ok({ authenticated_rounds: [], vote_servers: [{ url: 'https://vote.invalid' }] }),
+      voting_open: () => Uint8Array.of(0, 1, 1, 0, 0, 0),
+      voting_round_trusted: () => ok({ title: 'round', proposals: [], status }),
+      voting_round_ensure: () => ok(),
+      voting_ballot: () => ok(),
+    })[name]();
+  } };
+  const fetched = [];
+  const fetch = async url => {
+    fetched.push(url);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) };
+  };
+  const voting = await createVoting({ [ENGINE]: { runtime: 1, generation: 1 } }, { engine,
+    config: 'https://config.invalid/static.json', network: 'testnet', walletId: 'w', fetch });
+  const roundFetches = () => fetched.filter(url => url.includes('/round/')).length;
+  const ensures = () => calls.filter(name => name === 'voting_round_ensure').length;
+
+  const [a, b] = await Promise.all([voting.round(roundId), voting.round(roundId)]);
+  assert.equal(a, b);
+  assert.equal(roundFetches(), 1);
+  assert.equal(ensures(), 1);
+  await Promise.all([voting.ballot(roundId, []), voting.ballot(roundId, [])]);
+  assert.equal(roundFetches(), 1, 'ballots reuse the round');
+  status = 2;
+  assert.equal((await voting.round(roundId)).status, 2, 'round() sees the new phase');
+  assert.equal(roundFetches(), 2);
+});
