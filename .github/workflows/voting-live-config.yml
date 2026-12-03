@@ -1,0 +1,31 @@
+name: Voting live config
+
+# Resolves Valar's live staging dynamic voting config, so drift the pinned fixtures
+# cannot show (#160) turns up here: a document that no longer resolves, or one that
+# authenticates no rounds. Rounds left out are listed in the log. Not a PR check.
+on:
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-config:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: bindings
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: bindings -> target
+      - name: Fetch the live config
+        run: curl --fail --silent --show-error --location --proto '=https' -o "$RUNNER_TEMP/dynamic-voting-config.json" https://voting.valargroup.dev/stage/dynamic-voting-config.json
+      - name: Resolve it
+        env:
+          LIVE_DYNAMIC_CONFIG: ${{ runner.temp }}/dynamic-voting-config.json
+        run: cargo test --locked -p zcashjs-bindings-voting --test config live_staging_config_resolves -- --ignored --nocapture

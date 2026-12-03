@@ -1,0 +1,68 @@
+{
+  "config_version": 1,
+  "vote_servers": [
+    {
+      "url": "https://stage.vote-chain-primary.valargroup.org",
+      "label": "valarg-genesis"
+    },
+    {
+      "url": "https://stage.vote-chain-secondary.valargroup.org",
+      "label": "valarg-secondary"
+    }
+  ],
+  "pir_endpoints": [
+    {
+      "url": "https://stage.pir.valargroup.org",
+      "label": "PIR primary"
+    }
+  ],
+  "pir_layout": {
+    "pir_depth": 19,
+    "tier0_layers": 12,
+    "tier1_layers": 7,
+    "poly_len": 4096
+  },
+  "supported_versions": {
+    "pir": [
+      "v0"
+    ],
+    "vote_protocol": "v0",
+    "tally": "v0",
+    "vote_server": "v1"
+  },
+  "rounds": {
+    "003ced6151e9b23903a55489724c2b7a8192f0e2fcaef8db5948cb7cf6c52f04": {
+      "auth_version": 2,
+      "ea_pk": "mnN9cWBrRPpbb2w1geyruO8LzlMK/ercOTa4QOYLgC4=",
+      "signatures": [
+        {
+          "key_id": "valar-test-keplr-derived",
+          "alg": "ed25519",
+          "sig": "kFAblI+gWgl1MKAhBxao30AJelOQXGdpdtEb324D/7Dbv5vwcJfgpeaSXBCeiUdTj3nQ2DcaTJFTksKhrmdrDg=="
+        }
+      ]
+    },
+    "00659066b51533822451aafab6fccf3f99ec66dbc7bc9bba24a5ba841f41ca1e": {
+      "auth_version": 2,
+      "ea_pk": "d8aUlLJoXYcJiKaEreISlWxlQejDsRvssYTwLXj/fbs=",
+      "signatures": [
+        {
+          "key_id": "valar-test-keplr-derived",
+          "alg": "ed25519",
+          "sig": "hLmw+ULHut0LE7rZNoHMHsulDrEvxE9UjWf7GZaqWbsXX+yCQofs0Qor2BnkFiv9jfDWKVtJErQ4YQupMWLcBw=="
+        }
+      ]
+    },
+    "4ead7e7a39a996e24101ed71bb16654cab987c17470bcfc5c50ec04eead08b91": {
+      "auth_version": 2,
+      "ea_pk": "AIUOgDg4jfZVo65smK7lNv6uxiLtBRlclGxCXLqM6lg=",
+      "signatures": [
+        {
+          "key_id": "valar-test",
+          "alg": "ed25519",
+          "sig": "8vwfair6EyEeEswoIxRegccyyxVOJnqFJGpePov9RE7WGcKE/W/DUuvcHc19acx8iql/zHXTBsb42c5kJAy+CA=="
+        }
+      ]
+    }
+  }
+}

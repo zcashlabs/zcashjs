@@ -49,10 +49,11 @@ function decodeResult(bytes) {
   throw failure(typeof value === 'string' ? value : 'RUNTIME_PANIC');
 }
 
+// A code, `CODE: detail` (as the engine reports CONFIG_INVALID), or VOTING_FAILED with the text.
 function failure(code, message = code, cause) {
-  const known = /^[A-Z_]+$/.test(code);
-  return Object.assign(new Error(known ? message : code, cause === undefined ? undefined : { cause }),
-    { code: known ? code : 'VOTING_FAILED' });
+  const [, known, detail] = /^([A-Z_]+)(?:: ([\s\S]*))?$/.exec(code) ?? [];
+  return Object.assign(new Error(known ? detail ?? message : code, cause === undefined ? undefined : { cause }),
+    { code: known ?? 'VOTING_FAILED' });
 }
 const invalid = message => failure('INVALID_ARGUMENT', message);
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
@@ -269,6 +270,11 @@ export async function createVoting(wallet, options) {
     rounds: () => {
       open();
       return config.authenticated_rounds.map(r => Object.freeze({ roundId: r.round_id, eaPk: r.ea_pk }));
+    },
+    /** Rounds the config lists but this wallet cannot use: `[{ roundId, reason: 'malformed' | 'unauthenticated', detail? }]`. */
+    skippedRounds: () => {
+      open();
+      return (config.skipped_rounds ?? []).map(({ round_id: roundId, reason, detail }) => Object.freeze({ roundId, reason, ...(detail ? { detail } : {}) }));
     },
     /** A round's metadata from the vote chain, bound to the signed config, and registered locally. */
     round: async roundId => (await roundResponse(roundId, true)).round,

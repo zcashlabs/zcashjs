@@ -44,6 +44,11 @@ report = await voting.advance(roundId, {
 await voting.close();
 ```
 
+A round entry in the config that does not decode, or that no trusted key signed, is left out of `rounds()` and
+listed by `voting.skippedRounds()` as `{ roundId, reason: 'malformed' | 'unauthenticated', detail? }`; the other
+rounds stay usable. A config that is malformed as a whole rejects `createVoting` with `CONFIG_INVALID` (the error
+message says why), and one advertising versions this build does not support with `PROTOCOL_MISMATCH`.
+
 ## Engines on Node and in browsers
 
 ```js

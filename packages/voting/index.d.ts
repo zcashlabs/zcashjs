@@ -63,6 +63,8 @@ export interface BundleLayout {
 
 export interface Voting {
   rounds(): readonly { roundId: string; eaPk: string }[];
+  /** Rounds the config lists but leaves out: entries that do not decode (`malformed`) or that no trusted key signed (`unauthenticated`). */
+  skippedRounds(): readonly { roundId: string; reason: 'malformed' | 'unauthenticated'; detail?: string }[];
   round(roundId: string): Promise<Round>;
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
   ballot(roundId: string, choices: readonly Choice[]): Promise<void>;

@@ -5,6 +5,11 @@ use zcashjs_bindings_voting::config::{resolve_dynamic, resolve_static};
 
 const STATIC: &[u8] = include_bytes!("fixtures/stage-static-voting-config.json");
 const DYNAMIC: &[u8] = include_bytes!("fixtures/stage-dynamic-voting-config.json");
+/// Two valid rounds and the live config's round 4ead7e7a..., whose id is not a
+/// canonical Pallas field element (#160).
+const NONCANONICAL: &[u8] =
+    include_bytes!("fixtures/stage-dynamic-voting-config-noncanonical-round.json");
+const NONCANONICAL_ID: &str = "4ead7e7a39a996e24101ed71bb16654cab987c17470bcfc5c50ec04eead08b91";
 const STATIC_SHA256: &str = "046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f";
 
 fn source() -> String {
@@ -78,5 +83,117 @@ fn a_round_with_a_swapped_election_key_is_not_authenticated() {
 
 #[test]
 fn malformed_options_are_rejected() {
-    assert!(resolve_dynamic(&source(), STATIC, DYNAMIC, Some("{not json")).is_err());
+    let error = resolve_dynamic(&source(), STATIC, DYNAMIC, Some("{not json")).unwrap_err();
+    assert!(error.starts_with("INVALID_ARGUMENT: "), "{error}");
+}
+
+fn resolved(dynamic: &[u8]) -> Value {
+    serde_json::from_str(&resolve_dynamic(&source(), STATIC, dynamic, None).unwrap()).unwrap()
+}
+
+fn round_ids(resolved: &Value, field: &str) -> Vec<String> {
+    resolved[field]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|round| round["round_id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_noncanonical_round_key_skips_only_that_round() {
+    let resolved = resolved(NONCANONICAL);
+    let document: Value = serde_json::from_slice(NONCANONICAL).unwrap();
+    let valid: Vec<String> = document["rounds"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|id| *id != NONCANONICAL_ID)
+        .cloned()
+        .collect();
+    assert_eq!(valid.len(), 2);
+    assert_eq!(round_ids(&resolved, "authenticated_rounds"), valid);
+    let skipped = resolved["skipped_rounds"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0]["round_id"], NONCANONICAL_ID);
+    assert_eq!(skipped[0]["reason"], "malformed");
+    assert!(skipped[0]["detail"].as_str().unwrap().contains("canonical"));
+    assert_eq!(
+        resolved["skipped_round_ids"],
+        serde_json::json!([NONCANONICAL_ID])
+    );
+    // The fingerprint is the document's as fetched.
+    use sha2::Digest;
+    assert_eq!(
+        resolved["dynamic_config_fingerprint"],
+        hex::encode(sha2::Sha256::digest(NONCANONICAL))
+    );
+}
+
+#[test]
+fn skipping_a_malformed_round_authenticates_nothing_new() {
+    let mut document: Value = serde_json::from_slice(NONCANONICAL).unwrap();
+    let rounds = document["rounds"].as_object_mut().unwrap();
+    let ids: Vec<String> = rounds.keys().cloned().collect();
+    let (forged, bad_base64) = (&ids[0], &ids[1]);
+    // A well-formed round whose signature covers another election key, and a
+    // round whose signature is not base64.
+    rounds.get_mut(forged).unwrap()["ea_pk"] = rounds[bad_base64]["ea_pk"].clone();
+    rounds.get_mut(bad_base64).unwrap()["signatures"][0]["sig"] = "not base64!".into();
+    let resolved = resolved(&serde_json::to_vec(&document).unwrap());
+    assert!(resolved["authenticated_rounds"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let skipped = resolved["skipped_rounds"].as_array().unwrap();
+    let reason = |id: &str| {
+        skipped
+            .iter()
+            .find(|s| s["round_id"] == id)
+            .map(|s| s["reason"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(reason(forged).as_deref(), Some("unauthenticated"));
+    assert_eq!(reason(bad_base64).as_deref(), Some("malformed"));
+    assert_eq!(reason(NONCANONICAL_ID).as_deref(), Some("malformed"));
+}
+
+#[test]
+fn a_malformed_document_fails_as_config_invalid() {
+    let mut wrong_version: Value = serde_json::from_slice(NONCANONICAL).unwrap();
+    wrong_version["config_version"] = 2.into();
+    let mut rounds_not_a_map: Value = serde_json::from_slice(DYNAMIC).unwrap();
+    rounds_not_a_map["rounds"] = serde_json::json!([]);
+    for document in [
+        b"not json".to_vec(),
+        b"{}".to_vec(),
+        serde_json::to_vec(&wrong_version).unwrap(),
+        serde_json::to_vec(&rounds_not_a_map).unwrap(),
+    ] {
+        let error = resolve_dynamic(&source(), STATIC, &document, None).unwrap_err();
+        assert!(error.starts_with("CONFIG_INVALID: "), "{error}");
+    }
+    let wrong_pin = source().replace(STATIC_SHA256, &"0".repeat(64));
+    let error = resolve_dynamic(&wrong_pin, STATIC, DYNAMIC, None).unwrap_err();
+    assert!(error.starts_with("CONFIG_INVALID: "), "{error}");
+}
+
+/// Drift check against Valar's live staging config (#160), run on a schedule by
+/// `.github/workflows/voting-live-config.yml`: `LIVE_DYNAMIC_CONFIG` names the
+/// fetched dynamic config, resolved against the pinned static config.
+#[test]
+#[ignore = "needs LIVE_DYNAMIC_CONFIG, a fetched copy of the live config"]
+fn live_staging_config_resolves() {
+    let path = std::env::var("LIVE_DYNAMIC_CONFIG").expect("LIVE_DYNAMIC_CONFIG");
+    let live = std::fs::read(path).unwrap();
+    let resolved = resolved(&live);
+    let authenticated = resolved["authenticated_rounds"].as_array().unwrap().len();
+    let skipped = resolved["skipped_rounds"].as_array().unwrap();
+    println!(
+        "{authenticated} rounds authenticated, {} skipped",
+        skipped.len()
+    );
+    for round in skipped {
+        println!("skipped {round}");
+    }
+    assert!(authenticated > 0, "the live config authenticates no rounds");
 }
