@@ -8,8 +8,9 @@ This example builds against this repository: its dependencies are `file:../..` a
 `file:../../packages/react-native`, and the native package is built locally. Run it from
 a clone; it cannot be copied into another project as is. An app outside the repository
 installs `@zcashlabs/zcash.js@next` and `@zcashlabs/zcash.js-native@next` from npm
-instead (see [Platforms](../../docs/api/platforms.md#react-native)). The example has no
-lockfile, so `npm run setup` resolves the newest versions its ranges allow.
+instead (see [Platforms](../../docs/api/platforms.md#react-native)). The example commits
+no lockfile, so `npm run setup` resolves the newest versions its ranges allow; the
+`package-lock.json` it writes is ignored by Git.
 
 ## Prerequisites
 
@@ -30,7 +31,7 @@ cd bindings
 cargo xtask build-mobile --targets android --output /tmp/native-android   # needs ANDROID_NDK_HOME
 cargo xtask build-mobile --targets ios --output /tmp/native-ios           # macOS with Xcode
 cd ..
-node scripts/build-react-native-package.js /tmp/native-android /tmp/native-ios
+node scripts/build-react-native-package.js --require android,ios /tmp/native-android /tmp/native-ios
 
 cd examples/react-native
 npm run setup       # installs dependencies and generates ios/ and android/ (expo prebuild)
@@ -38,7 +39,8 @@ npm run android     # or: npm run ios (macOS)
 ```
 
 To run one platform, build only its output and pass just that one to
-`build-react-native-package.js` (for example `/tmp/native-android`). Each `--output`
+`build-react-native-package.js`, with `--require` naming only that platform (for example
+`--require android /tmp/native-android`). Each `--output`
 directory must not exist yet: choose a new one, or remove the old one, before rebuilding.
 
 The app derives its storage directory from `expo-file-system`'s `Paths.document.uri`, a
