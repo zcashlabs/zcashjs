@@ -17,6 +17,9 @@
   "main": "index.js",
   "types": "index.d.ts",
   "react-native": "index.js",
+  "scripts": {
+    "prepack": "node ../../scripts/check-voting-package.js"
+  },
   "files": [
     "index.js",
     "index.d.ts",
@@ -32,7 +35,10 @@
     "engine/browser-wasi.js",
     "engine/browser-fs.js",
     "engine/browser-host.js",
-    "engine/browser-thread.js"
+    "engine/browser-thread.js",
+    "engine.wasm",
+    "native-build.json",
+    "licenses"
   ],
   "peerDependencies": {
     "@zcashlabs/zcash.js": "1.0.0-rc.2",
@@ -48,7 +54,8 @@
       "types": "./engine/index.d.ts",
       "node": "./engine/node.js",
       "default": "./engine/browser.js"
-    }
+    },
+    "./engine.wasm": "./engine.wasm"
   },
   "peerDependenciesMeta": {
     "@zcashlabs/zcash.js-native": {

@@ -78,3 +78,9 @@ docs/.vitepress/dist/
 /src/runtime/bundled-assets.mjs
 __pycache__/
 *.pyc
+
+# The voting engine scripts/build-voting-package.js copies into packages/voting:
+# published, never committed.
+/packages/voting/engine.wasm
+/packages/voting/native-build.json
+/packages/voting/licenses/
