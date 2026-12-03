@@ -11,7 +11,6 @@
 import { failureLatch } from './failure.js';
 import { declaredMemoryPages } from './abi.js';
 
-const worker = name => new Worker(new URL(name, import.meta.url), { type: 'module' });
 const once = (target, label) => new Promise((resolve, reject) => {
   target.onmessage = ({ data }) => {
     if (data.type === 'ready') resolve();
@@ -39,7 +38,8 @@ export async function createEngine({ wasm, directory = 'zcash-voting', maximumPa
   const memory = new WebAssembly.Memory({ initial, maximum: maximumPages, shared: true });
   const threads = new SharedArrayBuffer(4);
   const workers = new Set();
-  const files = worker('./browser-fs.js');
+  // One literal `new Worker(new URL(...))` per worker, so bundlers emit each one.
+  const files = new Worker(new URL('./browser-fs.js', import.meta.url), { type: 'module' });
   workers.add(files);
   const filesReady = once(files, 'voting engine file system');
   files.postMessage({ type: 'init', memory, directory });
@@ -59,7 +59,7 @@ export async function createEngine({ wasm, directory = 'zcash-voting', maximumPa
     target.onerror = event => latch.trip(event.message ?? 'an engine thread failed');
     return ({ data }) => {
       if (data?.type !== 'spawn') return;
-      const thread = worker('./browser-thread.js');
+      const thread = new Worker(new URL('./browser-thread.js', import.meta.url), { type: 'module' });
       workers.add(thread);
       thread.onmessage = spawner(thread);
       const { port, cell } = fileChannel();
@@ -67,7 +67,7 @@ export async function createEngine({ wasm, directory = 'zcash-voting', maximumPa
     };
   };
 
-  const host = worker('./browser-host.js');
+  const host = new Worker(new URL('./browser-host.js', import.meta.url), { type: 'module' });
   workers.add(host);
   const hostReady = once(host, 'voting engine');
   const { port, cell } = fileChannel();
