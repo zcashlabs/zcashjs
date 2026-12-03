@@ -25,6 +25,7 @@ export function createStatelessBindings(transport: NativeTransport): {
   random_bytes(length: number): Uint8Array;
   identity(): NativeIdentity;
   proving_load(path: string, sha256: string, length: number): Uint8Array;
+  proving_unload(): void;
   file_sha256(path: string): string;
 };
 export function initializeNativeWalletRuntime(bindings: unknown): NativeWalletRuntime;

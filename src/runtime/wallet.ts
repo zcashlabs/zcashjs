@@ -584,6 +584,10 @@ async function createOwner(
         ? 'MIGRATION_REQUIRED'
         : data.code;
       const known = code === 'MIGRATION_REQUIRED' ? code : codes.find(value => value === code);
+      // The runtime's own tag for one of several causes, e.g. STORAGE_DIRECTORY_UNSAFE (#285).
+      const detail = typeof data.detail === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(data.detail)
+        ? data.detail
+        : undefined;
       pending.reject(
         known
           ? failure(
@@ -591,6 +595,7 @@ async function createOwner(
               known.startsWith('STORAGE') || known === 'MIGRATION_REQUIRED' ? 'storage' : 'runtime',
               'configure',
               errorMessage(known),
+              false, undefined, undefined, undefined, detail,
             )
           : unavailable(),
       );

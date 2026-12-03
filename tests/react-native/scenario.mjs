@@ -1,6 +1,6 @@
 // Runs inside the simulated React Native environment (see simulated.test.js).
 import './hermes-environment.mjs';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -64,6 +64,15 @@ try {
       check(accounts.length === 1 && accounts[0].id === imported.id, 'account persisted across encrypted reopen');
       results.durable = { reopenedAccounts: accounts.length };
     } finally { await reopened.close(); }
+    // An existing directory open to other users (0755, as app file APIs create them) is
+    // refused with its own detail (#285).
+    const shared = join(root, 'shared');
+    mkdirSync(shared);
+    chmodSync(shared, 0o755);
+    try {
+      await (await sdk.createWalletClient('http://127.0.0.1:1', { network: regtest, storage: { kind: 'native-filesystem', path: shared } })).close();
+      results.unsafeDirectory = 'opened';
+    } catch (error) { results.unsafeDirectory = { code: error.code, detail: error.detail }; }
   } finally { rmSync(root, { recursive: true, force: true }); }
 
   // Mnemonic signer restoration on the native engine (#110), as on the bundled WASM runtime.

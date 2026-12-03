@@ -4,7 +4,7 @@ import {readFile,rm,writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
-import {ProvingAssets,saplingAssets} from '../../dist/src/wallet/proving-assets.js';
+import {ProvingAssets,saplingAssets,installNativeProving,registerNativeProving,nativeResidencyPolicy} from '../../dist/src/wallet/proving-assets.js';
 const requirements=saplingAssets.map((asset,i)=>({pool:asset.pool,circuitVersion:asset.circuitVersion,assetId:asset.assetId,format:asset.format,byteLength:asset.byteLength,digest:{algorithm:i?'blake2b512':'sha256',hex:i?asset.blake2b512:asset.sha256}}));
 const maximum=saplingAssets.reduce((sum,value)=>sum+value.byteLength,0);
 const options=(loadAsset,cache={kind:'memory',maxBytes:maximum})=>({kind:'local',assets:requirements,loadAsset,cache,maxConcurrentProofs:1});
@@ -49,4 +49,48 @@ test('unavailable proving assets expose guidance without callback exception text
       assert.doesNotMatch(`${error.stack} ${JSON.stringify(error)}`,/PRIVATE_SENTINEL/); return true;
     });
   } finally {await assets.close();}
+});
+
+test('natively loaded parameters are released only when no proof holds them (#285)', async () => {
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let unloads = 0;
+  const policy = nativeResidencyPolicy(() => { unloads++; }, 20);
+  policy.acquire(); policy.pressure();
+  assert.equal(unloads, 0, 'never while a proof holds them');
+  policy.release();
+  assert.equal(unloads, 1, 'memory pressure releases them when the proof ends');
+  policy.acquire(); policy.release(); policy.acquire();
+  await sleep(60);
+  assert.equal(unloads, 1, 'a new proof cancels the idle release');
+  policy.release(); policy.release();
+  await sleep(60);
+  assert.equal(unloads, 2, 'released once idle; extra releases are ignored');
+  policy.pressure();
+  assert.equal(unloads, 3, 'pressure with nothing held releases at once');
+
+  // ProvingAssets holds the parameters from before the native load until release().
+  const events = [];
+  let broken = false;
+  installNativeProving(path => {
+    events.push('load');
+    if (broken && path.endsWith('sapling-output.params')) throw 'ASSET_INTEGRITY';
+    return new Uint8Array(40);
+  }, { acquire: () => events.push('acquire'), release: () => events.push('release') });
+  try {
+    const configured = options(() => { throw Error('not a native load'); });
+    const assets = new ProvingAssets(registerNativeProving(configured, '/params'));
+    await assets.sapling();
+    assert.deepEqual(events.splice(0), ['acquire', 'load', 'load']);
+    assets.release(); assets.release();
+    assert.deepEqual(events.splice(0), ['release']);
+    broken = true;
+    await assert.rejects(assets.sapling(), { code: 'ASSET_INTEGRITY' });
+    assert.deepEqual(events.splice(0), ['acquire', 'load', 'load', 'release'], 'a failed load holds nothing');
+    broken = false;
+    await assets.sapling();
+    await assets.close();
+    assert.deepEqual(events.splice(0), ['acquire', 'load', 'load', 'release'], 'close releases what is held');
+  } finally {
+    installNativeProving(undefined);
+  }
 });

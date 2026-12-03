@@ -95,19 +95,20 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
   assert.ok(VARIANTS.includes(variant), `unknown variant ${variant}: use ${VARIANTS.join(' or ')}`);
   assert.ok(paths?.length, 'no mobile build outputs');
   const version = checkCompanionPackages(base);
-  const sdk = JSON.parse(readFileSync(join(base, 'dist/react-native/build.json'), 'utf8'));
-  const { revision } = nativeSource({ root: base, requireClean: false });
-  assert.equal(sdk.nativeRevision, revision, 'dist/react-native was built from a different bindings/ revision; rebuild the SDK');
-
+  // The outputs' own receipts first, so a missing or mismatched build is reported as
+  // such whatever state dist/ is in.
   const outputs = paths.map(path => resolve(path));
-  const receipts = outputs.map(output => {
+  for (const output of outputs) {
     // Receipts from before the voting variant carry none: those are wallet builds.
     const built = JSON.parse(readFileSync(join(output, 'native-build.json'), 'utf8')).variant ?? 'wallet';
     assert.equal(built, variant, `${output} is a ${built} build, not ${variant}; `
       + (variant === 'wallet' ? 'package it as @zcashlabs/zcash.js-native-voting with --variant voting'
         : 'build it with `cargo xtask build-mobile --variant voting`'));
-    return verifyMobileBuild(output, { revision, variant });
-  });
+  }
+  const sdk = JSON.parse(readFileSync(join(base, 'dist/react-native/build.json'), 'utf8'));
+  const { revision } = nativeSource({ root: base, requireClean: false });
+  assert.equal(sdk.nativeRevision, revision, 'dist/react-native was built from a different bindings/ revision; rebuild the SDK');
+  const receipts = outputs.map(output => verifyMobileBuild(output, { revision, variant }));
   const sources = {};
   for (const [index, output] of outputs.entries()) {
     for (const [platform, { output: path }] of Object.entries(PLATFORMS)) {

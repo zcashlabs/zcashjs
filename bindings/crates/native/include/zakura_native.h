@@ -1,5 +1,10 @@
 /* zcashjs-bindings-native C ABI (version 1). See crates/native/src/wire.rs for the
- * argument/result encoding. Every ZbBuffer returned must be passed to zb_buffer_free. */
+ * argument/result encoding. Every ZbBuffer returned must be passed to zb_buffer_free.
+ *
+ * Pointer arguments: `name` and `args` must point to `name_len` and `args_len` readable
+ * bytes, and may be NULL only with a zero length. A NULL pointer with a nonzero length
+ * (or a length over PTRDIFF_MAX) is refused: the call completes with an INVALID_ARGUMENT
+ * error. A non-NULL pointer is not checked further, so it must be valid. */
 #ifndef ZAKURA_NATIVE_H
 #define ZAKURA_NATIVE_H
 #include <stddef.h>

@@ -96,15 +96,15 @@ impl Keys {
         key
     }
 
-    fn header(&self, kind: u8) -> ([u8; HEADER], [u8; 32]) {
+    fn header(&self, kind: u8) -> Result<([u8; HEADER], [u8; 32]), c_int> {
         let mut header = [0u8; HEADER];
         header[..8].copy_from_slice(MAGIC);
         header[8] = kind;
-        getrandom::fill(&mut header[SALT_AT..SALT_AT + 32]).expect("entropy");
+        getrandom::fill(&mut header[SALT_AT..SALT_AT + 32]).map_err(|_| IOERR)?;
         let check = self.check(kind, &header[SALT_AT..SALT_AT + 32]);
         header[CHECK_AT..CHECK_AT + CHECK].copy_from_slice(&check);
         let key = self.file_key(kind, &header[SALT_AT..SALT_AT + 32]);
-        (header, key)
+        Ok((header, key))
     }
 
     /// Validate a complete header and return its file key.
@@ -131,17 +131,23 @@ impl Keys {
     }
 }
 
-fn seal(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Vec<u8> {
+/// Fails (an I/O error to SQLite) without entropy or when encryption fails (#285).
+fn seal(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, c_int> {
     let mut out = vec![0u8; NONCE + plain.len() + TAG];
-    getrandom::fill(&mut out[..NONCE]).expect("entropy");
+    getrandom::fill(&mut out[..NONCE]).map_err(|_| IOERR)?;
     out[NONCE..NONCE + plain.len()].copy_from_slice(plain);
-    let cipher = Aes256Gcm::new_from_slice(key).expect("key length");
-    let nonce = *Nonce::from_slice(&out[..NONCE]);
-    let tag = cipher
-        .encrypt_in_place_detached(&nonce, aad, &mut out[NONCE..NONCE + plain.len()])
-        .expect("encrypt");
+    let sealed = Aes256Gcm::new_from_slice(key).ok().and_then(|cipher| {
+        let nonce = *Nonce::from_slice(&out[..NONCE]);
+        cipher
+            .encrypt_in_place_detached(&nonce, aad, &mut out[NONCE..NONCE + plain.len()])
+            .ok()
+    });
+    let Some(tag) = sealed else {
+        out.iter_mut().for_each(|b| *b = 0);
+        return Err(IOERR);
+    };
     out[NONCE + plain.len()..].copy_from_slice(&tag);
-    out
+    Ok(out)
 }
 
 fn open_sealed(key: &[u8; 32], sealed: &[u8], aad: &[u8]) -> Option<Vec<u8>> {
@@ -371,11 +377,11 @@ impl PageFile {
     }
     fn write_block(&mut self, real: &Real, index: u64, plain: &[u8]) -> Result<(), c_int> {
         if self.key.is_none() {
-            let (header, key) = self.keys.header(self.kind);
+            let (header, key) = self.keys.header(self.kind)?;
             real.write(&header, 0)?;
             self.key = Some(key);
         }
-        let sealed = seal(self.key.as_ref().unwrap(), plain, &index.to_le_bytes());
+        let sealed = seal(self.key.as_ref().ok_or(IOERR)?, plain, &index.to_le_bytes())?;
         real.write(&sealed, HEADER as u64 + index * FRAME)
     }
     fn read(&self, real: &Real, target: &mut [u8], at: u64) -> Result<usize, c_int> {
@@ -586,7 +592,7 @@ impl LogFile {
     }
     fn append(&mut self, real: &Real, flags: u32, offset: u64, plain: &[u8]) -> Result<(), c_int> {
         if self.key.is_none() {
-            let (header, key) = self.keys.header(self.kind);
+            let (header, key) = self.keys.header(self.kind)?;
             real.write(&header, 0)?;
             self.key = Some(key);
             self.end = HEADER as u64;
@@ -597,7 +603,8 @@ impl LogFile {
         header[4..8].copy_from_slice(&flags.to_le_bytes());
         header[8..16].copy_from_slice(&offset.to_le_bytes());
         let mut frame = header.to_vec();
-        frame.extend_from_slice(&seal(self.key.as_ref().unwrap(), plain, &self.aad(&header)));
+        let key = self.key.as_ref().ok_or(IOERR)?;
+        frame.extend_from_slice(&seal(key, plain, &self.aad(&header))?);
         real.write(&frame, self.end)?;
         self.end += frame.len() as u64;
         self.sequence += 1;
@@ -664,20 +671,28 @@ fn real_offset() -> usize {
     (std::mem::size_of::<EncFile>() + 15) & !15
 }
 
+/// SQLite calls these from C: a panic fails that operation with `failed` instead of
+/// unwinding across `extern "C"`, which would abort the process (#285).
+fn guarded(failed: c_int, f: impl FnOnce() -> c_int) -> c_int {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(failed)
+}
+
 unsafe fn parts<'a>(file: *mut ffi::sqlite3_file) -> (&'a mut State, Real) {
     let f = file as *mut EncFile;
     unsafe { (&mut *(*f).state, Real((*f).real)) }
 }
 
 unsafe extern "C" fn x_close(file: *mut ffi::sqlite3_file) -> c_int {
-    let f = file as *mut EncFile;
-    unsafe {
-        let real = (*f).real;
-        let rc = ((*(*real).pMethods).xClose.unwrap())(real);
-        drop(Box::from_raw((*f).state));
-        (*f).state = std::ptr::null_mut();
-        rc
-    }
+    guarded(ffi::SQLITE_IOERR_CLOSE, || {
+        let f = file as *mut EncFile;
+        unsafe {
+            let real = (*f).real;
+            let rc = ((*(*real).pMethods).xClose.unwrap())(real);
+            drop(Box::from_raw((*f).state));
+            (*f).state = std::ptr::null_mut();
+            rc
+        }
+    })
 }
 unsafe extern "C" fn x_read(
     file: *mut ffi::sqlite3_file,
@@ -685,20 +700,22 @@ unsafe extern "C" fn x_read(
     amount: c_int,
     offset: ffi::sqlite3_int64,
 ) -> c_int {
-    let (state, real) = unsafe { parts(file) };
-    let target = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, amount as usize) };
-    let read = match &state.file {
-        Encrypted::Page(p) => p.read(&real, target, offset as u64),
-        Encrypted::Log(l) => Ok(l.read(target, offset as u64)),
-    };
-    match read {
-        Ok(n) if n == target.len() => ffi::SQLITE_OK,
-        Ok(n) => {
-            target[n..].iter_mut().for_each(|b| *b = 0);
-            ffi::SQLITE_IOERR_SHORT_READ
+    guarded(ffi::SQLITE_IOERR_READ, || {
+        let (state, real) = unsafe { parts(file) };
+        let target = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, amount as usize) };
+        let read = match &state.file {
+            Encrypted::Page(p) => p.read(&real, target, offset as u64),
+            Encrypted::Log(l) => Ok(l.read(target, offset as u64)),
+        };
+        match read {
+            Ok(n) if n == target.len() => ffi::SQLITE_OK,
+            Ok(n) => {
+                target[n..].iter_mut().for_each(|b| *b = 0);
+                ffi::SQLITE_IOERR_SHORT_READ
+            }
+            Err(_) => ffi::SQLITE_IOERR_READ,
         }
-        Err(_) => ffi::SQLITE_IOERR_READ,
-    }
+    })
 }
 unsafe extern "C" fn x_write(
     file: *mut ffi::sqlite3_file,
@@ -706,86 +723,102 @@ unsafe extern "C" fn x_write(
     amount: c_int,
     offset: ffi::sqlite3_int64,
 ) -> c_int {
-    let (state, real) = unsafe { parts(file) };
-    if state.read_only {
-        return ffi::SQLITE_READONLY;
-    }
-    let source = unsafe { std::slice::from_raw_parts(buf as *const u8, amount as usize) };
-    let result = match &mut state.file {
-        Encrypted::Page(p) => p.write(&real, source, offset as u64),
-        Encrypted::Log(l) => l.write(&real, source, offset as u64),
-    };
-    if result.is_ok() {
-        ffi::SQLITE_OK
-    } else {
-        ffi::SQLITE_IOERR_WRITE
-    }
+    guarded(ffi::SQLITE_IOERR_WRITE, || {
+        let (state, real) = unsafe { parts(file) };
+        if state.read_only {
+            return ffi::SQLITE_READONLY;
+        }
+        let source = unsafe { std::slice::from_raw_parts(buf as *const u8, amount as usize) };
+        let result = match &mut state.file {
+            Encrypted::Page(p) => p.write(&real, source, offset as u64),
+            Encrypted::Log(l) => l.write(&real, source, offset as u64),
+        };
+        if result.is_ok() {
+            ffi::SQLITE_OK
+        } else {
+            ffi::SQLITE_IOERR_WRITE
+        }
+    })
 }
 unsafe extern "C" fn x_truncate(file: *mut ffi::sqlite3_file, size: ffi::sqlite3_int64) -> c_int {
-    let (state, real) = unsafe { parts(file) };
-    let result = match &mut state.file {
-        Encrypted::Page(p) => p.truncate(&real, size as u64),
-        Encrypted::Log(l) => l.truncate(&real, size as u64),
-    };
-    if result.is_ok() {
-        ffi::SQLITE_OK
-    } else {
-        ffi::SQLITE_IOERR_TRUNCATE
-    }
+    guarded(ffi::SQLITE_IOERR_TRUNCATE, || {
+        let (state, real) = unsafe { parts(file) };
+        let result = match &mut state.file {
+            Encrypted::Page(p) => p.truncate(&real, size as u64),
+            Encrypted::Log(l) => l.truncate(&real, size as u64),
+        };
+        if result.is_ok() {
+            ffi::SQLITE_OK
+        } else {
+            ffi::SQLITE_IOERR_TRUNCATE
+        }
+    })
 }
 unsafe extern "C" fn x_sync(file: *mut ffi::sqlite3_file, flags: c_int) -> c_int {
-    let (_, real) = unsafe { parts(file) };
-    unsafe { (real.methods().xSync.unwrap())(real.0, flags) }
+    guarded(ffi::SQLITE_IOERR_FSYNC, || {
+        let (_, real) = unsafe { parts(file) };
+        unsafe { (real.methods().xSync.unwrap())(real.0, flags) }
+    })
 }
 unsafe extern "C" fn x_file_size(
     file: *mut ffi::sqlite3_file,
     size: *mut ffi::sqlite3_int64,
 ) -> c_int {
-    let (state, real) = unsafe { parts(file) };
-    let logical = match &mut state.file {
-        Encrypted::Page(p) => match p.refresh(&real) {
-            Ok(()) => p.length,
-            Err(code) => return code,
-        },
-        Encrypted::Log(l) => l.length as u64,
-    };
-    unsafe {
-        *size = logical as i64;
-    }
-    ffi::SQLITE_OK
+    guarded(ffi::SQLITE_IOERR_FSTAT, || {
+        let (state, real) = unsafe { parts(file) };
+        let logical = match &mut state.file {
+            Encrypted::Page(p) => match p.refresh(&real) {
+                Ok(()) => p.length,
+                Err(code) => return code,
+            },
+            Encrypted::Log(l) => l.length as u64,
+        };
+        unsafe {
+            *size = logical as i64;
+        }
+        ffi::SQLITE_OK
+    })
 }
 unsafe extern "C" fn x_lock(file: *mut ffi::sqlite3_file, level: c_int) -> c_int {
-    let (state, real) = unsafe { parts(file) };
-    let rc = unsafe { (real.methods().xLock.unwrap())(real.0, level) };
-    // Another connection may have changed the database while this one held no lock.
-    if rc == ffi::SQLITE_OK
-        && level == ffi::SQLITE_LOCK_SHARED
-        && let Encrypted::Page(page) = &mut state.file
-        && let Err(code) = page.refresh(&real)
-    {
-        return code;
-    }
-    rc
+    guarded(ffi::SQLITE_IOERR_LOCK, || {
+        let (state, real) = unsafe { parts(file) };
+        let rc = unsafe { (real.methods().xLock.unwrap())(real.0, level) };
+        // Another connection may have changed the database while this one held no lock.
+        if rc == ffi::SQLITE_OK
+            && level == ffi::SQLITE_LOCK_SHARED
+            && let Encrypted::Page(page) = &mut state.file
+            && let Err(code) = page.refresh(&real)
+        {
+            return code;
+        }
+        rc
+    })
 }
 unsafe extern "C" fn x_unlock(file: *mut ffi::sqlite3_file, level: c_int) -> c_int {
-    let (_, real) = unsafe { parts(file) };
-    unsafe { (real.methods().xUnlock.unwrap())(real.0, level) }
+    guarded(ffi::SQLITE_IOERR_UNLOCK, || {
+        let (_, real) = unsafe { parts(file) };
+        unsafe { (real.methods().xUnlock.unwrap())(real.0, level) }
+    })
 }
 unsafe extern "C" fn x_check_reserved(file: *mut ffi::sqlite3_file, out: *mut c_int) -> c_int {
-    let (_, real) = unsafe { parts(file) };
-    unsafe { (real.methods().xCheckReservedLock.unwrap())(real.0, out) }
+    guarded(ffi::SQLITE_IOERR_CHECKRESERVEDLOCK, || {
+        let (_, real) = unsafe { parts(file) };
+        unsafe { (real.methods().xCheckReservedLock.unwrap())(real.0, out) }
+    })
 }
 unsafe extern "C" fn x_file_control(
     file: *mut ffi::sqlite3_file,
     op: c_int,
     arg: *mut c_void,
 ) -> c_int {
-    // Physical preallocation would add bytes the frame layout reads as data.
-    if op == ffi::SQLITE_FCNTL_SIZE_HINT || op == ffi::SQLITE_FCNTL_CHUNK_SIZE {
-        return ffi::SQLITE_OK;
-    }
-    let (_, real) = unsafe { parts(file) };
-    unsafe { (real.methods().xFileControl.unwrap())(real.0, op, arg) }
+    guarded(ffi::SQLITE_IOERR, || {
+        // Physical preallocation would add bytes the frame layout reads as data.
+        if op == ffi::SQLITE_FCNTL_SIZE_HINT || op == ffi::SQLITE_FCNTL_CHUNK_SIZE {
+            return ffi::SQLITE_OK;
+        }
+        let (_, real) = unsafe { parts(file) };
+        unsafe { (real.methods().xFileControl.unwrap())(real.0, op, arg) }
+    })
 }
 unsafe extern "C" fn x_sector_size(_: *mut ffi::sqlite3_file) -> c_int {
     BLOCK as c_int
@@ -827,73 +860,77 @@ unsafe extern "C" fn v_open(
     flags: c_int,
     out: *mut c_int,
 ) -> c_int {
-    let base = base(vfs);
-    let path = if name.is_null() {
-        None
-    } else {
-        unsafe { CStr::from_ptr(name) }
-            .to_str()
-            .ok()
-            .map(PathBuf::from)
-    };
-    // A WAL beside encrypted databases would hold their pages in plaintext.
-    if path.as_deref().is_some_and(wal_file) {
-        return ffi::SQLITE_CANTOPEN;
-    }
-    let target = path.as_deref().and_then(keys_for);
-    let wanted = flags & (ffi::SQLITE_OPEN_MAIN_DB | ffi::SQLITE_OPEN_MAIN_JOURNAL);
-    let Some((keys, kind)) = target.filter(|(_, kind)| {
-        wanted
-            == if is_database(*kind) {
-                ffi::SQLITE_OPEN_MAIN_DB
-            } else {
-                ffi::SQLITE_OPEN_MAIN_JOURNAL
-            }
-    }) else {
-        // Not an encrypted wallet file: the platform VFS owns this file entirely.
-        return unsafe { ((*base).xOpen.unwrap())(base, name, file, flags, out) };
-    };
-    let f = file as *mut EncFile;
-    let real = unsafe { (file as *mut u8).add(real_offset()) } as *mut ffi::sqlite3_file;
-    unsafe {
-        (*f).base.pMethods = std::ptr::null();
-        (*f).state = std::ptr::null_mut();
-        (*f).real = real;
-        (*real).pMethods = std::ptr::null();
-    }
-    let rc = unsafe { ((*base).xOpen.unwrap())(base, name, real, flags, out) };
-    if rc != ffi::SQLITE_OK {
-        return rc;
-    }
-    let real_file = Real(real);
-    let read_only = flags & ffi::SQLITE_OPEN_READONLY != 0;
-    let opened = if is_database(kind) {
-        PageFile::open(&real_file, keys, kind).map(Encrypted::Page)
-    } else {
-        LogFile::open(&real_file, keys, kind, read_only).map(Encrypted::Log)
-    };
-    match opened {
-        Ok(encrypted) => unsafe {
-            (*f).state = Box::into_raw(Box::new(State {
-                file: encrypted,
-                read_only,
-            }));
-            (*f).base.pMethods = &METHODS;
-            ffi::SQLITE_OK
-        },
-        Err(rc) => unsafe {
-            ((*(*real).pMethods).xClose.unwrap())(real);
-            rc
-        },
-    }
+    guarded(ffi::SQLITE_CANTOPEN, || {
+        let base = base(vfs);
+        let path = if name.is_null() {
+            None
+        } else {
+            unsafe { CStr::from_ptr(name) }
+                .to_str()
+                .ok()
+                .map(PathBuf::from)
+        };
+        // A WAL beside encrypted databases would hold their pages in plaintext.
+        if path.as_deref().is_some_and(wal_file) {
+            return ffi::SQLITE_CANTOPEN;
+        }
+        let target = path.as_deref().and_then(keys_for);
+        let wanted = flags & (ffi::SQLITE_OPEN_MAIN_DB | ffi::SQLITE_OPEN_MAIN_JOURNAL);
+        let Some((keys, kind)) = target.filter(|(_, kind)| {
+            wanted
+                == if is_database(*kind) {
+                    ffi::SQLITE_OPEN_MAIN_DB
+                } else {
+                    ffi::SQLITE_OPEN_MAIN_JOURNAL
+                }
+        }) else {
+            // Not an encrypted wallet file: the platform VFS owns this file entirely.
+            return unsafe { ((*base).xOpen.unwrap())(base, name, file, flags, out) };
+        };
+        let f = file as *mut EncFile;
+        let real = unsafe { (file as *mut u8).add(real_offset()) } as *mut ffi::sqlite3_file;
+        unsafe {
+            (*f).base.pMethods = std::ptr::null();
+            (*f).state = std::ptr::null_mut();
+            (*f).real = real;
+            (*real).pMethods = std::ptr::null();
+        }
+        let rc = unsafe { ((*base).xOpen.unwrap())(base, name, real, flags, out) };
+        if rc != ffi::SQLITE_OK {
+            return rc;
+        }
+        let real_file = Real(real);
+        let read_only = flags & ffi::SQLITE_OPEN_READONLY != 0;
+        let opened = if is_database(kind) {
+            PageFile::open(&real_file, keys, kind).map(Encrypted::Page)
+        } else {
+            LogFile::open(&real_file, keys, kind, read_only).map(Encrypted::Log)
+        };
+        match opened {
+            Ok(encrypted) => unsafe {
+                (*f).state = Box::into_raw(Box::new(State {
+                    file: encrypted,
+                    read_only,
+                }));
+                (*f).base.pMethods = &METHODS;
+                ffi::SQLITE_OK
+            },
+            Err(rc) => unsafe {
+                ((*(*real).pMethods).xClose.unwrap())(real);
+                rc
+            },
+        }
+    })
 }
 unsafe extern "C" fn v_delete(
     vfs: *mut ffi::sqlite3_vfs,
     name: *const c_char,
     sync: c_int,
 ) -> c_int {
-    let b = base(vfs);
-    unsafe { ((*b).xDelete.unwrap())(b, name, sync) }
+    guarded(ffi::SQLITE_IOERR_DELETE, || {
+        let b = base(vfs);
+        unsafe { ((*b).xDelete.unwrap())(b, name, sync) }
+    })
 }
 unsafe extern "C" fn v_access(
     vfs: *mut ffi::sqlite3_vfs,
@@ -901,8 +938,10 @@ unsafe extern "C" fn v_access(
     flags: c_int,
     out: *mut c_int,
 ) -> c_int {
-    let b = base(vfs);
-    unsafe { ((*b).xAccess.unwrap())(b, name, flags, out) }
+    guarded(ffi::SQLITE_IOERR_ACCESS, || {
+        let b = base(vfs);
+        unsafe { ((*b).xAccess.unwrap())(b, name, flags, out) }
+    })
 }
 unsafe extern "C" fn v_full_pathname(
     vfs: *mut ffi::sqlite3_vfs,
@@ -910,36 +949,48 @@ unsafe extern "C" fn v_full_pathname(
     n: c_int,
     out: *mut c_char,
 ) -> c_int {
-    let b = base(vfs);
-    unsafe { ((*b).xFullPathname.unwrap())(b, name, n, out) }
+    guarded(ffi::SQLITE_CANTOPEN, || {
+        let b = base(vfs);
+        unsafe { ((*b).xFullPathname.unwrap())(b, name, n, out) }
+    })
 }
 unsafe extern "C" fn v_randomness(vfs: *mut ffi::sqlite3_vfs, n: c_int, out: *mut c_char) -> c_int {
-    let b = base(vfs);
-    unsafe { ((*b).xRandomness.unwrap())(b, n, out) }
+    guarded(0, || {
+        let b = base(vfs);
+        unsafe { ((*b).xRandomness.unwrap())(b, n, out) }
+    })
 }
 unsafe extern "C" fn v_sleep(vfs: *mut ffi::sqlite3_vfs, micros: c_int) -> c_int {
-    let b = base(vfs);
-    unsafe { ((*b).xSleep.unwrap())(b, micros) }
+    guarded(0, || {
+        let b = base(vfs);
+        unsafe { ((*b).xSleep.unwrap())(b, micros) }
+    })
 }
 unsafe extern "C" fn v_current_time(vfs: *mut ffi::sqlite3_vfs, out: *mut f64) -> c_int {
-    let b = base(vfs);
-    unsafe { ((*b).xCurrentTime.unwrap())(b, out) }
+    guarded(ffi::SQLITE_ERROR, || {
+        let b = base(vfs);
+        unsafe { ((*b).xCurrentTime.unwrap())(b, out) }
+    })
 }
 unsafe extern "C" fn v_last_error(vfs: *mut ffi::sqlite3_vfs, n: c_int, out: *mut c_char) -> c_int {
-    let b = base(vfs);
-    unsafe { ((*b).xGetLastError.unwrap())(b, n, out) }
+    guarded(0, || {
+        let b = base(vfs);
+        unsafe { ((*b).xGetLastError.unwrap())(b, n, out) }
+    })
 }
 unsafe extern "C" fn v_current_time_i64(
     vfs: *mut ffi::sqlite3_vfs,
     out: *mut ffi::sqlite3_int64,
 ) -> c_int {
-    let b = base(vfs);
-    unsafe {
-        match (*b).xCurrentTimeInt64 {
-            Some(f) => f(b, out),
-            None => ffi::SQLITE_ERROR,
+    guarded(ffi::SQLITE_ERROR, || {
+        let b = base(vfs);
+        unsafe {
+            match (*b).xCurrentTimeInt64 {
+                Some(f) => f(b, out),
+                None => ffi::SQLITE_ERROR,
+            }
         }
-    }
+    })
 }
 
 static INSTALL: Once = Once::new();
@@ -995,7 +1046,7 @@ mod tests {
     #[test]
     fn header_admission_detects_wrong_keys_and_tampering() {
         let keys = Keys::new(&[7u8; 32]).unwrap();
-        let (header, key) = keys.header(1);
+        let (header, key) = keys.header(1).unwrap();
         assert_eq!(keys.admit(1, &header).unwrap(), key);
         assert!(matches!(
             Keys::new(&[8u8; 32]).unwrap().admit(1, &header),
@@ -1010,9 +1061,20 @@ mod tests {
         ));
     }
     #[test]
+    fn a_panicking_callback_fails_its_operation() {
+        assert_eq!(
+            guarded(ffi::SQLITE_IOERR_READ, || panic!("test panic")),
+            ffi::SQLITE_IOERR_READ
+        );
+        assert_eq!(
+            guarded(ffi::SQLITE_IOERR_READ, || ffi::SQLITE_OK),
+            ffi::SQLITE_OK
+        );
+    }
+    #[test]
     fn seal_round_trips_and_binds_aad() {
         let key = [3u8; 32];
-        let sealed = seal(&key, b"page", &5u64.to_le_bytes());
+        let sealed = seal(&key, b"page", &5u64.to_le_bytes()).unwrap();
         assert_eq!(
             open_sealed(&key, &sealed, &5u64.to_le_bytes()).unwrap(),
             b"page"

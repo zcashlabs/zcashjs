@@ -15,7 +15,7 @@ const OK = 0, ERROR = 1, FATAL = 2, ERROR_OBJECT = 4;
 
 class Writer {
   constructor() { this.chunks = []; this.length = 0; }
-  push(bytes) { this.chunks.push(bytes); this.length += bytes.length; }
+  push(bytes, owned = true) { this.chunks.push({ bytes, owned }); this.length += bytes.length; }
   u32(tag, n) { const b = new Uint8Array(5); b[0] = tag; new DataView(b.buffer).setUint32(1, n, true); this.push(b); }
   value(v) {
     if (v === undefined || v === null) this.push(Uint8Array.of(0));
@@ -23,7 +23,8 @@ class Writer {
       if (!Number.isInteger(v) || v < 0 || v > 0xffffffff) throw new TypeError('INVALID_ARGUMENT');
       this.u32(1, v);
     } else if (typeof v === 'string') { const s = encoder.encode(v); this.u32(2, s.length); this.push(s); }
-    else if (v instanceof Uint8Array) { this.u32(3, v.length); this.push(v.slice()); }
+    // Caller bytes (secrets among them) are copied once, into the encoded buffer (#285).
+    else if (v instanceof Uint8Array) { this.u32(3, v.length); this.push(v, false); }
     else if (typeof v === 'boolean') this.push(Uint8Array.of(4, v ? 1 : 0));
     else if (v && typeof v === 'object' && handles.has(v)) {
       const id = handles.get(v);
@@ -35,7 +36,9 @@ class Writer {
   bytes() {
     const out = new Uint8Array(this.length);
     let at = 0;
-    for (const c of this.chunks) { out.set(c, at); at += c.length; }
+    // Wipe the encoder's own pieces (string encodings) once copied; never the caller's.
+    for (const { bytes, owned } of this.chunks) { out.set(bytes, at); at += bytes.length; if (owned) bytes.fill(0); }
+    this.chunks = [];
     return out;
   }
 }
@@ -43,6 +46,12 @@ export function encodeArgs(args) {
   const w = new Writer();
   for (const a of args) w.value(a);
   return w.bytes();
+}
+// Zero the encoded arguments once the native side has them (#285): they may carry a
+// seed, mnemonic, passphrase or storage key.
+function invoke(transport, runtime, name, args) {
+  const encoded = encodeArgs(args);
+  try { return transport.call(runtime, name, encoded); } finally { encoded.fill(0); }
 }
 
 function readValue(bytes, at) {
@@ -77,7 +86,7 @@ const handles = new WeakMap();
 
 /** Stateless exports with the generated bindings.js names. */
 export function createStatelessBindings(transport) {
-  const call = (name, ...args) => decodeResult(transport.call(0, name, encodeArgs(args)));
+  const call = (name, ...args) => decodeResult(invoke(transport, 0, name, args));
   const release = token => { try { transport.call(0, 'free', encodeArgs([token])); } catch { /* best effort */ } };
   const registry = typeof FinalizationRegistry === 'function' ? new FinalizationRegistry(release) : undefined;
   const object = (prototype, result) => {
@@ -133,6 +142,7 @@ export function createStatelessBindings(transport) {
     random_bytes: n => call('random_bytes', n),
     identity: () => JSON.parse(call('identity')),
     proving_load: (path, sha256, length) => call('proving_load', path, sha256, length),
+    proving_unload: () => call('proving_unload'),
     file_sha256: path => call('file_sha256', path),
     file_append: (path, bytes) => call('file_append', path, bytes),
     file_size: path => call('file_size', path),
@@ -152,13 +162,16 @@ const synchronous = ['storage_initialize_native', 'storage_initialize_memory', '
 /** Wallet exports bound to one runtime (owner thread, own wallet domain). */
 export function createRuntimeBindings(transport, runtime) {
   const exports = {};
-  for (const name of synchronous) exports[name] = (...args) => decodeResult(transport.call(runtime, name, encodeArgs(args)));
+  for (const name of synchronous) exports[name] = (...args) => decodeResult(invoke(transport, runtime, name, args));
   for (const name of asynchronous) {
     exports[name] = (...args) => {
+      if (!transport.start) return decodeResult(invoke(transport, runtime, name, args));
       // Encode synchronously: the caller may zero secret buffers right after the call.
       const encoded = encodeArgs(args);
-      if (!transport.start) return decodeResult(transport.call(runtime, name, encoded));
-      return transport.start(runtime, name, encoded).then(decodeResult);
+      let pending;
+      try { pending = transport.start(runtime, name, encoded); }
+      catch (error) { encoded.fill(0); throw error; }
+      return Promise.resolve(pending).finally(() => encoded.fill(0)).then(decodeResult);
     };
   }
   return Object.freeze(exports);

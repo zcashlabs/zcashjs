@@ -207,6 +207,8 @@ fn runtime() -> Option<&'static tokio::runtime::Handle> {
 pub fn stateless(name: &str, args: &Args) -> Option<Vec<u8>> {
     let outcome = match name {
         "grpc_open" => open(args).map(Value::U32),
+        #[cfg(test)]
+        "__test_panic" => panic!("test panic"),
         "grpc_cancel" => args.check(1).and_then(|()| {
             cancel(args.u32(0)?);
             Ok(Value::None)
@@ -227,6 +229,11 @@ pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
     args: &Args,
     finish: F,
 ) -> Result<(), F> {
+    #[cfg(test)]
+    let finish = match tests::panic_hook(name, finish) {
+        Ok(()) => return Ok(()),
+        Err(finish) => finish,
+    };
     if name != "grpc_next" {
         return Err(finish);
     }
@@ -417,7 +424,24 @@ fn metadata(json: &str) -> Option<HeaderMap> {
     Some(headers)
 }
 
+/// Ends its call with RUNTIME_PANIC if the task drops it before `run` finishes the
+/// call, so a panic in the task fails the pending `grpc_next` instead of hanging (#285).
+struct Ending(Arc<Call>);
+impl Drop for Ending {
+    fn drop(&mut self) {
+        // Cancellation drops the task too (on this thread: `cancel` only schedules it).
+        let unfinished = {
+            let state = self.0.state();
+            state.end.is_none() && !state.cancelled
+        };
+        if unfinished {
+            self.0.finish(Err("RUNTIME_PANIC"));
+        }
+    }
+}
+
 async fn run(call: Arc<Call>, target: Target) {
+    let _ending = Ending(call.clone());
     let origin = target.origin.clone();
     let outcome = if call.kind == KIND_UNARY {
         let started = Instant::now();
@@ -845,6 +869,63 @@ async fn idle(key: String, generation: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn panic_now() {
+        panic!("test panic");
+    }
+
+    /// Test-only calls that panic in `deferred` itself or in the task it spawns (#285).
+    pub(super) fn panic_hook<F: FnOnce(Vec<u8>) + Send + 'static>(
+        name: &str,
+        finish: F,
+    ) -> Result<(), F> {
+        match name {
+            "__test_panic_now" => {
+                let _finish = finish;
+                panic_now();
+                Ok(())
+            }
+            "__test_panic_task" => {
+                runtime().unwrap().spawn(async move {
+                    let _finish = finish;
+                    panic_now();
+                });
+                Ok(())
+            }
+            _ => Err(finish),
+        }
+    }
+
+    #[test]
+    fn a_panic_in_the_call_task_ends_its_call() {
+        let call = Arc::new(Call {
+            kind: KIND_UNARY,
+            timeout: Duration::from_secs(60),
+            state: Mutex::new(State {
+                queue: VecDeque::new(),
+                queued: 0,
+                end: None,
+                cancelled: false,
+                task: None,
+            }),
+            ready: Notify::new(),
+            room: Notify::new(),
+        });
+        let id = u32::MAX - 7;
+        calls()
+            .get_or_insert_with(HashMap::new)
+            .insert(id, call.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let next = Args(vec![Value::U32(id)]);
+        assert!(deferred("grpc_next", &next, move |bytes| tx.send(bytes).unwrap()).is_ok());
+        runtime().unwrap().spawn(async move {
+            let _ending = Ending(call);
+            panic_now();
+        });
+        let result = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(result, wire::error("RUNTIME_PANIC"));
+        assert!(lookup(id).is_none());
+    }
 
     #[test]
     fn origins_keep_the_authority_and_refuse_paths_and_credentials() {
