@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { lightClientChecks, networkDefinition } from '../sdk/light-client-fixture.js';
 import { verifiedPacket } from '../clients/public-transaction-reads-packet.js';
 import './web-globals.mjs'; // A test fetch below returns a Response.
-import './hermes-environment.mjs';
+// After web-globals' top-level await: a static sibling import may run during it.
+await import('./hermes-environment.mjs');
 
 const check = (ok, label) => { if (!ok) throw Error(label); };
 const { ZAKURA_GRPC_FIXTURE: origin, ZAKURA_GRPC_CALLS: callsFile } = process.env;
