@@ -1,5 +1,5 @@
-// The browser createEngine's startup, over stand-in workers: coded errors and threads the
-// reactor starts while initializing (#199).
+// The browser createEngine's startup, over stand-in workers: coded errors, threads the
+// reactor starts while initializing, and a bundle whose engine workers never load (#199, #200).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createEngine } from '../../packages/voting/engine/browser.js';
@@ -69,5 +69,13 @@ test('a thread that crashes while the engine initializes fails startup (#199)', 
     'browser-thread.js': thread => thread.fail({ message: 'RuntimeError: unreachable' }),
   });
   await assert.rejects(createEngine({ wasm }), { code: 'WORKER_CRASHED', message: /unreachable/ });
+  assert.ok(made.every(w => w.terminated));
+});
+
+test('engine workers that never load fail with a coded bundling hint (#200)', async t => {
+  // A bundle that kept `new URL('./browser-fs.js', import.meta.url)` but emitted no such file.
+  const made = workers(t, { 'browser-fs.js': worker => worker.fail({ type: 'error' }) });
+  await assert.rejects(createEngine({ wasm }),
+    { code: 'RUNTIME_UNAVAILABLE', message: /file system: its script did not load\. .*worker plugin/ });
   assert.ok(made.every(w => w.terminated));
 });

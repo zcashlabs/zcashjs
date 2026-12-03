@@ -13,6 +13,13 @@ import { declaredMemory, sharedMemory, validPages } from './abi.js';
 
 const closedError = () => engineError('CLOSED', 'voting engine closed');
 
+// A worker whose script never loads reports a bare event with no message. Usually the
+// bundle kept a worker's `new URL(...)` without emitting its file, as plain rolldown and
+// Rollup do.
+const workerFailure = event => event?.message || 'its script did not load. Bundle the engine with a bundler that '
+  + 'emits each `new Worker(new URL(..., import.meta.url))` as its own chunk (webpack 5, Vite); '
+  + 'plain rolldown or Rollup need a worker plugin';
+
 /** Resolves when `target` reports ready; other messages go to `onmessage`. */
 const once = (target, label, onmessage) => new Promise((resolve, reject) => {
   target.onmessage = event => {
@@ -21,7 +28,7 @@ const once = (target, label, onmessage) => new Promise((resolve, reject) => {
     else if (data?.type === 'failed') reject(engineError(data.code ?? 'RUNTIME_UNAVAILABLE', `${label}: ${data.message}`));
     else onmessage?.(event);
   };
-  target.onerror = event => reject(engineError('RUNTIME_UNAVAILABLE', `${label}: ${event.message || 'failed'}`));
+  target.onerror = event => reject(engineError('RUNTIME_UNAVAILABLE', `${label}: ${workerFailure(event)}`));
 });
 
 /**

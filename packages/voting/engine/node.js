@@ -4,31 +4,13 @@
 // `engine` to createVoting.
 import { readFile, stat } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
-import { wasiImports, createShared } from './wasi.js';
+import { createShared, instantiate } from './wasi.js';
 import { bindAbi, declaredMemory, initialize, validPages, sharedMemory } from './abi.js';
 import { engineError, failureLatch } from './failure.js';
 
 const closedError = () => engineError('CLOSED', 'voting engine closed');
 
 const thread = new URL('./thread.js', import.meta.url);
-
-/**
- * Instantiates one thread's copy of the engine over the shared memory. `spawn`
- * starts an engine thread; it always runs on the main thread (see createEngine).
- */
-export function instantiate({ module, memory, root, shared, threads }, spawn) {
-  return new WebAssembly.Instance(module, {
-    env: { memory },
-    wasi_snapshot_preview1: wasiImports(memory, root, shared),
-    wasi: {
-      'thread-spawn': arg => {
-        const tid = Atomics.add(new Int32Array(threads), 0, 1) + 1;
-        spawn(tid, arg);
-        return tid;
-      },
-    },
-  });
-}
 
 /**
  * Starts the engine. `wasm`: the engine module (path, URL or bytes), by default the
