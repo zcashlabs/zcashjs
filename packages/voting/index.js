@@ -188,13 +188,14 @@ export async function createVoting(wallet, options) {
       // requests through its own fetch, and the reverse (#109). It only has to be unique in
       // this process, so a counter does; Hermes has no Web Crypto to draw on.
       const channel = `${instance}-${++runs}`;
+      const { round } = await roundResponse(roundId);
       const context = JSON.stringify({
         channel,
         ...(nowSeconds === undefined ? {} : { nowSeconds }),
         ...(hotkeySecret ? { hotkeySecret: hex(hotkeySecret) } : {}),
         ...(delegation ? { delegation: {
           generation: engine.generation, accountUuid: delegation.accountId, signerToken: delegation.signerToken,
-          roundName: delegation.roundName ?? roundId, anchorTreeState: hex(delegation.treeState),
+          roundName: delegation.roundName ?? (round.title || roundId), anchorTreeState: hex(delegation.treeState),
         } } : {}),
       });
       let done = false;

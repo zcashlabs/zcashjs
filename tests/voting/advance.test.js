@@ -81,3 +81,20 @@ test('each advance() polls only its own request channel (#109)', async () => {
   assert.ok(polled.every(channel => contexts.includes(channel)), 'polls used only the runs\' own channels');
   assert.ok(contexts.every(channel => polled.includes(channel)), 'each run polled its own channel');
 });
+
+test('advance() names the delegation after the round title by default (#148)', async () => {
+  const contexts = [];
+  const engine = scriptedEngine({ advance: () => ok({ quiescence: { kind: 'idle' } }) });
+  const start = engine.start;
+  engine.start = async (runtime, name, args) => {
+    if (name === 'voting_advance') contexts.push(JSON.parse(decodeArgs(args).at(-1)));
+    return start(runtime, name, args);
+  };
+  const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
+  const voting = await createVoting({ [ENGINE]: { runtime: 1, generation: 1 } }, { engine,
+    config: 'https://config.invalid/static.json', network: 'testnet', walletId: 'w', fetch });
+  const delegation = { accountId: 'a', signerToken: 1, treeState: Uint8Array.of(1) };
+  await voting.advance('aa'.repeat(32), { delegation });
+  await voting.advance('aa'.repeat(32), { delegation: { ...delegation, roundName: 'custom' } });
+  assert.deepEqual(contexts.map(c => c.delegation.roundName), ['round', 'custom']);
+});
