@@ -99,3 +99,36 @@ fn a_response_for_another_round_or_an_unsigned_round_is_refused() {
             .contains("not authenticated")
     );
 }
+
+#[test]
+fn proto3_omitted_zero_values_are_filled_in() {
+    // The vote server writes proto3 JSON: the staging fixture's first option of
+    // every proposal has no `index`. Here proposal 1 also arrives as id 0 (left
+    // out) and the round's status 0 is left out too.
+    let first_option =
+        &serde_json::from_slice::<Value>(ROUND).unwrap()["round"]["proposals"][0]["options"][0];
+    assert!(first_option.get("index").is_none(), "{first_option}");
+    let zeroed = with_round(|r| {
+        r["proposals"][0].as_object_mut().unwrap().remove("id");
+        r.as_object_mut().unwrap().remove("status");
+    });
+    let view: Value = serde_json::from_str(
+        &trusted_round_json(SOURCE, STATIC, DYNAMIC, &round_id(), &zeroed).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(view["status"], 0);
+    let proposals = view["proposals"].as_array().unwrap();
+    assert_eq!(proposals[0]["id"], 0);
+    for proposal in proposals {
+        assert!(
+            proposal["id"].is_u64() && proposal["title"].is_string(),
+            "{proposal}"
+        );
+        let options = proposal["options"].as_array().unwrap();
+        assert_eq!(options[0]["index"], 0, "{proposal}");
+        for (position, option) in options.iter().enumerate() {
+            assert_eq!(option["index"], position as u64, "{proposal}");
+            assert!(option["label"].is_string(), "{proposal}");
+        }
+    }
+}
