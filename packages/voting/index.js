@@ -350,25 +350,29 @@ export async function createVoting(wallet, options) {
         let done = false;
         const finished = entry.finished = run.then(() => { done = true; }, () => { done = true; });
         let hostError;
-        // Polls fast while requests flow, backing off to 200 ms while the driver works.
+        // Polls fast while requests flow, backing off to 200 ms while the driver works. Once
+        // stopped, every turn waits on a timer: the engine's calls can settle through
+        // microtasks alone, and the driver ending needs timers to run (#194).
         for (let delay = 10; !done;) {
           let next;
           try {
             next = await call('voting_host_next', [channel]);
           } catch (error) { hostError = error; break; }
-          if (next === undefined) {
-            await Promise.race([new Promise(resolve => setTimeout(resolve, delay)), finished, stopped]);
-            delay = Math.min(delay * 2, 200);
-            continue;
+          if (next !== undefined) {
+            delay = 10;
+            const request = json(next);
+            const reply = stop.signal.aborted
+              ? { failure: 'before', message: 'advance() stopped' }
+              : await perform(fetchImpl, request, stop.signal);
+            try {
+              await call('voting_host_reply', [channel, String(request.id), JSON.stringify(reply)]);
+            } catch (error) { hostError = error; break; }
+            if (!stop.signal.aborted) continue;
           }
-          delay = 10;
-          const request = json(next);
-          const reply = stop.signal.aborted
-            ? { failure: 'before', message: 'advance() stopped' }
-            : await perform(fetchImpl, request, stop.signal);
-          try {
-            await call('voting_host_reply', [channel, String(request.id), JSON.stringify(reply)]);
-          } catch (error) { hostError = error; break; }
+          // `stopped` wakes a sleeping run once; after that it has resolved and would end every wait at once.
+          await Promise.race([new Promise(resolve => setTimeout(resolve, delay)), finished,
+            ...(stop.signal.aborted ? [] : [stopped])]);
+          if (next === undefined) delay = Math.min(delay * 2, 200);
         }
         // Never leave the driver running on the owner thread: later calls would queue behind it.
         await finished;
