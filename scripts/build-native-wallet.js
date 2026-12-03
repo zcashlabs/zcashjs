@@ -190,8 +190,47 @@ export function buildMobileHost({ voting = false } = {}) {
     execFileSync('cargo', ['xtask', 'build-mobile', '--targets', 'host', '--output', mobileHost, '--cache', cargoCache,
       ...(voting ? ['--variant', 'voting'] : [])], { cwd: source, stdio: ['ignore', 2, 2] });
   });
-  verifyMobileBuild(mobileHost, { revision, variant: voting ? 'voting' : 'wallet' });
+  const receipt = verifyMobileBuild(mobileHost, { revision, variant: voting ? 'voting' : 'wallet' });
+  checkMobileNotices(native, receipt, { voting });
   return mobileHost;
+}
+
+/**
+ * Every third-party package of a mobile build's dependency graph has notices in
+ * licenses/native-sources.json from the same source: the registry archive's checksum, or
+ * for a git dependency its locked revision. The graph is the one `cargo xtask
+ * build-mobile` digests into the receipt (all targets, so WASI and host-only crates too),
+ * and its digest must match the receipt's. The SDK and its companion packages ship the
+ * root licenses/, which must equal bindings/licenses/.
+ */
+export function checkMobileNotices({ source }, receipt, { voting = false, base = root } = {}) {
+  const variant = voting ? 'voting' : 'wallet';
+  const tree = execFileSync('cargo', ['tree', '--locked', '-p', 'zcashjs-bindings-native', '-e', 'normal,build',
+    '--target', 'all', '--prefix', 'none', '-f', '{p}', ...(voting ? ['--features', 'voting'] : [])],
+  { cwd: source, encoding: 'utf8', stdio: ['ignore', 'pipe', 2] });
+  const lines = [...new Set(tree.replace(/\n$/, '').split('\n').map(line => line.replace(/( \(\*\))+$/, '')))].sort();
+  assert.equal(sha(lines.join('\n')), receipt.dependencyGraphSha256, `${variant} dependency graph is not the one the build receipt names`);
+  const lock = readFileSync(join(source, 'Cargo.lock'), 'utf8').split('[[package]]').slice(1).map(block =>
+    Object.fromEntries([...block.matchAll(/^(name|version|source|checksum) = "([^"]*)"$/gm)].map(([, key, value]) => [key, value])));
+  for (const name of ['NATIVE.txt', 'native-sources.json']) {
+    assert.ok(readFileSync(join(base, 'licenses', name)).equals(readFileSync(join(source, 'licenses', name))),
+      `licenses/${name} differs from bindings/licenses/${name}`);
+  }
+  const notices = JSON.parse(readFileSync(join(source, 'licenses/native-sources.json'), 'utf8')).packages;
+  for (const line of lines) {
+    const [, name, version, origin = ''] = line.match(/^(\S+) v(\S+)(?: \(([^)]*)\))?/);
+    if (origin.startsWith('/')) continue; // a workspace crate: this repository's own source
+    const locked = lock.find(item => item.name === name && item.version === version && item.source);
+    assert.ok(locked, `${name}@${version} is not in Cargo.lock`);
+    const notice = notices.find(item => item.name === name && item.version === version);
+    assert.ok(notice?.notices.length, `missing dependency notices: ${name}@${version} (${variant} graph)`);
+    if (locked.source.startsWith('git+')) {
+      assert.ok(notice.revision && locked.source.slice(4).split(/[?#]/)[0] === notice.source && locked.source.endsWith(`#${notice.revision}`),
+        `notice provenance: ${name}@${version} is locked to ${locked.source}`);
+    } else {
+      assert.equal(notice.archiveSha256, locked.checksum, `notice provenance: ${name}@${version}`);
+    }
+  }
 }
 
 /** Builds (or reuses) the voting engine for browsers and Node (wasm32-wasip1-threads). */
@@ -203,6 +242,7 @@ export function buildVotingEngine() {
       '--cache', cargoCache], { cwd: source, stdio: ['ignore', 2, 2] });
   });
   const receipt = verifyMobileBuild(output, { revision, variant: 'voting' });
+  checkMobileNotices(native, receipt, { voting: true });
   assert.ok(receipt.artifacts['wasi/engine.wasm'], 'voting engine build has no wasi/engine.wasm');
   return join(output, 'wasi/engine.wasm');
 }
