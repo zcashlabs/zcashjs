@@ -80,3 +80,11 @@ test('describeRound refuses a missing anchor or proposal with INVALID_ARGUMENT (
   await assert.rejects(builder.describeRound({ proposals: [proposal], voteEndTime: 1 }), { code: 'INVALID_ARGUMENT', message: /anchor/ });
   await assert.rejects(builder.describeRound({ anchor, proposals: [null], voteEndTime: 1 }), { code: 'INVALID_ARGUMENT', message: /proposal 1/ });
 });
+
+test('proposeCommand refuses values svoted would read as flags (#158)', () => {
+  const builder = createRoundBuilder({ engine: engine([]), fetch: fetchRoot(root) });
+  const args = { descriptionPath: '/r.json', node: 'n', chainId: 'c', from: 'f' };
+  for (const field of Object.keys(args)) {
+    assert.throws(() => builder.proposeCommand({ ...args, [field]: '--help' }), { code: 'INVALID_ARGUMENT', message: new RegExp(field) });
+  }
+});

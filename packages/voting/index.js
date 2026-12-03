@@ -461,8 +461,11 @@ export function createRoundBuilder({ engine, fetch: fetchImpl = globalThis.fetch
      * this package never broadcasts it.
      */
     proposeCommand({ descriptionPath, node, chainId, from }) {
-      for (const value of [descriptionPath, node, chainId, from]) {
-        if (typeof value !== 'string' || !value || /[\s'"`$\\]/.test(value)) throw failure('INVALID_ARGUMENT');
+      // Each lands as one argument: no quoting, and no leading '-' that svoted would read as a flag.
+      for (const [field, value] of Object.entries({ descriptionPath, node, chainId, from })) {
+        if (typeof value !== 'string' || !value || value.startsWith('-') || /[\s'"`$\\]/.test(value)) {
+          throw invalid(`${field} must be a non-empty string without whitespace, quotes or a leading '-'.`);
+        }
       }
       return ['svoted', 'tx', 'vote', 'create-voting-session', descriptionPath, '--node', node,
         '--chain-id', chainId, '--from', from, '--output', 'json', '--dry-run'];
