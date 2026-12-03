@@ -5,6 +5,8 @@ import test from 'node:test';
 import { createVoting } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+// A static config source pinned by its checksum (#189); the scripted engines never check it.
+const CONFIG = `https://config.invalid/static.json?checksum=sha256:${'0'.repeat(64)}`;
 const encoder = new TextEncoder();
 const frame = (status, text) => {
   if (text === undefined) return Uint8Array.of(status, 0);
@@ -37,7 +39,7 @@ test('a driver failure between host requests rejects advance (#101)', async () =
       setTimeout(() => reject(Object.assign(new Error('INVALID_ARGUMENT'), { code: 'INVALID_ARGUMENT' })), 25)) });
     const wallet = { [ENGINE]: { runtime: 1, generation: 1 } };
     const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
-    const voting = await createVoting(wallet, { engine, config: 'https://config.invalid/static.json', network: 'testnet',
+    const voting = await createVoting(wallet, { engine, config: CONFIG, network: 'testnet',
       walletId: 'w', fetch });
     await assert.rejects(voting.advance('aa'.repeat(32)), /INVALID_ARGUMENT/);
     await new Promise(resolve => setImmediate(resolve));
@@ -71,7 +73,7 @@ test('each advance() polls only its own request channel (#109)', async () => {
   };
   const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
   const open = walletId => createVoting({ [ENGINE]: { runtime: 1, generation: 1 } }, { engine,
-    config: 'https://config.invalid/static.json', network: 'testnet', walletId, fetch });
+    config: CONFIG, network: 'testnet', walletId, fetch });
   const [a, b] = [await open('a'), await open('b')];
   await Promise.all([a.advance('aa'.repeat(32)), b.advance('bb'.repeat(32))]);
   assert.equal(contexts.length, 2);
@@ -92,7 +94,7 @@ test('advance() names the delegation after the round title by default (#148)', a
   };
   const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
   const voting = await createVoting({ [ENGINE]: { runtime: 1, generation: 1 } }, { engine,
-    config: 'https://config.invalid/static.json', network: 'testnet', walletId: 'w', fetch });
+    config: CONFIG, network: 'testnet', walletId: 'w', fetch });
   const delegation = { accountId: 'a', signerToken: 1, treeState: Uint8Array.of(1) };
   await voting.advance('aa'.repeat(32), { delegation });
   await voting.advance('aa'.repeat(32), { delegation: { ...delegation, roundName: 'custom' } });
@@ -131,7 +133,7 @@ const hangingFetch = async (url, init) => {
   return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))));
 };
 const openVoting = (engine, extra = {}) => createVoting({ [ENGINE]: { runtime: 1, generation: 1 } }, { engine,
-  config: 'https://config.invalid/static.json', network: 'testnet', walletId: 'w', fetch: hangingFetch, ...extra });
+  config: CONFIG, network: 'testnet', walletId: 'w', fetch: hangingFetch, ...extra });
 
 test('advance({ signal }) stops the run and rejects once the driver has ended (#151)', async () => {
   const events = [];

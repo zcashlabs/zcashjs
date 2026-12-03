@@ -2,8 +2,18 @@ import type { EngineTransport } from '@zcashlabs/zcash.js';
 import type { WalletClient } from '@zcashlabs/zcash.js';
 
 export interface VotingOptions {
-  /** Pinned static config source, e.g. `https://…/static-voting-config.json?checksum=sha256:<hex>`. */
+  /**
+   * Pinned static config source, e.g. `https://…/static-voting-config.json?checksum=sha256:<hex>`.
+   * It must carry `checksum=sha256:<64 lowercase hex>`, or createVoting rejects with
+   * `INVALID_ARGUMENT` naming `config`, unless `allowUnpinnedConfig` is `true`.
+   */
   config: string;
+  /**
+   * Accepts a `config` without a checksum. The static config is the trust root (it names the
+   * keys that sign each round), so an unpinned one trusts whatever the server serves.
+   * For development only. Default `false`.
+   */
+  allowUnpinnedConfig?: boolean;
   network: 'mainnet' | 'testnet' | 'regtest';
   /**
    * Voting database file. Defaults to `voting.db` in the wallet's directory, which

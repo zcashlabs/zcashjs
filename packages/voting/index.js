@@ -182,8 +182,17 @@ export async function createVoting(wallet, options) {
   if (typeof transport?.start !== 'function') {
     throw failure('RUNTIME_UNAVAILABLE', 'Pass the engine the wallet runs on as options.engine.');
   }
-  const { config: source, network, path, walletId, fetch: fetchImpl = globalThis.fetch, signal } = options;
+  const { config: source, network, path, walletId, fetch: fetchImpl = globalThis.fetch, signal, allowUnpinnedConfig } = options;
   if (typeof source !== 'string' || !/^https?:\/\//i.test(source)) throw invalid('options.config must be an absolute http(s) URL.');
+  if (allowUnpinnedConfig !== undefined && typeof allowUnpinnedConfig !== 'boolean') {
+    throw invalid('options.allowUnpinnedConfig must be a boolean.');
+  }
+  // The static config is the trust root (it names the keys that sign each round): it must be
+  // pinned by its checksum unless the app opts out explicitly (#189).
+  if (!/^[^?#]*\?(?:[^#]*&)?checksum=sha256:[0-9a-f]{64}(?:&[^#]*)?$/.test(source) && allowUnpinnedConfig !== true) {
+    throw invalid('options.config must be pinned by its checksum: end it with ?checksum=sha256:<64 lowercase hex> '
+      + '(or pass allowUnpinnedConfig: true to trust whatever the server serves).');
+  }
   if (!['mainnet', 'testnet', 'regtest'].includes(network)) throw invalid('options.network must be mainnet, testnet or regtest.');
   if (path !== undefined && typeof path !== 'string') throw invalid('options.path must be a string.');
   if (typeof walletId !== 'string' || !walletId) throw invalid('options.walletId must be a non-empty string.');
