@@ -11,12 +11,15 @@ exclude = ["lightwire", "transparent-address", "xtask"]
 
 # Native mobile libraries (cargo xtask build-mobile). The WASM build keeps `release`.
 # Fat LTO applies only where xtask builds one crate type (`cargo rustc --crate-type`):
-# Cargo skips it for the crate's `rlib` (#290).
+# Cargo skips it for the crate's `rlib` (#290). Line tables and the symbol table stay in
+# the built libraries, for the symbol files build-mobile keeps under symbols/; the
+# packaging script strips what the packages ship (#291).
 [profile.mobile]
 inherits = "release"
 lto = "fat"
 codegen-units = 1
-strip = "debuginfo"
+debug = "line-tables-only"
+strip = "none"
 
 # zakura-wallet-lib's zakura-core feature (zakura-core/wallet-libraries#410), from our fork until released.
 [patch.crates-io]

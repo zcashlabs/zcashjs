@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { checkCompanionPackages, verifyMobileBuild } from '../../scripts/build-native-wallet.js';
 import { buildReactNativePackage as build, stripCommands, systemStrip } from '../../scripts/build-react-native-package.js';
-import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, checkPrivacyManifest, checkReactNativePackage, elfUnstripped, machoArchiveBitcode, machoArchiveExports, parsePlist }
+import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, checkPrivacyManifest, checkReactNativePackage, elfBuildId, elfUnstripped, machoArchiveBitcode, machoArchiveExports, parsePlist }
   from '../../scripts/check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -180,23 +180,27 @@ function packagingFixture() {
   const revision = git('rev-parse', 'HEAD:bindings');
   write('dist/react-native/build.json', JSON.stringify({ nativeRevision: revision }));
   const header = readFileSync(join(root, 'packages/react-native/include/zakura_native.h'));
-  const output = (name, variant, files) => {
+  // `symbols`: the symbol files build-mobile keeps beside the libraries, by path, as their
+  // data and receipt entry.
+  const output = (name, variant, files, symbols = {}) => {
     const artifacts = {};
     for (const [path, data] of Object.entries(files)) {
       write(join(name, path), data);
       artifacts[path] = createHash('sha256').update(data).digest('hex');
     }
+    for (const [path, { data }] of Object.entries(symbols)) write(join(name, path), data);
     write(join(name, 'include/zakura_native.h'), header);
     const targets = [...new Set(Object.keys(files).map(path => path.split('/')[0]))];
     write(join(name, 'native-build.json'), JSON.stringify({ format: 'zakura-native-build/1', abiVersion: 1, revision,
       tree: revision, lockSha256: '0'.repeat(64), androidApi: 24, targets, artifacts,
+      ...(Object.keys(symbols).length ? { symbols: Object.fromEntries(Object.entries(symbols).map(([path, { entry }]) => [path, entry])) } : {}),
       ...(variant ? { variant } : {}) }));
     return join(base, name);
   };
-  const android = (name, variant) => output(name, variant, Object.fromEntries(['arm64-v8a', 'x86_64'].map(abi =>
-    [`android/jniLibs/${abi}/libzcashjs_bindings_native.so`, `${variant} ${abi}`])));
-  const ios = (name, variant, archive = iosArchive(`${variant} archive`)) => output(name, variant, {
-    'ios/ZakuraNative.xcframework/Info.plist': `${variant} plist`, 'ios/ZakuraNative.xcframework/ios-arm64/libzcashjs_bindings_native.a': archive });
+  const android = (name, variant, library = abi => `${variant} ${abi}`, symbols = {}) => output(name, variant,
+    Object.fromEntries(['arm64-v8a', 'x86_64'].map(abi => [`android/jniLibs/${abi}/libzcashjs_bindings_native.so`, library(abi)])), symbols);
+  const ios = (name, variant, archive = iosArchive(`${variant} archive`), symbols = {}) => output(name, variant, {
+    'ios/ZakuraNative.xcframework/Info.plist': `${variant} plist`, 'ios/ZakuraNative.xcframework/ios-arm64/libzcashjs_bindings_native.a': archive }, symbols);
   const wallet = join(base, 'packages/react-native');
   const voting = join(base, 'packages/react-native-voting');
   const dir = name => join(base, 'packages', name);
@@ -478,6 +482,66 @@ test('Mach-O archive bitcode is an __LLVM segment, a __bitcode section or a bitc
     assert.equal(check('text'), undefined);
   } finally {
     rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('the symbol files stay in the outputs, recorded in the receipts (#291)', () => {
+  const { base, android, ios, wallet, dir, receipt, cleanup } = packagingFixture();
+  try {
+    const symbol = (data, extra = {}) => ({ data, entry: { sha256: sha(data), ...extra } });
+    const androidSymbols = Object.fromEntries(['arm64-v8a', 'x86_64'].map(abi =>
+      [`symbols/android/${abi}/libzcashjs_bindings_native.so`, symbol(`unstripped ${abi}`, { buildId: `${abi}-id` })]));
+    const iosSymbols = { 'symbols/ios/aarch64-apple-ios/libzcashjs_bindings_native.a': symbol('unstripped archive') };
+    buildReactNativePackage({ base, outputs: [android('android-wallet', 'wallet', undefined, androidSymbols),
+      ios('ios-wallet', 'wallet', undefined, iosSymbols)] });
+    const entries = symbols => Object.fromEntries(Object.entries(symbols).map(([path, { entry }]) => [path, entry]));
+    assert.deepEqual(receipt(wallet).symbols, { ...entries(androidSymbols), ...entries(iosSymbols) });
+    assert.deepEqual(receipt(dir('react-native-android')).symbols, entries(androidSymbols));
+    assert.deepEqual(receipt(dir('react-native-ios')).symbols, entries(iosSymbols));
+    // Never in a package.
+    for (const pkg of [wallet, dir('react-native-android'), dir('react-native-ios')]) {
+      assert.ok(!packed(pkg).some(path => path.includes('symbols') || path.includes('unstripped')), pkg);
+    }
+    // A symbol file that is missing or differs from the receipt is refused.
+    const changed = android('android-changed', 'wallet', undefined, androidSymbols);
+    writeFileSync(join(changed, 'symbols/android/x86_64/libzcashjs_bindings_native.so'), 'another build');
+    assert.throws(() => buildReactNativePackage({ base, outputs: [changed] }), /symbol file checksum: symbols\/android\/x86_64\//);
+    const missing = android('android-missing', 'wallet', undefined, androidSymbols);
+    rmSync(join(missing, 'symbols'), { recursive: true });
+    assert.throws(() => buildReactNativePackage({ base, outputs: [missing] }), /missing symbol file symbols\/android\/arm64-v8a\//);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Android libraries need a GNU build-id, the one of their symbol files (#291)', { skip: !hasTools('cc') }, () => {
+  const { base, android, receipt, wallet, cleanup } = packagingFixture();
+  try {
+    const work = join(base, 'elf');
+    mkdirSync(work);
+    writeFileSync(join(work, 'a.c'), 'int zakura_answer(void) { return 42; }\n');
+    const library = (name, ...flags) => {
+      execFileSync('cc', ['-shared', '-fPIC', ...flags, '-o', join(work, name), join(work, 'a.c')]);
+      return readFileSync(join(work, name));
+    };
+    const [withId, other, without] = [library('id.so', '-Wl,--build-id=sha1'), library('other.so', '-Wl,--build-id=sha1', '-DOTHER=1', '-O1'),
+      library('none.so', '-Wl,--build-id=none')];
+    const id = elfBuildId(join(work, 'id.so'));
+    assert.match(id, /^[0-9a-f]{40}$/);
+    assert.equal(id, execFileSync('readelf', ['-n', join(work, 'id.so')], { encoding: 'utf8' }).match(/Build ID: ([0-9a-f]+)/)[1]);
+    assert.equal(elfBuildId(join(work, 'none.so')), null);
+    assert.equal(elfBuildId(join(work, 'a.c')), undefined);
+    const symbols = buildId => Object.fromEntries(['arm64-v8a', 'x86_64'].map(abi =>
+      [`symbols/android/${abi}/libzcashjs_bindings_native.so`, { data: withId, entry: { sha256: sha(withId), buildId } }]));
+    const pack = (name, data, buildId = id) => buildReactNativePackage({ base, strip: false,
+      outputs: [android(name, 'wallet', () => data, symbols(buildId))] });
+    pack('android-id', withId);
+    assert.equal(receipt(wallet).symbols['symbols/android/x86_64/libzcashjs_bindings_native.so'].buildId, id);
+    assert.throws(() => pack('android-none', without), /arm64-v8a\/libzcashjs_bindings_native\.so has no GNU build-id/);
+    assert.throws(() => pack('android-other', other), /is not the library of the symbol file its receipt names/);
+    assert.throws(() => pack('android-wrong', withId, 'f'.repeat(40)), /is not the library of the symbol file its receipt names/);
+  } finally {
+    cleanup();
   }
 });
 

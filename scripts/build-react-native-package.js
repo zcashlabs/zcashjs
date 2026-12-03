@@ -23,7 +23,10 @@
 // even `strip -S` leaves hundreds of duplicate symbols at the app's link. Each package's native-build.json lists
 // the stripped files' SHA-256 and the strip command, and keeps every output's own receipt,
 // with the unstripped hashes it verified, under `builds`. --no-strip packs them as built,
-// for a local app only: the prepack guard refuses unstripped libraries.
+// for a local app only: the prepack guard refuses unstripped libraries. The outputs'
+// symbol files (symbols/: the unstripped Android libraries and the iOS device archive)
+// are never packed; `symbols` in native-build.json records their SHA-256 and the Android
+// build-ids, which the packed libraries keep.
 //
 //   node scripts/build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] OUTPUT...
 import assert from 'node:assert/strict';
@@ -134,7 +137,7 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
   // into every package that ships the platform.
   const staging = join(base, 'build', `react-native-package-${variant}`);
   rmSync(staging, { recursive: true, force: true });
-  const artifacts = {}, stripped = {};
+  const artifacts = {}, stripped = {}, symbols = {};
   try {
     for (const [platform, index] of Object.entries(sources)) {
       const { output: path } = PLATFORMS[platform];
@@ -142,6 +145,15 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
       for (const name of Object.keys(receipts[index].artifacts).filter(name => name.startsWith(path)).sort()) {
         if (strip && LIBRARY[platform].test(name)) stripped[platform] = strip(platform, join(staging, name));
         artifacts[name] = sha(readFileSync(join(staging, name)));
+      }
+      // The symbol files stay in the output, never in a package: the receipt records them,
+      // for matching a crash report to the files the app developer uploads (#291).
+      for (const [name, symbol] of Object.entries(receipts[index].symbols ?? {})) {
+        if (!name.startsWith(`symbols/${platform}/`)) continue;
+        assert.ok(!name.split('/').includes('..'), `${outputs[index]}: invalid symbol file path ${name}`);
+        assert.ok(existsSync(join(outputs[index], name)), `${outputs[index]}: missing symbol file ${name}`);
+        assert.equal(sha(readFileSync(join(outputs[index], name))), symbol.sha256, `${outputs[index]}: symbol file checksum: ${name}`);
+        symbols[name] = symbol;
       }
     }
 
@@ -185,6 +197,8 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
         artifacts: Object.fromEntries(Object.entries(artifacts).filter(([name]) => own(name))),
         ...(strip ? { stripped: Object.fromEntries(platforms.filter(platform => stripped[platform])
           .map(platform => [platform, stripped[platform]])) } : {}),
+        symbols: Object.fromEntries(Object.entries(symbols)
+          .filter(([name]) => platforms.some(platform => name.startsWith(`symbols/${platform}/`)))),
         builds: [...new Set(platforms.map(platform => sources[platform]))].sort().map(index => receipts[index]),
       };
       writeFileSync(join(pkg, 'native-build.json'), `${JSON.stringify(receipt, null, 2)}\n`);
