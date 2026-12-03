@@ -139,17 +139,29 @@ export async function createVoting(wallet, options) {
   let closed = false;
   const open = () => { if (closed) throw failure('CLOSED'); };
 
-  async function roundResponse(roundId) {
+  // A round's response, bound to the config and registered locally. Concurrent callers
+  // share one fetch; `fresh` fetches again (unless one is in flight), so round() and
+  // advance() see the round's current phase.
+  function roundResponse(roundId, fresh = false) {
     open();
-    if (rounds.has(roundId)) return rounds.get(roundId);
+    const cached = rounds.get(roundId);
+    if (cached && (!fresh || cached.pending)) return cached.promise;
+    const entry = { pending: true };
+    entry.promise = fetchRound(roundId).then(value => { entry.pending = false; return value; }, error => {
+      if (rounds.get(roundId) === entry) rounds.delete(roundId);
+      throw error;
+    });
+    rounds.set(roundId, entry);
+    return entry.promise;
+  }
+  async function fetchRound(roundId) {
     let lastFailure;
     for (const server of config.vote_servers) {
       try {
         const response = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/round/${roundId}`, signal);
         const round = json(await call('voting_round_trusted', [source, staticBytes, dynamicBytes, roundId, response]));
         await owned('voting_round_ensure', [database, network, source, staticBytes, dynamicBytes, roundId, response, round.title || roundId]);
-        rounds.set(roundId, { response, round });
-        return rounds.get(roundId);
+        return { response, round };
       } catch (error) { lastFailure = error; }
     }
     throw lastFailure ?? failure('TRANSPORT_ERROR');
@@ -171,7 +183,7 @@ export async function createVoting(wallet, options) {
     /** Rounds the signed config authenticates: `[{ roundId, eaPk }]`. */
     rounds: () => config.authenticated_rounds.map(r => Object.freeze({ roundId: r.round_id, eaPk: r.ea_pk })),
     /** A round's metadata from the vote chain, bound to the signed config, and registered locally. */
-    round: async roundId => (await roundResponse(roundId)).round,
+    round: async roundId => (await roundResponse(roundId, true)).round,
     /** A new voting hotkey. Keep `secret` in secure storage, as you keep a mnemonic. */
     generateHotkey: async () => {
       const hotkey = json(await call('voting_hotkey_generate', [network]));
@@ -198,7 +210,7 @@ export async function createVoting(wallet, options) {
       const channel = `${instance}-${++runs}`;
       const secret = hotkeySecret == null ? undefined : hexOf('hotkeySecret', hotkeySecret, 64);
       const anchorTreeState = delegation && hexOf('delegation.treeState', delegation.treeState);
-      const { round } = await roundResponse(roundId);
+      const { round } = await roundResponse(roundId, true);
       const context = JSON.stringify({
         channel,
         ...(nowSeconds === undefined ? {} : { nowSeconds }),
