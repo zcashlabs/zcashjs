@@ -34,7 +34,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkCompanionPackages, nativeSource, verifyMobileBuild } from './build-native-wallet.js';
-import { NATIVE_PACKAGES, PLATFORMS, VARIANTS, checkReactNativePackage, nativePackage, oneLine, packageSources }
+import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, PLATFORMS, VARIANTS, checkReactNativePackage, nativePackage, oneLine,
+  packageSources }
   from './check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '..');
@@ -158,7 +159,8 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
         // Everything but package.json is packages/react-native's, copied as it is now.
         const source = join(base, NATIVE_PACKAGES[0].dir);
         for (const entry of readdirSync(pkg)) if (entry !== 'package.json') rmSync(join(pkg, entry), { recursive: true, force: true });
-        for (const path of packageSources(source)) {
+        // A package for one platform takes only what its `files` name: not the other's glue.
+        for (const path of packageSources(source, JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).files)) {
           mkdirSync(dirname(join(pkg, path)), { recursive: true });
           cpSync(join(source, path), join(pkg, path));
         }
@@ -167,7 +169,10 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
         cpSync(join(staging, PLATFORMS[platform].output), join(pkg, PLATFORMS[platform].package), { recursive: true });
       }
       cpSync(join(outputs[0], 'include/zakura_native.h'), join(pkg, 'include/zakura_native.h'));
-      cpSync(join(base, 'licenses'), join(pkg, 'licenses'), { recursive: true });
+      // The notices of what the native library contains (#292), not all of the SDK's.
+      mkdirSync(join(pkg, 'licenses'), { recursive: true });
+      for (const name of NATIVE_NOTICES) cpSync(join(base, 'licenses', name), join(pkg, 'licenses', name));
+      writeFileSync(join(pkg, 'licenses/README.md'), NATIVE_NOTICES_README);
 
       // One receipt per package: the shared identity and variant, its platforms' stripped
       // artifacts and how they were stripped, and each output's own receipt (its tools,

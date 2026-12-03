@@ -49,5 +49,9 @@ backups, rather than in the backed-up documents directory (see
 [Platforms](../../docs/api/platforms.md#react-native)).
 
 The screen ends with "All checks passed". CI runs the same flow on an Android emulator
-and an iOS simulator with Maestro (`e2e/offline.yaml`). Expo Go cannot load the native
+and an iOS simulator with Maestro (`e2e/offline.yaml`). CI installs the packages the way
+an app does: it packs the SDK and the two-platform native package with `npm pack` (the
+native package's prepack check included), points the example at the `.tgz` files with
+`scripts/example-from-packs.js`, and runs it on the pinned Expo SDK 53 and on Expo SDK
+58 (React Native 0.88), moved to with `--expo 58` and `npx expo install --fix`. Expo Go cannot load the native
 module; use a development build.

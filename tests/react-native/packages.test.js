@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { checkCompanionPackages, verifyMobileBuild } from '../../scripts/build-native-wallet.js';
 import { buildReactNativePackage as build, stripCommands, systemStrip } from '../../scripts/build-react-native-package.js';
-import { NATIVE_PACKAGES, checkPrivacyManifest, checkReactNativePackage, elfUnstripped, machoArchiveExports, parsePlist }
+import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, checkPrivacyManifest, checkReactNativePackage, elfUnstripped, machoArchiveExports, parsePlist }
   from '../../scripts/check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -79,7 +79,17 @@ test('a companion peer pin on another SDK version is refused', () => {
     refused('packages/react-native-voting-android', native => { native.name = '@zcashlabs/zcash.js-native-android'; },
       /react-native-voting-android name/);
     refused('packages/react-native-android', native => { native.peerDependencies['react-native'] = '>=0.78.0'; },
-      /react-native-android\/package.json must match packages\/react-native/);
+      /react-native-android\/package.json must match packages\/react-native for android only/);
+    // A package for one platform has only that platform's codegen and glue (#292).
+    for (const [path, platform, other] of [['packages/react-native-android', 'android', 'ios'], ['packages/react-native-voting-ios', 'ios', 'android']]) {
+      assert.deepEqual(Object.keys(manifest(path).codegenConfig).filter(key => ['android', 'ios'].includes(key)), [platform]);
+      assert.deepEqual(manifest(path).codegenConfig[platform], manifest('packages/react-native').codegenConfig[platform]);
+      refused(path, native => { native.codegenConfig[other] = manifest('packages/react-native').codegenConfig[other]; },
+        new RegExp(`${path}/package.json must match packages/react-native for ${platform} only`));
+      refused(path, native => { native.files = manifest('packages/react-native').files; }, /must match packages\/react-native for/);
+    }
+    assert.ok(!manifest('packages/react-native-android').files.includes('ios'));
+    assert.ok(!manifest('packages/react-native-ios').files.some(entry => entry.startsWith('android')));
     refused('.', sdk => { delete sdk.peerDependencies['@zcashlabs/zcash.js-native-voting-ios']; },
       /the SDK's peer pin on @zcashlabs\/zcash.js-native-voting-ios/);
     refused('packages/voting', voting => { delete voting.peerDependenciesMeta['@zcashlabs/zcash.js-native-voting-android']; },
@@ -119,10 +129,21 @@ test('the companion packages carry the SDK license', () => {
   for (const path of ['packages/react-native', 'packages/voting']) {
     assert.equal(readFileSync(join(root, path, 'LICENSE'), 'utf8'), license, path);
   }
-  // packages/react-native-voting's LICENSE is packages/react-native's, copied when it is assembled.
-  for (const path of ['packages/react-native', 'packages/react-native-voting', 'packages/voting']) {
-    assert.equal(manifest(path).license, 'MIT', path);
-  }
+  assert.equal(manifest('packages/voting').license, 'MIT');
+});
+
+test('the native packages\' license field names every license their native library carries (#292)', () => {
+  // The project's MIT, each crate's selected license in the native inventory, SQLite's
+  // public-domain blessing and the LLVM runtime's license (licenses/PLATFORM.txt).
+  const { packages } = JSON.parse(readFileSync(join(root, 'licenses/native-sources.json'), 'utf8'));
+  const ids = new Set(['MIT', ...packages.flatMap(({ selectedLicense }) => selectedLicense.split(' AND ')), 'blessing',
+    'Apache-2.0 WITH LLVM-exception']);
+  const license = manifest('packages/react-native').license;
+  assert.deepEqual(new Set(license.split(' AND ')), ids);
+  assert.ok(!/\bOR\b|[()]/.test(license), 'one conjunctive SPDX expression');
+  // Every native package has the same field (checkCompanionPackages); the podspec reads it.
+  for (const { dir } of NATIVE_PACKAGES) assert.equal(manifest(dir).license, license, dir);
+  assert.match(readFileSync(join(root, 'packages/react-native/ZakuraNative.podspec'), 'utf8'), /s\.license\s*=\s*package\["license"\]/);
 });
 
 // A checkout with committed bindings/, an SDK built from it, packages/react-native's
@@ -138,7 +159,7 @@ function packagingFixture() {
   const tracked = execFileSync('git', ['-C', root, 'ls-files', 'packages/react-native'], { encoding: 'utf8' }).trim().split('\n');
   for (const path of tracked) write(path, readFileSync(join(root, path)));
   write('bindings/Cargo.toml', '[workspace]\n');
-  write('licenses/NOTICE', 'notices\n');
+  for (const name of [...NATIVE_NOTICES, 'NPM.txt', 'README.md', 'SAPLING-PARAMETERS.md']) write(join('licenses', name), `${name} notices\n`);
   const git = (...args) => execFileSync('git', ['-C', base, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
     '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   git('init', '-q');
@@ -199,7 +220,7 @@ test('voting outputs assemble @zcashlabs/zcash.js-native-voting from packages/re
     // npm packs the same files under the same paths as -native.
     const files = packed(voting);
     assert.deepEqual(files, packed(wallet));
-    for (const path of ['package.json', 'index.js', 'install.js', 'app.plugin.js', 'native-build.json', 'licenses/NOTICE',
+    for (const path of ['package.json', 'index.js', 'install.js', 'app.plugin.js', 'native-build.json', 'licenses/NATIVE.txt',
       'src/NativeZakura.ts', 'ZakuraNative.podspec', 'android/src/main/jniLibs/arm64-v8a/libzcashjs_bindings_native.so']) {
       assert.ok(files.includes(path), path);
     }
@@ -309,8 +330,15 @@ test('one run assembles the package for both platforms and one per platform, fro
     assert.ok(!files.some(path => path.startsWith('ios/ZakuraNative.xcframework')));
     assert.ok(packed(iosOnly).includes('ios/ZakuraNative.xcframework/ios-arm64/libzcashjs_bindings_native.a'));
     assert.ok(!packed(iosOnly).some(path => path.startsWith('android/src/main/jniLibs')));
+    // Each leaves out the other platform's glue too (#292): -android has no podspec or
+    // Objective-C++, -ios no Gradle, CMake or Java.
+    const shared = packed(wallet).filter(path => !path.startsWith('android/src/main/jniLibs') && !path.startsWith('ios/ZakuraNative.xcframework'));
     assert.deepEqual(files.filter(path => !path.startsWith('android/src/main/jniLibs')),
-      packed(wallet).filter(path => !path.startsWith('android/src/main/jniLibs') && !path.startsWith('ios/ZakuraNative.xcframework')));
+      shared.filter(path => path !== 'ZakuraNative.podspec' && !path.startsWith('ios/')));
+    assert.deepEqual(packed(iosOnly).filter(path => !path.startsWith('ios/ZakuraNative.xcframework')),
+      shared.filter(path => !path.startsWith('android/')));
+    assert.ok(shared.includes('ZakuraNative.podspec') && shared.includes('android/CMakeLists.txt') && shared.includes('cpp/ZakuraJsi.cpp'));
+    for (const pkg of [androidOnly, iosOnly]) assert.ok(!existsSync(join(pkg, pkg === iosOnly ? 'android' : 'ios')), pkg);
     for (const platform of ['android', 'ios']) assert.equal(checkReactNativePackage({ base, platform }).platform, platform);
     // A platform package holds only its own platform.
     cpSync(join(wallet, 'ios'), join(androidOnly, 'ios'), { recursive: true });
@@ -440,6 +468,63 @@ test('an Android library with its symbol table or debug sections is unstripped',
   }
 });
 
+test('each native package carries only the notices of its native library (#292)', () => {
+  const { base, android, ios, wallet, dir, cleanup } = packagingFixture();
+  try {
+    buildReactNativePackage({ base, outputs: [android('android-wallet', 'wallet'), ios('ios-wallet', 'wallet')] });
+    for (const pkg of [wallet, dir('react-native-android'), dir('react-native-ios')]) {
+      const notices = packed(pkg).filter(path => path.startsWith('licenses/'));
+      assert.deepEqual(notices, [...NATIVE_NOTICES, 'README.md'].map(name => `licenses/${name}`).sort(), pkg);
+      assert.equal(readFileSync(join(pkg, 'licenses/README.md'), 'utf8'), NATIVE_NOTICES_README);
+      assert.equal(readFileSync(join(pkg, 'licenses/NATIVE.txt'), 'utf8'), 'NATIVE.txt notices\n');
+    }
+    // The README says what applies, and nothing about proving parameters.
+    assert.doesNotMatch(NATIVE_NOTICES_README, /Sapling|proving/i);
+    for (const name of NATIVE_NOTICES) assert.match(NATIVE_NOTICES_README, new RegExp(name.replace('.', '\\.')));
+    // The guard refuses notices that are missing, extra or stale.
+    writeFileSync(join(wallet, 'licenses/NPM.txt'), 'NPM.txt notices\n');
+    assert.throws(() => checkReactNativePackage({ base }), /packages\/react-native\/licenses must hold exactly CODECS\.txt/);
+    rmSync(join(wallet, 'licenses/NPM.txt'));
+    writeFileSync(join(base, 'licenses/NATIVE.txt'), 'newer notices\n');
+    assert.throws(() => checkReactNativePackage({ base }), /licenses\/NATIVE\.txt differs from the repository's licenses\/NATIVE\.txt/);
+    writeFileSync(join(base, 'licenses/NATIVE.txt'), 'NATIVE.txt notices\n');
+    writeFileSync(join(wallet, 'licenses/README.md'), 'notices\n');
+    assert.throws(() => checkReactNativePackage({ base }), /packages\/react-native\/licenses\/README\.md/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('the prepack guard runs the check in the repository and skips outside it (#292)', () => {
+  const work = mkdtempSync(join(tmpdir(), 'zcash-prepack-'));
+  try {
+    const prepack = (cwd, path) => spawnSync(manifest(path).scripts.prepack, { cwd, shell: true, encoding: 'utf8' });
+    // In the repository: the check, with the package's flags (no libraries are built here).
+    let run = prepack(join(root, 'packages/react-native-voting-ios'), 'packages/react-native-voting-ios');
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /^@zcashlabs\/zcash\.js-native-voting-ios cannot be packed: packages\/react-native-voting-ios has no native-build\.json/m);
+    // A git-URL or copied install, without the repository's scripts/: not checked, not broken.
+    mkdirSync(join(work, 'a/b'), { recursive: true });
+    run = prepack(join(work, 'a/b'), 'packages/react-native');
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stderr, /^Not checked: no \.\.\/\.\.\/scripts\/check-react-native-package\.js outside the zcash\.js repository$/m);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('the native packages declare the Node their build tooling needs and a podspec source CocoaPods can fetch (#292)', () => {
+  for (const { dir, name } of NATIVE_PACKAGES) {
+    // React Native 0.79's own minimum: app.plugin.js and react-native.config.js run in the app's tooling.
+    assert.deepEqual(manifest(dir).engines, { node: '>=18' }, dir);
+    assert.equal(manifest(dir).peerDependencies['react-native'], '>=0.79.0', dir);
+    assert.equal(manifest(dir).name, name);
+  }
+  // Not a Git tag that may not exist: the npm tarball of the package the podspec is in.
+  assert.match(readFileSync(join(root, 'packages/react-native/ZakuraNative.podspec'), 'utf8'),
+    /s\.source\s*=\s*\{ :http => "https:\/\/registry\.npmjs\.org\/#\{package\["name"\]\}\/-\/#\{package\["name"\]\.split\("\/"\)\.last\}-#\{package\["version"\]\}\.tgz",\s*:flatten => true \}/);
+});
+
 test('the iOS packages carry a privacy manifest for the required-reason APIs the library calls (#289)', () => {
   // What `plutil -convert json` makes of the committed manifest.
   assert.deepEqual(checkPrivacyManifest(join(root, 'packages/react-native')), {
@@ -496,6 +581,29 @@ test('property lists are parsed strictly', () => {
     assert.throws(() => parsePlist(plist(body)), pattern, body);
   }
   assert.throws(() => parsePlist('{"NSPrivacyTracking": false}'), /not an XML property list/);
+});
+
+test('CI points the example at packed tarballs, as an app installs them (#292)', async () => {
+  const { exampleFromPacks, tarball } = await import('../../scripts/example-from-packs.js');
+  const work = mkdtempSync(join(tmpdir(), 'zcash-example-packs-'));
+  try {
+    const example = join(work, 'example'), packs = join(work, 'packs');
+    mkdirSync(example);
+    mkdirSync(packs);
+    writeFileSync(join(example, 'package.json'), readFileSync(join(root, 'examples/react-native/package.json')));
+    const version = manifest('.').version;
+    assert.equal(tarball('@zcashlabs/zcash.js-native', '1.0.0-rc.2'), 'zcashlabs-zcash.js-native-1.0.0-rc.2.tgz');
+    assert.throws(() => exampleFromPacks({ packs, example }), /no .*zcashlabs-zcash\.js-.*\.tgz: run npm pack/);
+    for (const name of ['@zcashlabs/zcash.js', '@zcashlabs/zcash.js-native']) writeFileSync(join(packs, tarball(name, version)), '');
+    const dependencies = exampleFromPacks({ packs, example, expo: '58' });
+    assert.equal(dependencies['@zcashlabs/zcash.js'], `file:${join(packs, tarball('@zcashlabs/zcash.js', version))}`);
+    assert.equal(dependencies['@zcashlabs/zcash.js-native'], `file:${join(packs, tarball('@zcashlabs/zcash.js-native', version))}`);
+    assert.equal(dependencies.expo, '~58.0.0');
+    assert.deepEqual(JSON.parse(readFileSync(join(example, 'package.json'), 'utf8')).dependencies, dependencies);
+    assert.throws(() => exampleFromPacks({ packs, example, expo: 'latest' }), /--expo takes an Expo SDK major version/);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 });
 
 function hasTools(...tools) {

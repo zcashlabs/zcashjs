@@ -12,12 +12,15 @@
     "url": "git+https://github.com/zcashlabs/zcashjs.git",
     "directory": "packages/react-native-ios"
   },
-  "license": "MIT",
+  "license": "MIT AND Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND CDLA-Permissive-2.0 AND ISC AND Unicode-3.0 AND Zlib AND blessing AND Apache-2.0 WITH LLVM-exception",
+  "engines": {
+    "node": ">=18"
+  },
   "main": "index.js",
   "types": "index.d.ts",
   "react-native": "index.js",
   "scripts": {
-    "prepack": "node ../../scripts/check-react-native-package.js --platform ios"
+    "prepack": "node -e \"const s='../../scripts/check-react-native-package.js';if(require('fs').existsSync(s))process.exitCode=require('child_process').spawnSync(process.execPath,[s,...process.argv.slice(1)],{stdio:'inherit'}).status??1;else console.error('Not checked: no '+s+' outside the zcash.js repository')\" -- --platform ios"
   },
   "files": [
     "index.js",
@@ -33,9 +36,6 @@
     "cpp",
     "include",
     "ios",
-    "android/build.gradle",
-    "android/CMakeLists.txt",
-    "android/src",
     "native-build.json",
     "licenses"
   ],
@@ -50,9 +50,6 @@
     "name": "ZakuraNativeSpec",
     "type": "modules",
     "jsSrcsDir": "src",
-    "android": {
-      "javaPackageName": "com.zcashlabs.zakuranative"
-    },
     "ios": {
       "modulesProvider": {
         "NativeZakura": "ZakuraModuleProvider",

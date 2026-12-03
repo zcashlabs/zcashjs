@@ -2,8 +2,9 @@ require "json"
 
 package = JSON.parse(File.read(File.join(__dir__, "package.json")))
 
-# The Android-only builds (-native-android, -native-voting-android) ship no iOS library
-# and are not autolinked on iOS (react-native.config.js).
+# The Android-only builds (-native-android, -native-voting-android) ship neither this
+# podspec nor the iOS library. packages/react-native assembled from an Android build only
+# has no iOS library either, and is not autolinked on iOS (react-native.config.js).
 unless File.exist?(File.join(__dir__, "ios/ZakuraNative.xcframework"))
   raise "#{package["name"]} has no iOS library: install @zcashlabs/zcash.js-native (or its -ios build) for iOS"
 end
@@ -16,7 +17,11 @@ Pod::Spec.new do |s|
   s.license      = package["license"]
   s.authors      = "Zcash Labs"
   s.platforms    = { :ios => "15.1" }
-  s.source       = { :git => "https://github.com/zcashlabs/zcashjs.git", :tag => "v#{s.version}" }
+  # Apps install the pod from node_modules (a :path pod, through autolinking), which never
+  # reads this. Tools that do (`pod spec lint`, `pod repo push`) get the npm tarball the
+  # package is installed from: its files are this pod's, under the tarball's package/.
+  s.source       = { :http => "https://registry.npmjs.org/#{package["name"]}/-/#{package["name"].split("/").last}-#{package["version"]}.tgz",
+                     :flatten => true }
 
   s.source_files = "cpp/**/*.{h,cpp}", "ios/**/*.{h,mm}", "include/*.h"
   s.public_header_files = "ios/ZakuraModuleProvider.h"

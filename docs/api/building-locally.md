@@ -144,7 +144,11 @@ among the outputs:
 | voting | `packages/react-native-voting` | `packages/react-native-voting-android` | `packages/react-native-voting-ios` |
 
 Only `packages/react-native` has committed sources. The other directories commit only
-their `package.json`; the script copies everything else from `packages/react-native`.
+their `package.json`; the script copies everything else their `files` name from
+`packages/react-native`. A package for one platform leaves out the other platform's
+glue (the podspec and Objective-C++, or the Gradle, CMake and Java files) and its
+section of `codegenConfig`, so that platform's codegen never generates the module twice
+when an app has both `-android` and `-ios`.
 
 The script strips the libraries it packs with `llvm-strip` (`LLVM_STRIP`, `llvm-strip`
 on `PATH`, the NDK's, or Rust's from `rustup component add llvm-tools`). iOS archives
@@ -158,6 +162,9 @@ The check also refuses a package for iOS whose `ios/PrivacyInfo.xcprivacy` is mi
 does not parse, declares tracking or collected data, gives a reason Apple does not list
 for a category, or leaves out a category the library uses (see
 [Platforms](platforms.md#react-native)), or whose podspec does not ship it.
+Outside this repository, where `../../scripts` is missing (a copy of a package
+directory, or a Git-URL install), `prepack` skips the check and says so instead of
+failing.
 
 The usage is
 `build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] OUTPUT...`.
