@@ -2,13 +2,34 @@
 # Run dist/react-native on the Hermes engine React Native pins, through the real JSI
 # module (packages/react-native/cpp) over the native library, after React Native's
 # Babel preset, with React Native's abort-controller polyfill and the companion's URL
-# setup. Needs: cmake, make, g++, git, ICU (libicu-dev) and `npm run build`.
+# setup. Needs g++, git and `npm run build`; building Hermes (first run) also needs
+# cmake, make and ICU (libicu-dev).
 set -euo pipefail
 RN_VERSION="${RN_VERSION:-0.79.2}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$root/build/hermes-check"
 mkdir -p "$work"
 cmake="${CMAKE:-cmake}"
+
+# Prerequisites, all reported at once. cmake, make and ICU only build Hermes, so a
+# cached libhermes.so runs without them.
+missing=()
+for tool in git g++; do command -v "$tool" >/dev/null || missing+=("$tool"); done
+if [ ! -f "$work/hermes-build/API/hermes/libhermes.so" ]; then
+  command -v "$cmake" >/dev/null || missing+=("$cmake")
+  command -v make >/dev/null || missing+=(make)
+  if [ -n "${ICU_INCLUDE_DIR:-}" ]; then
+    [ -f "$ICU_INCLUDE_DIR/unicode/uchar.h" ] || missing+=("ICU headers (no unicode/uchar.h in ICU_INCLUDE_DIR=$ICU_INCLUDE_DIR)")
+  elif ! pkg-config --exists icu-uc 2>/dev/null \
+    && ! printf '#include <unicode/uchar.h>\n' | g++ -x c++ -fsyntax-only - 2>/dev/null; then
+    missing+=("ICU headers (libicu-dev, or set ICU_INCLUDE_DIR, ICU_UC, ICU_I18N, ICU_DATA)")
+  fi
+fi
+if [ "${#missing[@]}" -gt 0 ]; then
+  echo "test:hermes: missing prerequisites:" >&2
+  printf '  - %s\n' "${missing[@]}" >&2
+  exit 1
+fi
 
 # React Native package (CallInvoker headers, pinned Hermes commit).
 "$root/scripts/check-react-native-cpp.sh" >/dev/null

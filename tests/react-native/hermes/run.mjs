@@ -20,6 +20,7 @@ const out = join(root, 'build/hermes-run');
 mkdirSync(out, { recursive: true });
 
 // 1. The bundle Hermes evaluates (one script, as Metro produces).
+let bigintLiterals = 0;
 const bundle = await rolldown({
   input: join(here, 'entry.mjs'),
   // Resolve the polyfills' CommonJS dependencies as Metro does.
@@ -48,8 +49,15 @@ const bundle = await rolldown({
       : id === '\0react-native' ? "export const Platform = { OS: 'android', Version: 34 }; export const NativeModules = {};"
         : undefined,
   }],
-  onLog(level, log) { if (log.code !== 'CIRCULAR_DEPENDENCY' && log.code !== 'EVAL') console.error(`${level}: ${log.message}`); },
+  onLog(level, log) {
+    if (log.code === 'CIRCULAR_DEPENDENCY' || log.code === 'EVAL') return;
+    // es2017 has no BigInt literal syntax; rolldown leaves them in (Hermes supports them)
+    // and warns once per literal, with a code frame each.
+    if (log.code === 'TOLERATED_TRANSFORM' && log.message.includes('Big integer literals')) bigintLiterals++;
+    else console.error(`${level}: ${log.message}`);
+  },
 });
+if (bigintLiterals) console.error(`rolldown: ${bigintLiterals} BigInt literals kept as-is for target es2017 (TOLERATED_TRANSFORM)`);
 await bundle.write({ file: join(out, 'bundle.raw.js'), format: 'iife', inlineDynamicImports: true });
 await bundle.close();
 // Metro runs every module, node_modules included, through React Native's Babel preset
