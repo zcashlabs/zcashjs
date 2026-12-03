@@ -6,10 +6,13 @@
 // hoisted copy of this package uses the app's own Expo.
 const { withGradleProperties } = require(require.resolve('expo/config-plugins', { paths: [process.cwd(), __dirname] }));
 
-// Shared by @zcashlabs/zcash.js-native and its voting build: messages name this copy.
+// Shared by every native package (the wallet, its voting build, and the -android and
+// -ios builds of each): messages name this copy.
 const { name: packageName } = require('./package.json');
-// The wallet and the voting build register the same native module: an app has one.
-const PACKAGES = ['@zcashlabs/zcash.js-native', '@zcashlabs/zcash.js-native-voting'];
+// They register the same native module: an app has one package per platform.
+const PACKAGES = ['', '-voting'].flatMap(variant => ['', '-android', '-ios']
+  .map(platform => `@zcashlabs/zcash.js-native${variant}${platform}`));
+const shipped = name => name.endsWith('-android') ? ['android'] : name.endsWith('-ios') ? ['ios'] : ['android', 'ios'];
 const ANDROID_ABIS = 'arm64-v8a,x86_64';
 const IOS_MINIMUM = [15, 1];
 const ANDROID_API_MINIMUM = 24;
@@ -50,10 +53,14 @@ function installed(projectRoot) {
 }
 
 module.exports = function withZakuraNative(config) {
-  const both = installed(config._internal?.projectRoot ?? process.cwd());
-  if (both.length > 1) {
-    throw new Error(`The app installs both ${both.join(' and ')}; they are the same native module. `
-      + 'Keep @zcashlabs/zcash.js-native for the wallet, or @zcashlabs/zcash.js-native-voting for the wallet with voting.');
+  const present = installed(config._internal?.projectRoot ?? process.cwd());
+  for (const platform of Object.keys(PLATFORM_NAMES)) {
+    const both = present.filter(name => shipped(name).includes(platform));
+    if (both.length > 1) {
+      throw new Error(`The app installs both ${both.join(' and ')}, the same native module on ${PLATFORM_NAMES[platform]}. `
+        + 'Keep one package per platform: @zcashlabs/zcash.js-native for the wallet or @zcashlabs/zcash.js-native-voting for '
+        + 'the wallet with voting, or their -android and -ios builds.');
+    }
   }
   // Apps that build only some platforms list them in `platforms`.
   const platforms = Object.keys(PLATFORM_NAMES).filter(platform => !config.platforms || config.platforms.includes(platform));

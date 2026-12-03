@@ -72,7 +72,9 @@ test('packed release imports and typechecks in an isolated Node consumer', async
   // A prerelease must never become the default install.
   const tag = manifest.version.includes('-') ? 'next' : 'latest';
   assert.deepEqual(manifest.publishConfig, { access: 'public', tag, registry: 'https://registry.npmjs.org/' });
-  assert.deepEqual(manifest.dependencies, { '@grpc/grpc-js': '1.14.7' });
+  // Node's gRPC transport is the only dependency, and optional: React Native never loads it.
+  assert.equal(manifest.dependencies, undefined);
+  assert.deepEqual(manifest.optionalDependencies, { '@grpc/grpc-js': '1.14.7' });
   for (const hook of ['preinstall', 'install', 'postinstall']) assert.equal(manifest.scripts[hook], undefined);
   const assetPrefix = 'dist/src/runtime/assets/';
   const inventory = JSON.parse(await readFile(join(installed, assetPrefix, 'inventory.json'), 'utf8'));

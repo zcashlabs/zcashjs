@@ -85,18 +85,34 @@
   "types": "./dist/src/index.d.ts",
   "react-native": "./dist/react-native/index.js",
   "sideEffects": false,
-  "dependencies": {
+  "optionalDependencies": {
     "@grpc/grpc-js": "1.14.7"
   },
   "peerDependencies": {
     "@zcashlabs/zcash.js-native": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-native-voting": "1.0.0-rc.2"
+    "@zcashlabs/zcash.js-native-android": "1.0.0-rc.2",
+    "@zcashlabs/zcash.js-native-ios": "1.0.0-rc.2",
+    "@zcashlabs/zcash.js-native-voting": "1.0.0-rc.2",
+    "@zcashlabs/zcash.js-native-voting-android": "1.0.0-rc.2",
+    "@zcashlabs/zcash.js-native-voting-ios": "1.0.0-rc.2"
   },
   "peerDependenciesMeta": {
     "@zcashlabs/zcash.js-native": {
       "optional": true
     },
+    "@zcashlabs/zcash.js-native-android": {
+      "optional": true
+    },
+    "@zcashlabs/zcash.js-native-ios": {
+      "optional": true
+    },
     "@zcashlabs/zcash.js-native-voting": {
+      "optional": true
+    },
+    "@zcashlabs/zcash.js-native-voting-android": {
+      "optional": true
+    },
+    "@zcashlabs/zcash.js-native-voting-ios": {
       "optional": true
     }
   },

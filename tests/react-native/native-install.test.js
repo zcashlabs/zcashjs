@@ -29,7 +29,25 @@ test('the second of -native and -native-voting refuses to run', () => {
   try {
     install(() => module(), '@zcashlabs/zcash.js-native');
     assert.throws(() => install(() => module(), '@zcashlabs/zcash.js-native-voting'),
-      named(/^@zcashlabs\/zcash.js-native-voting: @zcashlabs\/zcash.js-native already installed the native module\. Install one of .*not both\.$/));
+      named(/^@zcashlabs\/zcash.js-native-voting: @zcashlabs\/zcash.js-native already installed the native module\. Install one of .*not two for one platform\.$/));
+  } finally {
+    reset();
+  }
+});
+
+test('a package for one platform does nothing on the other, so -android and -ios sit side by side', () => {
+  reset();
+  try {
+    const ios = module(), android = module();
+    // On Android: the iOS build skips, the Android build installs.
+    install(() => ios, '@zcashlabs/zcash.js-native-ios', { targets: ['ios'], os: 'android' });
+    install(() => android, '@zcashlabs/zcash.js-native-android', { targets: ['android'], os: 'android' });
+    assert.equal(ios.calls, 0);
+    assert.equal(android.calls, 1);
+    assert.equal(globalThis[OWNER], '@zcashlabs/zcash.js-native-android');
+    // Two packages for one platform: the second refuses.
+    assert.throws(() => install(() => module(), '@zcashlabs/zcash.js-native', { targets: ['android', 'ios'], os: 'android' }),
+      named(/^@zcashlabs\/zcash.js-native: @zcashlabs\/zcash.js-native-android already installed the native module/));
   } finally {
     reset();
   }

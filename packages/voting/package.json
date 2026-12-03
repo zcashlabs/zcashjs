@@ -42,7 +42,9 @@
   },
   "peerDependencies": {
     "@zcashlabs/zcash.js": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-native-voting": "1.0.0-rc.2"
+    "@zcashlabs/zcash.js-native-voting": "1.0.0-rc.2",
+    "@zcashlabs/zcash.js-native-voting-android": "1.0.0-rc.2",
+    "@zcashlabs/zcash.js-native-voting-ios": "1.0.0-rc.2"
   },
   "exports": {
     ".": {
@@ -61,6 +63,12 @@
   },
   "peerDependenciesMeta": {
     "@zcashlabs/zcash.js-native-voting": {
+      "optional": true
+    },
+    "@zcashlabs/zcash.js-native-voting-android": {
+      "optional": true
+    },
+    "@zcashlabs/zcash.js-native-voting-ios": {
       "optional": true
     }
   }

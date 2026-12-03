@@ -111,33 +111,44 @@ export function verifyMobileBuild(output, { revision, variant }) {
 /**
  * The companion packages publish in lockstep with the SDK: same version, registry and
  * tag, and exact peer pins on it; the SDK's optional peers on the native packages pin
- * the same version. @zcashlabs/zcash.js-native-voting is the voting build
- * of @zcashlabs/zcash.js-native, assembled from its sources: everything but its name,
- * description, repository directory and prepack matches. Returns the SDK version.
+ * the same version. The six native packages (the wallet and its voting build, each for
+ * both platforms or for one: packages/react-native[-voting][-android|-ios]) are
+ * assembled from packages/react-native's sources: everything but their name,
+ * description, repository directory and prepack flags matches. Returns the SDK version.
  */
 export function checkCompanionPackages(base = root) {
   const read = path => JSON.parse(readFileSync(join(base, path, 'package.json'), 'utf8'));
   const sdk = read('.');
-  for (const [path, peers] of [['packages/react-native', ['@zcashlabs/zcash.js']],
-    ['packages/react-native-voting', ['@zcashlabs/zcash.js']],
-    ['packages/voting', ['@zcashlabs/zcash.js', '@zcashlabs/zcash.js-native-voting']]]) {
+  const natives = ['', '-voting'].flatMap(variant => ['', '-android', '-ios'].map(platform => ({
+    dir: `packages/react-native${variant}${platform}`, name: `@zcashlabs/zcash.js-native${variant}${platform}`,
+    flags: `${variant && ' --variant voting'}${platform && ` --platform ${platform.slice(1)}`}`,
+  })));
+  const votingNatives = natives.filter(({ name }) => name.includes('-voting')).map(({ name }) => name);
+  for (const [path, peers] of [...natives.map(({ dir }) => [dir, ['@zcashlabs/zcash.js']]),
+    ['packages/voting', ['@zcashlabs/zcash.js', ...votingNatives]]]) {
     const companion = read(path);
     assert.equal(companion.version, sdk.version, `${path} version must match the SDK`);
     assert.deepEqual(companion.publishConfig, sdk.publishConfig, `${path} publishConfig must match the SDK`);
     for (const peer of peers) assert.equal(companion.peerDependencies?.[peer], sdk.version, `${path} peer pin on ${peer}`);
   }
-  // The SDK's React Native build loads whichever native package the app has: optional peers.
-  for (const peer of ['@zcashlabs/zcash.js-native', '@zcashlabs/zcash.js-native-voting']) {
-    assert.equal(sdk.peerDependencies?.[peer], sdk.version, `the SDK's peer pin on ${peer}`);
-    assert.equal(sdk.peerDependenciesMeta?.[peer]?.optional, true, `the SDK's peer on ${peer} must be optional`);
+  // React Native loads whichever native package the app has: optional peers.
+  for (const [manifest, peers, label] of [[sdk, natives.map(({ name }) => name), "the SDK's"],
+    [read('packages/voting'), votingNatives, "packages/voting's"]]) {
+    for (const peer of peers) {
+      assert.equal(manifest.peerDependencies?.[peer], sdk.version, `${label} peer pin on ${peer}`);
+      assert.equal(manifest.peerDependenciesMeta?.[peer]?.optional, true, `${label} peer on ${peer} must be optional`);
+    }
   }
-  const [wallet, voting] = ['packages/react-native', 'packages/react-native-voting'].map(read);
+  const [source, ...copies] = natives.map(({ dir }) => [dir, read(dir)]);
   const shared = manifest => Object.fromEntries(Object.entries(manifest)
     .filter(([key]) => !['name', 'description', 'repository', 'scripts'].includes(key)));
-  assert.deepEqual(shared(voting), shared(wallet), 'packages/react-native-voting/package.json must match packages/react-native');
-  assert.deepEqual({ ...voting.repository, directory: wallet.repository.directory }, wallet.repository,
-    'packages/react-native-voting repository');
-  assert.equal(voting.scripts?.prepack, `${wallet.scripts.prepack} --variant voting`, 'packages/react-native-voting prepack');
+  for (const [index, [dir, manifest]] of copies.entries()) {
+    const { name, flags } = natives[index + 1];
+    assert.equal(manifest.name, name, `${dir} name`);
+    assert.deepEqual(shared(manifest), shared(source[1]), `${dir}/package.json must match packages/react-native`);
+    assert.deepEqual(manifest.repository, { ...source[1].repository, directory: dir }, `${dir} repository`);
+    assert.deepEqual(manifest.scripts, { ...source[1].scripts, prepack: `${source[1].scripts.prepack}${flags}` }, `${dir} prepack`);
+  }
   return sdk.version;
 }
 

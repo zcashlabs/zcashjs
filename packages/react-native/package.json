@@ -6,7 +6,7 @@
     "tag": "next",
     "registry": "https://registry.npmjs.org/"
   },
-  "description": "Native Zakura core for @zcashlabs/zcash.js on React Native (iOS and Android).",
+  "description": "Native Zakura core for @zcashlabs/zcash.js on React Native, for iOS and Android. For one platform, install @zcashlabs/zcash.js-native-android or -native-ios instead.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/zcashlabs/zcashjs.git",

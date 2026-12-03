@@ -1,40 +1,93 @@
-// Assemble a React Native package of the SDK's native core from one or more bindings/
+// Assemble the React Native packages of the SDK's native core from one or more bindings/
 // `cargo xtask build-mobile` outputs (for example the Android and the iOS build, made on
 // different machines): Android jniLibs, the iOS XCFramework, the C header and a merged
 // build receipt. Every output must be a build of the committed bindings/ in the chosen
 // variant, and that revision must equal the SDK's pin, so the JS glue in dist/react-native
 // and the native library come from one source.
 //
-// - `--variant wallet` (the default): packages/react-native, @zcashlabs/zcash.js-native.
-// - `--variant voting`: packages/react-native-voting, @zcashlabs/zcash.js-native-voting,
-//   the wallet with shielded voting for @zcashlabs/zcash.js-voting (`build-mobile
-//   --variant voting`). Only its package.json is committed: every other file is copied
-//   from packages/react-native here. The voting library has the same file names, header
-//   and XCFramework, so the same CMake, Gradle and CocoaPods files load it.
+// One run writes, for its variant, the package for both platforms and the package of
+// each platform among the outputs (see scripts/check-react-native-package.js):
+// - `--variant wallet` (the default): packages/react-native (@zcashlabs/zcash.js-native),
+//   packages/react-native-android and packages/react-native-ios;
+// - `--variant voting`: packages/react-native-voting (@zcashlabs/zcash.js-native-voting,
+//   the wallet with shielded voting for @zcashlabs/zcash.js-voting, from `build-mobile
+//   --variant voting`) and its -android and -ios packages.
+// Only packages/react-native has committed sources; every other package commits only its
+// package.json and gets the rest copied from packages/react-native here. Every variant's
+// libraries have the same file names, header and XCFramework, so the same CMake, Gradle
+// and CocoaPods files load them.
 //
-//   node scripts/build-react-native-package.js [--variant voting] [--require android,ios] OUTPUT...
+// The libraries are stripped as they are packed: Android's with llvm-strip
+// --strip-unneeded (LLVM_STRIP, llvm-strip on PATH, or the NDK's), iOS's with `strip -S`
+// on macOS (llvm-strip --strip-debug elsewhere). Each package's native-build.json lists
+// the stripped files' SHA-256 and the strip command, and keeps every output's own receipt,
+// with the unstripped hashes it verified, under `builds`. --no-strip packs them as built,
+// for a local app only: the prepack guard refuses unstripped libraries.
+//
+//   node scripts/build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] OUTPUT...
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkCompanionPackages, nativeSource, verifyMobileBuild } from './build-native-wallet.js';
-import { PACKAGES, PLATFORMS, VARIANTS, checkReactNativePackage, oneLine, packageSources } from './check-react-native-package.js';
+import { NATIVE_PACKAGES, PLATFORMS, VARIANTS, checkReactNativePackage, nativePackage, oneLine, packageSources }
+  from './check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '..');
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+// The native libraries among the artifacts: what is stripped.
+const LIBRARY = { android: /\.so$/, ios: /\.a$/ };
 
-export function buildReactNativePackage({ base = root, outputs: paths, variant = 'wallet', require: required = [] }) {
+/**
+ * The strip command for each platform's libraries on this machine, or undefined where
+ * there is none: Android's ELF libraries need llvm-strip (LLVM_STRIP, PATH or the
+ * NDK's); iOS's static archives take Xcode's strip on macOS, or llvm-strip.
+ */
+export function stripCommands({ env = process.env, os = process.platform } = {}) {
+  const which = name => {
+    try {
+      return execFileSync(os === 'win32' ? 'where' : 'which', [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+        .trim().split('\n')[0] || undefined;
+    } catch { return undefined; }
+  };
+  const ndk = () => [env.ANDROID_NDK_HOME, env.ANDROID_NDK_ROOT, env.ANDROID_NDK_LATEST_HOME, env.ANDROID_NDK]
+    .filter(Boolean).flatMap(home => {
+      const prebuilt = join(home, 'toolchains/llvm/prebuilt');
+      return existsSync(prebuilt) ? readdirSync(prebuilt).map(host => join(prebuilt, host, 'bin/llvm-strip')) : [];
+    }).find(path => existsSync(path));
+  const llvm = env.LLVM_STRIP || which('llvm-strip') || ndk();
+  return {
+    android: llvm ? [llvm, '--strip-unneeded'] : undefined,
+    ios: os === 'darwin' ? ['xcrun', 'strip', '-S'] : llvm ? [llvm, '--strip-debug'] : undefined,
+  };
+}
+
+/** Strips libraries in place with stripCommands(); returns the command recorded per platform. */
+export function systemStrip(commands = stripCommands()) {
+  return (platform, path) => {
+    const command = commands[platform];
+    if (!command) {
+      throw new Error(`no strip tool for the ${platform} libraries: `
+        + (platform === 'android' ? 'set LLVM_STRIP or ANDROID_NDK_HOME, or put llvm-strip on PATH' : 'pack iOS on macOS, or set LLVM_STRIP')
+        + ' (or pass --no-strip for a local app)');
+    }
+    const [tool, ...args] = command;
+    execFileSync(tool, [...args, path], { stdio: ['ignore', 'ignore', 'pipe'] });
+    return [basename(tool), ...args].join(' ');
+  };
+}
+
+export function buildReactNativePackage({ base = root, outputs: paths, variant = 'wallet', require: required = [], strip = systemStrip() }) {
   assert.ok(VARIANTS.includes(variant), `unknown variant ${variant}: use ${VARIANTS.join(' or ')}`);
   assert.ok(paths?.length, 'no mobile build outputs');
-  const pkg = join(base, PACKAGES[variant]);
-  const { name: packageName } = JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8'));
   const version = checkCompanionPackages(base);
   const sdk = JSON.parse(readFileSync(join(base, 'dist/react-native/build.json'), 'utf8'));
   const { revision } = nativeSource({ root: base, requireClean: false });
   assert.equal(sdk.nativeRevision, revision, 'dist/react-native was built from a different bindings/ revision; rebuild the SDK');
 
-  const platforms = Object.fromEntries(Object.entries(PLATFORMS).map(([name, paths]) => [name, paths.output.slice(0, -1)]));
-  const targets = Object.fromEntries(Object.entries(PLATFORMS).map(([name, paths]) => [name, paths.package.slice(0, -1)]));
   const outputs = paths.map(path => resolve(path));
   const receipts = outputs.map(output => {
     // Receipts from before the voting variant carry none: those are wallet builds.
@@ -45,80 +98,104 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
     return verifyMobileBuild(output, { revision, variant });
   });
   const sources = {};
-  for (const output of outputs) {
-    for (const [platform, path] of Object.entries(platforms)) {
+  for (const [index, output] of outputs.entries()) {
+    for (const [platform, { output: path }] of Object.entries(PLATFORMS)) {
       if (!existsSync(join(output, path))) continue;
-      assert.ok(!sources[platform], `${platform} artifacts in both ${sources[platform]} and ${output}`);
-      sources[platform] = output;
+      assert.ok(sources[platform] === undefined, `${platform} artifacts in both ${outputs[sources[platform]]} and ${output}`);
+      sources[platform] = index;
     }
   }
   assert.ok(Object.keys(sources).length, 'the mobile outputs have neither android nor ios artifacts');
-  for (const platform of required) assert.ok(sources[platform], `no ${platform} build among the mobile outputs`);
+  for (const platform of required) assert.ok(sources[platform] !== undefined, `no ${platform} build among the mobile outputs`);
   const header = readFileSync(join(outputs[0], 'include/zakura_native.h'));
   for (const output of outputs.slice(1)) {
     assert.ok(header.equals(readFileSync(join(output, 'include/zakura_native.h'))), `${output}: a different zakura_native.h`);
   }
-
-  // Start from no native files: libraries left by an earlier build (or an older library
-  // name) must not ship beside the ones this receipt describes.
-  for (const target of [...Object.values(targets), 'native-build.json', 'licenses']) {
-    rmSync(join(pkg, target), { recursive: true, force: true });
-  }
-  if (variant !== 'wallet') {
-    // Everything but package.json is packages/react-native's, copied as it is now.
-    const wallet = join(base, PACKAGES.wallet);
-    for (const entry of readdirSync(pkg)) if (entry !== 'package.json') rmSync(join(pkg, entry), { recursive: true, force: true });
-    for (const path of packageSources(wallet)) {
-      mkdirSync(dirname(join(pkg, path)), { recursive: true });
-      cpSync(join(wallet, path), join(pkg, path));
-    }
-  }
-  for (const [platform, output] of Object.entries(sources)) {
-    cpSync(join(output, platforms[platform]), join(pkg, targets[platform]), { recursive: true });
-  }
-  cpSync(join(outputs[0], 'include/zakura_native.h'), join(pkg, 'include/zakura_native.h'));
-  cpSync(join(base, 'licenses'), join(pkg, 'licenses'), { recursive: true });
-
-  // One receipt for the package: the shared identity and variant, every artifact and
-  // target, and each output's own receipt (its tools, such as the NDK or Xcode, and its
-  // dependency graph) under `builds`.
   const [first] = receipts;
   for (const [index, receipt] of receipts.entries()) {
     for (const key of ['tree', 'lockSha256', 'abiVersion', 'androidApi']) {
       assert.deepEqual(receipt[key], first[key], `${outputs[index]}: ${key} differs from ${outputs[0]}`);
     }
   }
-  const merged = receipts.length === 1 ? { ...first, variant } : {
-    format: first.format, abiVersion: first.abiVersion, variant, revision, tree: first.tree,
-    lockSha256: first.lockSha256, androidApi: first.androidApi,
-    targets: [...new Set(receipts.flatMap(receipt => receipt.targets ?? []))].sort(),
-    artifacts: Object.fromEntries(receipts.flatMap(receipt => Object.entries(receipt.artifacts)).sort(([a], [b]) => a.localeCompare(b))),
-    builds: receipts,
-  };
-  writeFileSync(join(pkg, 'native-build.json'), `${JSON.stringify(merged, null, 2)}\n`);
-  // The prepack guard, on what was just assembled.
-  checkReactNativePackage({ base, variant, require: required });
+  // Each platform's artifacts, copied and stripped once into a staging directory, then
+  // into every package that ships the platform.
+  const staging = join(base, 'build', `react-native-package-${variant}`);
+  rmSync(staging, { recursive: true, force: true });
+  const artifacts = {}, stripped = {};
+  try {
+    for (const [platform, index] of Object.entries(sources)) {
+      const { output: path } = PLATFORMS[platform];
+      cpSync(join(outputs[index], path), join(staging, path), { recursive: true });
+      for (const name of Object.keys(receipts[index].artifacts).filter(name => name.startsWith(path)).sort()) {
+        if (strip && LIBRARY[platform].test(name)) stripped[platform] = strip(platform, join(staging, name));
+        artifacts[name] = sha(readFileSync(join(staging, name)));
+      }
+    }
 
-  const files = dir => readdirSync(dir).flatMap(name => {
-    const path = join(dir, name);
-    return statSync(path).isDirectory() ? files(path) : [path];
-  });
-  const nativeFiles = Object.values(targets).filter(path => existsSync(join(pkg, path))).flatMap(path => files(join(pkg, path)));
-  console.error(`${packageName} ${version}, ${variant} build: ${Object.keys(sources).join(' + ')}, `
-    + `${nativeFiles.length} native files from ${revision} `
-    + `(${nativeFiles.map(path => relative(pkg, path)).filter(path => path.endsWith('.so')).join(', ') || 'no Android libraries'})`);
-  return merged;
+    const written = [];
+    for (const target of [nativePackage(variant), ...['android', 'ios'].filter(platform => sources[platform] !== undefined)
+      .map(platform => nativePackage(variant, platform))]) {
+      const pkg = join(base, target.dir);
+      const platforms = target.platforms.filter(platform => sources[platform] !== undefined);
+      // Start from no native files: libraries left by an earlier build (or an older library
+      // name) must not ship beside the ones this receipt describes.
+      for (const generated of [...Object.values(PLATFORMS).map(({ package: dir }) => dir), 'native-build.json', 'licenses']) {
+        rmSync(join(pkg, generated), { recursive: true, force: true });
+      }
+      if (target.dir !== NATIVE_PACKAGES[0].dir) {
+        // Everything but package.json is packages/react-native's, copied as it is now.
+        const source = join(base, NATIVE_PACKAGES[0].dir);
+        for (const entry of readdirSync(pkg)) if (entry !== 'package.json') rmSync(join(pkg, entry), { recursive: true, force: true });
+        for (const path of packageSources(source)) {
+          mkdirSync(dirname(join(pkg, path)), { recursive: true });
+          cpSync(join(source, path), join(pkg, path));
+        }
+      }
+      for (const platform of platforms) {
+        cpSync(join(staging, PLATFORMS[platform].output), join(pkg, PLATFORMS[platform].package), { recursive: true });
+      }
+      cpSync(join(outputs[0], 'include/zakura_native.h'), join(pkg, 'include/zakura_native.h'));
+      cpSync(join(base, 'licenses'), join(pkg, 'licenses'), { recursive: true });
+
+      // One receipt per package: the shared identity and variant, its platforms' stripped
+      // artifacts and how they were stripped, and each output's own receipt (its tools,
+      // such as the NDK or Xcode, its dependency graph and the unstripped hashes) under
+      // `builds`.
+      const own = name => platforms.some(platform => name.startsWith(PLATFORMS[platform].output));
+      const receipt = {
+        format: first.format, abiVersion: first.abiVersion, variant, revision, tree: first.tree,
+        lockSha256: first.lockSha256, androidApi: first.androidApi, targets: platforms,
+        artifacts: Object.fromEntries(Object.entries(artifacts).filter(([name]) => own(name))),
+        ...(strip ? { stripped: Object.fromEntries(platforms.filter(platform => stripped[platform])
+          .map(platform => [platform, stripped[platform]])) } : {}),
+        builds: [...new Set(platforms.map(platform => sources[platform]))].sort().map(index => receipts[index]),
+      };
+      writeFileSync(join(pkg, 'native-build.json'), `${JSON.stringify(receipt, null, 2)}\n`);
+      // The prepack guard, on what was just assembled.
+      checkReactNativePackage({ base, variant, platform: target.platform, unstripped: !strip,
+        require: target.platform === 'all' ? required : target.platforms });
+      written.push({ ...target, receipt });
+      const size = Object.keys(receipt.artifacts).reduce((sum, name) => sum + statSync(join(staging, name)).size, 0);
+      console.error(`${target.name} ${version}, ${variant} build: ${platforms.join(' + ')}, `
+        + `${Object.keys(receipt.artifacts).length} native files (${(size / 1048576).toFixed(1)} MiB`
+        + `${strip ? ', stripped' : ', NOT stripped'}) from ${revision}`);
+    }
+    return written;
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   // A one-line reason and exit status 1, not a stack trace: the causes are the inputs.
   try {
     const { values: options, positionals } = parseArgs({ allowPositionals: true,
-      options: { require: { type: 'string' }, variant: { type: 'string', default: 'wallet' } } });
+      options: { require: { type: 'string' }, variant: { type: 'string', default: 'wallet' }, 'no-strip': { type: 'boolean' } } });
     if (!positionals.length) {
-      throw new Error('usage: node scripts/build-react-native-package.js [--variant voting] [--require android,ios] MOBILE_BUILD_OUTPUT...');
+      throw new Error('usage: node scripts/build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] '
+        + 'MOBILE_BUILD_OUTPUT...');
     }
-    buildReactNativePackage({ outputs: positionals, variant: options.variant,
+    buildReactNativePackage({ outputs: positionals, variant: options.variant, strip: options['no-strip'] ? false : systemStrip(),
       require: options.require?.split(',').map(platform => platform.trim()) ?? [] });
   } catch (error) {
     console.error(`React Native package not built: ${oneLine(error)}`);

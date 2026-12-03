@@ -42,7 +42,7 @@ const bundle = await rolldown({
   }, {
     name: 'companion',
     // The host installs the JSI transport exactly as the TurboModule's install() does.
-    resolveId: id => ['@zcashlabs/zcash.js-native', '@zcashlabs/zcash.js-native-voting'].includes(id) ? '\0companion'
+    resolveId: id => /^@zcashlabs\/zcash\.js-native(-voting)?(-android|-ios)?$/.test(id) ? '\0companion'
       : id === 'react-native' ? '\0react-native' : undefined,
     load: id => id === '\0companion' ? 'export {};'
       // What react-native-url-polyfill reads from React Native (Android values).
