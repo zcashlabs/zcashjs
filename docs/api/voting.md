@@ -315,6 +315,11 @@ Byte inputs must be `Uint8Array`s: `hotkeySecret` (64 bytes) and `treeState` for
 `eligibility`, `setupBundles` and `delegation`. A string, an object or another array
 type fails with `INVALID_ARGUMENT` naming the field.
 
+`eligibility` resolves `{ eligible: false }` with zero counts for an account with no
+spendable notes at the snapshot. `signer(accountId, mnemonic, passphrase?)` takes the
+mnemonic and passphrase as strings or UTF-8 `Uint8Array`s, as `accounts.import` does;
+with bytes, clear them after the call.
+
 `delegation.roundName` defaults to the round's title.
 
 ### The round driver

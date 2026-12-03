@@ -100,6 +100,9 @@ ballots are taken only while it is `ACTIVE` and before `voteEndTime`. `ballot` r
 empty `choices` (skip a proposal with `option: null`) or a closed round. After voting ends, `advance` returns
 `{ quiescence: { kind: 'round_closed', status, unmet? } }`.
 
+`eligibility` resolves `{ eligible: false }` with zero counts when the account has no spendable notes at the snapshot.
+`signer(accountId, mnemonic, passphrase?)` takes the mnemonic and passphrase as strings or UTF-8 `Uint8Array`s.
+
 Round ids are 64 hex digits, as `rounds()` returns them; any other `roundId` fails with `INVALID_ARGUMENT`.
 
 Byte inputs must be `Uint8Array`s: `hotkeySecret` (64 bytes) and every `treeState`. Anything else fails with
