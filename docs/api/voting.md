@@ -243,12 +243,22 @@ same way.
 ## Vote
 
 ```ts
+import { RoundStatus } from '@zcashlabs/zcash.js-voting';
 import type { Voting } from '@zcashlabs/zcash.js-voting';
 
+/** The first round still open for ballots: ACTIVE, with its end in the future. */
+export async function openRound(voting: Voting) {
+  for (const { roundId } of voting.rounds()) {     // rounds the signed config authenticates
+    const round = await voting.round(roundId);     // metadata from the vote chain, refetched on every call
+    if (round.status === RoundStatus.ACTIVE && round.voteEndTime > Date.now() / 1000) return { roundId, round };
+  }
+  return undefined;
+}
+
 export async function vote(voting: Voting) {
-  const roundId = voting.rounds()[0]?.roundId;   // rounds the signed config authenticates
-  if (!roundId) return undefined;
-  const round = await voting.round(roundId);     // proposals and timing from the vote chain, refetched on every call
+  const open = await openRound(voting);
+  if (!open) return undefined;
+  const { roundId, round } = open;
   const hotkey = await voting.generateHotkey();  // keep hotkey.secret in secure storage, like a mnemonic
 
   await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
@@ -256,6 +266,12 @@ export async function vote(voting: Voting) {
   return report.quiescence.kind; // what the round needs next, for example 'needs_bundle_setup'
 }
 ```
+
+`round.status` is a `RoundStatus`: `PENDING` (4) while the key ceremony runs, `ACTIVE`
+(1) while voting is open, `TALLYING` (2) after `voteEndTime`, `FINALIZED` (3) once
+tallied, and `CEREMONY_FAILED` (5). `voteEndTime` is in Unix seconds. `ballot` rejects
+with `INVALID_ARGUMENT` for an empty `choices` (skip a proposal with `option: null`
+instead) or a round that no longer takes ballots.
 
 Delegating the account's notes needs the account's ID, a signer token from its mnemonic,
 and the tree state at the round's snapshot height. The wallet must be synced at least to
@@ -308,6 +324,11 @@ more to do, performing its network requests meanwhile. It returns a report;
 `report.quiescence.kind` says why it stopped, for example `needs_ballot`,
 `needs_bundle_setup`, `needs_delegation_signatures`, `no_work_left` or `chain_terminal`.
 Call it again later to make progress, for example when the round enters a new phase.
+
+Once voting has ended (status past `ACTIVE`, or `voteEndTime` reached), the app can no
+longer act: `advance` returns `{ quiescence: { kind: 'round_closed', status, unmet? } }`,
+with the round's `status` and, in `unmet`, what the driver would otherwise have asked
+for. A finalized or failed round is not driven at all.
 
 The driver judges the round's phase by the system clock. `nowSeconds` (Unix seconds)
 replaces that clock for one run, for tests that drive a round through its phases; omit
