@@ -45,6 +45,13 @@ function failure(code, message = code) {
   return Object.assign(new Error(known ? message : code), { code: known ? code : 'VOTING_FAILED' });
 }
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+/** Hex of a byte input, refusing anything but a Uint8Array (of `length` bytes, when given). */
+function hexOf(field, value, length) {
+  if (!(value instanceof Uint8Array) || (length !== undefined && value.length !== length)) {
+    throw failure('INVALID_ARGUMENT', `${field} must be a Uint8Array${length === undefined ? '' : ` of ${length} bytes`}.`);
+  }
+  return hex(value);
+}
 const unhex = text => Uint8Array.from(text.match(/../g) ?? [], b => parseInt(b, 16));
 const json = text => JSON.parse(text);
 
@@ -149,9 +156,10 @@ export async function createVoting(wallet, options) {
   }
   // The delegation pipeline's request: the account, at the round's snapshot.
   const pipelineArgs = async (roundId, { accountId, treeState, generation = engine.generation }) => {
+    const anchorTreeState = hexOf('input.treeState', treeState);
     const { round } = await roundResponse(roundId);
     return [generation, database, JSON.stringify({
-      network, roundParams: round.roundParams, roundName: round.title || roundId, anchorTreeState: hex(treeState), accountUuid: accountId,
+      network, roundParams: round.roundParams, roundName: round.title || roundId, anchorTreeState, accountUuid: accountId,
     })];
   };
   const roundArgs = async (roundId, last) => {
@@ -188,14 +196,16 @@ export async function createVoting(wallet, options) {
       // requests through its own fetch, and the reverse (#109). It only has to be unique in
       // this process, so a counter does; Hermes has no Web Crypto to draw on.
       const channel = `${instance}-${++runs}`;
+      const secret = hotkeySecret == null ? undefined : hexOf('hotkeySecret', hotkeySecret, 64);
+      const anchorTreeState = delegation && hexOf('delegation.treeState', delegation.treeState);
       const { round } = await roundResponse(roundId);
       const context = JSON.stringify({
         channel,
         ...(nowSeconds === undefined ? {} : { nowSeconds }),
-        ...(hotkeySecret ? { hotkeySecret: hex(hotkeySecret) } : {}),
+        ...(secret === undefined ? {} : { hotkeySecret: secret }),
         ...(delegation ? { delegation: {
           generation: engine.generation, accountUuid: delegation.accountId, signerToken: delegation.signerToken,
-          roundName: delegation.roundName ?? (round.title || roundId), anchorTreeState: hex(delegation.treeState),
+          roundName: delegation.roundName ?? (round.title || roundId), anchorTreeState,
         } } : {}),
       });
       let done = false;
