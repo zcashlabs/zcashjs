@@ -253,6 +253,12 @@ pub fn build(
             }
             "ios" => {
                 let mut libraries = Vec::new();
+                // llvm-objcopy for prelink_apple.
+                run.run(
+                    root,
+                    "rustup",
+                    &["component", "add", "llvm-tools", "--toolchain", channel],
+                )?;
                 for triple in std::iter::once(IOS_DEVICE).chain(IOS_SIMULATOR.iter().copied()) {
                     run.run(
                         root,
@@ -471,6 +477,23 @@ pub fn prelink_apple(
     let work = tempfile::tempdir()?;
     let exports = work.path().join("exports.txt");
     fs::write(&exports, format!("{APPLE_EXPORTS}\n"))?;
+    // Rust's prebuilt standard library (compiler_builtins among it) carries its LLVM
+    // bitcode in an __LLVM segment. Xcode's ld -r keeps it in the prelinked object, and
+    // Xcode's own tools, on an older LLVM than rustc's, then fail to read it ("Unknown
+    // attribute kind"). The toolchain's llvm-objcopy, on rustc's LLVM, removes it first.
+    let stripped = work.path().join("libzcashjs_bindings_native.a");
+    run.run(
+        root,
+        text(&llvm_objcopy(run, root)?),
+        &[
+            "--remove-section=__LLVM,__bitcode",
+            "--remove-section=__LLVM,__cmdline",
+            "--remove-section=__LLVM,__asm",
+            text(library),
+            text(&stripped),
+        ],
+    )?;
+    let library = stripped.as_path();
     let object = work.path().join("libzcashjs_bindings_native.o");
     // Xcode's tools, through xcrun: never another ld, libtool or nm on PATH.
     run.run(
@@ -503,6 +526,33 @@ pub fn prelink_apple(
     )?;
     let symbols = run.capture(root, "xcrun", &["nm", "-g", "-U", "-j", text(output)])?;
     check_apple_exports(&symbols).map_err(|error| format!("{}: {error}", output.display()).into())
+}
+
+/// The active toolchain's llvm-objcopy (`rustup component add llvm-tools`), on rustc's
+/// own LLVM, or `LLVM_OBJCOPY`.
+fn llvm_objcopy(run: &Runner, root: &Path) -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("LLVM_OBJCOPY") {
+        return Ok(PathBuf::from(path));
+    }
+    let sysroot = run.capture(root, "rustc", &["--print", "sysroot"])?;
+    let version = run.capture(root, "rustc", &["-vV"])?;
+    let host = version
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .ok_or("unexpected rustc -vV: no host line")?;
+    let tool = Path::new(sysroot.trim())
+        .join("lib/rustlib")
+        .join(host.trim())
+        .join("bin/llvm-objcopy");
+    if tool.exists() {
+        Ok(tool)
+    } else {
+        Err(format!(
+            "{} not found: run `rustup component add llvm-tools`, or set LLVM_OBJCOPY",
+            tool.display()
+        )
+        .into())
+    }
 }
 
 /// The GNU build-id (NT_GNU_BUILD_ID) of a 64-bit little-endian ELF file, as lowercase
