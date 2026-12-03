@@ -177,7 +177,7 @@ import { createVoting } from '@zcashlabs/zcash.js-voting';
 export async function openVoting(wallet: WalletClient) {
   return createVoting(wallet, {
     // A pinned static config: the checksum authenticates it, and it names the keys that sign each round.
-    config: 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:…',
+    config: 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f',
     network: 'testnet',
     walletId: 'main',
     // engine,  // Node and browsers: the engine the wallet runs on
@@ -191,6 +191,13 @@ export async function openVoting(wallet: WalletClient) {
   whatever static config the server returns, so use it only for a config you control,
   such as a local test deployment. The static config names the dynamic config and vote
   servers, and the keys that must sign each round's election key.
+
+  The pin above is Valar's staging config. To pin another static config, take the
+  SHA-256 of its exact bytes, after checking its contents:
+
+  ```sh
+  curl -fsS https://voting.valargroup.dev/stage/static-voting-config.json | sha256sum
+  ```
 - `path` is the voting database. Omit it: it defaults to `voting.db` in the wallet's
   directory. An **encrypted** wallet requires the default, because its voting data is
   encrypted with the wallet's key; passing a `path` for an encrypted wallet fails with
@@ -251,14 +258,20 @@ export async function vote(voting: Voting) {
 ```
 
 Delegating the account's notes needs the account's ID, a signer token from its mnemonic,
-and the tree state at the round's snapshot height:
+and the tree state at the round's snapshot height. The wallet must be synced at least to
+that height first: `eligibility` and `setupBundles` fail with `VOTING_FAILED` ("wallet is
+not synced to voting snapshot height") otherwise.
+
+
 
 ```js
 // With voting, roundId, round and hotkey as in the example above.
 const [account] = await wallet.accounts.list();
 const accountId = account.id;                                  // the wallet's account UUID
 const height = round.roundParams.snapshot_height;              // the round's snapshot
-const treeState = (await light.getTreeState({ height })).encoded; // TreeState protobuf bytes
+const state = await light.getTreeState({ height });
+await wallet.sync({ target: state.point });                    // scan at least to the snapshot
+const treeState = state.encoded;                               // TreeState protobuf bytes
 
 const signerToken = await voting.signer(accountId, mnemonic);
 const eligibility = await voting.eligibility(roundId, { accountId, treeState });
@@ -340,9 +353,12 @@ detected.
 
 ## Building a round
 
-`createRoundBuilder({ engine, fetch })` covers what a round operator can do without keys:
-resolve the snapshot anchor, describe the ballot, print the proposal command and attest
-the round. See the [package README](https://github.com/zcashlabs/zcashjs/blob/main/packages/voting/README.md#building-a-round)
+`createRoundBuilder({ engine, fetch })` covers what a round operator can do without
+coordinator keys: resolve the snapshot anchor, describe the ballot, print the proposal
+command and attest the round. `describeRound` takes `voteEndTime` in Unix **seconds**,
+which must be in the future. Attesting needs the operator's own signing key: `secret` is
+a 32-byte ed25519 secret key, and `eaPk` is the election key, either base64 as
+`rounds()` returns it or a `Uint8Array`. See the [package README](https://github.com/zcashlabs/zcashjs/blob/main/packages/voting/README.md#building-a-round)
 for the proposal shape and limits.
 
 Creating a round on the vote chain needs coordinator approval, and publishing it to

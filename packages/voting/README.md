@@ -42,7 +42,7 @@ const wallet = await createWalletClient(endpoint, {
 const light = await createLightClient(endpoint, { network: 'testnet' });
 const voting = await createVoting(wallet, {
   // A pinned static config: the checksum authenticates it, and it names the keys that sign each round.
-  config: 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:…',
+  config: 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f',
   network: 'testnet',
   walletId: 'main',
   // No `path`: the voting database is `voting.db` in the wallet's directory. An encrypted wallet requires
@@ -60,7 +60,9 @@ let report = await voting.advance(roundId, { hotkeySecret: hotkey.secret });
 // The account to delegate, and the tree state at the round's snapshot height: the SDK TreeState's
 // `.encoded` bytes (the lightwallet TreeState protobuf), not the TreeState object.
 const [{ id: accountId }] = await wallet.accounts.list();
-const treeState = (await light.getTreeState({ height: round.roundParams.snapshot_height })).encoded;
+const state = await light.getTreeState({ height: round.roundParams.snapshot_height });
+await wallet.sync({ target: state.point });   // eligibility and setupBundles need the wallet scanned to the snapshot
+const treeState = state.encoded;
 
 const signerToken = await voting.signer(accountId, mnemonic);
 await voting.setupBundles(roundId, { accountId, treeState });  // the account's notes at the snapshot, in bundles
@@ -88,7 +90,8 @@ Byte inputs must be `Uint8Array`s: `hotkeySecret` (64 bytes) and every `treeStat
 `INVALID_ARGUMENT` naming the field. `config` must be an absolute `http(s)` URL pinned with
 `?checksum=sha256:<64 hex digits>`; an unpinned URL fails with `INVALID_ARGUMENT` unless you pass
 `allowUnpinnedConfig: true`, which trusts whatever static config the server returns (use it only for a config you
-control).
+control). The Flow above pins Valar's staging config. To pin another, check the static config's contents and take
+the SHA-256 of its exact bytes, for example `curl -fsS <static config URL> | sha256sum`.
 
 `advance(roundId, { nowSeconds })` runs the driver as if the time were `nowSeconds` (Unix seconds) instead of
 the system clock, which decides the round's phase; omit it outside tests.
@@ -161,7 +164,7 @@ and reopen. On React Native, a panic is caught per runtime instead. Calls on a c
 
 ## Building a round
 
-`createRoundBuilder({ engine, fetch })` covers what a round operator can do without keys:
+`createRoundBuilder({ engine, fetch })` covers what a round operator can do without coordinator keys:
 
 ```ts
 import type { LightClient } from '@zcashlabs/zcash.js';
@@ -198,9 +201,13 @@ export async function attest(engine: VotingEngine, anchor: RoundAnchor,
 - `describeRound` applies the chain's ballot rules: 1 to 50 proposals with ids `1, 2, …` in
   order, each with two to eight options given as `{ index, label }` objects with zero-based
   `index` in order (not plain strings). A label cannot contain `:`, `=`, `,` or `|`.
-  `proposals_hash` is provisioner-chosen, since the chain does not recompute it; this builder hashes `id:index=label,…|` with SHA-256, as `zcash_voting`'s
-  provisioning code does.
-- `attestRound` signs `zcash_voting`'s `RoundAuthPayloadV2`. The entry goes in a dynamic
+  `proposals_hash` is provisioner-chosen, since the chain does not recompute it; this builder
+  hashes `id:index=label,…|` with SHA-256, as `zcash_voting`'s provisioning code does.
+  `voteEndTime` is in Unix **seconds** (not `Date.now()` milliseconds) and must be in the
+  future.
+- `attestRound` signs `zcash_voting`'s `RoundAuthPayloadV2` with the operator's own key:
+  `secret` is a 32-byte ed25519 secret key. `eaPk` is the election key, either base64 (as
+  `voting.rounds()` returns it) or a `Uint8Array`. The entry goes in a dynamic
   config's `rounds`, and the public key in the static config's `trusted_keys` for a
   self-run deployment.
 
