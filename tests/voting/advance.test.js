@@ -189,3 +189,44 @@ test('the createVoting signal only covers createVoting (#151)', async () => {
   controller.abort();
   assert.equal((await voting.round('aa'.repeat(32))).title, 'round');
 });
+
+// A driver that ends only on a timer, 100 ms after the run is stopped, on an engine whose
+// calls settle through microtasks alone. `requests` makes it ask for a request on every poll
+// (which hangingFetch holds until the stop).
+// Polls past a guard fail the run instead of hanging the test.
+function timerDriver({ requests }) {
+  const polls = { before: 0, after: 0 };
+  let stopped = false, end;
+  const engine = scriptedEngine({ advance: () => new Promise(resolve => { end = resolve; }) });
+  const start = engine.start;
+  engine.start = (runtime, name, args) => {
+    if (name === 'voting_host_next') {
+      if (stopped && ++polls.after > 1000) return Promise.reject(Object.assign(new Error('busy-polled'), { code: 'BUSY' }));
+      if (!stopped) polls.before++;
+      return Promise.resolve(requests ? ok({ id: 1, method: 'GET', url: 'https://helper.invalid/', headers: [], body: '',
+        timeoutMs: 60_000, maxResponseBytes: 1024 }) : ok());
+    }
+    if (name === 'voting_host_reply') return Promise.resolve(Uint8Array.of(0, 4, 1));
+    return start(runtime, name, args);
+  };
+  const stop = () => {
+    stopped = true;
+    setTimeout(() => end(ok({ quiescence: { kind: 'idle' } })), 100);
+  };
+  return { engine, polls, stop };
+}
+
+for (const requests of [false, true]) {
+  test(`a stopped advance() waits on timers between polls${requests ? ' while refusing requests' : ''} (#194)`, async () => {
+    const { engine, polls, stop } = timerDriver({ requests });
+    const voting = await openVoting(engine);
+    const controller = new AbortController();
+    const running = voting.advance('aa'.repeat(32), { signal: controller.signal });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    stop();
+    controller.abort();
+    await assert.rejects(running, { code: 'ABORTED' });
+    assert.ok(polls.before > 0);
+    assert.ok(polls.after <= 15, `${polls.after} polls in the 100 ms after the stop`);
+  });
+}
