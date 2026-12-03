@@ -1,22 +1,28 @@
 // Run dist/react-native on the Hermes engine React Native pins, through the real JSI
 // module over the native library. Inputs (built separately, see README):
 //   HERMES_SRC, HERMES_BUILD   Hermes source and CMake build (targets hermes, libhermes)
+//   HERMES_LIB                 optional: the engine library, default HERMES_BUILD's
+//                              API/hermes/libhermes.so (Hermes V1: lib/libhermesvm.so)
 //   RN_ROOT                    the react-native package (CallInvoker headers)
 //   POLYFILLS                  node_modules with abort-controller and react-native-url-polyfill
 //   NATIVE                     a `cargo xtask build-mobile --targets host` output
 //   BABEL                      node_modules with @babel/core and @react-native/babel-preset
+//   RN_ABORT_API               optional: React Native 0.87+'s abort-api (rn-abort-api.mjs) to
+//                              install instead of the abort-controller polyfill
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { rolldown } from 'rolldown';
 
 const here = import.meta.dirname, root = resolve(here, '../../..');
 const env = name => { const value = process.env[name]; assert.ok(value, `${name} is required`); return resolve(value); };
 const [hermesSrc, hermesBuild, rnRoot, polyfills, native, babelModules] =
   ['HERMES_SRC', 'HERMES_BUILD', 'RN_ROOT', 'POLYFILLS', 'NATIVE', 'BABEL'].map(env);
-const out = join(root, 'build/hermes-run');
+const hermesLib = process.env.HERMES_LIB ? resolve(process.env.HERMES_LIB) : join(hermesBuild, 'API/hermes/libhermes.so');
+const rnAbortApi = process.env.RN_ABORT_API ? resolve(process.env.RN_ABORT_API) : undefined;
+const out = join(root, 'build/hermes-run', process.env.RN_VERSION ?? 'default');
 mkdirSync(out, { recursive: true });
 
 // 1. The bundle Hermes evaluates (one script, as Metro produces).
@@ -43,8 +49,12 @@ const bundle = await rolldown({
     name: 'companion',
     // The host installs the JSI transport exactly as the TurboModule's install() does.
     resolveId: id => /^@zcashlabs\/zcash\.js-native(-voting)?(-android|-ios)?$/.test(id) ? '\0companion'
-      : id === 'react-native' ? '\0react-native' : undefined,
+      : id === 'react-native' ? '\0react-native' : id === 'zakura-test:abort-api' ? '\0abort-api' : undefined,
     load: id => id === '\0companion' ? 'export {};'
+      : id === '\0abort-api' ? (rnAbortApi
+        ? `export { AbortController } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/abort-api/AbortController.js'))};
+export { AbortSignal_public as AbortSignal } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/abort-api/AbortSignal.js'))};`
+        : "export { AbortController, AbortSignal } from 'abort-controller/dist/abort-controller.mjs';")
       // What react-native-url-polyfill reads from React Native (Android values).
       : id === '\0react-native' ? "export const Platform = { OS: 'android', Version: 34 }; export const NativeModules = {};"
         : undefined,
@@ -78,9 +88,9 @@ execFileSync('g++', ['-std=c++20', '-O1', join(here, 'host.cpp'), join(root, 'pa
   '-I', join(hermesSrc, 'API'), '-I', join(hermesSrc, 'API/jsi'), '-I', join(hermesSrc, 'public'),
   '-I', join(rnRoot, 'ReactCommon/callinvoker'), '-I', join(root, 'packages/react-native/cpp'),
   '-I', join(root, 'packages/react-native/include'),
-  '-L', join(hermesBuild, 'API/hermes'), '-lhermes', '-L', join(hermesBuild, 'jsi'), '-ljsi',
+  hermesLib, '-L', join(hermesBuild, 'jsi'), '-ljsi',
   '-L', join(native, 'host'), '-lzcashjs_bindings_native',
-  `-Wl,-rpath,${join(hermesBuild, 'API/hermes')}:${join(hermesBuild, 'jsi')}:${join(native, 'host')}`, '-pthread', '-o', host], { stdio: 'inherit' });
+  `-Wl,-rpath,${dirname(hermesLib)}:${join(hermesBuild, 'jsi')}:${join(native, 'host')}`, '-pthread', '-o', host], { stdio: 'inherit' });
 
 // 3. Run.
 const scratch = mkdtempSync(join(tmpdir(), 'zcash-hermes-'));
@@ -92,6 +102,9 @@ try {
   assert.deepEqual(results.viewing, { operations: 7, independentAuthorities: 3, cancelled: 2, unknownReceivers: true });
   assert.ok(results.birthday && results.pczt && results.signer);
   assert.equal(results.example.length, 4);
+  assert.deepEqual(results.missingNative, ['RUNTIME_UNAVAILABLE', 'RUNTIME_UNAVAILABLE']);
+  assert.equal(results.abortApi, rnAbortApi ? 'react-native' : 'abort-controller');
+  assert.equal(results.abortAnyCalls, 0);
   writeFileSync(join(out, 'results.json'), JSON.stringify(results, null, 2));
   console.log(JSON.stringify(results));
   // 4. A JS reload with a wallet open and calls in flight (#279, #280): the old JS
