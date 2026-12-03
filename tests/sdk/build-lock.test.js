@@ -52,14 +52,18 @@ test('a lock left by a process that died is taken over; a live or foreign one is
   release();
   assert.deepEqual(readdirSync(directory), []);
 
+  const killed = new Set();
   for (const owner of [{ pid: process.ppid, host: hostname() }, { pid: dead, host: `${hostname()}-elsewhere` }]) {
     writeFileSync(lock, JSON.stringify(owner));
     const waiting = await waiter(lock);
     await new Promise(resolve => setTimeout(resolve, 100));
     waiting.child.kill();
+    killed.add(`build.lock.${waiting.child.pid}.draft`);
     await waiting.exit;
     assert.equal(waiting.stdout, '', 'never acquired');
     assert.deepEqual(JSON.parse(readFileSync(lock, 'utf8')), owner);
-    assert.deepEqual(readdirSync(directory), ['build.lock']);
+    // Killed at an arbitrary moment, a waiter may leave its own draft (never read as a
+    // lock); nothing else is left behind.
+    assert.deepEqual(readdirSync(directory).filter(name => !killed.has(name)), ['build.lock']);
   }
 });
