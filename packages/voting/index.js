@@ -118,12 +118,13 @@ async function boundedBody(response, limit, abort) {
 }
 
 /** Performs one request for the engine and reports how it ended. */
-async function perform(fetchImpl, request) {
-  // Aborts at the request's deadline; the timer is cleared however it ends (Hermes has
+async function perform(fetchImpl, request, signal) {
+  // Aborts at the request's deadline or when `signal` does; the timer is cleared however it ends (Hermes has
   // no AbortSignal.timeout). setTimeout fires at once past 2^31-1 ms, so clamp to that.
   const controller = new AbortController();
   const abort = () => controller.abort();
   const timer = setTimeout(abort, Math.min(request.timeoutMs, 0x7fffffff));
+  signal.addEventListener('abort', abort);
   try {
     let response;
     try {
@@ -154,6 +155,7 @@ async function perform(fetchImpl, request) {
     }
   } finally {
     clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
   }
 }
 
@@ -167,7 +169,7 @@ async function perform(fetchImpl, request) {
 // count. The prefix keeps two copies sharing one engine apart (#109); it needs to be
 // unique, not secret, so Math.random serves where Web Crypto is missing (Hermes).
 const instance = `${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`;
-let runs = 0;
+let runCount = 0;
 
 export async function createVoting(wallet, options) {
   const engine = wallet?.[ENGINE];
@@ -216,6 +218,8 @@ export async function createVoting(wallet, options) {
   const rounds = new Map();
   let closed = false;
   const open = () => { if (closed) throw failure('CLOSED'); };
+  // Running advance() calls: close() stops each and waits for its driver to end.
+  const runs = new Set();
 
   // A round's response, bound to the config and registered locally. Concurrent callers
   // share one fetch; `fresh` fetches again (unless one is in flight), so round() and
@@ -236,7 +240,7 @@ export async function createVoting(wallet, options) {
     let lastFailure;
     for (const server of config.vote_servers) {
       try {
-        const response = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/round/${roundId}`, signal);
+        const response = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/round/${roundId}`);
         const round = json(await call('voting_round_trusted', [source, staticBytes, dynamicBytes, roundId, response]));
         await owned('voting_round_ensure', [database, network, source, staticBytes, dynamicBytes, roundId, response, round.title || roundId]);
         return { response, round };
@@ -262,11 +266,15 @@ export async function createVoting(wallet, options) {
 
   return Object.freeze({
     /** Rounds the signed config authenticates: `[{ roundId, eaPk }]`. */
-    rounds: () => config.authenticated_rounds.map(r => Object.freeze({ roundId: r.round_id, eaPk: r.ea_pk })),
+    rounds: () => {
+      open();
+      return config.authenticated_rounds.map(r => Object.freeze({ roundId: r.round_id, eaPk: r.ea_pk }));
+    },
     /** A round's metadata from the vote chain, bound to the signed config, and registered locally. */
     round: async roundId => (await roundResponse(roundId, true)).round,
     /** A new voting hotkey. Keep `secret` in secure storage, as you keep a mnemonic. */
     generateHotkey: async () => {
+      open();
       const hotkey = json(await call('voting_hotkey_generate', [network]));
       return Object.freeze({ secret: unhex(hotkey.secret), address: unhex(hotkey.address) });
     },
@@ -284,36 +292,74 @@ export async function createVoting(wallet, options) {
      * network requests meanwhile, and returns why it stopped (`report.quiescence`).
      * Pass `hotkeySecret` once votes may be cast, and `delegation` to delegate.
      */
-    advance: async (roundId, { hotkeySecret, delegation, nowSeconds } = {}) => {
+    advance: async (roundId, { hotkeySecret, delegation, nowSeconds, signal: cancel } = {}) => {
+      open();
       // This run's own request channel: another voter's advance() never performs its
       // requests through its own fetch, and the reverse (#109). It only has to be unique in
       // this process, so a counter does; Hermes has no Web Crypto to draw on.
-      const channel = `${instance}-${++runs}`;
+      const channel = `${instance}-${++runCount}`;
       const secret = hotkeySecret == null ? undefined : hexOf('hotkeySecret', hotkeySecret, 64);
       const anchorTreeState = delegation && hexOf('delegation.treeState', delegation.treeState);
-      const { round } = await roundResponse(roundId, true);
-      const context = JSON.stringify({
-        channel,
-        ...(nowSeconds === undefined ? {} : { nowSeconds }),
-        ...(secret === undefined ? {} : { hotkeySecret: secret }),
-        ...(delegation ? { delegation: {
-          generation: engine.generation, accountUuid: delegation.accountId, signerToken: delegation.signerToken,
-          roundName: delegation.roundName ?? (round.title || roundId), anchorTreeState,
-        } } : {}),
-      });
-      let done = false;
-      const run = owned('voting_advance', await roundArgs(roundId, context));
-      // Handled at once: a driver failure while the loop below sleeps or fetches must
-      // reject advance(), not surface as an unhandled rejection that ends the process (#101).
-      run.then(() => { done = true; }, () => { done = true; });
-      while (!done) {
-        const next = await call('voting_host_next', [channel]);
-        if (next === undefined) { await new Promise(resolve => setTimeout(resolve, 10)); continue; }
-        const request = json(next);
-        const reply = await perform(fetchImpl, request);
-        await call('voting_host_reply', [channel, String(request.id), JSON.stringify(reply)]);
+      // Stopped by `cancel` or close(): requests still pending are refused, so the
+      // driver ends, and advance() rejects once it has.
+      const stop = new AbortController();
+      let stopReason;
+      const halt = reason => { stopReason ??= reason; stop.abort(); };
+      const onCancel = () => halt(failure('ABORTED', 'advance() was aborted.', cancel.reason));
+      if (cancel?.aborted) onCancel();
+      if (stopReason) throw stopReason;
+      cancel?.addEventListener('abort', onCancel);
+      const stopped = new Promise(resolve => stop.signal.addEventListener('abort', resolve));
+      const entry = { halt, finished: undefined };
+      runs.add(entry);
+      try {
+        const { round } = await Promise.race([roundResponse(roundId, true), stopped.then(() => { throw stopReason; })]);
+        const context = JSON.stringify({
+          channel,
+          ...(nowSeconds === undefined ? {} : { nowSeconds }),
+          ...(secret === undefined ? {} : { hotkeySecret: secret }),
+          ...(delegation ? { delegation: {
+            generation: engine.generation, accountUuid: delegation.accountId, signerToken: delegation.signerToken,
+            roundName: delegation.roundName ?? (round.title || roundId), anchorTreeState,
+          } } : {}),
+        });
+        const args = await roundArgs(roundId, context);
+        if (stopReason) throw stopReason;
+        const run = owned('voting_advance', args);
+        // Handled at once: a driver failure while the loop below sleeps or fetches must
+        // reject advance(), not surface as an unhandled rejection that ends the process (#101).
+        let done = false;
+        const finished = entry.finished = run.then(() => { done = true; }, () => { done = true; });
+        let hostError;
+        // Polls fast while requests flow, backing off to 200 ms while the driver works.
+        for (let delay = 10; !done;) {
+          let next;
+          try {
+            next = await call('voting_host_next', [channel]);
+          } catch (error) { hostError = error; break; }
+          if (next === undefined) {
+            await Promise.race([new Promise(resolve => setTimeout(resolve, delay)), finished, stopped]);
+            delay = Math.min(delay * 2, 200);
+            continue;
+          }
+          delay = 10;
+          const request = json(next);
+          const reply = stop.signal.aborted
+            ? { failure: 'before', message: 'advance() stopped' }
+            : await perform(fetchImpl, request, stop.signal);
+          try {
+            await call('voting_host_reply', [channel, String(request.id), JSON.stringify(reply)]);
+          } catch (error) { hostError = error; break; }
+        }
+        // Never leave the driver running on the owner thread: later calls would queue behind it.
+        await finished;
+        if (hostError) throw hostError;
+        if (stopReason) throw stopReason;
+        return json(await run);
+      } finally {
+        cancel?.removeEventListener('abort', onCancel);
+        runs.delete(entry);
       }
-      return json(await run);
     },
     /**
      * The signing authority for `accountId`, re-derived from the app's mnemonic on
@@ -327,7 +373,15 @@ export async function createVoting(wallet, options) {
       await owned('signer_bind', [restored.signerToken, engine.generation, accountId]);
       return restored.signerToken;
     },
-    close: async () => { if (!closed) { closed = true; await owned('voting_close', [database]); } },
+    /** Stops any running advance(), waits for its driver to end, then closes the voting database. */
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      const running = [...runs];
+      for (const run of running) run.halt(failure('CLOSED', 'Voting closed during advance().'));
+      await Promise.all(running.map(run => run.finished));
+      await owned('voting_close', [database]);
+    },
   });
 }
 
