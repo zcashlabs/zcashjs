@@ -202,6 +202,13 @@ them into one. Then pass `proving: nativeProving({ directory })`. The native lib
 checks each file's length and SHA-256 when a proof needs it, and the parameters never
 pass through JavaScript.
 
+Give `downloadProvingParameters` a streaming `fetch` such as `expo/fetch`. Its chunks go
+straight to the file. React Native's default `fetch` cannot stream: it hands over each
+file whole (about 47 MB for the spend parameters) as base64 text, which is decoded and
+copied again, so the JavaScript heap peaks well above 100 MB, enough to end the app on a
+low-memory Android device. Its `signal` cancels the download with `ABORTED` and leaves no
+partial file.
+
 `nativeProving` and `downloadProvingParameters` are exported from every entry but work
 only on React Native. On Node and in browsers `downloadProvingParameters` fails with
 `RUNTIME_UNAVAILABLE`, and `nativeProving(...)` returns options without error, but a

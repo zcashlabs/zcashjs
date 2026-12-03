@@ -1,6 +1,7 @@
 // React Native proving parameters: files in an app directory, verified natively.
 import type { LocalProvingOptions, Op } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
+import { admitSignal, signalAborted } from '../abort.js';
 import { registerNativeProving, saplingAssets } from '../wallet/proving-assets.js';
 import { nativeTransport } from './platform.js';
 import { createStatelessBindings } from './native-glue.mjs';
@@ -14,6 +15,14 @@ type Files = ReturnType<typeof createStatelessBindings> & {
 };
 let files: Files | undefined;
 const native = () => files ??= createStatelessBindings(nativeTransport()) as Files;
+
+// An abort raises the SDK's ABORTED, not the platform's AbortError or fetch rejection (#303).
+const aborted = () => failure('ABORTED', 'proving', 'none', 'Proving parameter download aborted.');
+const abortedOr = (error: unknown, signal?: AbortSignal) =>
+  signal !== undefined && signalAborted.call(signal) ? aborted() : error;
+function checkpoint(signal?: AbortSignal) {
+  if (signal !== undefined && signalAborted.call(signal)) throw aborted();
+}
 
 function directoryPath(directory: unknown): string {
   if (typeof directory !== 'string' || !directory.startsWith('/') || directory.length > 4096
@@ -57,14 +66,18 @@ function discard(response: Response) {
 }
 
 /** Download missing or invalid Sapling parameters into `directory`, verifying each
- * natively before an atomic rename. Pass a streaming `fetch` (e.g. expo/fetch) to
- * avoid buffering ~48 MB; the default fetch is read with arrayBuffer(). An interrupted
+ * natively before an atomic rename. Pass a streaming `fetch` (e.g. expo/fetch): it hands
+ * the SDK chunks that go straight to the file. React Native's default fetch cannot stream
+ * and buffers each file (~47 MB for the spend parameters) through base64 (FileReader),
+ * a decoded copy and arrayBuffer(), well over 100 MB of JS heap at peak. An interrupted
  * download keeps its `.part` file and resumes from it with an HTTP range request when
  * the server supports one (otherwise it starts over); the whole file is verified. */
 export async function downloadProvingParameters(
   options: { directory: string; fetch?: typeof fetch; baseUrl?: string } & Op,
 ): Promise<void> {
   const directory = directoryPath(options?.directory);
+  const signal = options.signal;
+  admitSignal(signal);
   const fetcher = options.fetch ?? (globalThis as { fetch?: typeof fetch }).fetch;
   if (typeof fetcher !== 'function') throw invalidArgument();
   const base = options.baseUrl ?? 'https://download.z.cash/downloads/';
@@ -72,7 +85,7 @@ export async function downloadProvingParameters(
   const api = native();
   const integrity = (message: string) => failure('ASSET_INTEGRITY', 'proving', 'configure', message);
   for (const asset of saplingAssets) {
-    options.signal?.throwIfAborted();
+    checkpoint(signal);
     const target = `${directory}/${asset.assetId}`;
     const partial = `${target}.part`;
     if (await api.file_size(target) === asset.byteLength && await api.file_sha256(target) === asset.sha256) continue;
@@ -80,7 +93,7 @@ export async function downloadProvingParameters(
       credentials: 'omit',
       redirect: 'follow',
       ...(offset ? { headers: { range: `bytes=${offset}-` } } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
+      ...(signal ? { signal } : {}),
     });
     let written = 0;
     const write = async (chunk: Uint8Array) => {
@@ -115,7 +128,7 @@ export async function downloadProvingParameters(
         const reader = body.getReader();
         try {
           for (;;) {
-            options.signal?.throwIfAborted();
+            checkpoint(signal);
             const { done, value } = await reader.read();
             if (done) break;
             await write(value);
@@ -138,7 +151,7 @@ export async function downloadProvingParameters(
           await api.file_remove(partial);
         } catch { /* Report the download failure. */ }
       }
-      throw error;
+      throw abortedOr(error, signal);
     }
   }
 }

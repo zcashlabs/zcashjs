@@ -132,6 +132,16 @@ try {
     const failure = await code(sdk.downloadProvingParameters({ directory, fetch: server({ range: true }).fetch }));
     results.stalePart = { failure, files: readdirSync(directory).length };
   }
+  // Aborted while fetch is pending: its AbortError becomes ABORTED (#303); a non-signal is refused.
+  {
+    const directory = fresh(), controller = new AbortController();
+    const pending = (url, init) => new Promise((resolve, reject) => init.signal.addEventListener('abort',
+      () => reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }))));
+    const download = code(sdk.downloadProvingParameters({ directory, fetch: pending, signal: controller.signal }));
+    setTimeout(() => controller.abort(), 10);
+    results.fetchAborted = { failure: await download, files: readdirSync(directory).length };
+    results.badSignal = await code(sdk.downloadProvingParameters({ directory, fetch: pending, signal: {} }));
+  }
   // A corrupt file already on disk is replaced by a verified download.
   {
     const directory = fresh();

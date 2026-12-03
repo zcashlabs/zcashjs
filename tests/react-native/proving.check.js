@@ -28,7 +28,9 @@ test('React Native proving parameters download verified and fail closed', { time
   assert.deepEqual(results.http, { failure: 'ASSET_UNAVAILABLE', files: 0 });
   assert.deepEqual(results.cancelled.files, ['sapling-spend.params.part']);
   assert.equal(results.cancelled.part, 1 << 20);
-  assert.match(results.cancelled.failure, /AbortError|ABORTED/);
+  assert.equal(results.cancelled.failure, 'ABORTED');
+  assert.deepEqual(results.fetchAborted, { failure: 'ABORTED', files: 0 });
+  assert.equal(results.badSignal, 'INVALID_ARGUMENT');
   // Resumed from the .part with a range request; a server ignoring Range starts over (#285).
   assert.deepEqual(results.resumed, { requests: 2, ranges: [`sapling-spend.params ${1 << 20}`], valid: true, parts: 0 });
   assert.deepEqual(results.rangeIgnored, { requests: 2, ranges: 1, valid: true, parts: 0 });
