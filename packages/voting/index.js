@@ -19,6 +19,9 @@ function encodeArgs(args) {
     else if (v instanceof Uint8Array) { u32(3, v.length); chunks.push(v.slice()); }
     else throw failure('INVALID_ARGUMENT', `Engine argument ${i} is not a number, string or Uint8Array.`);
   });
+  return concat(chunks);
+}
+function concat(chunks) {
   const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
   let at = 0;
   for (const c of chunks) { out.set(c, at); at += c.length; }
@@ -63,6 +66,10 @@ function hexOf(field, value, length) {
 const unhex = text => Uint8Array.from(text.match(/../g) ?? [], b => parseInt(b, 16));
 const json = text => JSON.parse(text);
 
+// React Native's fetch follows redirects whatever `redirect` says, and its responses
+// have no `redirected`: a final URL other than the one requested gives it away.
+const redirected = (response, url) => response.redirected ?? (!!response.url && response.url !== url);
+
 /** `list`, a config field that must name at least one entry. */
 function entries(list, field) {
   if (!Array.isArray(list) || !list.length) throw failure('PROTOCOL_MISMATCH', `The voting config lists no ${field}.`);
@@ -78,40 +85,75 @@ async function bytesFrom(fetchImpl, url, signal) {
     if (signal?.aborted) throw failure('ABORTED', `${url}: request aborted.`, error);
     throw failure('TRANSPORT_ERROR', `${url}: ${error?.message ?? error}`, error);
   }
+  if (redirected(response, url)) throw failure('TRANSPORT_ERROR', `${url}: redirected.`);
   if (!response.ok) throw failure('TRANSPORT_ERROR', `${url}: HTTP ${response.status}`);
   return new Uint8Array(await response.arrayBuffer());
 }
 
-/** An AbortSignal that fires after `ms` (Hermes has no AbortSignal.timeout). */
-function timeout(ms) {
-  if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms);
-  const controller = new AbortController();
-  setTimeout(() => controller.abort(), ms);
-  return controller.signal;
+/** The body of `response`, or undefined past `limit` bytes, read no further than that. */
+async function boundedBody(response, limit, abort) {
+  if (Number(response.headers.get('content-length')) > limit) {
+    abort();
+    return undefined;
+  }
+  // React Native's fetch has no streams: there the whole body arrives at once.
+  const reader = response.body?.getReader?.();
+  if (!reader) {
+    const body = new Uint8Array(await response.arrayBuffer());
+    return body.length > limit ? undefined : body;
+  }
+  const chunks = [];
+  for (let size = 0; ;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > limit) {
+      abort();
+      reader.cancel().catch(() => {});
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  return concat(chunks);
 }
 
 /** Performs one request for the engine and reports how it ended. */
 async function perform(fetchImpl, request) {
-  let response;
+  // Aborts at the request's deadline; the timer is cleared however it ends (Hermes has
+  // no AbortSignal.timeout). setTimeout fires at once past 2^31-1 ms, so clamp to that.
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, Math.min(request.timeoutMs, 0x7fffffff));
   try {
-    response = await fetchImpl(request.url, {
-      method: request.method,
-      headers: request.headers,
-      ...(request.body ? { body: unhex(request.body) } : {}),
-      // The engine classifies redirects itself: never follow one.
-      redirect: 'manual',
-      signal: timeout(request.timeoutMs),
-    });
-  } catch (error) {
-    // fetch cannot say whether bytes left before it failed.
-    return { failure: 'after', message: String(error?.message ?? error) };
-  }
-  try {
-    const body = new Uint8Array(await response.arrayBuffer());
-    if (body.length > request.maxResponseBytes) return { failure: 'read', message: 'response body exceeds the limit' };
-    return { status: response.status, headers: [...response.headers.entries()], body: hex(body) };
-  } catch (error) {
-    return { failure: 'read', message: String(error?.message ?? error) };
+    let response;
+    try {
+      response = await fetchImpl(request.url, {
+        method: request.method,
+        headers: request.headers,
+        ...(request.body ? { body: unhex(request.body) } : {}),
+        // The engine classifies redirects itself: never follow one.
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+    } catch (error) {
+      // fetch cannot say whether bytes left before it failed.
+      return { failure: 'after', message: String(error?.message ?? error) };
+    }
+    // Browsers hide an unfollowed redirect (status 0, no headers) and React Native
+    // follows it regardless; neither leaves a 3xx the engine could classify.
+    if (response.type === 'opaqueredirect' || redirected(response, request.url)) {
+      abort();
+      return { failure: 'read', message: 'redirect: the platform hides or follows it' };
+    }
+    try {
+      const body = await boundedBody(response, request.maxResponseBytes, abort);
+      if (!body) return { failure: 'read', message: 'response body exceeds the limit' };
+      return { status: response.status, headers: [...response.headers.entries()], body: hex(body) };
+    } catch (error) {
+      return { failure: 'read', message: String(error?.message ?? error) };
+    }
+  } finally {
+    clearTimeout(timer);
   }
 }
 
