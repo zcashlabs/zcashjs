@@ -44,13 +44,12 @@ for (const [, name] of readFileSync(glue('wallet.mjs'), 'utf8').matchAll(/\bbind
 imported.delete('initSync');
 const ownerBound = [...imported].filter(name => !statelessNames.includes(name)).sort();
 const virtual = {
+  // Without the native package the SDK's RUNTIME_UNAVAILABLE error, naming the package to add,
+  // which catch-alls around native calls pass through (#302).
   '\0native-bindings': `import { createStatelessBindings } from ${JSON.stringify(nativeShim)};
+import { nativeTransport } from ${JSON.stringify(join(dist, 'runtime/platform.js'))};
 let bindings, selected;
-const transport = () => {
-  const native = selected ?? globalThis.__zakuraNative;
-  if (!native) throw new Error('RUNTIME_UNAVAILABLE');
-  return native;
-};
+const transport = () => selected ?? nativeTransport();
 const get = () => bindings ??= createStatelessBindings(transport());
 /** The engine for stateless calls when it is not the JSI module (runtime.engine). */
 export function useNativeTransport(native) {

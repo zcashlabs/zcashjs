@@ -40,6 +40,15 @@ export function invalidArgument(detail?: string): ZcashError {
     false, undefined, undefined, undefined, detail);
 }
 
+/**
+ * Rethrow the SDK's own RUNTIME_UNAVAILABLE: on React Native the native bindings report a
+ * missing native package with it, and a catch-all that maps native failures to
+ * INVALID_ARGUMENT must not blame the caller's input for it (#302).
+ */
+export function passUnavailable(error: unknown): void {
+  if (isZcashError(error) && error.code === 'RUNTIME_UNAVAILABLE') throw error;
+}
+
 /** Read a native tag without invoking accessors; contain foreign proxy failures. */
 export function errorTag(error: unknown): string | undefined {
   try {
