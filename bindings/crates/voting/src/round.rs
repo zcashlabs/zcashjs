@@ -6,12 +6,7 @@
 //! advertising a different key is refused rather than ignored.
 
 use serde::Deserialize;
-use zcash_voting::{
-    config::{
-        resolve_dynamic_voting_config, resolve_static_voting_config, ResolveVotingConfigOptions,
-    },
-    ProposalRosterEntry, RoundBinding,
-};
+use zcash_voting::{config::ResolveVotingConfigOptions, ProposalRosterEntry, RoundBinding};
 
 #[derive(Deserialize)]
 struct Response {
@@ -82,14 +77,12 @@ pub fn trusted_round(
     round_id: &str,
     round_json: &[u8],
 ) -> Result<TrustedRound, String> {
-    let resolved_static =
-        resolve_static_voting_config(source, static_bytes).map_err(|e| e.to_string())?;
-    let config = resolve_dynamic_voting_config(
-        resolved_static,
+    let (config, _) = crate::config::resolve(
+        source,
+        static_bytes,
         dynamic_bytes,
         ResolveVotingConfigOptions::default(),
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     let round = serde_json::from_slice::<Response>(round_json)
         .map_err(|e| format!("invalid round response: {e}"))?
         .round;

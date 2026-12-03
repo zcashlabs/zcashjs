@@ -1,4 +1,5 @@
 static: valargroup/token-holder-voting-config@1cdbfd3f29d2bd5a86f837934a34f04cf749239d stage/static-voting-config.json
 dynamic: valargroup/token-holder-voting-config@e56755afd71176a1769abb085837352203026a2b stage/dynamic-voting-config.json
 (the dynamic config at main adds round 4ead7e7a..., whose id is not a canonical Pallas element; zcash_voting rejects that whole document)
+noncanonical-round: the dynamic config above with its first two rounds, plus round 4ead7e7a... as served at https://voting.valargroup.dev/stage/dynamic-voting-config.json on 2026-12-03 (#160)
 round: GET https://stage.vote-chain-primary.valargroup.org/shielded-vote/v1/round/feb05137d34830ee7af826965b187bab1ee427f1db7af99df9bfade66331a72d on 2026-11-30 (auth_version 2; the live round ff8fff2b... uses auth_version 1, which zcash_voting skips)
