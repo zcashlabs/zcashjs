@@ -56,11 +56,32 @@ fn panic_message(_payload: &(dyn std::any::Any + Send)) -> String {
     "RUNTIME_PANIC".into()
 }
 
+/// Finishes its ticket once: with a result, or with RUNTIME_PANIC when dropped unfinished
+/// (a panic in the gRPC task holding it), so a waiter never blocks forever (#285).
+struct Finish(Option<Arc<Ticket>>);
+impl Finish {
+    fn call(mut self, bytes: Vec<u8>) {
+        if let Some(ticket) = self.0.take() {
+            ticket.finish(bytes);
+        }
+    }
+}
+impl Drop for Finish {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.0.take() {
+            ticket.finish(wire::fatal("RUNTIME_PANIC"));
+        }
+    }
+}
+
 /// Run a stateless function on the calling thread.
 pub fn run_stateless(name: &str, args: &Args) -> Vec<u8> {
+    // A panic must fail this call, never unwind into the C caller (#285).
     #[cfg(all(feature = "grpc", not(target_family = "wasm")))]
-    if let Some(result) = crate::grpc::stateless(name, args) {
-        return result;
+    match catch_unwind(AssertUnwindSafe(|| crate::grpc::stateless(name, args))) {
+        Ok(Some(result)) => return result,
+        Ok(None) => {}
+        Err(payload) => return wire::fatal(panic_message(&*payload)),
     }
     #[cfg(feature = "voting")]
     if let Ok(Some(outcome)) =
@@ -175,15 +196,19 @@ pub fn start(runtime: u64, name: String, args: Args) -> u64 {
     let ticket = Ticket::new();
     if runtime == 0 {
         // Network calls finish their ticket from the gRPC thread; the caller never blocks.
+        // A panic there (or here) drops `finish`, which then fails the ticket (#285).
+        let finish = Finish(Some(ticket.clone()));
         #[cfg(all(feature = "grpc", not(target_family = "wasm")))]
-        let deferred = {
-            let pending = ticket.clone();
-            crate::grpc::deferred(&name, &args, move |bytes| pending.finish(bytes)).is_ok()
+        let finish = match catch_unwind(AssertUnwindSafe(|| {
+            crate::grpc::deferred(&name, &args, move |bytes| finish.call(bytes))
+        })) {
+            Ok(Err(finish)) => Some(finish),
+            Ok(Ok(())) | Err(_) => None,
         };
         #[cfg(not(all(feature = "grpc", not(target_family = "wasm"))))]
-        let deferred = false;
-        if !deferred {
-            ticket.finish(run_stateless(&name, &args));
+        let finish = Some(move |bytes: Vec<u8>| finish.call(bytes));
+        if let Some(finish) = finish {
+            finish(run_stateless(&name, &args));
         }
     } else {
         let target = RUNTIMES
@@ -259,5 +284,32 @@ pub fn poll(id: u64) -> Vec<u8> {
             bytes
         }
         None => vec![wire::PENDING],
+    }
+}
+
+#[cfg(all(test, feature = "grpc", not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+
+    fn stateless(name: &str) -> Vec<u8> {
+        wait(start(0, name.into(), Args(Vec::new())))
+    }
+
+    /// A panic in a stateless gRPC entry, in `deferred` or in its gRPC task fails that
+    /// call with RUNTIME_PANIC; nothing unwinds into the caller or leaves it waiting (#285).
+    #[test]
+    fn a_panicking_call_fails_and_the_runtime_stays_usable() {
+        for name in ["__test_panic", "__test_panic_now", "__test_panic_task"] {
+            assert_eq!(stateless(name), wire::fatal("RUNTIME_PANIC"), "{name}");
+        }
+        assert_eq!(stateless("identity")[0], wire::OK);
+        // The gRPC thread outlived its task's panic: a later task runs and completes.
+        assert_eq!(stateless("__test_panic_task"), wire::fatal("RUNTIME_PANIC"));
+        // Calls that do not panic still finish exactly once, with their own result.
+        let next = Args(vec![Value::U32(u32::MAX)]);
+        assert_eq!(
+            wait(start(0, "grpc_next".into(), next)),
+            wire::error("CLOSED")
+        );
     }
 }
