@@ -114,6 +114,10 @@ only on React Native. On Node and in browsers `downloadProvingParameters` fails 
 proof made with them fails. Node and browser wallets use the bundled proving parameters; omit
 `proving` there.
 
+Cancellation works with React Native's own `AbortController` and `AbortSignal` (checked on
+React Native 0.88). On Node, an `AbortSignal` wrapped in a `Proxy` is refused with
+`INVALID_ARGUMENT` (detail `SIGNAL_PROXY`); pass the signal itself.
+
 The repository's [Expo example](https://github.com/zcashlabs/zcashjs/tree/main/examples/react-native)
 runs offline checks on a device: viewing keys, memory and encrypted wallets, and reopening.
 It builds against the repository checkout (`file:` dependencies and a locally built native
