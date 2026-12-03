@@ -136,6 +136,14 @@ function metadata(supplied: unknown): string | undefined {
 const abandoned = typeof FinalizationRegistry === 'function'
   ? new FinalizationRegistry<() => void>(release => release())
   : undefined;
+/**
+ * Without FinalizationRegistry (Hermes), a stream its caller stops pulling is cancelled once
+ * it has gone unread this long. The native deadlines time only waits for the server (and
+ * the mempool stream only until it opens), so a dropped iterator would otherwise keep its
+ * call and HTTP/2 stream open until the server ends it (#303).
+ */
+export const STREAM_IDLE_MS = 5 * 60 * 1000;
+const idle = () => failure('TIMEOUT', 'transport', 'none', 'Stream cancelled after 5 minutes unread.', true);
 
 const KIND_UNARY = 0;
 const KIND_STREAM = 1;
@@ -152,7 +160,21 @@ function messages(transport: NativeTransport, url: string, args: Args<string>, k
     busy = false;
   const buffered: Uint8Array[] = [];
   const onAbort = () => stop(aborted());
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  function disarm() {
+    if (idleTimer !== undefined) clearTimeout(idleTimer);
+    idleTimer = undefined;
+  }
+  function arm() {
+    if (abandoned || kind === KIND_UNARY || finished || stopped) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      stop(idle());
+    }, STREAM_IDLE_MS);
+    (idleTimer as { unref?: () => void }).unref?.();
+  }
   function release() {
+    disarm();
     try {
       if (args.signal) currentRemoveListener.call(args.signal, 'abort', onAbort);
     } catch { /* Best effort on a caller-owned signal. */ }
@@ -226,13 +248,14 @@ function messages(transport: NativeTransport, url: string, args: Args<string>, k
       if (finished) return { value: undefined, done: true };
       if (busy) throw invalidArgument();
       busy = true;
+      disarm();
       try {
         const result = await pull();
         if (result.done) {
           finished = true;
           call = undefined; // The native call released itself at its end.
           release();
-        }
+        } else arm();
         return result;
       } catch (error) {
         const outcome = stopped ?? (isZcashError(error) ? error : transportError());

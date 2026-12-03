@@ -387,6 +387,11 @@ remove `transportOptions.fetch`. A native request that a gRPC-Web-only server an
 fails with `PROTOCOL_MISMATCH` and `detail: 'GRPC_WEB_ENDPOINT'`: pass a streaming
 `fetch`.
 
+Finish or `return()` the light client's streams (a `for await` loop that ends or
+`break`s does this). Hermes has no `FinalizationRegistry`, so the SDK cannot notice a
+dropped iterator. Instead it cancels a native stream that has gone unread for 5 minutes,
+which closes its connection stream; reading it after that fails with `TIMEOUT`.
+
 ## Current limits
 
 The package is an experimental prerelease. Endpoint factories default to mainnet, but require an explicit provider endpoint (see [wallet defaults](wallet-runtime.md#defaults)). It has no managed artifact hosting, persistent secret vault, database backup API, remote proving integration, or concrete hardware signer integration. Node filesystem, OPFS and React Native storage can be [encrypted at rest](wallet-runtime.md#encrypt-storage-at-rest) with an application-supplied key; memory storage is not encrypted.

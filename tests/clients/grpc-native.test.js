@@ -165,3 +165,48 @@ test('invalid metadata and methods are refused before anything opens', async () 
   await assert.rejects(transport.unary({ method: 'GetBlockRange', request: new Uint8Array() }), { code: 'INVALID_ARGUMENT' });
   await assert.rejects(transport.unary({ method: 'GetLatestBlock', request: new Uint8Array(2048) }), { code: 'RESOURCE_LIMIT' });
 });
+
+// Hermes has no FinalizationRegistry: a stream nobody pulls from is cancelled once it has
+// gone unread for STREAM_IDLE_MS, so its native call and HTTP/2 stream close (#303).
+test('without FinalizationRegistry an unread stream is cancelled after the idle cap', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const script = `
+    delete globalThis.FinalizationRegistry;
+    const timers = new Map();
+    let nextTimer = 1;
+    globalThis.setTimeout = (callback, ms) => { const id = nextTimer++; timers.set(id, { callback, ms }); return id; };
+    globalThis.clearTimeout = id => timers.delete(id);
+    const { createGrpcNativeTransport, STREAM_IDLE_MS } = await import(${JSON.stringify(new URL('../../dist/src/clients/grpc-native.js', import.meta.url).href)});
+    const ok = bytes => { const b = new Uint8Array(6 + bytes.length); b[1] = 3; new DataView(b.buffer).setUint32(2, bytes.length, true); b.set(bytes, 6); return b; };
+    const log = [];
+    const native = {
+      call(runtime, name) { log.push(name); return name === 'grpc_open' ? Uint8Array.of(0, 1, 7, 0, 0, 0) : Uint8Array.of(0, 0); },
+      start(runtime, name) { log.push(name); return Promise.resolve(ok(Uint8Array.of(1, 0, 0, 0, 42))); },
+      createRuntime() { return 1; }, destroyRuntime() {},
+    };
+    const transport = createGrpcNativeTransport(native, 'http://127.0.0.1:1', { timeoutMs: 1500, limits: { messageBytes: 1024, totalBytes: 4096 } });
+    const pending = () => [...timers.values()].filter(timer => timer.ms === STREAM_IDLE_MS);
+    // A consumer that keeps pulling is never cut off; its timer is re-armed per pull.
+    const kept = transport.stream({ method: 'GetMempoolStream', request: new Uint8Array() })[Symbol.asyncIterator]();
+    for (let i = 0; i < 3; i++) await kept.next();
+    if (pending().length !== 1) throw Error('one idle timer per unread stream: ' + pending().length);
+    await kept.return();
+    if (pending().length !== 0 || log.filter(name => name === 'grpc_cancel').length !== 1) throw Error('return() disarms');
+    // A dropped stream: the idle timer cancels its native call, and a late pull reports it.
+    const dropped = transport.stream({ method: 'GetMempoolStream', request: new Uint8Array() })[Symbol.asyncIterator]();
+    await dropped.next();
+    const [timer] = pending();
+    timer.callback();
+    if (log.at(-1) !== 'grpc_cancel') throw Error('idle stream not cancelled: ' + log);
+    let late;
+    try { await dropped.next(); } catch (error) { late = error; }
+    if (late?.code !== 'TIMEOUT') throw Error('late pull: ' + (late?.code ?? 'resolved'));
+    // Unary calls are bounded natively and never armed.
+    timers.clear();
+    await createGrpcNativeTransport({ ...native, start: () => Promise.resolve(Uint8Array.of(0, 0)) }, 'http://127.0.0.1:1',
+      { timeoutMs: 1500, limits: { messageBytes: 1024, totalBytes: 4096 } }).unary({ method: 'GetLatestBlock', request: new Uint8Array() }).catch(() => {});
+    if (pending().length !== 0) throw Error('unary armed an idle timer');
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+});
