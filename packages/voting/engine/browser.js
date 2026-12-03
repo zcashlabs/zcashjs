@@ -11,6 +11,8 @@
 import { engineError, failureLatch } from './failure.js';
 import { declaredMemory, sharedMemory } from './abi.js';
 
+const closedError = () => engineError('CLOSED', 'voting engine closed');
+
 const once = (target, label) => new Promise((resolve, reject) => {
   target.onmessage = ({ data }) => {
     if (data.type === 'ready') resolve();
@@ -97,7 +99,7 @@ export async function createEngine(options) {
     } else spawn(event);
   };
   const open = () => {
-    if (closed) throw new Error('voting engine closed');
+    if (closed) throw closedError();
     latch.check();
   };
   return Object.freeze({
@@ -119,7 +121,7 @@ export async function createEngine(options) {
     async close() {
       closed = true;
       stop();
-      for (const call of pending.values()) call.reject(new Error('voting engine closed'));
+      for (const call of pending.values()) call.reject(closedError());
       pending.clear();
     },
   });
