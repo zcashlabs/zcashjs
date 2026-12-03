@@ -45,3 +45,8 @@ export async function checkPrivately(endpoint: string, storage: WalletStorage, t
   [Platforms](platforms.md)).
 - Valar Group publishes production (mainnet) servers only. Testnet and Regtest wallets
   have no public PIR server.
+- PIR hides which record the wallet asks for, not that this device asked or when. The
+  server sees the device's address and the timing of each query. To hide the address,
+  pass a `pir.fetch` that goes through Tor or a proxy you trust, and one that sends no
+  cookies (`credentials: 'omit'`), so queries cannot be linked through a cookie jar. A
+  proxy sees what the server sees; it hides the address only from the server.

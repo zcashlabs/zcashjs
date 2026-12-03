@@ -142,11 +142,30 @@ fn a_round_is_resolved_registered_balloted_and_driven_through_the_native_runtime
             polls
         })
     };
+    // The hotkey secret travels as bytes, before the context; never as text in it (#300).
+    let secret = hex::decode(hotkey["secret"].as_str().unwrap()).unwrap();
+    let advance_args = |context: &str| {
+        let mut args = round_args(s(context));
+        args.insert(7, b(&secret));
+        args
+    };
+    assert_eq!(
+        call(
+            runtime,
+            "voting_advance",
+            &advance_args(&format!(
+                r#"{{"channel":"native-test","hotkeySecret":"{}"}}"#,
+                hex::encode(&secret)
+            )),
+        )
+        .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
     let report = json(
         call(
             runtime,
             "voting_advance",
-            &round_args(s(r#"{"channel":"native-test"}"#)),
+            &advance_args(r#"{"channel":"native-test"}"#),
         )
         .unwrap(),
     );

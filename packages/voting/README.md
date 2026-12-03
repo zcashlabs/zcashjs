@@ -97,7 +97,8 @@ ballots are taken only while it is `ACTIVE` and before `voteEndTime`. `ballot` r
 empty `choices` (skip a proposal with `option: null`) or a closed round. After voting ends, `advance` returns
 `{ quiescence: { kind: 'round_closed', status, unmet? } }`.
 
-`eligibility` resolves `{ eligible: false }` with zero counts when the account has no spendable notes at the snapshot.
+`eligibility` resolves `{ eligible: false }` with zero counts when the account has no spendable notes at the snapshot
+(or too few to reach the minimum weight); `setupBundles` rejects with `NOT_ELIGIBLE` for it.
 `signer(accountId, mnemonic, passphrase?)` takes the mnemonic and passphrase as strings or UTF-8 `Uint8Array`s.
 
 `openRounds({ signal?, nowSeconds? })` fetches the vote chain's round list (`/shielded-vote/v1/rounds`) once and returns
@@ -137,12 +138,20 @@ Errors carry a `code`:
 | `NETWORK_MISMATCH` | `options.network` is not the wallet's network; or, from `resolveAnchor`, the PIR fleet serves another network. |
 | `RUNTIME_UNAVAILABLE` | No voting engine: the wallet is not on one, it was built without voting, or `options.engine` is missing. From `createEngine`: no cross-origin isolation, an unbundled worker, a module that is not the voting engine, or an ABI mismatch. |
 | `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error (the message names the URL and status). |
-| `STORAGE_ERROR` | From `createEngine` in a browser: the OPFS directory could not be opened. |
+| `STORAGE_ERROR` | The voting database is encrypted with another key than the wallet's; from `createEngine` in a browser, the OPFS directory could not be opened. |
+| `STORAGE_BUSY` | The voting database is open in another owner. |
+| `RESOURCE_LIMIT` | Too many engine calls or runtimes open; retry later. |
 | `ABORTED` | A `signal` aborted the call. |
 | `CLOSED` | Voting, the wallet or the engine was closed. |
+| `NOT_ELIGIBLE` | From `setupBundles`: no spendable notes at the snapshot, or too few for the minimum weight. |
 | `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked; later calls on that runtime fail with `DOMAIN_INVALID`. |
+| `DOMAIN_INVALID` | React Native: a call on a runtime that panicked earlier. |
 | `VOTING_FAILED` | Any other engine failure; the message is the engine's text. |
+
+The codes are the same on every platform. Any other engine code is reported as the documented code it means (or
+`VOTING_FAILED`), with the engine's own as `error.engineCode`. `close()` resolves even when the wallet (which closes its
+voting database) or the engine closed first.
 
 `signer()` runs on the wallet's key authority and can also reject with the wallet's own codes.
 
@@ -242,6 +251,9 @@ dry-run command and never broadcasts.
 
 - The static config is pinned by its SHA-256 checksum (unless `allowUnpinnedConfig` is set); each round's election key must be signed by a key it names.
 - Vote-chain round metadata supplies the snapshot height and roots; a server advertising an election key the
-  config did not sign is refused.
+  config did not sign is refused. A round's `status` and `voteEndTime` are the vote server's, unsigned: a dishonest
+  server can show an open round as closed or the reverse.
+- Requests carry no cookies (`credentials: 'omit'`) or referrer. Servers still see the device's address and timing;
+  route `fetch` through Tor or a proxy to hide it.
 - The hotkey secret is app-owned, like a mnemonic. Delegation is signed by the wallet's own key authority for the
   account; no spending key leaves the engine.

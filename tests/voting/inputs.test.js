@@ -169,7 +169,8 @@ test('createVoting refuses options.network for a wallet on another network (#211
 
 test('eligibility() reports an account without notes as not eligible; signer() takes a string or UTF-8 bytes (#213)', async () => {
   const failed = message => () => { const out = ok(message); out[0] = 1; return out; };
-  const none = await createVoting(wallet, options(scripted({ voting_eligibility: failed('no spendable voting notes at snapshot height 7') })));
+  // The engine's NOT_ELIGIBLE code, not its message text (#300).
+  const none = await createVoting(wallet, options(scripted({ voting_eligibility: failed('NOT_ELIGIBLE: no spendable voting notes at snapshot height 7') })));
   assert.deepEqual(await none.eligibility(roundId, { accountId: 'a', treeState: Uint8Array.of(1) }), { distinctNotes: 0,
     eligibleWeightZatoshi: 0, eligible: false, skippedSuffixBundles: 0, skippedSuffixNotes: 0, skippedSuffixValueZatoshi: 0 });
   const other = await createVoting(wallet, options(scripted({ voting_eligibility: failed('wallet is not synced to voting snapshot height 7') })));
