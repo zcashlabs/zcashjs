@@ -33,9 +33,6 @@
     "cpp",
     "include",
     "ios",
-    "android/build.gradle",
-    "android/CMakeLists.txt",
-    "android/src",
     "native-build.json",
     "licenses"
   ],
@@ -50,9 +47,6 @@
     "name": "ZakuraNativeSpec",
     "type": "modules",
     "jsSrcsDir": "src",
-    "android": {
-      "javaPackageName": "com.zcashlabs.zakuranative"
-    },
     "ios": {
       "modulesProvider": {
         "NativeZakura": "ZakuraModuleProvider",

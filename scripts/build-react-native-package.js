@@ -158,7 +158,8 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
         // Everything but package.json is packages/react-native's, copied as it is now.
         const source = join(base, NATIVE_PACKAGES[0].dir);
         for (const entry of readdirSync(pkg)) if (entry !== 'package.json') rmSync(join(pkg, entry), { recursive: true, force: true });
-        for (const path of packageSources(source)) {
+        // A package for one platform takes only what its `files` name: not the other's glue.
+        for (const path of packageSources(source, JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).files)) {
           mkdirSync(dirname(join(pkg, path)), { recursive: true });
           cpSync(join(source, path), join(pkg, path));
         }

@@ -144,7 +144,11 @@ among the outputs:
 | voting | `packages/react-native-voting` | `packages/react-native-voting-android` | `packages/react-native-voting-ios` |
 
 Only `packages/react-native` has committed sources. The other directories commit only
-their `package.json`; the script copies everything else from `packages/react-native`.
+their `package.json`; the script copies everything else their `files` name from
+`packages/react-native`. A package for one platform leaves out the other platform's
+glue (the podspec and Objective-C++, or the Gradle, CMake and Java files) and its
+section of `codegenConfig`, so that platform's codegen never generates the module twice
+when an app has both `-android` and `-ios`.
 
 The script strips the libraries it packs with `llvm-strip` (`LLVM_STRIP`, `llvm-strip`
 on `PATH`, the NDK's, or Rust's from `rustup component add llvm-tools`). iOS archives

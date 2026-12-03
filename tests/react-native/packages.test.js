@@ -79,7 +79,17 @@ test('a companion peer pin on another SDK version is refused', () => {
     refused('packages/react-native-voting-android', native => { native.name = '@zcashlabs/zcash.js-native-android'; },
       /react-native-voting-android name/);
     refused('packages/react-native-android', native => { native.peerDependencies['react-native'] = '>=0.78.0'; },
-      /react-native-android\/package.json must match packages\/react-native/);
+      /react-native-android\/package.json must match packages\/react-native for android only/);
+    // A package for one platform has only that platform's codegen and glue (#292).
+    for (const [path, platform, other] of [['packages/react-native-android', 'android', 'ios'], ['packages/react-native-voting-ios', 'ios', 'android']]) {
+      assert.deepEqual(Object.keys(manifest(path).codegenConfig).filter(key => ['android', 'ios'].includes(key)), [platform]);
+      assert.deepEqual(manifest(path).codegenConfig[platform], manifest('packages/react-native').codegenConfig[platform]);
+      refused(path, native => { native.codegenConfig[other] = manifest('packages/react-native').codegenConfig[other]; },
+        new RegExp(`${path}/package.json must match packages/react-native for ${platform} only`));
+      refused(path, native => { native.files = manifest('packages/react-native').files; }, /must match packages\/react-native for/);
+    }
+    assert.ok(!manifest('packages/react-native-android').files.includes('ios'));
+    assert.ok(!manifest('packages/react-native-ios').files.some(entry => entry.startsWith('android')));
     refused('.', sdk => { delete sdk.peerDependencies['@zcashlabs/zcash.js-native-voting-ios']; },
       /the SDK's peer pin on @zcashlabs\/zcash.js-native-voting-ios/);
     refused('packages/voting', voting => { delete voting.peerDependenciesMeta['@zcashlabs/zcash.js-native-voting-android']; },
@@ -309,8 +319,15 @@ test('one run assembles the package for both platforms and one per platform, fro
     assert.ok(!files.some(path => path.startsWith('ios/ZakuraNative.xcframework')));
     assert.ok(packed(iosOnly).includes('ios/ZakuraNative.xcframework/ios-arm64/libzcashjs_bindings_native.a'));
     assert.ok(!packed(iosOnly).some(path => path.startsWith('android/src/main/jniLibs')));
+    // Each leaves out the other platform's glue too (#292): -android has no podspec or
+    // Objective-C++, -ios no Gradle, CMake or Java.
+    const shared = packed(wallet).filter(path => !path.startsWith('android/src/main/jniLibs') && !path.startsWith('ios/ZakuraNative.xcframework'));
     assert.deepEqual(files.filter(path => !path.startsWith('android/src/main/jniLibs')),
-      packed(wallet).filter(path => !path.startsWith('android/src/main/jniLibs') && !path.startsWith('ios/ZakuraNative.xcframework')));
+      shared.filter(path => path !== 'ZakuraNative.podspec' && !path.startsWith('ios/')));
+    assert.deepEqual(packed(iosOnly).filter(path => !path.startsWith('ios/ZakuraNative.xcframework')),
+      shared.filter(path => !path.startsWith('android/')));
+    assert.ok(shared.includes('ZakuraNative.podspec') && shared.includes('android/CMakeLists.txt') && shared.includes('cpp/ZakuraJsi.cpp'));
+    for (const pkg of [androidOnly, iosOnly]) assert.ok(!existsSync(join(pkg, pkg === iosOnly ? 'android' : 'ios')), pkg);
     for (const platform of ['android', 'ios']) assert.equal(checkReactNativePackage({ base, platform }).platform, platform);
     // A platform package holds only its own platform.
     cpSync(join(wallet, 'ios'), join(androidOnly, 'ios'), { recursive: true });

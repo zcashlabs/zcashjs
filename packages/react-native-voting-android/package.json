@@ -28,11 +28,9 @@
     "README.md",
     "app.plugin.js",
     "react-native.config.js",
-    "ZakuraNative.podspec",
     "src",
     "cpp",
     "include",
-    "ios",
     "android/build.gradle",
     "android/CMakeLists.txt",
     "android/src",
@@ -52,12 +50,6 @@
     "jsSrcsDir": "src",
     "android": {
       "javaPackageName": "com.zcashlabs.zakuranative"
-    },
-    "ios": {
-      "modulesProvider": {
-        "NativeZakura": "ZakuraModuleProvider",
-        "NativeZakuraStorage": "ZakuraStorage"
-      }
     }
   }
 }

@@ -108,20 +108,45 @@ export function verifyMobileBuild(output, { revision, variant }) {
   return receipt;
 }
 
+// The other platform's glue that a package for one platform leaves out of
+// packages/react-native's `files` (#292): Android's Gradle and CMake builds and Java
+// module, or iOS's podspec and Objective-C++ (with the privacy manifest). cpp/,
+// include/ and the JavaScript are shared.
+export const PLATFORM_GLUE = {
+  android: ['android/build.gradle', 'android/CMakeLists.txt', 'android/src'],
+  ios: ['ZakuraNative.podspec', 'ios'],
+};
+
+/**
+ * packages/react-native's manifest as a package for one platform has it: `files` without
+ * the other platform's glue and `codegenConfig` without its section, so the other
+ * platform's codegen never sees the package (no duplicate iOS module provider beside
+ * -native-ios, #292).
+ */
+export function platformManifest(manifest, platform = 'all') {
+  if (platform === 'all') return manifest;
+  assert.ok(Object.hasOwn(PLATFORM_GLUE, platform), `unknown platform ${platform}`);
+  const other = platform === 'android' ? 'ios' : 'android';
+  const { [other]: _, ...codegenConfig } = manifest.codegenConfig ?? {};
+  return { ...manifest, files: manifest.files.filter(entry => !PLATFORM_GLUE[other].includes(entry)), codegenConfig };
+}
+
 /**
  * The companion packages publish in lockstep with the SDK: same version, registry and
  * tag, and exact peer pins on it; the SDK's optional peers on the native packages pin
  * the same version. The six native packages (the wallet and its voting build, each for
  * both platforms or for one: packages/react-native[-voting][-android|-ios]) are
  * assembled from packages/react-native's sources: everything but their name,
- * description, repository directory and prepack flags matches. Returns the SDK version.
+ * description, repository directory and prepack flags matches, except that a package for
+ * one platform leaves out the other's files and codegen (platformManifest). Returns the
+ * SDK version.
  */
 export function checkCompanionPackages(base = root) {
   const read = path => JSON.parse(readFileSync(join(base, path, 'package.json'), 'utf8'));
   const sdk = read('.');
   const natives = ['', '-voting'].flatMap(variant => ['', '-android', '-ios'].map(platform => ({
     dir: `packages/react-native${variant}${platform}`, name: `@zcashlabs/zcash.js-native${variant}${platform}`,
-    flags: `${variant && ' --variant voting'}${platform && ` --platform ${platform.slice(1)}`}`,
+    flags: `${variant && ' --variant voting'}${platform && ` --platform ${platform.slice(1)}`}`, platform: platform.slice(1) || 'all',
   })));
   const votingNatives = natives.filter(({ name }) => name.includes('-voting')).map(({ name }) => name);
   for (const [path, peers] of [...natives.map(({ dir }) => [dir, ['@zcashlabs/zcash.js']]),
@@ -143,9 +168,10 @@ export function checkCompanionPackages(base = root) {
   const shared = manifest => Object.fromEntries(Object.entries(manifest)
     .filter(([key]) => !['name', 'description', 'repository', 'scripts'].includes(key)));
   for (const [index, [dir, manifest]] of copies.entries()) {
-    const { name, flags } = natives[index + 1];
+    const { name, flags, platform } = natives[index + 1];
     assert.equal(manifest.name, name, `${dir} name`);
-    assert.deepEqual(shared(manifest), shared(source[1]), `${dir}/package.json must match packages/react-native`);
+    assert.deepEqual(shared(manifest), shared(platformManifest(source[1], platform)),
+      `${dir}/package.json must match packages/react-native${platform === 'all' ? '' : ` for ${platform} only`}`);
     assert.deepEqual(manifest.repository, { ...source[1].repository, directory: dir }, `${dir} repository`);
     assert.deepEqual(manifest.scripts, { ...source[1].scripts, prepack: `${source[1].scripts.prepack}${flags}` }, `${dir} prepack`);
   }

@@ -54,12 +54,12 @@ const files = (dir, base = dir) => readdirSync(dir).flatMap(name => {
 });
 
 /**
- * The package's own files (its `files` and LICENSE) without the native libraries and
- * what is generated with them: the files every other native package copies from
- * packages/react-native.
+ * The package's own files (its `files`, or the `entries` given, and LICENSE) without the
+ * native libraries and what is generated with them: the files every other native
+ * package copies from packages/react-native (a package for one platform, only those its
+ * own `files` name).
  */
-export function packageSources(pkg) {
-  const { files: entries } = JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8'));
+export function packageSources(pkg, entries = JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).files) {
   const native = Object.values(PLATFORMS).map(({ package: dir }) => dir);
   return ['LICENSE', ...entries.filter(entry => !GENERATED.includes(entry))]
     .flatMap(entry => !existsSync(join(pkg, entry)) ? []
@@ -361,7 +361,8 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
   if (dir !== NATIVE_PACKAGES[0].dir) {
     // Every other package is packages/react-native's code: every file as it has it now.
     const source = join(base, NATIVE_PACKAGES[0].dir);
-    const sources = packageSources(source);
+    // A package for one platform: only the files its `files` name (no other platform's glue).
+    const sources = packageSources(source, JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).files);
     assert.deepEqual(packageSources(pkg), sources, `${dir} does not hold packages/react-native's files; ${hint}`);
     for (const path of sources) {
       assert.ok(readFileSync(join(pkg, path)).equals(readFileSync(join(source, path))),
