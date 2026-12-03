@@ -8,7 +8,7 @@
     "android": { "package": "com.zcashlabs.zcashjs.example" },
     "plugins": [
       "@zcashlabs/zcash.js-native",
-      ["expo-build-properties", { "ios": { "deploymentTarget": "15.1" }, "android": { "minSdkVersion": 24 } }]
+      ["expo-build-properties", { "android": { "minSdkVersion": 24 } }]
     ]
   }
 }
