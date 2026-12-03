@@ -1,4 +1,5 @@
-// WASI preview1 over node:fs for the voting engine (wasm32-wasip1-threads).
+// WASI preview1 over node:fs for the voting engine (wasm32-wasip1-threads), and each engine
+// thread's instance over it.
 //
 // The engine sees one directory, `root`, as `/`. Every thread of the engine has its
 // own instance of these imports; what they must agree on lives in shared memory:
@@ -209,4 +210,22 @@ export function wasiImports(memory, root, shared) {
     proc_exit: code => { throw new Error(`voting engine exited (${code})`); },
     sched_yield: () => 0,
   };
+}
+
+/**
+ * Instantiates one thread's copy of the engine over the shared memory. `spawn` starts
+ * an engine thread; it always runs on the main thread (see createEngine in node.js).
+ */
+export function instantiate({ module, memory, root, shared, threads }, spawn) {
+  return new WebAssembly.Instance(module, {
+    env: { memory },
+    wasi_snapshot_preview1: wasiImports(memory, root, shared),
+    wasi: {
+      'thread-spawn': arg => {
+        const tid = Atomics.add(new Int32Array(threads), 0, 1) + 1;
+        spawn(tid, arg);
+        return tid;
+      },
+    },
+  });
 }
