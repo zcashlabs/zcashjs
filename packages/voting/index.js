@@ -219,6 +219,26 @@ async function perform(fetchImpl, request, signal) {
 const instance = `${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`;
 let runCount = 0;
 
+// The built-in networks' genesis blocks (the SDK's network presets): how a wallet's network is
+// told apart, since the SDK's Network is an opaque { identity, genesisHash }.
+const GENESIS = {
+  '00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08': 'mainnet',
+  '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38': 'testnet',
+};
+/**
+ * Refuses `network` for a wallet on another chain (#211): mainnet and testnet wallets are known by
+ * their genesis block, and any other (custom) network is never mainnet.
+ */
+function checkNetwork(wallet, network) {
+  const genesis = wallet.network?.genesisHash;
+  if (typeof genesis !== 'string') throw invalid('wallet has no network: pass the WalletClient voting runs on.');
+  const walletNetwork = GENESIS[genesis];
+  if (walletNetwork ? walletNetwork !== network : network === 'mainnet') {
+    throw failure('NETWORK_MISMATCH', `options.network is ${network}, but the wallet is on `
+      + `${walletNetwork ?? `a custom network (${wallet.network.identity})`}.`);
+  }
+}
+
 export async function createVoting(wallet, options) {
   const engine = wallet?.[ENGINE];
   if (!engine) {
@@ -246,6 +266,7 @@ export async function createVoting(wallet, options) {
   if (path !== undefined && typeof path !== 'string') throw invalid('options.path must be a string.');
   if (typeof walletId !== 'string' || !walletId) throw invalid('options.walletId must be a non-empty string.');
   if (typeof fetchImpl !== 'function') throw invalid('options.fetch must be a function.');
+  checkNetwork(wallet, network);
   // Every call is asynchronous: in browsers the engine lives in a worker.
   const call = async (name, args) => decodeResult(await transport.start(0, name, encodeArgs(args)));
   const identity = json(await call('identity', []));

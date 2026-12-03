@@ -14,6 +14,10 @@ export interface VotingOptions {
    * For development only. Default `false`.
    */
   allowUnpinnedConfig?: boolean;
+  /**
+   * The wallet's network: createVoting rejects with `NETWORK_MISMATCH` when the wallet is on
+   * another one (a custom wallet network is never `mainnet`).
+   */
   network: 'mainnet' | 'testnet' | 'regtest';
   /**
    * Voting database file. Defaults to `voting.db` in the wallet's directory, which

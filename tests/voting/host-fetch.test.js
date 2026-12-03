@@ -4,6 +4,8 @@ import test from 'node:test';
 import { createVoting } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+// The wallet's network: the SDK's testnet preset, known by its genesis block (#211).
+const TESTNET = { identity: 'zcash-testnet', genesisHash: '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38' };
 // A static config source pinned by its checksum (#189); the scripted engines never check it.
 const CONFIG = `https://config.invalid/static.json?checksum=sha256:${'0'.repeat(64)}`;
 const encoder = new TextEncoder();
@@ -46,7 +48,7 @@ async function serve(answer, request = {}) {
   const engine = { start: async (_runtime, name, args) => answers[name](args) };
   const fetch = async (url, init) => url.startsWith('https://helper.invalid')
     ? answer(init) : { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) };
-  const voting = await createVoting({ [ENGINE]: { runtime: 1, generation: 1 } }, { engine,
+  const voting = await createVoting({ [ENGINE]: { runtime: 1, generation: 1 }, network: TESTNET }, { engine,
     config: CONFIG, network: 'testnet', walletId: 'w', fetch });
   await voting.advance('aa'.repeat(32));
   return settled;

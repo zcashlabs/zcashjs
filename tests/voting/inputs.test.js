@@ -5,6 +5,8 @@ import test from 'node:test';
 import { createVoting } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+// The wallet's network: the SDK's testnet preset, known by its genesis block (#211).
+const TESTNET = { identity: 'zcash-testnet', genesisHash: '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38' };
 // A static config source pinned by its checksum (#189); the scripted engines never check it.
 const CONFIG = `https://config.invalid/static.json?checksum=sha256:${'0'.repeat(64)}`;
 const encoder = new TextEncoder();
@@ -34,7 +36,7 @@ function scripted(overrides = {}) {
   return { calls, start: async (_runtime, name) => { calls.push(name); return answers[name](); } };
 }
 const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
-const wallet = { [ENGINE]: { runtime: 1, generation: 1 } };
+const wallet = { [ENGINE]: { runtime: 1, generation: 1 }, network: TESTNET };
 const options = engine => ({ engine, config: CONFIG, network: 'testnet', walletId: 'w', fetch });
 const roundId = 'aa'.repeat(32);
 
@@ -145,4 +147,20 @@ test('malformed engine JSON, a refused path and a closed instance say what happe
   const voting = await createVoting(wallet, options(scripted()));
   await voting.close();
   assert.throws(() => voting.rounds(), { code: 'CLOSED', message: /closed.*createVoting/ });
+});
+
+test('createVoting refuses options.network for a wallet on another network (#211)', async () => {
+  const engine = scripted();
+  const mainnet = { [ENGINE]: wallet[ENGINE], network: { identity: 'zcash-mainnet',
+    genesisHash: '00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08' } };
+  const custom = { [ENGINE]: wallet[ENGINE], network: { identity: 'local-regtest', genesisHash: 'ab'.repeat(32) } };
+  const mismatch = { code: 'NETWORK_MISMATCH', message: /options\.network/ };
+  await assert.rejects(createVoting(wallet, { ...options(engine), network: 'mainnet' }), mismatch);
+  await assert.rejects(createVoting(wallet, { ...options(engine), network: 'regtest' }), mismatch);
+  await assert.rejects(createVoting(mainnet, { ...options(engine), network: 'testnet' }), mismatch);
+  await assert.rejects(createVoting(custom, { ...options(engine), network: 'mainnet' }), mismatch);
+  await assert.rejects(createVoting({ [ENGINE]: wallet[ENGINE] }, options(engine)), { code: 'INVALID_ARGUMENT', message: /wallet/ });
+  assert.deepEqual(engine.calls, []);
+  await createVoting(mainnet, { ...options(engine), network: 'mainnet' });
+  await createVoting(custom, { ...options(engine), network: 'regtest' });
 });
