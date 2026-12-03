@@ -119,6 +119,15 @@ the SHA-256 of its exact bytes, for example `curl -fsS <static config URL> | sha
 `advance(roundId, { nowSeconds })` runs the driver as if the time were `nowSeconds` (Unix seconds) instead of
 the system clock, which decides the round's phase; omit it outside tests.
 
+`advance(roundId, { onProgress })` calls `onProgress` with the driver's events as the run goes (steps, proof start and
+progress, plan tallies), then once with `{ kind: 'quiescence' }`; `maxProofConcurrency` (1 to 15, default 1) is how many
+vote proofs it proves at once, about 220 MB each. A run is durable: after a suspend or kill, the next `advance` continues.
+On app start and on every return to the foreground, `advance` each round in progress until it needs the voter or ends
+with `no_work_left`. `background_share_work_only` means only helper shares are left: `trackShares(roundId)` runs one pass
+of that work and returns `next_delay_seconds` until the next. The developer guide's voting chapter lists what to do for
+every `quiescence.kind`, proof costs, and how to schedule share passes on React Native (AppState, iOS
+`BGTaskScheduler`, Android `WorkManager`).
+
 `advance(roundId, { signal })` rejects with `ABORTED` once the driver has stopped. `close()` stops running
 `advance()` calls (they reject with `CLOSED`), waits for every call in flight, then closes the voting database;
 calls still waiting when it runs, and later calls, reject with `CLOSED`. The `signal`

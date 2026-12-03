@@ -4,6 +4,7 @@
 pub mod builder;
 pub mod config;
 pub mod drive;
+pub mod progress;
 pub mod round;
 pub mod route;
 pub mod session;

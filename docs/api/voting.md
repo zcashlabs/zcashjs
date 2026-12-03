@@ -341,9 +341,11 @@ with bytes, clear them after the call.
 
 `advance(roundId, options)` runs the round's driver in the engine until it has nothing
 more to do, performing its network requests meanwhile. It returns a report;
-`report.quiescence.kind` says why it stopped, for example `needs_ballot`,
-`needs_bundle_setup`, `needs_delegation_signatures`, `no_work_left` or `chain_terminal`.
-Call it again later to make progress, for example when the round enters a new phase.
+`report.quiescence.kind` says why it stopped (see
+[What to do after a run](#what-to-do-after-a-run)). Call it again later to make progress,
+for example when the round enters a new phase. `onProgress` reports the run as it goes
+([Progress](#progress)), and `trackShares` finishes what the driver leaves to a timer
+([Delayed share work](#delayed-share-work)).
 
 Once voting has ended (status past `ACTIVE`, or `voteEndTime` reached), the app can no
 longer act: `advance` returns `{ quiescence: { kind: 'round_closed', status, unmet? } }`,
@@ -372,6 +374,178 @@ waiting (on a round fetch, say) when it runs, and later calls, reject with `CLOS
 Calling `close()` again returns the first call's promise. Closing the wallet closes its
 voting database too; `voting.close()` after that (or after the engine closed) still
 resolves.
+
+### What to do after a run
+
+`report.quiescence.kind` is every reason a run stops. The fields named in brackets are on
+`report.quiescence`.
+
+| `kind` | What it means | What the app does |
+| --- | --- | --- |
+| `needs_ballot` | Proposals without a decision (`open_proposals`), or recorded choices for proposals the round no longer lists (`unrostered_intents`). | Ask the voter, call `ballot()`, then `advance()` again. |
+| `needs_bundle_setup` | The account's notes are not split into bundles yet. | `setupBundles()` (the wallet synced to the snapshot), then `advance()` with `delegation`. |
+| `needs_delegation_signatures` | Bundles (`bundles`) wait for a signature the driver cannot make itself. | `advance()` again with `delegation` (a `signerToken` from `signer()`). |
+| `background_share_work_only` | The vote is cast; only helper shares (`shares`) a helper accepted, or may hold, remain. They finish by confirmation polling, which `advance()` never does. | Call `trackShares()` on a timer (see [Delayed share work](#delayed-share-work)). Nothing for the voter to do. |
+| `no_work_left` | Nothing is owed for this round. | Stop driving it. |
+| `round_closed` | Voting has ended (status past `ACTIVE`, or `voteEndTime` reached); `unmet` is what the driver would otherwise have asked for. | Stop asking the voter. Keep calling `trackShares()` until vote end while shares are unconfirmed. |
+| `failures` | Every remaining step belongs to a bundle a failure skipped this run (`report.failures`, `report.skipped_bundles`). | Show the failure; `advance()` again later (on the next foreground or after a backoff, say a minute). A run starts every bundle afresh. |
+| `chain_recovery_stalled` | A submission's recovery ended without a result (`step`, `chain_outcome`); it is not lost. | `advance()` again later, with a backoff. |
+| `chain_terminal` | A chain submission ended without a confirmation (`step`, `chain_outcome`). A rejected combined delegation-and-vote batch is retired and cast afresh on the next run. | `advance()` again once; if it repeats, show the outcome and stop. |
+| `persisted_chain_terminal` | A stored submission is terminal and plans no retry, so the run cannot advance it. | Show it as needing attention and stop driving the round automatically; it needs a new app or SDK version, or support. |
+| `pass_budget_exhausted` | The run hit the driver's dispatch budget with work left (`remaining`), an invariant-level event. | Report it (telemetry), then `advance()` again. |
+| `cancelled` | The driver was cancelled from inside (`advance()` itself rejects with `ABORTED` or `CLOSED` when the app stops it). | `advance()` again when the app resumes. |
+
+A run can also record failures and still end with another kind (`report.failures`): show
+them, since a later run starts every skipped bundle afresh.
+
+### Progress
+
+`onProgress` receives the driver's events while the run goes, then one `quiescence`
+event with the run's outcome. Proofs are the slow part: a `step_progress` event whose
+`progress.kind` is `delegation` reports the delegation proof (`delegation_progress`
+`proof_starting`, then `proof_complete`), and one whose `progress.kind` is `vote_commit`
+reports a vote proof (`vote_commit_stage` `proof_starting`, `proof_progress` with
+`proof_progress` from 0 to 1, then `share_payloads_building` once the proof is done).
+`plan_refreshed` carries the `tally` (`completed_proposals` of `total_proposals`). A
+callback that throws does not stop the run. The engine keeps the latest 256 events for
+the callback; if the app falls behind, `events_dropped` says how many it missed.
+
+```ts
+import type { RoundEvent, Voting } from '@zcashlabs/zcash.js-voting';
+
+export function advanceWithProgress(voting: Voting, roundId: string, hotkeySecret: Uint8Array,
+  show: (text: string) => void) {
+  return voting.advance(roundId, {
+    hotkeySecret,
+    onProgress: (event: RoundEvent) => {
+      if (event.kind === 'plan_refreshed') show(`${event.tally.completed_proposals}/${event.tally.total_proposals} proposals`);
+      if (event.kind === 'step_progress' && event.progress.vote_commit_stage === 'proof_starting') show('Proving a vote…');
+      if (event.kind === 'step_progress' && event.progress.delegation_progress === 'proof_starting') show('Proving the delegation…');
+      if (event.kind === 'quiescence') show(event.quiescence.kind);
+    },
+  });
+}
+```
+
+### Proof cost
+
+Delegating takes one delegation proof (ZKP1) per bundle; voting takes one vote proof
+(ZKP2) per bundle and proposal. From `zcash_voting`'s own proof tests, built for release
+on a loaded 8-core x86 machine:
+
+| Proof | Wall time | CPU time | Peak memory |
+| --- | --- | --- | --- |
+| ZKP1 (delegation, key generation included) | 8.2 s | 15 s | 339 MB |
+| ZKP2 (vote) | 6.3–6.6 s | 10.3 s | 216 MB |
+
+A ballot of several proposals is minutes of CPU on a desktop, and on a phone likely
+several times that (an estimate, not measured). Show progress, keep the screen on while
+it runs, and run it in the foreground: see [Resume and background work](#resume-and-background-work).
+
+`maxProofConcurrency` (1 to 15, default 1) is how many vote proofs a run proves at once.
+Each proof already uses several cores, so more at once shortens the run less than it
+multiplies memory (about 220 MB per proof). The default keeps a phone well inside the
+memory an app may use in the foreground; Node, desktops and phones with plenty of
+memory can use 2 or 3 (`zcash_voting`'s own default is 3).
+
+### Resume and background work
+
+A run's progress is durable. If the app is suspended or killed mid-run, nothing done is
+lost: the next `advance()` continues from the last saved step (a proof cut off is
+proved again). So the app needs no state of its own beyond which rounds it is voting in,
+the hotkey, and the delegation inputs. On app start and whenever the app returns to the
+foreground, drive every round in progress until it needs the voter or has nothing left:
+
+```ts
+import type { RoundReport, Voting } from '@zcashlabs/zcash.js-voting';
+
+export type Next = 'ask' | 'retry' | 'track' | 'done' | 'attention';
+
+/** What the app does after a run (see "What to do after a run"). */
+export function nextStep(report: RoundReport): Next {
+  switch (report.quiescence.kind) {
+    case 'needs_ballot': case 'needs_bundle_setup': case 'needs_delegation_signatures': return 'ask';
+    case 'background_share_work_only': return 'track';
+    case 'no_work_left': case 'round_closed': return 'done';
+    case 'persisted_chain_terminal': return 'attention';
+    default: return 'retry'; // failures, chain_recovery_stalled, chain_terminal, pass_budget_exhausted, cancelled
+  }
+}
+
+/** On start and on every return to the foreground. Stop it (`signal`) when the app leaves the foreground. */
+export async function resume(voting: Voting, rounds: readonly { roundId: string; hotkeySecret: Uint8Array }[],
+  signal: AbortSignal) {
+  const next = new Map<string, Next>();
+  for (const { roundId, hotkeySecret } of rounds) {
+    let step: Next = 'retry';
+    for (let attempt = 0; step === 'retry' && attempt < 3 && !signal.aborted; attempt++) {
+      step = nextStep(await voting.advance(roundId, { hotkeySecret, signal }));
+    }
+    next.set(roundId, step);
+  }
+  return next; // 'track' rounds: schedule trackShares (below); 'retry' rounds: try again on the next resume
+}
+```
+
+Pass `delegation` too while the round still needs it (`needs_delegation_signatures`,
+or after `setupBundles`): it needs a `signer()` token, and `signer()` needs the mnemonic
+again after every app start.
+
+#### Delayed share work
+
+After a vote is cast, its shares go to helpers, which publish them at deliberately
+staggered times, up to hours later, so a vote cannot be linked to its shares by timing.
+Until each share is confirmed, the wallet must check on it and send it to another helper
+if it is overdue. `advance()` never does this: it ends with `background_share_work_only`
+(or later `no_work_left`). `voting.trackShares(roundId)` does one pass of that work and
+returns when to do the next (`next_delay_seconds`, or `null` when nothing is pending):
+
+```ts
+import type { Voting } from '@zcashlabs/zcash.js-voting';
+
+/** Runs share passes while the app is in the foreground; stop it with `signal`. */
+export function trackShares(voting: Voting, roundId: string, signal: AbortSignal) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pass = async () => {
+    let delay: number | null;
+    try {
+      delay = (await voting.trackShares(roundId, { signal })).next_delay_seconds;
+    } catch {
+      delay = signal.aborted ? null : 60; // a helper or the network failed: try again in a minute
+    }
+    if (delay !== null && !signal.aborted) timer = setTimeout(pass, delay * 1000);
+  };
+  signal.addEventListener('abort', () => clearTimeout(timer));
+  void pass();
+}
+```
+
+A pass that runs late is not lost work: it confirms what it can and resends overdue
+shares, as long as it runs before the round's `voteEndTime`, after which nothing can be
+resent. Make sure one runs in the last hours before the end.
+
+On React Native:
+
+- **Foreground.** Listen to `AppState`. On `active`, run the resume loop and start the
+  share timer for each round that needs it. On `background`, abort both: `advance()`
+  rejects with `ABORTED` once the driver has stopped, and the next resume continues
+  from the last saved step.
+- **Leaving the foreground mid-proof.** The OS suspends the app within seconds (iOS) or
+  may stop it later (Android). On iOS, `UIApplication.beginBackgroundTask` buys about 30
+  seconds, enough to abort and let the driver stop cleanly, not to finish a proof. On
+  Android, a foreground service with a visible notification keeps the process running
+  while a long vote is proved, if the app wants voting to continue in the background.
+  Otherwise ask the voter to keep the app open until the vote is cast.
+- **Shares while backgrounded.** Schedule a background task: `BGTaskScheduler`
+  (`BGAppRefreshTask`) on iOS and `WorkManager` periodic work on Android, for example
+  through Expo's `expo-background-task`. The system picks when it runs (on Android at
+  most every 15 minutes, on iOS when it sees fit), which suits work that only has to
+  happen before the round ends. In the task, open the wallet and voting, call
+  `trackShares` for each round with shares pending, and close both. The task gets about
+  30 seconds, which is usually enough for a pass. If shares are still pending near `voteEndTime`, a
+  local notification asking the voter to open the app is the reliable fallback.
+
+Proving is not suited to background tasks: keep it in the foreground.
 
 ## Errors
 

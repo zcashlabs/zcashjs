@@ -2,11 +2,12 @@
 use std::sync::{Arc, Mutex};
 
 use zcash_voting::prelude::{
-    ChainSubmissionControl, HelperHealth, RoundDrivePolicy, RoundHostContext, VotingDb,
+    ChainSubmissionControl, HelperHealth, NoopRoundDriveReporter, RoundDrivePolicy,
+    RoundHostContext, VotingDb,
 };
 use zcash_voting::{wire::RoundRunReportView, Network, RouteResponse};
 use zcashjs_bindings_voting::{
-    drive, round,
+    drive, progress, round,
     route::{HostFailure, HostFetch, HostFuture, HostRequest, HostRoute},
 };
 
@@ -39,6 +40,7 @@ async fn a_fresh_round_waits_for_the_ballot_without_touching_the_network() {
     let vote_end = trusted.vote_end_time;
     let binding = round::binding(&trusted, Network::Testnet, None);
     let host = Unreachable::default();
+    let events = progress::Reporter::new("drive-test");
     let context = move || RoundHostContext {
         configured_helper_urls: vec!["https://helper.example".into()],
         now_seconds: vote_end.saturating_sub(86_400),
@@ -59,9 +61,23 @@ async fn a_fresh_round_waits_for_the_ballot_without_touching_the_network() {
         context,
         RoundDrivePolicy::default(),
         &ChainSubmissionControl::new(1),
+        &events,
     )
     .await
     .unwrap();
+    // The run's events wait on its channel until the host takes them (#295).
+    let taken: serde_json::Value =
+        serde_json::from_str(&progress::take("drive-test").unwrap()).unwrap();
+    assert_eq!(taken["events"][0]["kind"], "plan_refreshed", "{taken}");
+    assert_eq!(taken["ended"], false);
+    drop(events);
+    let last: serde_json::Value =
+        serde_json::from_str(&progress::take("drive-test").unwrap()).unwrap();
+    assert_eq!(last["ended"], true, "{last}");
+    assert!(
+        progress::take("drive-test").is_none(),
+        "an ended channel is gone once taken"
+    );
     let view = serde_json::to_value(RoundRunReportView::try_from(report).unwrap()).unwrap();
     // A fresh voting database: the driver needs the voter's choices on every
     // proposal in the authenticated roster before anything else, and touched
@@ -121,6 +137,7 @@ async fn quiescence(db: &Arc<VotingDb>) -> serde_json::Value {
         },
         RoundDrivePolicy::default(),
         &ChainSubmissionControl::new(1),
+        &NoopRoundDriveReporter {},
     )
     .await
     .unwrap();
@@ -185,5 +202,27 @@ async fn a_ballot_naming_an_unknown_proposal_writes_nothing() {
     let after = quiescence(&db).await;
     assert_eq!(after["kind"], "needs_ballot");
     assert_eq!(after["open_proposals"], serde_json::json!(trusted_roster()));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_round_without_shares_has_nothing_to_track() {
+    let (root, db) = fresh_db("track");
+    let trusted = round::trusted_round(SOURCE, STATIC, DYNAMIC, ROUND_ID, ROUND).unwrap();
+    round::ensure(&db, Network::Testnet, &trusted, "track").unwrap();
+    let host = Unreachable::default();
+    let report = drive::track_shares(
+        Arc::clone(&db),
+        Arc::new(HostRoute::new(host.clone())),
+        vec!["https://helper.example".into()],
+        ROUND_ID,
+        trusted.vote_end_time.saturating_sub(86_400),
+        Some(trusted.vote_end_time),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.unconfirmed_at_entry, Some(0));
+    assert_eq!(report.next_delay_seconds, None);
+    assert!(host.0.lock().unwrap().is_empty());
     std::fs::remove_dir_all(&root).unwrap();
 }
