@@ -36,6 +36,38 @@ test('without expo-build-properties the plugin falls back to ios.deploymentTarge
   assert.throws(() => withZakuraNative({ newArchEnabled: false }), /New Architecture/);
 });
 
+test('the Expo plugin refuses the legacy architecture on either platform, however it is set', () => {
+  const plugin = '@zcashlabs/zcash.js-native';
+  for (const [config, platform] of [
+    [{ newArchEnabled: false }, /on Android and iOS/],
+    [{ android: { newArchEnabled: false } }, /on Android \(/],
+    [{ ios: { newArchEnabled: false } }, /on iOS \(/],
+    // The per-platform field wins over the top level, as in Expo's own BuildProperties.
+    [{ newArchEnabled: true, ios: { newArchEnabled: false } }, /on iOS \(/],
+    [{ plugins: [plugin, ['expo-build-properties', { ios: { newArchEnabled: false } }]] }, /on iOS \(/],
+    [{ newArchEnabled: true, plugins: [['expo-build-properties', { android: { newArchEnabled: false } }]] }, /on Android \(/],
+  ]) {
+    assert.throws(() => withZakuraNative(config), platform, JSON.stringify(config));
+    assert.throws(() => withZakuraNative(config), /requires the React Native New Architecture/);
+  }
+  for (const config of [{}, { newArchEnabled: true }, { newArchEnabled: false, android: { newArchEnabled: true }, ios: { newArchEnabled: true } },
+    { android: { newArchEnabled: false }, plugins: [['expo-build-properties', { android: { newArchEnabled: true } }]] },
+    // An app that builds only iOS is not held to Android's setting.
+    { platforms: ['ios'], android: { newArchEnabled: false } }]) {
+    assert.doesNotThrow(() => withZakuraNative(config), JSON.stringify(config));
+  }
+});
+
+test('the Expo plugin refuses an Android minSdkVersion below 24', () => {
+  const minSdk = minSdkVersion => ({ plugins: [['expo-build-properties', { android: { minSdkVersion } }]] });
+  for (const version of [21, 23, '23']) {
+    assert.throws(() => withZakuraNative(minSdk(version)), /requires Android API 24 or newer; the app's minSdkVersion is 2[13]/, String(version));
+  }
+  assert.throws(() => withZakuraNative(minSdk('twenty-four')), /Android API 24/);
+  for (const version of [24, 26, '35']) assert.doesNotThrow(() => withZakuraNative(minSdk(version)), String(version));
+  assert.doesNotThrow(() => withZakuraNative({ platforms: ['ios'], ...minSdk(21) }));
+});
+
 test('the Expo plugin refuses an app with both -native and -native-voting installed', () => {
   const project = mkdtempSync(join(tmpdir(), 'zcash-expo-project-'));
   try {
