@@ -36,13 +36,27 @@ struct Round {
     proposals: Vec<Proposal>,
 }
 
+// The vote server writes proto3 JSON, which leaves out zero values: proposal
+// `id` 0, option `index` 0 (every proposal's first option) and empty strings.
+// Defaulting them here gives the host every field its types promise.
 #[derive(Deserialize, serde::Serialize)]
 struct Proposal {
+    #[serde(default)]
     id: u32,
     #[serde(default)]
     title: String,
     #[serde(default)]
-    options: Vec<serde_json::Value>,
+    options: Vec<ProposalOption>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct ProposalOption {
+    #[serde(default)]
+    index: u32,
+    #[serde(default)]
+    label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    description: String,
 }
 
 mod base64_bytes {
