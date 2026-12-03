@@ -20,7 +20,7 @@ export type VotingEngine = NodeVotingEngine | BrowserVotingEngine;
 
 export interface NodeEngineOptions {
   /** The engine module (`engine.wasm` from the voting engine build), as a path, URL or bytes. */
-  wasm: string | URL | Uint8Array;
+  wasm: string | URL | Uint8Array | ArrayBuffer;
   /** The directory the engine sees as `/`; wallet and voting paths are absolute paths inside it. */
   root: string;
   maximumPages?: number;

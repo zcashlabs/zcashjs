@@ -1,5 +1,7 @@
 // The engine's C ABI (crates/native/include/zakura_native.h) as a JavaScript
 // transport, over one instance of the module. Shared by the Node and browser hosts.
+import { engineError } from './failure.js';
+
 const PENDING = 3;
 
 export function bindAbi(x, memory) {
@@ -68,11 +70,11 @@ export function initialize(x) {
 }
 
 /**
- * The initial page count the module's imported memory declares, read from its import
- * section, so the host's shared memory always satisfies it however the engine grows.
- * Returns undefined when the module imports no memory.
+ * The limits `{ initial, maximum }` (in pages; `maximum` undefined if none) the module's
+ * imported memory declares, read from its import section, so the host's shared memory
+ * always satisfies them however the engine grows. Undefined when it imports no memory.
  */
-export function declaredMemoryPages(bytes) {
+export function declaredMemory(bytes) {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   let at = 8; // magic and version
   const u32 = () => {
@@ -81,7 +83,7 @@ export function declaredMemoryPages(bytes) {
     return result >>> 0;
   };
   const skipName = () => { const n = u32(); at += n; };
-  const limits = () => { const flags = u32(); const min = u32(); if (flags & 1) u32(); return min; };
+  const limits = () => { const flags = u32(); const initial = u32(); return { initial, maximum: flags & 1 ? u32() : undefined }; };
   while (at < view.length) {
     const id = view[at++], size = u32(), end = at + size;
     if (id !== 2) { at = end; continue; }
@@ -98,4 +100,19 @@ export function declaredMemoryPages(bytes) {
     return undefined;
   }
   return undefined;
+}
+
+/**
+ * The engine's shared memory: `initial` pages, growing to `maximumPages` or the module's
+ * declared maximum, whichever is lower (an import can promise no more than it declares).
+ */
+export function sharedMemory(initial, declaredMaximum, maximumPages) {
+  if (!Number.isInteger(maximumPages) || maximumPages < 1 || maximumPages > 65536) {
+    throw engineError('INVALID_ARGUMENT', 'maximumPages must be an integer from 1 to 65536');
+  }
+  const maximum = Math.min(maximumPages, declaredMaximum ?? maximumPages);
+  if (initial > maximum) {
+    throw engineError('INVALID_ARGUMENT', `the engine needs ${initial} memory pages, more than its maximum of ${maximum}`);
+  }
+  return new WebAssembly.Memory({ initial, maximum, shared: true });
 }
