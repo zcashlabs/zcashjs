@@ -154,3 +154,44 @@ test('a symbol-backed AbortSignal outside Node is admitted and cancels', () => {
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', cwd: fileURLToPath(new URL('../..', import.meta.url)) });
   assert.equal(run.status, 0, run.stderr);
 });
+
+// React Native 0.87+'s JS AbortSignal.any keeps every dependent reachable from its sources
+// until one aborts: the SDK uses its WeakRef fallback wherever `any` is not known to hold
+// dependents weakly (#301).
+test('anySignal uses AbortSignal.any only where it is known to hold dependents weakly', () => {
+  const abortUrl = JSON.stringify(new URL('../../dist/src/abort.js', import.meta.url).href);
+  const run = setup => spawnSync(process.execPath, ['--input-type=module', '-e', `
+    ${setup}
+    let calls = 0;
+    const native = AbortSignal.any;
+    const counted = { any(signals) { calls++; return native.call(AbortSignal, signals); } }.any;
+    if (globalThis.jsAny || globalThis.engineAny) Object.defineProperty(AbortSignal, 'any', {
+      value: globalThis.engineAny ? counted.bind(AbortSignal) : counted, configurable: true, writable: true });
+    const { anySignal, bridgeSignal } = await import(${abortUrl});
+    const source = new AbortController();
+    const result = anySignal([source.signal]);
+    const bridged = await bridgeSignal(source.signal);
+    source.abort('r');
+    if (!result.aborted || result.reason !== 'r' || !bridged.signal.aborted) throw new Error('not cancelled');
+    console.log(calls);
+  `], { encoding: 'utf8', cwd: fileURLToPath(new URL('../..', import.meta.url)) });
+  const calls = setup => {
+    const result = run(setup);
+    assert.equal(result.status, 0, result.stderr);
+    return Number(result.stdout.trim());
+  };
+  // Node: its own any (counted only when wrapped, so wrap it to see the call).
+  assert.equal(calls('globalThis.jsAny = true;'), 1);
+  // React Native (navigator.product), with a JS any as 0.87+ ships: never called.
+  const reactNative = `Object.defineProperty(process, 'versions', { value: {}, configurable: true });
+    delete process.getBuiltinModule;
+    Object.defineProperty(globalThis, 'navigator', { value: { product: 'ReactNative' }, configurable: true });`;
+  assert.equal(calls(`${reactNative} globalThis.jsAny = true;`), 0);
+  // Another engine whose any is a JS function (a polyfill): not trusted either.
+  const otherEngine = `Object.defineProperty(process, 'versions', { value: {}, configurable: true });
+    delete process.getBuiltinModule;`;
+  assert.equal(calls(`${otherEngine} globalThis.jsAny = true;`), 0);
+  // An engine's own any (as browsers have; a bound function prints as native code): used,
+  // by anySignal and by bridgeSignal.
+  assert.equal(calls(`${otherEngine} globalThis.engineAny = true;`), 2);
+});

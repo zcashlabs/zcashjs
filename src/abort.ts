@@ -25,7 +25,31 @@ export const currentRemoveListener: EventTarget['removeEventListener'] = functio
   return Reflect.apply(inherited<EventTarget['removeEventListener']>('removeEventListener'), this, args);
 };
 const signalReason = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason')?.get;
-const nativeAny = typeof AbortSignal.any === 'function' ? AbortSignal.any.bind(AbortSignal) : undefined;
+const nodeHost = (globalThis as {
+  process?: { versions?: { node?: string }; getBuiltinModule(name: string): unknown };
+}).process;
+const getBuiltin = nodeHost?.getBuiltinModule?.bind(nodeHost);
+const nodeRuntime = typeof nodeHost?.versions?.node === 'string';
+const describeFunction = Function.prototype.toString;
+/**
+ * Whether an `AbortSignal.any` is known to hold its dependent signals weakly, as the DOM
+ * specification requires and Node and the browsers do. React Native 0.87+ ships a JS `any`
+ * (src/private/webapis/dom/abort-api) that adds a strong listener to every source until one
+ * aborts: each wallet call composed with the wallet's lifetime signal would stay reachable
+ * until `close()` (#301). Anything else that is not the engine's own function (a JS
+ * polyfill) is not trusted either; the SDK's WeakRef fallback is used instead.
+ */
+function weakAny(any: unknown): any is typeof AbortSignal.any {
+  if (typeof any !== 'function') return false;
+  if ((globalThis as { navigator?: { product?: unknown } }).navigator?.product === 'ReactNative') return false;
+  if (nodeRuntime) return true;
+  try {
+    return /\{\s*\[native code\]\s*\}\s*$/.test(Reflect.apply(describeFunction, any, []) as string);
+  } catch {
+    return false;
+  }
+}
+const nativeAny = weakAny(AbortSignal.any) ? AbortSignal.any.bind(AbortSignal) : undefined;
 const Weak = typeof WeakRef === 'function' ? WeakRef : undefined;
 
 interface Follower { deref(): AbortController | undefined }
@@ -52,11 +76,14 @@ function follow(source: AbortSignal, controller: AbortController) {
   set.add(Weak ? new Weak(controller) : { deref: () => controller });
 }
 
-/** AbortSignal.any with a listener-based fallback for engines that lack it. */
+/**
+ * AbortSignal.any with a listener-based fallback for engines that lack it, or whose `any`
+ * is not known to hold dependents weakly (React Native, #301).
+ */
 export function anySignal(signals: readonly AbortSignal[], options: { fallback?: boolean } = {}): AbortSignal {
   // Resolved at call time like the direct AbortSignal.any calls this replaces.
   const any = (AbortSignal as { any?: typeof AbortSignal.any }).any;
-  if (typeof any === 'function' && !options.fallback) return Reflect.apply(any, AbortSignal, [signals]);
+  if (!options.fallback && weakAny(any)) return Reflect.apply(any, AbortSignal, [signals]);
   const controller = new NativeController();
   const result: AbortSignal = nativeSignal.call(controller);
   for (const source of signals) {
@@ -87,11 +114,6 @@ export function timeoutSignal(ms: number): AbortSignal {
   setTimeout(() => nativeAbort.call(controller, reason), ms);
   return nativeSignal.call(controller);
 }
-const nodeHost = (globalThis as {
-  process?: { versions?: { node?: string }; getBuiltinModule(name: string): unknown };
-}).process;
-const getBuiltin = nodeHost?.getBuiltinModule?.bind(nodeHost);
-const nodeRuntime = typeof nodeHost?.versions?.node === 'string';
 
 /**
  * Whether a signal is a Proxy the SDK must refuse. A Proxy around a signal runs caller code
