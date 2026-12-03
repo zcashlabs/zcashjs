@@ -16,7 +16,7 @@ const sha = data => createHash('sha256').update(data).digest('hex');
 // A stand-in strip command: the synthetic libraries are text, "stripped" to upper case.
 const fakeStrip = (platform, path) => {
   writeFileSync(path, readFileSync(path, 'utf8').toUpperCase());
-  return `fake-strip ${platform}`;
+  return platform === 'ios' ? 'llvm-strip --strip-debug' : `fake-strip ${platform}`;
 };
 const buildReactNativePackage = options => build({ strip: fakeStrip, ...options });
 
@@ -316,7 +316,7 @@ test('libraries are packed stripped, with the stripped hashes and the outputs\' 
     assert.equal(packedReceipt.artifacts[library], sha('VOTING X86_64'));
     assert.equal(packedReceipt.artifacts[archive], sha('VOTING ARCHIVE'));
     assert.equal(packedReceipt.artifacts['ios/ZakuraNative.xcframework/Info.plist'], sha('voting plist'));
-    assert.deepEqual(packedReceipt.stripped, { android: 'fake-strip android', ios: 'fake-strip ios' });
+    assert.deepEqual(packedReceipt.stripped, { android: 'fake-strip android', ios: 'llvm-strip --strip-debug' });
     // The outputs keep their unstripped libraries, and the receipts they were verified against.
     assert.equal(readFileSync(join(outputs[0], library), 'utf8'), 'voting x86_64');
     assert.equal(packedReceipt.builds[0].artifacts[library], sha('voting x86_64'));
@@ -332,12 +332,13 @@ test('libraries are packed stripped, with the stripped hashes and the outputs\' 
   }
 });
 
-test('the strip commands come from LLVM_STRIP, PATH or the NDK, and Xcode on macOS', () => {
+test('the strip commands come from LLVM_STRIP, PATH, the NDK or rustup, never Xcode', () => {
   const ndk = mkdtempSync(join(tmpdir(), 'zcash-ndk-'));
   try {
     assert.deepEqual(stripCommands({ env: { LLVM_STRIP: '/opt/llvm/bin/llvm-strip' }, os: 'linux' }),
       { android: ['/opt/llvm/bin/llvm-strip', '--strip-unneeded'], ios: ['/opt/llvm/bin/llvm-strip', '--strip-debug'] });
-    assert.deepEqual(stripCommands({ env: { LLVM_STRIP: '/opt/llvm-strip' }, os: 'darwin' }).ios, ['xcrun', 'strip', '-S']);
+    // Never Xcode's strip: it breaks Rust static archives (duplicate symbols at link).
+    assert.deepEqual(stripCommands({ env: { LLVM_STRIP: '/opt/llvm-strip' }, os: 'darwin' }).ios, ['/opt/llvm-strip', '--strip-debug']);
     const tool = join(ndk, 'toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip');
     mkdirSync(dirname(tool), { recursive: true });
     writeFileSync(tool, '');
@@ -345,7 +346,7 @@ test('the strip commands come from LLVM_STRIP, PATH or the NDK, and Xcode on mac
     // llvm-strip on this machine's PATH comes first.
     assert.ok(found.android[0] === tool || found.android[0].endsWith('llvm-strip'), found.android[0]);
     assert.throws(() => systemStrip({})('android', '/x.so'), /no strip tool for the android libraries: set LLVM_STRIP or ANDROID_NDK_HOME/);
-    assert.throws(() => systemStrip({})('ios', '/x.a'), /no strip tool for the ios libraries: pack iOS on macOS/);
+    assert.throws(() => systemStrip({})('ios', '/x.a'), /no strip tool for the ios libraries: set LLVM_STRIP/);
   } finally {
     rmSync(ndk, { recursive: true, force: true });
   }
