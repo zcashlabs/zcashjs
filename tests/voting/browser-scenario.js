@@ -9,9 +9,15 @@ export async function run() {
   const requests = [];
   const fetchStub = async url => {
     requests.push(url);
+    if (url.endsWith(`/shielded-vote/v1/round/${ROUND_ID}`)) {
+      // The staging round has been tallied; served as still open (the chain's status and end time
+      // are not signed), so the flow can record a ballot (#212).
+      const response = await (await fetch(`${FIXTURES}stage-round.json`)).json();
+      Object.assign(response.round, { status: 1, vote_end_time: 4102444800 });
+      return new Response(JSON.stringify(response));
+    }
     const name = url.endsWith('/static-voting-config.json') ? 'stage-static-voting-config.json'
-      : url.endsWith('/dynamic-voting-config.json') ? 'stage-dynamic-voting-config.json'
-        : url.endsWith(`/shielded-vote/v1/round/${ROUND_ID}`) ? 'stage-round.json' : undefined;
+      : url.endsWith('/dynamic-voting-config.json') ? 'stage-dynamic-voting-config.json' : undefined;
     return name ? fetch(FIXTURES + name) : new Response('not found', { status: 404 });
   };
   const sdk = await import('/dist/src/index.js');

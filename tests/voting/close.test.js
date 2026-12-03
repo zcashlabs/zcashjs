@@ -80,7 +80,7 @@ test('close() waits for a setupBundles() call in flight (#195)', async () => {
 test('a ballot() waiting on its round when close() runs rejects with CLOSED, never reaching the engine (#195)', async () => {
   const round = gate();
   const { voting, events } = await scripted({ round });
-  const ballot = voting.ballot(roundId, []);
+  const ballot = voting.ballot(roundId, [{ proposalId: 1, option: 0 }]);
   await tick();
   const closed = voting.close();
   round.open();
