@@ -150,6 +150,9 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
   // library keeps its symbol table or debug sections.
   for (const name of unstripped ? [] : receipt.targets ?? []) {
     assert.ok(receipt.stripped?.[name], `${dir} holds unstripped ${name} libraries; ${hint} where a strip tool is available`);
+    // Xcode's strip leaves Rust static archives that fail to link (duplicate symbols).
+    assert.ok(name !== 'ios' || /^llvm-strip(\.exe)? --strip-debug$/.test(receipt.stripped[name]),
+      `${dir} holds iOS archives stripped with \`${receipt.stripped[name]}\`, which breaks the app's link; repack with llvm-strip --strip-debug`);
   }
   for (const path of unstripped ? [] : expected.keys()) {
     if (path.endsWith('.so')) assert.notEqual(elfUnstripped(join(pkg, path)), true, `${dir}/${path} is not stripped; ${hint}`);

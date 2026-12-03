@@ -18,8 +18,9 @@
 // and CocoaPods files load them.
 //
 // The libraries are stripped as they are packed: Android's with llvm-strip
-// --strip-unneeded (LLVM_STRIP, llvm-strip on PATH, or the NDK's), iOS's with `strip -S`
-// on macOS (llvm-strip --strip-debug elsewhere). Each package's native-build.json lists
+// --strip-unneeded (LLVM_STRIP, llvm-strip on PATH, the NDK's, or rustup's llvm-tools),
+// iOS's with llvm-strip --strip-debug. Never Xcode's `strip`: on Rust static archives
+// even `strip -S` leaves hundreds of duplicate symbols at the app's link. Each package's native-build.json lists
 // the stripped files' SHA-256 and the strip command, and keeps every output's own receipt,
 // with the unstripped hashes it verified, under `builds`. --no-strip packs them as built,
 // for a local app only: the prepack guard refuses unstripped libraries.
@@ -44,7 +45,9 @@ const LIBRARY = { android: /\.so$/, ios: /\.a$/ };
 /**
  * The strip command for each platform's libraries on this machine, or undefined where
  * there is none: Android's ELF libraries need llvm-strip (LLVM_STRIP, PATH or the
- * NDK's); iOS's static archives take Xcode's strip on macOS, or llvm-strip.
+ * NDK's, or rustup's llvm-tools); iOS's static archives take llvm-strip --strip-debug
+ * only. Xcode's strip (-S or -x) and llvm-strip --discard-all break Rust archives:
+ * duplicate symbols at link, or a binary that fails at run time.
  */
 export function stripCommands({ env = process.env, os = process.platform } = {}) {
   const which = name => {
@@ -58,10 +61,18 @@ export function stripCommands({ env = process.env, os = process.platform } = {})
       const prebuilt = join(home, 'toolchains/llvm/prebuilt');
       return existsSync(prebuilt) ? readdirSync(prebuilt).map(host => join(prebuilt, host, 'bin/llvm-strip')) : [];
     }).find(path => existsSync(path));
-  const llvm = env.LLVM_STRIP || which('llvm-strip') || ndk();
+  // rustup component add llvm-tools: the toolchain's own llvm-strip.
+  const rustup = () => {
+    try {
+      const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      const lib = join(sysroot, 'lib/rustlib');
+      return readdirSync(lib).map(host => join(lib, host, 'bin/llvm-strip')).find(path => existsSync(path));
+    } catch { return undefined; }
+  };
+  const llvm = env.LLVM_STRIP || which('llvm-strip') || ndk() || rustup();
   return {
     android: llvm ? [llvm, '--strip-unneeded'] : undefined,
-    ios: os === 'darwin' ? ['xcrun', 'strip', '-S'] : llvm ? [llvm, '--strip-debug'] : undefined,
+    ios: llvm ? [llvm, '--strip-debug'] : undefined,
   };
 }
 
@@ -71,7 +82,7 @@ export function systemStrip(commands = stripCommands()) {
     const command = commands[platform];
     if (!command) {
       throw new Error(`no strip tool for the ${platform} libraries: `
-        + (platform === 'android' ? 'set LLVM_STRIP or ANDROID_NDK_HOME, or put llvm-strip on PATH' : 'pack iOS on macOS, or set LLVM_STRIP')
+        + (platform === 'android' ? 'set LLVM_STRIP or ANDROID_NDK_HOME, or put llvm-strip on PATH' : 'set LLVM_STRIP, put llvm-strip on PATH, or run `rustup component add llvm-tools`')
         + ' (or pass --no-strip for a local app)');
     }
     const [tool, ...args] = command;
