@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 using namespace facebook;
@@ -35,37 +36,35 @@ uint64_t idOf(jsi::Runtime &rt, const jsi::Value &value) {
   return static_cast<uint64_t>(number);
 }
 
-// A native result buffer adopted by a JS ArrayBuffer without copying.
-class ResultBuffer : public jsi::MutableBuffer {
+// A native result buffer, freed by whichever thread releases it last.
+class Result {
  public:
-  explicit ResultBuffer(ZbBuffer buffer) : buffer_(buffer) {}
-  ~ResultBuffer() override { zb_buffer_free(buffer_); }
-  size_t size() const override { return buffer_.len; }
-  uint8_t *data() override { return buffer_.ptr; }
+  explicit Result(ZbBuffer buffer) : buffer_(buffer) {}
+  Result(const Result &) = delete;
+  Result &operator=(const Result &) = delete;
+  ~Result() { zb_buffer_free(buffer_); }
+  size_t size() const { return buffer_.len; }
+  uint8_t *data() { return buffer_.ptr; }
 
  private:
   ZbBuffer buffer_;
 };
 
-jsi::Value toUint8Array(jsi::Runtime &rt, ZbBuffer result) {
-  jsi::ArrayBuffer buffer(rt, std::make_shared<ResultBuffer>(result));
+// A native result adopted by a JS ArrayBuffer without copying.
+class ResultBuffer : public jsi::MutableBuffer {
+ public:
+  explicit ResultBuffer(std::shared_ptr<Result> result) : result_(std::move(result)) {}
+  size_t size() const override { return result_->size(); }
+  uint8_t *data() override { return result_->data(); }
+
+ private:
+  std::shared_ptr<Result> result_;
+};
+
+jsi::Value toUint8Array(jsi::Runtime &rt, std::shared_ptr<Result> result) {
+  jsi::ArrayBuffer buffer(rt, std::make_shared<ResultBuffer>(std::move(result)));
   return rt.global().getPropertyAsFunction(rt, "Uint8Array").callAsConstructor(rt, buffer);
 }
-
-// One asynchronous call: where its result goes. The library completes it on its own
-// thread; the result is handed to the JS thread through the CallInvoker.
-struct Completion {
-  std::shared_ptr<react::CallInvoker> invoker;
-  std::shared_ptr<jsi::Function> resolve;
-
-  static void complete(void *context, ZbBuffer result) noexcept {
-    std::unique_ptr<Completion> completion(static_cast<Completion *>(context));
-    // Only the JS thread touches (and releases) the resolve function.
-    completion->invoker->invokeAsync([resolve = std::move(completion->resolve), result](jsi::Runtime &rt) {
-      resolve->call(rt, toUint8Array(rt, result));
-    });
-  }
-};
 
 jsi::Function method(jsi::Runtime &rt, const char *name, unsigned arity, jsi::HostFunctionType body) {
   return jsi::Function::createFromHostFunction(rt, jsi::PropNameID::forAscii(rt, name), arity, std::move(body));
@@ -73,8 +72,82 @@ jsi::Function method(jsi::Runtime &rt, const char *name, unsigned arity, jsi::Ho
 
 }  // namespace
 
+// One install of the transport into one JS runtime. The functions it installs hold it,
+// so it lives as long as JS can reach them.
+//
+// Threads (#280): the library completes calls on its own threads (#284), and they post
+// only plain data (a call id and the result) to the JS thread through the CallInvoker.
+// Promise resolvers stay in `pending_`, which only the JS thread touches. A completion
+// that finds the session gone, or a post the CallInvoker drops, frees its
+// result and resolves nothing.
+class Session {
+ public:
+  explicit Session(std::shared_ptr<react::CallInvoker> invoker) : invoker_(std::move(invoker)) {}
+  Session(const Session &) = delete;
+  Session &operator=(const Session &) = delete;
+  ~Session() {
+    // The JS runtime released the transport, most likely while being torn down, when
+    // releasing a jsi::Function is no longer safe: leak the resolvers of the calls that
+    // never finished instead (a few handles per reload).
+    if (!pending_.empty()) new std::unordered_map<uint64_t, jsi::Function>(std::move(pending_));
+  }
+
+  // JS thread: start a call; the promise resolves with its encoded result.
+  static jsi::Value start(jsi::Runtime &rt, const std::shared_ptr<Session> &self, uint64_t runtime,
+                          const std::string &name, const uint8_t *args, size_t length) {
+    const uint64_t call = ++self->nextCall_;
+    jsi::Function promise = rt.global().getPropertyAsFunction(rt, "Promise");
+    jsi::Value result = promise.callAsConstructor(rt, method(rt, "executor", 2,
+        [self, call](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *executor, size_t count) -> jsi::Value {
+          if (count < 1) throw jsi::JSError(rt, "INVALID_ARGUMENT");
+          self->pending_.emplace(call, executor[0].asObject(rt).asFunction(rt));
+          return jsi::Value::undefined();
+        }));
+    zb_call_start_cb(runtime, reinterpret_cast<const uint8_t *>(name.data()), name.size(), args, length,
+                     &Session::complete, new Completion{self, call});
+    return result;
+  }
+
+ private:
+  struct Completion {
+    std::weak_ptr<Session> session;
+    uint64_t call;
+  };
+
+  // The library's thread: hand the result to the JS thread.
+  static void complete(void *context, ZbBuffer buffer) noexcept {
+    std::unique_ptr<Completion> completion(static_cast<Completion *>(context));
+    try {
+      auto result = std::make_shared<Result>(buffer);
+      std::shared_ptr<Session> session = completion->session.lock();
+      if (!session) return;
+      session->invoker_->invokeAsync([weak = completion->session, call = completion->call, result](jsi::Runtime &rt) {
+        // Checked again on the JS thread: the runtime may have been torn down meanwhile.
+        if (std::shared_ptr<Session> session = weak.lock()) session->resolve(rt, call, result);
+      });
+    } catch (...) {
+      // Out of memory: the call's result is lost.
+    }
+  }
+
+  // JS thread.
+  void resolve(jsi::Runtime &rt, uint64_t call, const std::shared_ptr<Result> &result) {
+    auto it = pending_.find(call);
+    if (it == pending_.end()) return;
+    jsi::Function resolve = std::move(it->second);
+    pending_.erase(it);
+    resolve.call(rt, toUint8Array(rt, result));
+  }
+
+  const std::shared_ptr<react::CallInvoker> invoker_;
+  // JS thread only.
+  std::unordered_map<uint64_t, jsi::Function> pending_;
+  uint64_t nextCall_ = 0;
+};
+
 void install(jsi::Runtime &rt, std::shared_ptr<react::CallInvoker> invoker) {
   if (zb_abi_version() != 1) throw jsi::JSError(rt, "PROTOCOL_MISMATCH");
+  auto session = std::make_shared<Session>(std::move(invoker));
   jsi::Object native(rt);
 
   native.setProperty(rt, "call", method(rt, "call", 3,
@@ -83,28 +156,19 @@ void install(jsi::Runtime &rt, std::shared_ptr<react::CallInvoker> invoker) {
         const uint64_t runtime = idOf(rt, args[0]);
         const std::string name = args[1].asString(rt).utf8(rt);
         const std::vector<uint8_t> bytes = bytesOf(rt, args[2]);
-        return toUint8Array(rt, zb_call(runtime, reinterpret_cast<const uint8_t *>(name.data()), name.size(),
-                                        bytes.data(), bytes.size()));
+        return toUint8Array(rt, std::make_shared<Result>(zb_call(runtime, reinterpret_cast<const uint8_t *>(name.data()),
+                                                                 name.size(), bytes.data(), bytes.size())));
       }));
 
-  // Owner-thread and network calls: the library does the work on its own threads and
-  // completes through Completion::complete; no thread waits per call (#284).
+  // Owner-thread and network calls: the library works on its own threads and completes
+  // through Session::complete, which resolves the promise on the JS thread.
   native.setProperty(rt, "start", method(rt, "start", 3,
-      [invoker](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
+      [session](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
         if (count != 3 || !args[1].isString()) throw jsi::JSError(rt, "INVALID_ARGUMENT");
         const uint64_t runtime = idOf(rt, args[0]);
         const std::string name = args[1].asString(rt).utf8(rt);
         const std::vector<uint8_t> bytes = bytesOf(rt, args[2]);
-        std::shared_ptr<jsi::Function> resolve;
-        jsi::Function promise = rt.global().getPropertyAsFunction(rt, "Promise");
-        jsi::Value result = promise.callAsConstructor(rt, method(rt, "executor", 2,
-            [&resolve](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *executor, size_t) -> jsi::Value {
-              resolve = std::make_shared<jsi::Function>(executor[0].asObject(rt).asFunction(rt));
-              return jsi::Value::undefined();
-            }));
-        zb_call_start_cb(runtime, reinterpret_cast<const uint8_t *>(name.data()), name.size(), bytes.data(),
-                         bytes.size(), &Completion::complete, new Completion{invoker, std::move(resolve)});
-        return result;
+        return Session::start(rt, session, runtime, name, bytes.data(), bytes.size());
       }));
 
   native.setProperty(rt, "createRuntime", method(rt, "createRuntime", 0,
