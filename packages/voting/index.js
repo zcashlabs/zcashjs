@@ -65,7 +65,24 @@ function hexOf(field, value, length) {
   return hex(value);
 }
 const unhex = text => Uint8Array.from(text.match(/../g) ?? [], b => parseInt(b, 16));
-const json = text => JSON.parse(text);
+/** `text` parsed as JSON, or PROTOCOL_MISMATCH naming what it came from. */
+function json(raw, what = 'engine result') {
+  try { return JSON.parse(raw); }
+  catch (error) { throw failure('PROTOCOL_MISMATCH', `Malformed ${what}: not JSON.`, error); }
+}
+/** An optional options object: `{}` when omitted, INVALID_ARGUMENT naming `field` when not an object. */
+function optionsOf(field, value) {
+  if (value === undefined) return {};
+  if (typeof value !== 'object' || value === null) throw invalid(`${field} must be an object.`);
+  return value;
+}
+const isU32 = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
+const ROUND_ID = /^[0-9a-f]{64}$/;
+/** A non-empty string, or INVALID_ARGUMENT naming `field`. */
+function text(field, value) {
+  if (typeof value !== 'string' || !value) throw invalid(`${field} must be a non-empty string.`);
+  return value;
+}
 
 // React Native's fetch follows redirects whatever `redirect` says, and its responses
 // have no `redirected`: a final URL other than the one requested gives it away.
@@ -208,6 +225,7 @@ export async function createVoting(wallet, options) {
     throw failure('RUNTIME_UNAVAILABLE', 'Voting needs a wallet running on the voting engine '
       + '(React Native, or the engine from @zcashlabs/zcash.js-voting/engine passed as runtime.engine).');
   }
+  if (typeof options !== 'object' || options === null) throw invalid('options must be { config, network, walletId, ... }.');
   const transport = options?.engine ?? globalThis.__zakuraNative;
   if (typeof transport?.start !== 'function') {
     throw failure('RUNTIME_UNAVAILABLE', 'Pass the engine the wallet runs on as options.engine.');
@@ -233,7 +251,7 @@ export async function createVoting(wallet, options) {
   const identity = json(await call('identity', []));
   if (identity.voting !== true) throw failure('RUNTIME_UNAVAILABLE', 'The native engine was built without voting.');
   let closed = false;
-  const open = () => { if (closed) throw failure('CLOSED'); };
+  const open = () => { if (closed) throw failure('CLOSED', 'This voting instance is closed: create another with createVoting().'); };
   // Calls on the owner runtime, refused once close() has begun: a call that was waiting
   // (on a round fetch, say) when close() ran never reaches the closed database (#195).
   const owned = async (name, args) => {
@@ -258,10 +276,12 @@ export async function createVoting(wallet, options) {
   // No path: voting.db in the wallet's directory, encrypted with the wallet's key when it is.
   const database = await owned('voting_open', [path ?? '', walletId, engine.generation]).catch(error => {
     if (error.code !== 'INVALID_ARGUMENT') throw error;
-    throw invalid(path === undefined
+    // The engine's own reason, when it gives one, follows the hint; the error is the cause.
+    const detail = error.message && error.message !== 'INVALID_ARGUMENT' ? ` (engine: ${error.message})` : '';
+    throw failure('INVALID_ARGUMENT', (path === undefined
       ? 'The wallet has no directory for voting.db: pass options.path.'
       : 'options.path was refused: it must be an absolute path, and an encrypted wallet keeps its voting data '
-        + 'in its own directory (omit options.path).');
+        + 'in its own directory (omit options.path).') + detail, error);
   });
   const rounds = new Map();
   // Running advance() calls, by their halt(): close() stops each.
@@ -284,7 +304,7 @@ export async function createVoting(wallet, options) {
   function roundResponse(roundId, { fresh = false, signal } = {}) {
     open();
     // The id goes into the vote server's URL: only a round id, never a path the caller picks (#196).
-    if (typeof roundId !== 'string' || !/^[0-9a-f]{64}$/.test(roundId)) {
+    if (typeof roundId !== 'string' || !ROUND_ID.test(roundId)) {
       throw invalid('roundId must be a round id: 64 lowercase hex characters.');
     }
     checkAborted(signal, 'The round fetch');
@@ -359,15 +379,23 @@ export async function createVoting(wallet, options) {
       return (config.skipped_rounds ?? []).map(({ round_id: roundId, reason, detail }) => Object.freeze({ roundId, reason, ...(detail ? { detail } : {}) }));
     },
     /** A round's metadata from the vote chain, bound to the signed config, and registered locally. */
-    round: tracked(async (roundId, { signal } = {}) => (await roundResponse(roundId, { fresh: true, signal: signalOf('signal', signal) })).round),
+    round: tracked(async (roundId, options) => {
+      const signal = signalOf('options.signal', optionsOf('options', options).signal);
+      return (await roundResponse(roundId, { fresh: true, signal })).round;
+    }),
     /** A new voting hotkey. Keep `secret` in secure storage, as you keep a mnemonic. */
     generateHotkey: tracked(async () => {
       const hotkey = json(await call('voting_hotkey_generate', [network]));
       return Object.freeze({ secret: unhex(hotkey.secret), address: unhex(hotkey.address) });
     }),
     /** Records the voter's choices: `[{ proposalId, option }]`, `option: null` to skip. */
-    ballot: tracked(async (roundId, choices, { signal } = {}) => {
-      await owned('voting_ballot', await roundArgs(roundId, JSON.stringify(choices), signalOf('signal', signal)));
+    ballot: tracked(async (roundId, choices, options) => {
+      if (!Array.isArray(choices) || choices.some(c => typeof c !== 'object' || c === null || !isU32(c.proposalId)
+        || (c.option !== null && !isU32(c.option)))) {
+        throw invalid('choices must be [{ proposalId, option }]: integer proposalId, and option an integer or null.');
+      }
+      const signal = signalOf('options.signal', optionsOf('options', options).signal);
+      await owned('voting_ballot', await roundArgs(roundId, JSON.stringify(choices), signal));
     }),
     /** Whether `accountId` can vote in the round, given the snapshot `treeState` (TreeState protobuf bytes). */
     eligibility: tracked(async (roundId, input) => json(await owned('voting_eligibility', await pipelineArgs(roundId, input)))),
@@ -381,8 +409,18 @@ export async function createVoting(wallet, options) {
      * network requests meanwhile, and returns why it stopped (`report.quiescence`).
      * Pass `hotkeySecret` once votes may be cast, and `delegation` to delegate.
      */
-    advance: tracked(async (roundId, { hotkeySecret, delegation, nowSeconds, signal } = {}) => {
-      const cancel = signalOf('signal', signal);
+    advance: tracked(async (roundId, input) => {
+      const { hotkeySecret, delegation, nowSeconds, signal: cancel } = optionsOf('input', input);
+      signalOf('input.signal', cancel);
+      if (nowSeconds !== undefined && (!Number.isSafeInteger(nowSeconds) || nowSeconds < 0)) {
+        throw invalid('input.nowSeconds must be a non-negative integer (Unix seconds).');
+      }
+      if (delegation != null) {
+        optionsOf('input.delegation', delegation);
+        text('delegation.accountId', delegation.accountId);
+        if (!isU32(delegation.signerToken)) throw invalid('delegation.signerToken must be the token signer() returned.');
+        if (delegation.roundName !== undefined) text('delegation.roundName', delegation.roundName);
+      }
       // This run's own request channel: another voter's advance() never performs its
       // requests through its own fetch, and the reverse (#109). It only has to be unique in
       // this process, so a counter does; Hermes has no Web Crypto to draw on.
@@ -458,6 +496,9 @@ export async function createVoting(wallet, options) {
      * account's viewing key). Pass the token as `delegation.signerToken`.
      */
     signer: tracked(async (accountId, mnemonic, passphrase = '') => {
+      text('accountId', accountId);
+      text('mnemonic', mnemonic);
+      if (typeof passphrase !== 'string') throw invalid('passphrase must be a string.');
       const restored = json(await owned('signer_create_account', [engine.generation, 'account_restore_signer',
         JSON.stringify({ accountId }), encoder.encode(mnemonic), encoder.encode(passphrase)]));
       await owned('signer_bind', [restored.signerToken, engine.generation, accountId]);
@@ -482,7 +523,8 @@ export async function createVoting(wallet, options) {
  * Building a round (#95): the steps that need no chain writes or coordinator keys.
  * `engine`: the voting engine (as for createVoting); `fetch`: performs every request.
  */
-export function createRoundBuilder({ engine, fetch: fetchImpl = globalThis.fetch } = {}) {
+export function createRoundBuilder(options) {
+  const { engine, fetch: fetchImpl = globalThis.fetch } = optionsOf('options', options);
   const transport = engine ?? globalThis.__zakuraNative;
   if (typeof transport?.start !== 'function') throw failure('RUNTIME_UNAVAILABLE', 'Round building needs the voting engine.');
   const call = async (name, args) => decodeResult(await transport.start(0, name, encodeArgs(args)));
@@ -493,10 +535,14 @@ export function createRoundBuilder({ engine, fetch: fetchImpl = globalThis.fetch
      * nullifier root from `GET {pir}/root`, and the block hash and Ironwood note
      * commitment root at that height from `light` (a zcash.js light client).
      */
-    async resolveAnchor({ pir, light, network, signal }) {
+    async resolveAnchor(args) {
+      const { pir, light, network, signal } = optionsOf('args', args);
+      signalOf('signal', signal);
       if (typeof pir !== 'string' || !/^https?:\/\//.test(pir)) throw invalid('pir must be an http(s) URL.');
       if (!networks[network]) throw invalid('network must be mainnet, testnet or regtest.');
-      const root = json(new TextDecoder().decode(await bytesFrom(fetchImpl, `${pir.replace(/\/+$/, '')}/root`, signal)));
+      if (typeof light?.getTreeState !== 'function') throw invalid('light must be a light client.');
+      const root = json(new TextDecoder().decode(await bytesFrom(fetchImpl, `${pir.replace(/\/+$/, '')}/root`, signal)),
+        'PIR snapshot (/root)');
       if (root.zcash_network !== networks[network]) {
         throw failure('NETWORK_MISMATCH', `The PIR fleet serves the ${root.zcash_network} network.`);
       }
@@ -522,7 +568,8 @@ export function createRoundBuilder({ engine, fetch: fetchImpl = globalThis.fetch
      * options each with zero-based indexes. `proposals_hash` uses the provisioner
      * encoding of zcash_voting's own provisioning code; the chain does not recompute it.
      */
-    async describeRound({ anchor, proposals, voteEndTime }) {
+    async describeRound(args) {
+      const { anchor, proposals, voteEndTime } = optionsOf('args', args);
       if (!Number.isSafeInteger(anchor?.snapshotHeight)
         || ['snapshotBlockhash', 'ncRoot', 'nullifierImtRoot'].some(k => typeof anchor[k] !== 'string')) {
         throw invalid('anchor must be a RoundAnchor from resolveAnchor().');
@@ -553,7 +600,8 @@ export function createRoundBuilder({ engine, fetch: fetchImpl = globalThis.fetch
      * (the description written as JSON). Creating a round needs coordinator approval;
      * this package never broadcasts it.
      */
-    proposeCommand({ descriptionPath, node, chainId, from }) {
+    proposeCommand(args) {
+      const { descriptionPath, node, chainId, from } = optionsOf('args', args);
       // Each lands as one argument: no quoting, and no leading '-' that svoted would read as a flag.
       for (const [field, value] of Object.entries({ descriptionPath, node, chainId, from })) {
         if (typeof value !== 'string' || !value || value.startsWith('-') || /[\s'"`$\\]/.test(value)) {
@@ -568,10 +616,16 @@ export function createRoundBuilder({ engine, fetch: fetchImpl = globalThis.fetch
      * `layout`, signed by `secret` (an ed25519 key named `keyId` in the static
      * config's trusted_keys). zcash_voting builds the signed bytes.
      */
-    async attestRound({ roundId, eaPk, layout, keyId, secret }) {
-      if (!(eaPk instanceof Uint8Array)) throw invalid('eaPk must be a Uint8Array.');
-      if (!(secret instanceof Uint8Array)) throw invalid('secret must be a Uint8Array.');
-      if (!layout) throw invalid('layout must be the PIR layout.');
+    async attestRound(args) {
+      const { roundId, eaPk, layout, keyId, secret } = optionsOf('args', args);
+      if (typeof roundId !== 'string' || !ROUND_ID.test(roundId)) throw invalid('roundId must be 64 lowercase hex characters.');
+      hexOf('eaPk', eaPk, 32);
+      hexOf('secret', secret, 32);
+      if (typeof keyId !== 'string' || !keyId || keyId.length > 128) throw invalid('keyId must be a string of 1 to 128 characters.');
+      if (typeof layout !== 'object' || layout === null
+        || ['pir_depth', 'tier0_layers', 'tier1_layers', 'poly_len'].some(k => !isU32(layout[k]))) {
+        throw invalid('layout must be the PIR layout (anchor.pirLayout).');
+      }
       const attested = json(await call('voting_round_attest', [roundId, eaPk, JSON.stringify({
         pirDepth: layout.pir_depth, tier0Layers: layout.tier0_layers, tier1Layers: layout.tier1_layers, polyLen: layout.poly_len,
       }), keyId, secret]));
