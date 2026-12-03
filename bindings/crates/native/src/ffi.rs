@@ -18,7 +18,7 @@ fn buffer(bytes: Vec<u8>) -> ZbBuffer {
 }
 
 /// # Safety
-/// `buffer` must come from this library and be freed once.
+/// `buffer` must come from this library and be freed once. A null `ptr` is ignored.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zb_buffer_free(buffer: ZbBuffer) {
     if buffer.ptr.is_null() {
@@ -46,11 +46,38 @@ pub extern "C" fn zb_runtime_destroy(runtime: u64) {
     runtime::destroy(runtime)
 }
 
-/// Start a call. `runtime` 0 runs stateless functions synchronously. Returns a ticket
-/// (0 if the ticket table is full, in which case the result is unavailable).
+/// The bytes at `ptr`, or None for a pointer `slice::from_raw_parts` must not take:
+/// null (or misaligned, impossible for bytes) with a nonzero length, or a length past
+/// `isize::MAX`. An empty input may be null (#285).
 ///
 /// # Safety
-/// `name`/`args` must point to `name_len`/`args_len` readable bytes.
+/// A non-null `ptr` must point to `len` readable bytes.
+unsafe fn input<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
+    if len == 0 {
+        Some(&[])
+    } else if ptr.is_null() || len > isize::MAX as usize {
+        None
+    } else {
+        Some(unsafe { slice::from_raw_parts(ptr, len) })
+    }
+}
+
+/// A call refused for its input: the caller's error, not a lost call (#125).
+fn refused(code: &str) -> u64 {
+    runtime::start(
+        0,
+        "__invalid".into(),
+        wire::Args(vec![wire::Value::Str(code.into())]),
+    )
+}
+
+/// Start a call. `runtime` 0 runs stateless functions synchronously. Returns a ticket
+/// (0 if the ticket table is full, in which case the result is unavailable). A null
+/// `name` or `args` with a nonzero length is refused with INVALID_ARGUMENT.
+///
+/// # Safety
+/// `name`/`args` must be null with a zero length, or point to `name_len`/`args_len`
+/// readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zb_call_start(
     runtime: u64,
@@ -59,29 +86,17 @@ pub unsafe extern "C" fn zb_call_start(
     args: *const u8,
     args_len: usize,
 ) -> u64 {
-    let name = match std::str::from_utf8(unsafe { slice::from_raw_parts(name, name_len) }) {
-        Ok(n) => n.to_owned(),
-        // A bad name is the caller's input error, not a lost call (#125).
-        Err(_) => {
-            return runtime::start(
-                0,
-                "__invalid".into(),
-                wire::Args(vec![wire::Value::Str("INVALID_ARGUMENT".into())]),
-            );
-        }
+    let (Some(name), Some(bytes)) = (unsafe { input(name, name_len) }, unsafe {
+        input(args, args_len)
+    }) else {
+        return refused("INVALID_ARGUMENT");
     };
-    let bytes = if args_len == 0 {
-        &[][..]
-    } else {
-        unsafe { slice::from_raw_parts(args, args_len) }
+    let Ok(name) = std::str::from_utf8(name) else {
+        return refused("INVALID_ARGUMENT");
     };
     match wire::decode_args(bytes) {
-        Ok(values) => runtime::start(runtime, name, wire::Args(values)),
-        Err(code) => runtime::start(
-            0,
-            "__invalid".into(),
-            wire::Args(vec![wire::Value::Str(code.into())]),
-        ),
+        Ok(values) => runtime::start(runtime, name.to_owned(), wire::Args(values)),
+        Err(code) => refused(code),
     }
 }
 
@@ -111,4 +126,30 @@ pub unsafe extern "C" fn zb_call(
 ) -> ZbBuffer {
     let ticket = unsafe { zb_call_start(runtime, name, name_len, args, args_len) };
     buffer(runtime::wait(ticket))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr::null;
+
+    #[test]
+    fn null_and_oversized_inputs_are_refused() {
+        let invalid = wire::error("INVALID_ARGUMENT");
+        let name = b"identity".as_ptr();
+        let wait = runtime::wait;
+        unsafe {
+            assert_eq!(wait(zb_call_start(0, null(), 8, null(), 0)), invalid);
+            assert_eq!(wait(zb_call_start(0, name, 8, null(), 3)), invalid);
+            assert_eq!(wait(zb_call_start(0, name, usize::MAX, null(), 0)), invalid);
+            assert_eq!(wait(zb_call_start(0, name, 8, name, usize::MAX)), invalid);
+            assert_eq!(
+                wait(zb_call_start(0, b"\xff".as_ptr(), 1, null(), 0)),
+                invalid
+            );
+            // Empty inputs may be null: no arguments, or an (unknown) empty name.
+            assert_eq!(wait(zb_call_start(0, name, 8, null(), 0))[0], wire::OK);
+            assert_eq!(wait(zb_call_start(0, null(), 0, null(), 0))[0], wire::FATAL);
+        }
+    }
 }
