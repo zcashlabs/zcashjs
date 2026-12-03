@@ -41,5 +41,10 @@ jobs:
       - name: Verifying-key fingerprints
         working-directory: bindings
         run: cargo test --locked --release -p zcashjs-bindings-voting --test vk_fingerprints
+      # Without a chain: a real note delegated (ZKP1), a vote proved from its VAN (ZKP2),
+      # both checked by their verifiers (#293).
+      - name: Delegation and vote proofs
+        working-directory: bindings
+        run: cargo test --locked --release -p zcashjs-bindings-voting --test proofs
       # Firefox and geckodriver come with the runner image.
       - run: npm run test:voting
