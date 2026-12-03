@@ -3,16 +3,18 @@
 // the native engine, without WebAssembly, and a fetch shaped like React Native's (the whole
 // body at once, no streams, no `redirected`).
 import './hermes-environment.mjs';
-import http from 'node:http';
 import https from 'node:https';
 import { join } from 'node:path';
 import { liveInputs, runLiveFlow } from '../voting/live-flow.mjs';
 
-/** A minimal fetch over node:http(s) returning what React Native's does. */
-function reactNativeFetch(url, { method = 'GET', headers = {}, body, signal } = {}) {
+// A minimal fetch over node:https returning what React Native's does. node:http is loaded
+// only for a plain http:// URL: once it is loaded here, Node's own HTTP client (undici, which
+// needs the WebAssembly this environment removes) comes into use and fails.
+async function reactNativeFetch(url, { method = 'GET', headers = {}, body, signal } = {}) {
+  const target = new URL(url);
+  const transport = target.protocol === 'https:' ? https : (await import('node:http')).default;
   return new Promise((resolve, reject) => {
-    const target = new URL(url);
-    const request = (target.protocol === 'https:' ? https : http).request(target, {
+    const request = transport.request(target, {
       method, headers: Array.isArray(headers) ? Object.fromEntries(headers) : headers, signal,
     }, response => {
       const chunks = [];
@@ -33,6 +35,8 @@ function reactNativeFetch(url, { method = 'GET', headers = {}, body, signal } = 
   });
 }
 
+// React Native's global fetch is this shape too (Node's needs WebAssembly, which is gone here).
+globalThis.fetch = reactNativeFetch;
 const [stateDir, accountIndex] = process.argv.slice(2);
 const sdk = await import('../../dist/react-native/index.js');
 const { createVoting } = await import('../../packages/voting/index.js');
