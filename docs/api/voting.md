@@ -20,12 +20,13 @@ exact version. Install them together:
 ```sh
 # Node and browsers
 npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next
-# React Native also needs the voting build of the native core
+# React Native also needs a voting build of the native core
 npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native-voting@next @zcashlabs/zcash.js-voting@next
 ```
 
-On React Native, `@zcashlabs/zcash.js-native-voting` replaces `@zcashlabs/zcash.js-native`:
-install one or the other, never both.
+On React Native, `@zcashlabs/zcash.js-native-voting` replaces `@zcashlabs/zcash.js-native`.
+For one platform, install `-native-voting-android` or `-native-voting-ios` instead. Install
+one native package per platform, never two.
 
 ## Where it runs
 
@@ -33,7 +34,7 @@ install one or the other, never both.
 | --- | --- | --- |
 | Node | `engine.wasm` (the voting engine for `wasm32-wasip1-threads`) in worker threads | Shipped in the package |
 | Browsers | The same `engine.wasm` in dedicated workers, files in OPFS | Needs a bundler and cross-origin isolation |
-| React Native | `@zcashlabs/zcash.js-native-voting`, the voting build of the native library | See [React Native](#react-native) |
+| React Native | `@zcashlabs/zcash.js-native-voting` (or `-native-voting-android`, `-native-voting-ios`), the voting build of the native library | See [React Native](#react-native) |
 
 On Node and in browsers, the wallet does not use the SDK's bundled WebAssembly runtime.
 It runs on the voting engine, passed as `runtime.engine`, with `native-filesystem` storage
@@ -153,15 +154,15 @@ wallets first. Calls on a closed engine, and calls the close interrupts, fail wi
 
 ## React Native
 
-On React Native, voting needs `@zcashlabs/zcash.js-native-voting`, the **voting build**
-of the native library, installed instead of `@zcashlabs/zcash.js-native`. Never install
-both: the Expo plugin and the package's JavaScript refuse an app that has both. The two
-are built from the same source and set up the same way (see
-[Platforms](platforms.md#react-native)); in the Expo `plugins`, name
-`@zcashlabs/zcash.js-native-voting`. After switching from one to the other, rebuild the
-native app. The app imports neither package and needs no code change: the SDK loads
+On React Native, voting needs the **voting build** of the native library:
+`@zcashlabs/zcash.js-native-voting` for both platforms, or `-native-voting-android` and/or
+`-native-voting-ios`, installed instead of the wallet build. Never install two native
+packages for one platform: the Expo plugin and the package's JavaScript refuse that. The
+builds come from the same source and are set up the same way (see
+[Platforms](platforms.md#react-native)); in the Expo `plugins`, name the package you
+installed. After switching from one to the other, rebuild the native app. The app imports neither package and needs no code change: the SDK loads
 whichever is installed. The wallet runs on it directly, so `createVoting` needs no
-`engine` option. Wallet-only apps keep `@zcashlabs/zcash.js-native`; with it,
+`engine` option. Wallet-only apps keep a wallet build; with one,
 `createVoting` fails with `RUNTIME_UNAVAILABLE` ("The native engine was built without
 voting").
 

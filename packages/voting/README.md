@@ -26,8 +26,8 @@ npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native-voting@next @zca
 ```
 
 On React Native, `@zcashlabs/zcash.js-native-voting` (the voting build of the native core) replaces
-`@zcashlabs/zcash.js-native`: install one or the other, never both. With `@zcashlabs/zcash.js-native`,
-`createVoting` fails with `RUNTIME_UNAVAILABLE`.
+`@zcashlabs/zcash.js-native`; for one platform, install `-native-voting-android` or `-native-voting-ios`. Install one
+native package per platform, never two. With a wallet build, `createVoting` fails with `RUNTIME_UNAVAILABLE`.
 
 ## Flow
 
