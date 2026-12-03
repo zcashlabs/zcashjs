@@ -20,7 +20,7 @@ no lockfile, so `npm run setup` resolves the newest versions its ranges allow; t
 - Android: the Android SDK, a JDK, and NDK r26+ with `ANDROID_NDK_HOME` set.
 - iOS: macOS with Xcode.
 - Expo SDK 53 (React Native 0.79), as pinned in `package.json`. The SDK needs React
-  Native 0.77+ (Expo SDK 53+) and the New Architecture.
+  Native 0.79+ (Expo SDK 53+) and the New Architecture.
 
 ## Run
 

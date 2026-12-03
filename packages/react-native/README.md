@@ -21,11 +21,11 @@ pin.
 
 ## Requirements
 
-- React Native 0.77 or newer (the peer dependency), with the New Architecture and Hermes. The legacy
-  (bridge) architecture is not supported.
+- React Native 0.79 or newer, with the New Architecture and Hermes. Older versions cannot register the iOS
+  module. The legacy (bridge) architecture is not supported.
 - iOS 15.1 or newer; Android API 24 or newer on a 64-bit device (`arm64-v8a` or `x86_64`).
-- With Expo: SDK 53 or newer (React Native 0.79) and a development build. SDK 52 ships React Native 0.76
-  and fails the peer dependency. Expo Go cannot load native modules.
+- With Expo: SDK 53 or newer (React Native 0.79) and a development build. SDK 52 ships React Native 0.76.
+  Expo Go cannot load native modules.
 
 ## Expo
 
