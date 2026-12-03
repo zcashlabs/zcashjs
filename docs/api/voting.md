@@ -261,11 +261,14 @@ export async function vote(voting: Voting) {
   const { roundId, round } = open;
   const hotkey = await voting.generateHotkey();  // keep hotkey.secret in secure storage, like a mnemonic
 
-  await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
+  await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: p.options[0]?.index ?? null })));
   const report = await voting.advance(roundId, { hotkeySecret: hotkey.secret });
   return report.quiescence.kind; // what the round needs next, for example 'needs_bundle_setup'
 }
 ```
+
+Each proposal's `options` carry their `index`, the value a choice's `option` takes (the
+example picks each proposal's first option); `option: null` skips a proposal.
 
 `round.status` is a `RoundStatus`: `PENDING` (4) while the key ceremony runs, `ACTIVE`
 (1) while voting is open, `TALLYING` (2) after `voteEndTime`, `FINALIZED` (3) once
