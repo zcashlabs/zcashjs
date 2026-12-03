@@ -3,14 +3,15 @@
 Shielded coin-holder voting for [`@zcashlabs/zcash.js`](https://github.com/zcashlabs/zcashjs), over Valar Group's
 [`zcash_voting`](https://github.com/valargroup/zcash_voting) (draft ZIPs 1198, 1200 and 1244).
 
-Voting runs inside the wallet's own native engine, the voting build of `@zcashlabs/zcash.js-native`, so it uses
-the wallet database the engine already owns. The engine opens no connections: every request it makes (vote
-chain, helpers, vote-tree sync, PIR) is performed by this package with `fetch`.
+**Platforms:** Node and browsers, with the voting engine compiled to WebAssembly
+(`@zcashlabs/zcash.js-voting/engine`, with `engine.wasm` shipped in this package), and React Native (iOS,
+Android) with the voting build of `@zcashlabs/zcash.js-native`. Browsers need a bundler and cross-origin
+isolation. The developer guide's [voting chapter](https://zcashlabs.github.io/zcashjs/api/voting.html) covers
+setup on each platform.
 
-**Platforms:** React Native (iOS, Android) with the voting build of the native engine, and Node and browsers with
-the same engine compiled to WebAssembly (`@zcashlabs/zcash.js-voting/engine`, with `engine.wasm` shipped in this
-package). Browsers need a bundler and cross-origin isolation. The developer guide's
-[voting chapter](https://zcashlabs.github.io/zcashjs/api/voting.html) covers setup on each platform.
+Voting runs inside the engine the wallet runs on, so it uses the wallet database that engine already owns. The
+engine opens no connections: every request it makes (vote chain, helpers, vote-tree sync, PIR) is performed by
+this package with `fetch`.
 
 ## Install
 
@@ -77,6 +78,9 @@ message says why), and one advertising versions this build does not support with
 Byte inputs must be `Uint8Array`s: `hotkeySecret` (64 bytes) and every `treeState`. Anything else fails with
 `INVALID_ARGUMENT` naming the field. `config` must be an absolute `http(s)` URL.
 
+`advance(roundId, { nowSeconds })` runs the driver as if the time were `nowSeconds` (Unix seconds) instead of
+the system clock, which decides the round's phase; omit it outside tests.
+
 `advance(roundId, { signal })` rejects with `ABORTED` once the driver has stopped. `close()` stops running
 `advance()` calls (they reject with `CLOSED`), waits for them, then closes the voting database. The `signal`
 option of `createVoting` covers only its own config fetches.
@@ -106,7 +110,8 @@ elsewhere, for example a CDN. The file is also exported as `@zcashlabs/zcash.js-
 In browsers the engine runs in module workers and imports the bare `@zcashlabs/zcash.js/engine-host`, so it needs
 a bundler: webpack 5 and Vite work without configuration, and emit the default `engine.wasm` as an asset; plain
 rolldown or Rollup need a worker plugin. The page needs cross-origin isolation
-(`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`) for shared memory.
+(`Cross-Origin-Opener-Policy: same-origin`, and `Cross-Origin-Embedder-Policy: require-corp` or
+`credentialless`) for shared memory.
 
 The WebAssembly engine cannot unwind: a Rust panic on any engine thread aborts it, and with it every wallet and
 voting run in that engine. The engine then fails fast. Calls in flight and later calls reject with

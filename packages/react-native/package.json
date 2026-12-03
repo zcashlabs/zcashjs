@@ -24,6 +24,7 @@
     "install.js",
     "url.js",
     "index.d.ts",
+    "README.md",
     "app.plugin.js",
     "react-native.config.js",
     "ZakuraNative.podspec",

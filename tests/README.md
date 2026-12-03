@@ -77,6 +77,7 @@ and back (`tests/react-native/*.check.js`).
 
 `npm run test:hermes` runs `dist/react-native` on the Hermes engine React Native pins,
 through the real JSI module and React Native's Babel preset. It needs `npm run build`,
+the Rust toolchain (it builds the native host library, as `test:react-native` does),
 cmake, make, g++, git, ICU (`libicu-dev`) and network access; the first run clones and
 builds Hermes under `build/hermes-check/` and reuses it later.
 
