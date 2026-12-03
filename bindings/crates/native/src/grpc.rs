@@ -420,9 +420,15 @@ fn metadata(json: &str) -> Option<HeaderMap> {
 async fn run(call: Arc<Call>, target: Target) {
     let origin = target.origin.clone();
     let outcome = if call.kind == KIND_UNARY {
-        timeout(call.timeout, exchange(&call, target))
-            .await
-            .unwrap_or(Err("TIMEOUT"))
+        let started = Instant::now();
+        match timeout(call.timeout, exchange(&call, target)).await {
+            // The server enforces the same deadline (grpc-timeout) and may answer first:
+            // DEADLINE_EXCEEDED, or CANCELLED from tonic-based servers such as Zaino. Once
+            // our own deadline has passed, either is this call's timeout.
+            Ok(Err("STATUS_1" | "STATUS_4")) if started.elapsed() >= call.timeout => Err("TIMEOUT"),
+            Ok(outcome) => outcome,
+            Err(_) => Err("TIMEOUT"),
+        }
     } else {
         exchange(&call, target).await
     };
