@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { checkCompanionPackages, verifyMobileBuild } from '../../scripts/build-native-wallet.js';
 import { buildReactNativePackage as build, stripCommands, systemStrip } from '../../scripts/build-react-native-package.js';
-import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, checkPrivacyManifest, checkReactNativePackage, elfUnstripped, machoArchiveExports, parsePlist }
+import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, checkPrivacyManifest, checkReactNativePackage, elfUnstripped, machoArchiveBitcode, machoArchiveExports, parsePlist }
   from '../../scripts/check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -21,25 +21,37 @@ const fakeStrip = (platform, path) => {
   return platform === 'ios' ? 'llvm-strip --strip-debug' : `fake-strip ${platform}`;
 };
 // A static archive of one arm64 Mach-O object that defines the global `symbols` and the
-// `local` ones, and a text member: a stand-in for an iOS library.
+// `local` ones, with one segment of `sections` ([segment, section] names), and a text
+// member: a stand-in for an iOS library.
 const SYMBOLS = ['_zb_abi_version', '_zb_call'];
-function iosArchive(text, symbols = SYMBOLS, local = []) {
+function iosArchive(text, symbols = SYMBOLS, local = [], sections = [['__TEXT', '__text']]) {
   const all = [...symbols, ...local];
   const strings = Buffer.from(`\0${all.join('\0')}\0`, 'latin1');
-  const object = Buffer.alloc(56 + all.length * 16 + strings.length);
-  [0xfeedfacf, 0x0100000c, 0, 1, 1, 24, 0, 0].forEach((value, index) => object.writeUInt32LE(value, index * 4));
-  [0x2, 24, 56, all.length, 56 + all.length * 16, strings.length].forEach((value, index) => object.writeUInt32LE(value, 32 + index * 4));
+  const segment = 72 + sections.length * 80, table = 32 + 24 + segment;
+  const object = Buffer.alloc(table + all.length * 16 + strings.length);
+  [0xfeedfacf, 0x0100000c, 0, 1, 2, 24 + segment, 0, 0].forEach((value, index) => object.writeUInt32LE(value, index * 4));
+  [0x2, 24, table, all.length, table + all.length * 16, strings.length].forEach((value, index) => object.writeUInt32LE(value, 32 + index * 4));
+  // LC_SEGMENT_64: one unnamed segment, as in a relocatable object.
+  object.writeUInt32LE(0x19, 56);
+  object.writeUInt32LE(segment, 60);
+  object.writeUInt32LE(sections.length, 56 + 64);
+  sections.forEach(([segname, sectname], index) => {
+    object.write(sectname, 56 + 72 + index * 80, 'latin1');
+    object.write(segname, 56 + 72 + index * 80 + 16, 'latin1');
+  });
   let name = 1;
   all.forEach((symbol, index) => {
-    object.writeUInt32LE(name, 56 + index * 16);
-    object[56 + index * 16 + 4] = index < symbols.length ? 0x0f : 0x0e; // N_SECT, with N_EXT if global
-    object[56 + index * 16 + 5] = 1;
+    object.writeUInt32LE(name, table + index * 16);
+    object[table + index * 16 + 4] = index < symbols.length ? 0x0f : 0x0e; // N_SECT, with N_EXT if global
+    object[table + index * 16 + 5] = 1;
     name += symbol.length + 1;
   });
-  strings.copy(object, 56 + all.length * 16);
-  const member = (label, data) => Buffer.concat([Buffer.from(`${label.padEnd(16)}${'0'.padEnd(12)}${'0'.padEnd(6)}${'0'.padEnd(6)}`
+  strings.copy(object, table + all.length * 16);
+  return Buffer.concat([Buffer.from('!<arch>\n'), archiveMember('native.o', object), archiveMember('note.txt', Buffer.from(`${text}\n\n`))]);
+}
+function archiveMember(label, data) {
+  return Buffer.concat([Buffer.from(`${label.padEnd(16)}${'0'.padEnd(12)}${'0'.padEnd(6)}${'0'.padEnd(6)}`
     + `${'644'.padEnd(8)}${String(data.length).padEnd(10)}\`\n`, 'latin1'), data, Buffer.alloc(data.length % 2, '\n')]);
-  return Buffer.concat([Buffer.from('!<arch>\n'), member('native.o', object), member('note.txt', Buffer.from(`${text}\n\n`))]);
 }
 const buildReactNativePackage = options => build({ strip: fakeStrip, ...options });
 
@@ -429,6 +441,41 @@ test('Mach-O archive exports are what nm -g --defined-only lists', () => {
     assert.equal(machoArchiveExports(path), undefined);
     writeFileSync(path, '!<arch>\n');
     assert.equal(machoArchiveExports(path), undefined);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('iOS archives with LLVM bitcode are refused (#290)', () => {
+  const { base, ios, cleanup } = packagingFixture();
+  try {
+    // What rustc leaves in every object when Cargo skips LTO: an __LLVM,__bitcode section.
+    const bitcode = iosArchive('bitcode', SYMBOLS, [], [['__TEXT', '__text'], ['__LLVM', '__bitcode']]);
+    assert.throws(() => buildReactNativePackage({ base, outputs: [ios('ios-bitcode', 'wallet', bitcode)] }),
+      /libzcashjs_bindings_native\.a holds LLVM bitcode \(__LLVM\/__bitcode\) in 1 objects, such as native\.o; .* with LTO/);
+    assert.doesNotThrow(() => buildReactNativePackage({ base, outputs: [ios('ios-machine-code', 'wallet')] }));
+  } finally {
+    cleanup();
+  }
+});
+
+test('Mach-O archive bitcode is an __LLVM segment, a __bitcode section or a bitcode member', () => {
+  const work = mkdtempSync(join(tmpdir(), 'zcash-bitcode-'));
+  try {
+    const path = join(work, 'lib.a');
+    const check = archive => {
+      writeFileSync(path, archive);
+      return machoArchiveBitcode(path);
+    };
+    assert.deepEqual(check(iosArchive('text')), []);
+    assert.deepEqual(check(iosArchive('text', SYMBOLS, [], [['__TEXT', '__text'], ['__LLVM', '__bitcode']])), ['native.o']);
+    assert.deepEqual(check(iosArchive('text', SYMBOLS, [], [['__LLVM', '__cmdline']])), ['native.o']);
+    assert.deepEqual(check(iosArchive('text', SYMBOLS, [], [['__DATA', '__bitcode']])), ['native.o']);
+    // A bare bitcode member (what -C linker-plugin-lto writes), under a BSD long name.
+    const long = 'compiler_builtins.cgu.0.rcgu.o';
+    const member = Buffer.concat([Buffer.from(long.padEnd(32, '\0')), Buffer.from([0x42, 0x43, 0xc0, 0xde, 1, 2, 3, 4])]);
+    assert.deepEqual(check(Buffer.concat([iosArchive('text'), archiveMember(`#1/32`, member)])), [long]);
+    assert.equal(check('text'), undefined);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

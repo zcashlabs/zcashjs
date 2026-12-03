@@ -7,7 +7,10 @@ publish = false
 license = "MIT"
 
 [lib]
-# staticlib for the iOS XCFramework, cdylib for Android and host FFI tests.
+# staticlib for the iOS XCFramework, cdylib for Android and host FFI tests, rlib for the
+# tests and the bridge binary. `cargo xtask build-mobile` builds the mobile libraries one
+# crate type at a time (`cargo rustc --crate-type`): Cargo skips LTO for a library with
+# `rlib` among its crate types (#290).
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]

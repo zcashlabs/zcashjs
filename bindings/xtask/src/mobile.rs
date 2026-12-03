@@ -135,9 +135,18 @@ pub fn build(
         artifacts[name] = sha(path)?.into();
         Ok(())
     }
-    let cargo = |run: &Runner, target: Option<&str>, kind: &[&str]| -> Result<()> {
+    // The mobile libraries are built with `cargo rustc --crate-type`, one crate type at a
+    // time: the crate also declares `rlib` (for its tests and the bridge binary), and Cargo
+    // silently skips the profile's LTO for a library with `rlib` among its crate types, which
+    // also leaves LLVM bitcode in every object of the static library (#290). The host
+    // build, for tests only, keeps `cargo build` of the library and the bridge binary.
+    let cargo = |run: &Runner, target: Option<&str>, crate_type: Option<&str>| -> Result<()> {
         let mut args = vec![
-            "build",
+            if crate_type.is_some() {
+                "rustc"
+            } else {
+                "build"
+            },
             "--locked",
             "--profile",
             "mobile",
@@ -145,7 +154,10 @@ pub fn build(
             "zcashjs-bindings-native",
         ];
         args.extend_from_slice(variant.features());
-        args.extend_from_slice(kind);
+        match crate_type {
+            Some(crate_type) => args.extend(["--lib", "--crate-type", crate_type]),
+            None => args.extend(["--lib", "--bin", "zcashjs-native-bridge"]),
+        }
         if let Some(target) = target {
             args.extend(["--target", target]);
         }
@@ -161,7 +173,7 @@ pub fn build(
     for target in targets {
         match target.as_str() {
             "host" => {
-                cargo(&run, None, &["--lib", "--bin", "zcashjs-native-bridge"])?;
+                cargo(&run, None, None)?;
                 let dir = output.join("host");
                 fs::create_dir_all(&dir)?;
                 let library = format!(
@@ -201,7 +213,7 @@ pub fn build(
                         &format!("CARGO_TARGET_{}_RUSTFLAGS", env_triple.to_uppercase()),
                         "-C link-arg=-Wl,-z,max-page-size=16384",
                     );
-                    cargo(&android, Some(triple), &["--lib"])?;
+                    cargo(&android, Some(triple), Some("cdylib"))?;
                     let dir = output.join("android/jniLibs").join(abi);
                     fs::create_dir_all(&dir)?;
                     fs::copy(
@@ -223,7 +235,7 @@ pub fn build(
                         "rustup",
                         &["target", "add", triple, "--toolchain", channel],
                     )?;
-                    cargo(&run, Some(triple), &["--lib"])?;
+                    cargo(&run, Some(triple), Some("staticlib"))?;
                 }
                 // Each target's library as one object that exports only the C ABI (#282).
                 let staging = output.join("ios-staging");

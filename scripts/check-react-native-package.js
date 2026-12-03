@@ -2,8 +2,8 @@
 // files in the package are exactly the ones its native-build.json lists, by name and
 // SHA-256, from one build of the committed bindings/ with every platform the package
 // ships, in the package's variant, and stripped, with iOS archives that export only the
-// C ABI. Six packages, all assembled from packages/react-native by
-// scripts/build-react-native-package.js:
+// C ABI and hold no LLVM bitcode. Six packages, all assembled from packages/react-native
+// by scripts/build-react-native-package.js:
 //
 //   variant  both platforms                     Android only             iOS only
 //   wallet   @zcashlabs/zcash.js-native         -native-android          -native-ios
@@ -111,43 +111,104 @@ export const IOS_EXPORTS = /^_zb_\w+$/;
  * when the file is not such an archive.
  */
 export function machoArchiveExports(path) {
-  const data = readFileSync(path);
-  if (data.length >= 8 && data.readUInt32BE(0) === 0xcafebabe) { // Universal: one archive per architecture.
-    const slices = [];
-    for (let index = 0, count = data.readUInt32BE(4); index < count; index++) {
-      const entry = 8 + index * 20;
-      if (entry + 20 > data.length) return undefined;
-      const offset = data.readUInt32BE(entry + 8), size = data.readUInt32BE(entry + 12);
-      if (offset + size > data.length) return undefined;
-      slices.push(archiveExports(data.subarray(offset, offset + size)));
+  const archives = machoArchives(readFileSync(path));
+  const symbols = new Set();
+  for (const members of archives ?? []) {
+    const objects = members.filter(({ data }) => machoKind(data) === 'macho');
+    if (!objects.length || members.some(({ data }) => machoKind(data) === 'unsupported')) return undefined;
+    for (const { data } of objects) {
+      const found = machoExports(data);
+      if (!found) return undefined;
+      found.forEach(symbol => symbols.add(symbol));
     }
-    return slices.length && !slices.includes(undefined) ? [...new Set(slices.flat())].sort() : undefined;
   }
-  return archiveExports(data)?.sort();
+  return archives && [...symbols].sort();
 }
 
-function archiveExports(data) {
+/**
+ * The members of a static archive (of every architecture of a universal file) that carry
+ * LLVM bitcode: a Mach-O object with an `__LLVM` segment or a `__bitcode` section (what
+ * rustc embeds when Cargo skips LTO, #290), or a bare bitcode file. Xcode no longer
+ * builds bitcode, so it is dead weight in an app's link. Undefined when the file is not a
+ * static archive.
+ */
+export function machoArchiveBitcode(path) {
+  const archives = machoArchives(readFileSync(path));
+  if (!archives) return undefined;
+  const found = archives.flat().filter(({ data }) => machoKind(data) === 'bitcode'
+    || (machoKind(data) === 'macho' && machoBitcode(data))).map(({ name }) => name);
+  return [...new Set(found)];
+}
+
+// One static archive per architecture (one for a thin file), as its members; undefined
+// when the file is not a static archive or a universal file of them.
+function machoArchives(data) {
+  if (data.length < 8 || data.readUInt32BE(0) !== 0xcafebabe) {
+    const members = archiveMembers(data);
+    return members && [members];
+  }
+  const archives = [];
+  for (let index = 0, count = data.readUInt32BE(4); index < count; index++) {
+    const entry = 8 + index * 20;
+    if (entry + 20 > data.length) return undefined;
+    const offset = data.readUInt32BE(entry + 8), size = data.readUInt32BE(entry + 12);
+    if (offset + size > data.length) return undefined;
+    const members = archiveMembers(data.subarray(offset, offset + size));
+    if (!members) return undefined;
+    archives.push(members);
+  }
+  return archives.length ? archives : undefined;
+}
+
+function archiveMembers(data) {
   if (data.toString('latin1', 0, 8) !== '!<arch>\n') return undefined;
-  const symbols = new Set();
-  let objects = 0;
+  const members = [];
   for (let offset = 8; offset + 60 <= data.length;) {
-    const name = data.toString('latin1', offset, offset + 16).trimEnd();
+    let name = data.toString('latin1', offset, offset + 16).trimEnd();
     const size = Number(data.toString('latin1', offset + 48, offset + 58).trim());
     if (!Number.isSafeInteger(size) || offset + 60 + size > data.length) return undefined;
     let member = data.subarray(offset + 60, offset + 60 + size);
-    if (name.startsWith('#1/')) member = member.subarray(Number(name.slice(3))); // A BSD long name precedes the data.
-    const magic = member.length >= 4 ? member.readUInt32LE(0) : 0;
-    if (magic === 0xfeedfacf) {
-      const found = machoExports(member);
-      if (!found) return undefined;
-      objects++;
-      found.forEach(symbol => symbols.add(symbol));
-    } else if ([0xfeedface, 0xcefaedfe, 0xcffaedfe].includes(magic)) {
-      return undefined; // 32-bit or big-endian Mach-O: no Apple target this package builds.
+    if (name.startsWith('#1/')) { // A BSD long name precedes the data.
+      const length = Number(name.slice(3));
+      name = member.toString('latin1', 0, length).replace(/\0+$/, '');
+      member = member.subarray(length);
     }
+    members.push({ name, data: member });
     offset += 60 + size + (size % 2);
   }
-  return objects ? [...symbols] : undefined;
+  return members;
+}
+
+// What an archive member is: a 64-bit little-endian Mach-O object, another Mach-O
+// (32-bit or big-endian: no Apple target this package builds), LLVM bitcode, or other.
+function machoKind(member) {
+  const magic = member.length >= 4 ? member.readUInt32LE(0) : 0;
+  if (magic === 0xfeedfacf) return 'macho';
+  if ([0xfeedface, 0xcefaedfe, 0xcffaedfe].includes(magic)) return 'unsupported';
+  if (magic === 0xdec04342 /* BC 0xC0DE */ || magic === 0x0b17c0de /* the bitcode wrapper */) return 'bitcode';
+  return 'other';
+}
+
+// Whether a 64-bit Mach-O object has an __LLVM segment or a __bitcode section. A
+// relocatable object puts every section in one unnamed segment, so sections are checked
+// by their own segment name too.
+function machoBitcode(object) {
+  const name = offset => object.toString('latin1', offset, offset + 16).replace(/\0.*$/s, '');
+  for (let index = 0, command = 32, count = object.length >= 32 ? object.readUInt32LE(16) : 0; index < count; index++) {
+    if (command + 8 > object.length) return false;
+    const type = object.readUInt32LE(command), size = object.readUInt32LE(command + 4);
+    if (size < 8) return false;
+    if (type === 0x19 /* LC_SEGMENT_64 */ && command + 72 <= object.length) {
+      if (name(command + 8) === '__LLVM') return true;
+      for (let section = 0, sections = object.readUInt32LE(command + 64); section < sections; section++) {
+        const at = command + 72 + section * 80;
+        if (at + 80 > object.length) break;
+        if (name(at) === '__bitcode' || name(at + 16) === '__LLVM') return true;
+      }
+    }
+    command += size;
+  }
+  return false;
 }
 
 function machoExports(object) {
@@ -386,6 +447,10 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
     assert.ok(!leaked.length, `${dir}/${path} exports ${leaked.length} symbols outside the C ABI (_zb_*), such as `
       + `${leaked.slice(0, 3).join(', ')}, which clash with an app's own copies (such as its SQLite); ${hint} from a build-mobile that prelinks the iOS libraries`);
     assert.ok(exports.includes('_zb_abi_version'), `${dir}/${path} does not export the C ABI (_zb_abi_version); ${hint}`);
+    // Machine code only: bitcode is what rustc leaves when Cargo skips LTO (#290).
+    const bitcode = machoArchiveBitcode(join(pkg, path));
+    assert.ok(!bitcode.length, `${dir}/${path} holds LLVM bitcode (__LLVM/__bitcode) in ${bitcode.length} objects, such as `
+      + `${bitcode.slice(0, 3).join(', ')}; ${hint} from a build-mobile that builds the iOS libraries with LTO`);
   }
   // Shipped stripped: the receipt names the strip command per platform, and no Android
   // library keeps its symbol table or debug sections.

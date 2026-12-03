@@ -110,6 +110,12 @@ Outputs: `android/jniLibs/<abi>/libzcashjs_bindings_native.so` (arm64-v8a, x86_6
 artifact hashes, the source revision, the variant, the dependency-graph digest and
 toolchains. The libraries report the same revision and digest at runtime (`identity()`).
 
+The mobile libraries are built with `cargo rustc --crate-type cdylib` (Android) and
+`--crate-type staticlib` (iOS) rather than `cargo build`: the crate also declares `rlib`
+for its tests and the bridge binary, and Cargo skips the `mobile` profile's fat LTO for
+a library with `rlib` among its crate types, leaving LLVM bitcode in every object of
+the static library.
+
 Each iOS library is prelinked (`ld -r -exported_symbols_list`) into one object that
 exports only the C ABI (`_zb_*`), then archived: the static library would otherwise export
 rusqlite's bundled SQLite, secp256k1 and the rest, which clash with, or bind to, an app's
