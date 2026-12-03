@@ -82,6 +82,8 @@ why), and one advertising versions this build does not support with `PROTOCOL_MI
 mirror's error: `TRANSPORT_ERROR` if it could not be fetched, `CONFIG_INVALID` or `PROTOCOL_MISMATCH` if it was
 refused. `round()` tries the vote servers the same way.
 
+Round ids are 64 hex digits, as `rounds()` returns them; any other `roundId` fails with `INVALID_ARGUMENT`.
+
 Byte inputs must be `Uint8Array`s: `hotkeySecret` (64 bytes) and every `treeState`. Anything else fails with
 `INVALID_ARGUMENT` naming the field. `config` must be an absolute `http(s)` URL pinned with
 `?checksum=sha256:<64 hex digits>`; an unpinned URL fails with `INVALID_ARGUMENT` unless you pass
