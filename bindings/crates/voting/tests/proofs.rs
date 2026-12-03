@@ -24,7 +24,9 @@ use voting_circuits::{
     ff::{Field, PrimeField},
     group::{Curve, Group},
     rand::{rngs::OsRng, Rng},
-    vote_proof::{build_vote_proof_from_delegation, derive_vote_authority_transition, verify_vote_proof},
+    vote_proof::{
+        build_vote_proof_from_delegation, derive_vote_authority_transition, verify_vote_proof,
+    },
     MAX_PROPOSAL_AUTHORITY, VOTE_COMM_TREE_DEPTH,
 };
 use voting_crypto_deps::{
@@ -96,7 +98,9 @@ fn delegation_then_vote_proofs_verify_against_pinned_public_inputs() {
     let imt = SpacedLeafImtProvider::new();
     let nullifier = pallas::Base::from_repr(note.nullifier(&wallet_fvk).to_bytes())
         .expect("a nullifier is a field element");
-    let imt_proof = imt.non_membership_proof(nullifier).expect("the note is unspent in the IMT");
+    let imt_proof = imt
+        .non_membership_proof(nullifier)
+        .expect("the note is unspent in the IMT");
 
     let round = pallas::Base::random(&mut rng);
     let van_comm_rand = pallas::Base::random(&mut rng);
@@ -199,19 +203,36 @@ fn delegation_then_vote_proofs_verify_against_pinned_public_inputs() {
         false,
     )
     .expect("vote proof");
-    eprintln!("ZKP2: {} bytes in {:.1?}", vote.proof.len(), started.elapsed());
+    eprintln!(
+        "ZKP2: {} bytes in {:.1?}",
+        vote.proof.len(),
+        started.elapsed()
+    );
     let instance = vote.instance.clone();
-    assert_eq!(instance.vote_comm_tree_root, tree.root(), "the vote is anchored at the tree holding the VAN");
-    assert_eq!(instance.vote_authority_note_new, transition.vote_authority_note_new);
+    assert_eq!(
+        instance.vote_comm_tree_root,
+        tree.root(),
+        "the vote is anchored at the tree holding the VAN"
+    );
+    assert_eq!(
+        instance.vote_authority_note_new,
+        transition.vote_authority_note_new
+    );
     assert_eq!(vote.encrypted_shares.len(), 16);
     assert_eq!(
-        vote.encrypted_shares.iter().map(|share| share.plaintext_value).sum::<u64>(),
+        vote.encrypted_shares
+            .iter()
+            .map(|share| share.plaintext_value)
+            .sum::<u64>(),
         value / BALLOT_DIVISOR,
         "the shares carry the delegated ballots"
     );
     verify_vote_proof(&vote.proof, &instance).expect("the vote proof verifies");
     let coordinates = ea_pk.coordinates().expect("election key");
-    assert_eq!((instance.ea_pk_x, instance.ea_pk_y), (*coordinates.x(), *coordinates.y()));
+    assert_eq!(
+        (instance.ea_pk_x, instance.ea_pk_y),
+        (*coordinates.x(), *coordinates.y())
+    );
     for (field, tampered) in [
         ("vote_comm_tree_root", {
             let mut i = instance.clone();
