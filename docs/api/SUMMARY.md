@@ -10,6 +10,7 @@
 - [Receive addresses and viewing](receive-addresses.md)
 - [Sync](sync.md)
 - [Private retrieval](private-retrieval.md)
+- [Coin-holder voting](voting.md)
 - [Balances and history](queries.md)
 - [Send and shield](send-shield.md)
 - [Review a proposal](proposals.md)

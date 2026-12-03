@@ -10,6 +10,7 @@ An experimental TypeScript SDK for Zcash chain queries and local wallets on Node
 - Lightwallet queries and streams through `createLightClient`.
 - Local accounts, scanning, proposals, signing, submission, and recorded payment recovery through `createWalletClient`.
 - Exact bigint amounts, validated network/identifier values, viewing/address tools, and PCZT utilities.
+- Shielded coin-holder voting through the companion package `@zcashlabs/zcash.js-voting` (see [Coin-holder voting](https://zcashlabs.github.io/zcashjs/api/voting.html)).
 
 `@zcashlabs/zcash.js@1.0.0-rc.2` is an experimental release. It includes codec capsules, the baseline wallet engine, workers, and local Sapling proving assets. Wallet execution loads the bundled engine automatically; proving assets load only when needed. Mainnet/testnet presets include genesis hashes and activation schedules; applications supply endpoints and storage. Custom network definitions remain supported. See [wallet setup](https://zcashlabs.github.io/zcashjs/api/wallet-runtime.html) and [platform limits](https://zcashlabs.github.io/zcashjs/api/platforms.html).
 
@@ -18,6 +19,14 @@ import { createLightClient, createWalletClient } from '@zcashlabs/zcash.js';
 
 const light = await createLightClient('https://testnet.zec.rocks:443', { network: 'testnet' });
 // Use light.network and light when creating your wallet.
+```
+
+Install from the `next` tag; the companion packages share the SDK's version:
+
+```sh
+npm install @zcashlabs/zcash.js@next
+# React Native: npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
+# Voting: add @zcashlabs/zcash.js-voting@next
 ```
 
 The same import works in Node, browser and React Native applications (React Native
@@ -55,6 +64,7 @@ native-capable THS installation and a matching runtime bundle.
 ```sh
 npm run docs:typecheck
 npm run docs:build
+npm run docs:validate   # checks the docs:build output; run it after docs:build
 npm run docs:dev
 ```
 

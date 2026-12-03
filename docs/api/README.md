@@ -18,12 +18,14 @@ current limits](platforms.md#current-limits) before choosing a deployment.
 | Keep accounts, balances, and transaction history | [Open a wallet](wallet-runtime.md) |
 | Follow a complete wallet workflow | [Wallet walkthrough](walkthrough.md) |
 | Recover after an interrupted payment | [Operations and recovery](operations.md) |
+| Vote in a shielded coin-holder poll | [Coin-holder voting](voting.md) |
+| Run on React Native | [Platforms](platforms.md#react-native) |
 | Find a specific export or method | [API reference](reference.md) |
 
 ## Three clients, different jobs
 
 - `createPublicClient`: stateless JSON-RPC queries and transaction observation.
-- `createLightClient`: lightwallet queries and streams over native gRPC in Node or gRPC-Web in a browser.
+- `createLightClient`: lightwallet queries and streams over native gRPC in Node, or gRPC-Web in a browser and on React Native (streams there need a streaming `fetch`).
 - `createWalletClient`: a local database, scanning, accounts, proposals, signing, and recorded payment operations.
 
 `createWalletClient(endpoint, { network, storage })` configures its light client
@@ -31,6 +33,10 @@ and submission route with wallet defaults. For explicit component composition,
 pass `light` for scanning and `broadcaster` for submission.
 `createZcashClient({ public, light, wallet })` groups existing instances and checks
 their networks; it does not create or own them.
+
+Two companion packages share the SDK's version:
+`@zcashlabs/zcash.js-native` runs the core natively on [React Native](platforms.md#react-native),
+and `@zcashlabs/zcash.js-voting` adds [coin-holder voting](voting.md).
 
 ## A first example
 
