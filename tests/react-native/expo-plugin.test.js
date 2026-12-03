@@ -80,7 +80,23 @@ test('the Expo plugin refuses an app with both -native and -native-voting instal
     assert.doesNotThrow(() => withZakuraNative(config));
     install('@zcashlabs/zcash.js-native');
     assert.throws(() => withZakuraNative(config),
-      /installs both @zcashlabs\/zcash.js-native and @zcashlabs\/zcash.js-native-voting/);
+      /installs both @zcashlabs\/zcash.js-native and @zcashlabs\/zcash.js-native-voting, the same native module on Android/);
+    // One package per platform: an -android and an -ios build together are fine.
+    const split = mkdtempSync(join(tmpdir(), 'zcash-expo-split-'));
+    try {
+      const add = name => {
+        mkdirSync(join(split, 'node_modules', name), { recursive: true });
+        writeFileSync(join(split, 'node_modules', name, 'package.json'), JSON.stringify({ name }));
+      };
+      add('@zcashlabs/zcash.js-native-android');
+      add('@zcashlabs/zcash.js-native-voting-ios');
+      assert.doesNotThrow(() => withZakuraNative({ _internal: { projectRoot: split } }));
+      add('@zcashlabs/zcash.js-native-ios');
+      assert.throws(() => withZakuraNative({ _internal: { projectRoot: split } }),
+        /installs both @zcashlabs\/zcash.js-native-ios and @zcashlabs\/zcash.js-native-voting-ios, the same native module on iOS/);
+    } finally {
+      rmSync(split, { recursive: true, force: true });
+    }
     // Without an Expo project root, the working directory (where prebuild runs) is the app.
     assert.doesNotThrow(() => withZakuraNative({}));
   } finally {

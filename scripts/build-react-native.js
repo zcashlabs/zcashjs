@@ -177,14 +177,15 @@ try {
     comments: false,
     inlineDynamicImports: true,
     // The app's native package installs the JSI transport (globalThis.__zakuraNative) on
-    // load: @zcashlabs/zcash.js-native, or its voting build @zcashlabs/zcash.js-native-voting
-    // in its place. Each require() alone in a try block is an optional dependency to Metro
+    // load: @zcashlabs/zcash.js-native, its voting build @zcashlabs/zcash.js-native-voting,
+    // or the -android or -ios build of either (a package for the other platform does
+    // nothing). Each require() alone in a try block is an optional dependency to Metro
     // (allowOptionalDependencies, on in React Native's and Expo's Metro configs), so the
-    // bundle resolves with either one installed. A package's own failure (not linked into
-    // the app, or both installed) is a ZakuraNativeError and is thrown; with neither, the
-    // SDK reports RUNTIME_UNAVAILABLE when it first needs the transport.
+    // bundle resolves with any of them installed. A package's own failure (not linked into
+    // the app, or two for one platform) is a ZakuraNativeError and is thrown; with none,
+    // the SDK reports RUNTIME_UNAVAILABLE when it first needs the transport.
     banner: [
-      ...['@zcashlabs/zcash.js-native', '@zcashlabs/zcash.js-native-voting'].map(name =>
+      ...['', '-voting'].flatMap(variant => ['', '-android', '-ios'].map(platform => `@zcashlabs/zcash.js-native${variant}${platform}`)).map(name =>
         `try { require(${JSON.stringify(name)}); } catch (error) { if (error?.name === 'ZakuraNativeError') throw error; }`),
       'const __zcashUnavailableImport = () => Promise.reject(new Error(\'RUNTIME_UNAVAILABLE\'));',
     ].join('\n'),

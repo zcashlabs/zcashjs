@@ -2,16 +2,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { checkCompanionPackages, verifyMobileBuild } from '../../scripts/build-native-wallet.js';
-import { buildReactNativePackage } from '../../scripts/build-react-native-package.js';
-import { checkReactNativePackage } from '../../scripts/check-react-native-package.js';
+import { buildReactNativePackage as build, stripCommands, systemStrip } from '../../scripts/build-react-native-package.js';
+import { NATIVE_PACKAGES, checkReactNativePackage, elfUnstripped } from '../../scripts/check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const manifest = path => JSON.parse(readFileSync(join(root, path, 'package.json'), 'utf8'));
-const companions = ['.', 'packages/react-native', 'packages/react-native-voting', 'packages/voting'];
+const companions = ['.', ...NATIVE_PACKAGES.map(({ dir }) => dir), 'packages/voting'];
+const sha = data => createHash('sha256').update(data).digest('hex');
+// A stand-in strip command: the synthetic libraries are text, "stripped" to upper case.
+const fakeStrip = (platform, path) => {
+  writeFileSync(path, readFileSync(path, 'utf8').toUpperCase());
+  return `fake-strip ${platform}`;
+};
+const buildReactNativePackage = options => build({ strip: fakeStrip, ...options });
 
 test('a companion peer pin on another SDK version is refused', () => {
   const copy = mkdtempSync(join(tmpdir(), 'zcash-companions-'));
@@ -44,6 +51,16 @@ test('a companion peer pin on another SDK version is refused', () => {
     refused('packages/react-native-voting', native => { native.files.pop(); }, /must match packages\/react-native/);
     refused('packages/react-native-voting', native => { native.codegenConfig.name = 'Other'; }, /must match packages\/react-native/);
     refused('packages/react-native-voting', native => { native.scripts.prepack = 'true'; }, /react-native-voting prepack/);
+    // So are the -android and -ios builds of each, which also pin the SDK and are its optional peers.
+    refused('packages/react-native-ios', native => { native.scripts.prepack += ' --platform android'; }, /react-native-ios prepack/);
+    refused('packages/react-native-voting-android', native => { native.name = '@zcashlabs/zcash.js-native-android'; },
+      /react-native-voting-android name/);
+    refused('packages/react-native-android', native => { native.peerDependencies['react-native'] = '>=0.78.0'; },
+      /react-native-android\/package.json must match packages\/react-native/);
+    refused('.', sdk => { delete sdk.peerDependencies['@zcashlabs/zcash.js-native-voting-ios']; },
+      /the SDK's peer pin on @zcashlabs\/zcash.js-native-voting-ios/);
+    refused('packages/voting', voting => { delete voting.peerDependenciesMeta['@zcashlabs/zcash.js-native-voting-android']; },
+      /packages\/voting's peer on @zcashlabs\/zcash.js-native-voting-android must be optional/);
   } finally {
     rmSync(copy, { recursive: true, force: true });
   }
@@ -122,11 +139,13 @@ function packagingFixture() {
   };
   const android = (name, variant) => output(name, variant, Object.fromEntries(['arm64-v8a', 'x86_64'].map(abi =>
     [`android/jniLibs/${abi}/libzcashjs_bindings_native.so`, `${variant} ${abi}`])));
-  const ios = (name, variant) => output(name, variant, { 'ios/ZakuraNative.xcframework/Info.plist': `${variant} plist` });
+  const ios = (name, variant) => output(name, variant, { 'ios/ZakuraNative.xcframework/Info.plist': `${variant} plist`,
+    'ios/ZakuraNative.xcframework/ios-arm64/libzcashjs_bindings_native.a': `${variant} archive` });
   const wallet = join(base, 'packages/react-native');
   const voting = join(base, 'packages/react-native-voting');
+  const dir = name => join(base, 'packages', name);
   const receipt = pkg => JSON.parse(readFileSync(join(pkg, 'native-build.json'), 'utf8'));
-  return { base, android, ios, wallet, voting, receipt, cleanup: () => rmSync(base, { recursive: true, force: true }) };
+  return { base, android, ios, wallet, voting, dir, receipt, cleanup: () => rmSync(base, { recursive: true, force: true }) };
 }
 
 // The files `npm pack` would put in the tarball.
@@ -148,7 +167,7 @@ test('voting outputs assemble @zcashlabs/zcash.js-native-voting from packages/re
     assert.equal(readFileSync(join(wallet, 'android/src/main/jniLibs/x86_64/libzcashjs_bindings_native.so'), 'utf8'), walletFiles);
     assert.equal(checkReactNativePackage({ base }).variant, 'wallet');
     // The voting libraries, at the paths the copied CMakeLists.txt, build.gradle and podspec load.
-    assert.equal(readFileSync(join(voting, 'android/src/main/jniLibs/x86_64/libzcashjs_bindings_native.so'), 'utf8'), 'voting x86_64');
+    assert.equal(readFileSync(join(voting, 'android/src/main/jniLibs/x86_64/libzcashjs_bindings_native.so'), 'utf8'), 'VOTING X86_64');
     assert.equal(readFileSync(join(voting, 'ios/ZakuraNative.xcframework/Info.plist'), 'utf8'), 'voting plist');
     assert.match(readFileSync(join(voting, 'android/CMakeLists.txt'), 'utf8'),
       /\$\{CMAKE_CURRENT_LIST_DIR\}\/src\/main\/jniLibs\/\$\{ANDROID_ABI\}\/libzcashjs_bindings_native\.so/);
@@ -248,3 +267,104 @@ test('each prepack guard takes only its own variant, unmixed', () => {
     cleanup();
   }
 });
+
+test('one run assembles the package for both platforms and one per platform, from one source', () => {
+  const { base, android, ios, wallet, dir, receipt, cleanup } = packagingFixture();
+  try {
+    const written = buildReactNativePackage({ base, outputs: [android('android-wallet', 'wallet'), ios('ios-wallet', 'wallet')] });
+    assert.deepEqual(written.map(({ name }) => name),
+      ['@zcashlabs/zcash.js-native', '@zcashlabs/zcash.js-native-android', '@zcashlabs/zcash.js-native-ios']);
+    const [androidOnly, iosOnly] = [dir('react-native-android'), dir('react-native-ios')];
+    assert.deepEqual(receipt(androidOnly).targets, ['android']);
+    assert.deepEqual(receipt(iosOnly).targets, ['ios']);
+    assert.deepEqual(Object.keys(receipt(androidOnly).artifacts).sort(),
+      Object.keys(receipt(wallet).artifacts).filter(name => name.startsWith('android/')).sort());
+    assert.equal(receipt(androidOnly).builds.length, 1);
+    // Each packs its own platform's libraries and packages/react-native's files, nothing more.
+    const files = packed(androidOnly);
+    assert.ok(files.includes('android/src/main/jniLibs/arm64-v8a/libzcashjs_bindings_native.so'));
+    assert.ok(!files.some(path => path.startsWith('ios/ZakuraNative.xcframework')));
+    assert.ok(packed(iosOnly).includes('ios/ZakuraNative.xcframework/ios-arm64/libzcashjs_bindings_native.a'));
+    assert.ok(!packed(iosOnly).some(path => path.startsWith('android/src/main/jniLibs')));
+    assert.deepEqual(files.filter(path => !path.startsWith('android/src/main/jniLibs')),
+      packed(wallet).filter(path => !path.startsWith('android/src/main/jniLibs') && !path.startsWith('ios/ZakuraNative.xcframework')));
+    for (const platform of ['android', 'ios']) assert.equal(checkReactNativePackage({ base, platform }).platform, platform);
+    // A platform package holds only its own platform.
+    cpSync(join(wallet, 'ios'), join(androidOnly, 'ios'), { recursive: true });
+    assert.throws(() => checkReactNativePackage({ base, platform: 'android' }), /react-native-android\/ios\/ZakuraNative.xcframework\/.* is not in native-build.json/);
+    writeFileSync(join(androidOnly, 'native-build.json'), JSON.stringify({ ...receipt(wallet) }));
+    assert.throws(() => checkReactNativePackage({ base, platform: 'android' }), /ships only android, not ios/);
+    // An Android-only run writes -native (Android only, as before) and -native-android, and leaves -native-ios alone.
+    const before = receipt(iosOnly);
+    buildReactNativePackage({ base, outputs: [android('android-again', 'wallet')] });
+    assert.deepEqual(receipt(wallet).targets, ['android']);
+    assert.deepEqual(receipt(iosOnly), before);
+    assert.throws(() => checkReactNativePackage({ base }), /packages\/react-native has no ios build/);
+    assert.throws(() => checkReactNativePackage({ base, platform: 'governance' }), /unknown platform governance/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('libraries are packed stripped, with the stripped hashes and the outputs\' own receipts', () => {
+  const { base, android, ios, wallet, voting, receipt, cleanup } = packagingFixture();
+  try {
+    const outputs = [android('android-voting', 'voting'), ios('ios-voting', 'voting')];
+    buildReactNativePackage({ base, outputs, variant: 'voting' });
+    const library = 'android/jniLibs/x86_64/libzcashjs_bindings_native.so', archive = 'ios/ZakuraNative.xcframework/ios-arm64/libzcashjs_bindings_native.a';
+    const packedReceipt = receipt(voting);
+    assert.equal(packedReceipt.artifacts[library], sha('VOTING X86_64'));
+    assert.equal(packedReceipt.artifacts[archive], sha('VOTING ARCHIVE'));
+    assert.equal(packedReceipt.artifacts['ios/ZakuraNative.xcframework/Info.plist'], sha('voting plist'));
+    assert.deepEqual(packedReceipt.stripped, { android: 'fake-strip android', ios: 'fake-strip ios' });
+    // The outputs keep their unstripped libraries, and the receipts they were verified against.
+    assert.equal(readFileSync(join(outputs[0], library), 'utf8'), 'voting x86_64');
+    assert.equal(packedReceipt.builds[0].artifacts[library], sha('voting x86_64'));
+    assert.equal(packedReceipt.builds[1].artifacts[archive], sha('voting archive'));
+    // --no-strip: assembled for a local app, refused by the prepack guard.
+    buildReactNativePackage({ base, outputs: [android('android-wallet', 'wallet')], strip: false });
+    assert.equal(readFileSync(join(wallet, 'android/src/main/jniLibs/x86_64/libzcashjs_bindings_native.so'), 'utf8'), 'wallet x86_64');
+    assert.equal(receipt(wallet).stripped, undefined);
+    assert.throws(() => checkReactNativePackage({ base, require: ['android'] }), /holds unstripped android libraries/);
+    assert.doesNotThrow(() => checkReactNativePackage({ base, require: ['android'], unstripped: true }));
+  } finally {
+    cleanup();
+  }
+});
+
+test('the strip commands come from LLVM_STRIP, PATH or the NDK, and Xcode on macOS', () => {
+  const ndk = mkdtempSync(join(tmpdir(), 'zcash-ndk-'));
+  try {
+    assert.deepEqual(stripCommands({ env: { LLVM_STRIP: '/opt/llvm/bin/llvm-strip' }, os: 'linux' }),
+      { android: ['/opt/llvm/bin/llvm-strip', '--strip-unneeded'], ios: ['/opt/llvm/bin/llvm-strip', '--strip-debug'] });
+    assert.deepEqual(stripCommands({ env: { LLVM_STRIP: '/opt/llvm-strip' }, os: 'darwin' }).ios, ['xcrun', 'strip', '-S']);
+    const tool = join(ndk, 'toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip');
+    mkdirSync(dirname(tool), { recursive: true });
+    writeFileSync(tool, '');
+    const found = stripCommands({ env: { PATH: '', ANDROID_NDK_HOME: ndk }, os: 'linux' });
+    // llvm-strip on this machine's PATH comes first.
+    assert.ok(found.android[0] === tool || found.android[0].endsWith('llvm-strip'), found.android[0]);
+    assert.throws(() => systemStrip({})('android', '/x.so'), /no strip tool for the android libraries: set LLVM_STRIP or ANDROID_NDK_HOME/);
+    assert.throws(() => systemStrip({})('ios', '/x.a'), /no strip tool for the ios libraries: pack iOS on macOS/);
+  } finally {
+    rmSync(ndk, { recursive: true, force: true });
+  }
+});
+
+test('an Android library with its symbol table or debug sections is unstripped', { skip: !hasTools('cc', 'strip') }, () => {
+  const work = mkdtempSync(join(tmpdir(), 'zcash-elf-'));
+  try {
+    writeFileSync(join(work, 'a.c'), 'int zakura_answer(void) { return 42; }\n');
+    execFileSync('cc', ['-g', '-shared', '-fPIC', '-o', join(work, 'liba.so'), join(work, 'a.c')]);
+    assert.equal(elfUnstripped(join(work, 'liba.so')), true);
+    execFileSync('strip', ['--strip-unneeded', join(work, 'liba.so')]);
+    assert.equal(elfUnstripped(join(work, 'liba.so')), false);
+    assert.equal(elfUnstripped(join(work, 'a.c')), undefined);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+function hasTools(...tools) {
+  return tools.every(tool => spawnSync('which', [tool]).status === 0) && process.platform === 'linux';
+}

@@ -2,6 +2,12 @@ require "json"
 
 package = JSON.parse(File.read(File.join(__dir__, "package.json")))
 
+# The Android-only builds (-native-android, -native-voting-android) ship no iOS library
+# and are not autolinked on iOS (react-native.config.js).
+unless File.exist?(File.join(__dir__, "ios/ZakuraNative.xcframework"))
+  raise "#{package["name"]} has no iOS library: install @zcashlabs/zcash.js-native (or its -ios build) for iOS"
+end
+
 Pod::Spec.new do |s|
   s.name         = "ZakuraNative"
   s.version      = package["version"]

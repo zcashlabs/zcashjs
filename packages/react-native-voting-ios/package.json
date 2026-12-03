@@ -1,0 +1,60 @@
+{
+  "name": "@zcashlabs/zcash.js-native-voting-ios",
+  "version": "1.0.0-rc.2",
+  "publishConfig": {
+    "access": "public",
+    "tag": "next",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "description": "The iOS build of @zcashlabs/zcash.js-native-voting (the native Zakura core with shielded voting, for @zcashlabs/zcash.js-voting on React Native), without the Android libraries.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zcashlabs/zcashjs.git",
+    "directory": "packages/react-native-voting-ios"
+  },
+  "license": "MIT",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "react-native": "index.js",
+  "scripts": {
+    "prepack": "node ../../scripts/check-react-native-package.js --variant voting --platform ios"
+  },
+  "files": [
+    "index.js",
+    "install.js",
+    "url.js",
+    "index.d.ts",
+    "app.plugin.js",
+    "react-native.config.js",
+    "ZakuraNative.podspec",
+    "src",
+    "cpp",
+    "include",
+    "ios",
+    "android/build.gradle",
+    "android/CMakeLists.txt",
+    "android/src",
+    "native-build.json",
+    "licenses"
+  ],
+  "dependencies": {
+    "react-native-url-polyfill": "^2.0.0"
+  },
+  "peerDependencies": {
+    "@zcashlabs/zcash.js": "1.0.0-rc.2",
+    "react-native": ">=0.79.0"
+  },
+  "codegenConfig": {
+    "name": "ZakuraNativeSpec",
+    "type": "modules",
+    "jsSrcsDir": "src",
+    "android": {
+      "javaPackageName": "com.zcashlabs.zakuranative"
+    },
+    "ios": {
+      "modulesProvider": {
+        "NativeZakura": "ZakuraModuleProvider"
+      }
+    }
+  }
+}

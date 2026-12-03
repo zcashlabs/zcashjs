@@ -6,7 +6,7 @@
     "tag": "next",
     "registry": "https://registry.npmjs.org/"
   },
-  "description": "The voting build of @zcashlabs/zcash.js-native: the native Zakura core with shielded voting, for @zcashlabs/zcash.js-voting on React Native (iOS and Android). Install it instead of @zcashlabs/zcash.js-native, never beside it.",
+  "description": "The voting build of @zcashlabs/zcash.js-native: the native Zakura core with shielded voting, for @zcashlabs/zcash.js-voting on React Native (iOS and Android). Install it instead of @zcashlabs/zcash.js-native, never beside it; for one platform, install -native-voting-android or -native-voting-ios.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/zcashlabs/zcashjs.git",
