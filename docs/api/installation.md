@@ -72,8 +72,8 @@ dependency, so installing one from `next` and the other without a tag conflicts.
 The React Native build runs the Zakura core as a native library instead of
 WebAssembly, so it needs the New Architecture: React Native 0.77+, or Expo SDK 53+.
 Storage and proving paths are absolute file paths, not `file://` URIs. Wallet storage is `native-filesystem`,
-and proving parameters live in an app directory. Light-client streams need a
-streaming `fetch` such as `expo/fetch`, passed as `transportOptions.fetch`. See
+and proving parameters live in an app directory. The native library connects to
+standard lightwalletd endpoints such as `https://testnet.zec.rocks:443` directly. See
 [platforms](platforms.md#react-native).
 
 ## Next steps

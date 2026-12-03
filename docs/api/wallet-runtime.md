@@ -63,7 +63,8 @@ Storage is required: the SDK never silently chooses a temporary wallet.
 Memory storage loses local wallet state and operation records after close.
 Back up recovery material separately. Only one owner should open a database at a
 time; conflicting ownership can fail with `STORAGE_BUSY`.
-Browser endpoints must support gRPC-Web and CORS. See [platforms](platforms.md).
+Browser endpoints must support gRPC-Web and CORS. Node and React Native connect to
+standard (native gRPC) lightwalletd endpoints. See [platforms](platforms.md).
 
 ## Encrypt storage at rest
 
@@ -124,15 +125,18 @@ Expo's `FileSystem.documentDirectory` is a `file://` URI: strip the scheme first
 ```ts
 import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
 
-export async function openOnDevice(directory: string, key: Uint8Array, streamingFetch: typeof fetch) {
+export async function openOnDevice(directory: string, key: Uint8Array) {
   return createWalletClient('https://testnet.zec.rocks:443', {
     network: 'testnet',
     storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
     proving: nativeProving({ directory: `${directory}/zcash-params` }),
-    transportOptions: { fetch: streamingFetch },
   });
 }
 ```
+
+The native library connects to a standard lightwalletd such as `testnet.zec.rocks` over
+HTTP/2 gRPC, so no `fetch` is needed. To use a gRPC-Web endpoint instead, pass a streaming
+`fetch` as `transportOptions.fetch` (see [platforms](platforms.md#light-client-transports)).
 
 Fetch the parameters once, before the first proof, with `downloadProvingParameters`.
 It verifies each file natively and renames it into place. Files that are already

@@ -54,7 +54,9 @@ branching on `code`.
 
 A gRPC-Web request that a native gRPC server answers (a standard lightwalletd such as
 `testnet.zec.rocks`) fails with `PROTOCOL_MISMATCH` and `detail: 'NATIVE_GRPC_ENDPOINT'`.
-Point that transport at a gRPC-Web endpoint or proxy instead.
+Point that transport at a gRPC-Web endpoint or proxy instead; on React Native, omit
+`transportOptions.fetch` to use native gRPC. A native gRPC request that a gRPC-Web-only
+server answers fails with `detail: 'GRPC_WEB_ENDPOINT'`.
 
 `STORAGE_BUSY` is `retryable` with recovery `none`: another connection holds a lock for a
 moment, so retry the call; there is nothing to reopen. Building a transaction reports
@@ -67,7 +69,7 @@ failures. Some causes share a code: check the alternatives named in the message.
 
 Known wallet, PCZT and startup failures also provide fixed diagnostic guidance.
 A specific code does not guarantee the wallet remains open: follow `recovery`
-and inspect retained operation state. Node and gRPC-Web use `ABORTED`, `TIMEOUT`
+and inspect retained operation state. Node, gRPC-Web and React Native use `ABORTED`, `TIMEOUT`
 and `RESOURCE_LIMIT` for server cancellation, deadline and resource exhaustion.
 
 `STORAGE_QUOTA` identifies capacity failures recognized during storage acquisition;
