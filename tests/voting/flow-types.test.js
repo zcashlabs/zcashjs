@@ -10,7 +10,7 @@ import { engineConsumer } from './bundle-engine.js';
 const repository = resolve(import.meta.dirname, '../..');
 const FLOW = `
 import { createWalletClient, createLightClient } from '@zcashlabs/zcash.js';
-import { createVoting, type Round, type RoundParams, type Eligibility, type BundleLayout } from '@zcashlabs/zcash.js-voting';
+import { createVoting, RoundStatus, type Round, type RoundParams, type Eligibility, type BundleLayout } from '@zcashlabs/zcash.js-voting';
 import { createEngine } from '@zcashlabs/zcash.js-voting/engine';
 
 declare const endpoint: string, mnemonic: string;
@@ -38,6 +38,7 @@ const hotkey = await voting.generateHotkey();
 await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: 0 })), { signal: controller.signal });
 let report = await voting.advance(roundId, { hotkeySecret: hotkey.secret });
 const kind: string = report.quiescence.kind;
+const open: boolean = round.status === RoundStatus.ACTIVE;
 
 const [{ id: accountId }] = await wallet.accounts.list();
 const treeState = (await light.getTreeState({ height: round.roundParams.snapshot_height })).encoded;
@@ -50,7 +51,7 @@ report = await voting.advance(roundId, {
   signal: controller.signal,
 });
 await voting.close();
-export { id, height, firstOption, kind, eligibility, layout };
+export { id, height, firstOption, kind, open, eligibility, layout };
 `;
 
 test('the documented voting flow type-checks (#192)', t => {

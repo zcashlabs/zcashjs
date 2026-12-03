@@ -51,19 +51,34 @@ export interface RoundParams {
   /** The nullifier IMT root at the snapshot, as byte values. */
   nullifier_imt_root: readonly number[];
 }
+/**
+ * A round's status on the vote chain (its SessionStatus): `PENDING` (4) while the key ceremony
+ * runs, `ACTIVE` (1) while voting is open, `TALLYING` (2) after `voteEndTime` (only share reveals),
+ * `FINALIZED` (3) once tallied, and `CEREMONY_FAILED` (5). Ballots are accepted only while open.
+ */
+export declare const RoundStatus: {
+  readonly ACTIVE: 1; readonly TALLYING: 2; readonly FINALIZED: 3; readonly PENDING: 4; readonly CEREMONY_FAILED: 5;
+};
+export type RoundStatus = (typeof RoundStatus)[keyof typeof RoundStatus];
 export interface Round {
   roundParams: RoundParams;
   title: string;
   proposals: readonly Proposal[];
+  /** When voting ends, in Unix seconds. */
   voteEndTime: number;
   ceremonyPhaseStart: number;
-  status: number;
+  status: RoundStatus;
 }
 export interface Choice { proposalId: number; option: number | null }
 export interface Delegation { accountId: string; signerToken: number; treeState: Uint8Array; roundName?: string }
-/** Why a round run stopped: what the app does next (zcash_voting's RoundQuiescenceKind). */
+/**
+ * Why a round run stopped: what the app does next (zcash_voting's RoundQuiescenceKind).
+ * `round_closed`: voting has ended (status past `ACTIVE`, or `voteEndTime` reached), so the app
+ * cannot act; `quiescence.status` is the round's status, and `quiescence.unmet` what the driver
+ * would otherwise have asked for. A finalized or failed round is not driven at all.
+ */
 export type QuiescenceKind =
-  | 'no_work_left' | 'needs_bundle_setup' | 'persisted_chain_terminal' | 'needs_ballot'
+  | 'round_closed' | 'no_work_left' | 'needs_bundle_setup' | 'persisted_chain_terminal' | 'needs_ballot'
   | 'needs_delegation_signatures' | 'background_share_work_only' | 'cancelled' | 'chain_terminal'
   | 'chain_recovery_stalled' | 'failures' | 'pass_budget_exhausted';
 export interface RoundReport { quiescence: { kind: QuiescenceKind; [key: string]: unknown }; [key: string]: unknown }
@@ -109,6 +124,10 @@ export interface Voting {
   skippedRounds(): readonly { roundId: string; reason: 'malformed' | 'unauthenticated'; detail?: string }[];
   round(roundId: string, options?: CallOptions): Promise<Round>;
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
+  /**
+   * Rejects with `INVALID_ARGUMENT` for an empty `choices` (skip a proposal with `option: null`) or
+   * a round that no longer takes ballots (status past `ACTIVE`, or `voteEndTime` reached).
+   */
   ballot(roundId: string, choices: readonly Choice[], options?: CallOptions): Promise<void>;
   /** Splits the account's eligible notes at the snapshot into the round's bundles; the driver then delegates them. */
   setupBundles(roundId: string, input: PipelineInput): Promise<BundleLayout>;

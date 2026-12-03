@@ -80,7 +80,7 @@ test('an aborting caller leaves a shared round fetch to the callers still waitin
 test('ballot, eligibility and setupBundles take a signal and stop before the engine (#197)', async () => {
   const { voting, calls } = await scripted();
   for (const call of [
-    signal => voting.ballot(roundId, [], { signal }),
+    signal => voting.ballot(roundId, [{ proposalId: 1, option: 0 }], { signal }),
     signal => voting.eligibility(roundId, { ...input, signal }),
     signal => voting.setupBundles(roundId, { ...input, signal }),
   ]) {
@@ -109,7 +109,7 @@ test('a round fetch fails with TRANSPORT_ERROR after 30 s without a response (#1
 
 test('close() ends the round fetches calls wait on; they reject with CLOSED (#197)', async () => {
   const { voting, signals } = await scripted();
-  const ballot = voting.ballot(roundId, []);
+  const ballot = voting.ballot(roundId, [{ proposalId: 1, option: 0 }]);
   await settle();
   await voting.close();
   await assert.rejects(ballot, { code: 'CLOSED' });

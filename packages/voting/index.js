@@ -219,6 +219,23 @@ async function perform(fetchImpl, request, signal) {
 const instance = `${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`;
 let runCount = 0;
 
+/** A round's status on the vote chain (the vote chain's SessionStatus). */
+export const RoundStatus = Object.freeze({ ACTIVE: 1, TALLYING: 2, FINALIZED: 3, PENDING: 4, CEREMONY_FAILED: 5 });
+const STATUS_NAMES = Object.fromEntries(Object.entries(RoundStatus).map(([name, value]) => [value, name.toLowerCase()]));
+/**
+ * Why `round` takes no more ballots or delegations, or undefined while it does (#212): a status
+ * past ACTIVE, or its voteEndTime (Unix seconds) reached at `now`.
+ */
+function votingEnded(round, now = Date.now() / 1000) {
+  if ([RoundStatus.TALLYING, RoundStatus.FINALIZED, RoundStatus.CEREMONY_FAILED].includes(round.status)) {
+    return STATUS_NAMES[round.status];
+  }
+  if (round.voteEndTime > 0 && now >= round.voteEndTime) return 'voting ended';
+  return undefined;
+}
+// What advance() reports for a round that has ended: the actions it would otherwise ask the app for.
+const APP_ACTIONS = ['needs_bundle_setup', 'needs_ballot', 'needs_delegation_signatures'];
+
 // The built-in networks' genesis blocks (the SDK's network presets): how a wallet's network is
 // told apart, since the SDK's Network is an opaque { identity, genesisHash }.
 const GENESIS = {
@@ -415,7 +432,11 @@ export async function createVoting(wallet, options) {
         || (c.option !== null && !isU32(c.option)))) {
         throw invalid('choices must be [{ proposalId, option }]: integer proposalId, and option an integer or null.');
       }
+      if (!choices.length) throw invalid('choices must list at least one proposal (option: null skips one).');
       const signal = signalOf('options.signal', optionsOf('options', options).signal);
+      const { round } = await roundResponse(roundId, { signal });
+      const ended = votingEnded(round);
+      if (ended) throw invalid(`The round takes no more ballots (${ended}).`);
       await owned('voting_ballot', await roundArgs(roundId, JSON.stringify(choices), signal));
     }),
     /** Whether `accountId` can vote in the round, given the snapshot `treeState` (TreeState protobuf bytes). */
@@ -461,6 +482,10 @@ export async function createVoting(wallet, options) {
       runs.add(halt);
       try {
         const { round } = await roundResponse(roundId, { signal: stop.signal }).catch(error => { throw stopReason ?? error; });
+        // A finalized or failed round accepts nothing more on the chain: nothing to drive (#212).
+        if (round.status === RoundStatus.FINALIZED || round.status === RoundStatus.CEREMONY_FAILED) {
+          return { quiescence: { kind: 'round_closed', status: round.status } };
+        }
         const context = JSON.stringify({
           channel,
           ...(nowSeconds === undefined ? {} : { nowSeconds }),
@@ -505,7 +530,12 @@ export async function createVoting(wallet, options) {
         await finished;
         if (hostError) throw hostError;
         if (stopReason) throw stopReason;
-        return json(await run);
+        const report = json(await run);
+        // Once voting has ended, the driver may still reveal shares, but the app can no longer act (#212).
+        if (APP_ACTIONS.includes(report.quiescence?.kind) && votingEnded(round, nowSeconds)) {
+          return { ...report, quiescence: { kind: 'round_closed', status: round.status, unmet: report.quiescence } };
+        }
+        return report;
       } finally {
         cancel?.removeEventListener('abort', onCancel);
         runs.delete(halt);

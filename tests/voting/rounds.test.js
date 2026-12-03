@@ -17,8 +17,9 @@ const ok = value => {
 };
 const roundId = 'aa'.repeat(32);
 
-// A voting instance on a scripted engine whose round status is `status()`; records engine calls and fetched URLs.
-async function scripted(status = () => 1) {
+// A voting instance on a scripted engine whose round has `round()`'s fields and whose driver stops
+// with `kind`; records engine calls and fetched URLs.
+async function scripted({ round = () => ({ status: 1 }), kind = 'no_work_left' } = {}) {
   const calls = [], fetched = [];
   const engine = { start: async (_runtime, name) => {
     calls.push(name);
@@ -27,11 +28,11 @@ async function scripted(status = () => 1) {
       voting_config_static: () => ok({ dynamic_config_urls: ['https://config.invalid/dynamic.json'] }),
       voting_config_resolve: () => ok({ authenticated_rounds: [], vote_servers: [{ url: 'https://vote.invalid' }] }),
       voting_open: () => Uint8Array.of(0, 1, 1, 0, 0, 0),
-      voting_round_trusted: () => ok({ title: 'round', proposals: [], status: status() }),
+      voting_round_trusted: () => ok({ title: 'round', proposals: [], ...round() }),
       voting_round_ensure: () => ok(),
       voting_ballot: () => ok(),
       voting_host_next: () => ok(),
-      voting_advance: () => ok({ quiescence: { kind: 'no_work_left' } }),
+      voting_advance: () => ok({ quiescence: { kind } }),
     })[name]();
   } };
   const fetch = async url => {
@@ -46,7 +47,7 @@ async function scripted(status = () => 1) {
 
 test('round() refreshes the round; concurrent calls share one fetch (#147)', async () => {
   let status = 1;
-  const { voting, calls, fetched } = await scripted(() => status);
+  const { voting, calls, fetched } = await scripted({ round: () => ({ status }) });
   const roundFetches = () => fetched.filter(url => url.includes('/round/')).length;
   const ensures = () => calls.filter(name => name === 'voting_round_ensure').length;
 
@@ -54,7 +55,7 @@ test('round() refreshes the round; concurrent calls share one fetch (#147)', asy
   assert.equal(a, b);
   assert.equal(roundFetches(), 1);
   assert.equal(ensures(), 1);
-  await Promise.all([voting.ballot(roundId, []), voting.ballot(roundId, [])]);
+  await Promise.all([voting.ballot(roundId, [{ proposalId: 1, option: 0 }]), voting.ballot(roundId, [{ proposalId: 1, option: 0 }])]);
   await voting.advance(roundId);
   assert.equal(roundFetches(), 1, 'ballots and advance() reuse the round');
   status = 2;
@@ -69,7 +70,7 @@ test('a round id is 64 lowercase hex characters before it reaches the vote serve
   for (const bad of ['../../admin?x=1', 'AA'.repeat(32), 'aa'.repeat(31), `${'aa'.repeat(32)}/x`, 7, undefined]) {
     const invalid = { code: 'INVALID_ARGUMENT', message: /roundId/ };
     await assert.rejects(voting.round(bad), invalid, String(bad));
-    await assert.rejects(voting.ballot(bad, []), invalid);
+    await assert.rejects(voting.ballot(bad, [{ proposalId: 1, option: 0 }]), invalid);
     await assert.rejects(voting.eligibility(bad, input), invalid);
     await assert.rejects(voting.setupBundles(bad, input), invalid);
     await assert.rejects(voting.advance(bad), invalid);
@@ -77,4 +78,30 @@ test('a round id is 64 lowercase hex characters before it reaches the vote serve
   assert.equal(fetched.length, before, 'no request went out');
   await voting.round(roundId);
   assert.equal(fetched.at(-1), `https://vote.invalid/shielded-vote/v1/round/${roundId}`);
+});
+
+test('a closed round takes no ballot and advance() reports it closed; an empty ballot is refused (#212)', async () => {
+  const choices = [{ proposalId: 1, option: 0 }];
+  const open = await scripted({ kind: 'needs_ballot' });
+  await assert.rejects(open.voting.ballot(roundId, []), { code: 'INVALID_ARGUMENT', message: /choices/ });
+  await open.voting.ballot(roundId, choices);
+  assert.equal((await open.voting.advance(roundId)).quiescence.kind, 'needs_ballot');
+
+  for (const status of [3, 5]) {
+    const { voting, calls } = await scripted({ round: () => ({ status }), kind: 'needs_ballot' });
+    await assert.rejects(voting.ballot(roundId, choices), { code: 'INVALID_ARGUMENT', message: /no more ballots/ });
+    assert.deepEqual((await voting.advance(roundId)).quiescence, { kind: 'round_closed', status });
+    assert.ok(!calls.includes('voting_ballot') && !calls.includes('voting_advance'), calls.join());
+  }
+  // Tallying, or past voteEndTime: the driver still runs (shares), but the app is not asked to act.
+  for (const round of [{ status: 2 }, { status: 1, voteEndTime: 1000 }]) {
+    const { voting, calls } = await scripted({ round: () => round, kind: 'needs_bundle_setup' });
+    await assert.rejects(voting.ballot(roundId, choices), { code: 'INVALID_ARGUMENT', message: /no more ballots/ });
+    const { quiescence } = await voting.advance(roundId);
+    assert.deepEqual(quiescence, { kind: 'round_closed', status: round.status, unmet: { kind: 'needs_bundle_setup' } });
+    assert.ok(calls.includes('voting_advance'));
+  }
+  const ending = await scripted({ round: () => ({ status: 1, voteEndTime: 2000 }), kind: 'needs_ballot' });
+  assert.equal((await ending.voting.advance(roundId, { nowSeconds: 1999 })).quiescence.kind, 'needs_ballot');
+  assert.equal((await ending.voting.advance(roundId, { nowSeconds: 2000 })).quiescence.kind, 'round_closed');
 });

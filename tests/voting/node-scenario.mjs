@@ -10,12 +10,19 @@ const fixtures = new URL('../../bindings/crates/voting/tests/fixtures/', import.
 const fixture = name => new Uint8Array(readFileSync(new URL(name, fixtures)));
 const SOURCE = 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f';
 const ROUND_ID = 'feb05137d34830ee7af826965b187bab1ee427f1db7af99df9bfade66331a72d';
+// The staging round has been tallied; served as still open (the chain's status and end time are not
+// signed), so the flow can record a ballot (#212).
+const openRound = () => {
+  const response = JSON.parse(new TextDecoder().decode(fixture('stage-round.json')));
+  Object.assign(response.round, { status: 1, vote_end_time: 4102444800 });
+  return new TextEncoder().encode(JSON.stringify(response));
+};
 const requests = [];
 const fetchStub = async url => {
   requests.push(url);
   const body = url.endsWith('/static-voting-config.json') ? fixture('stage-static-voting-config.json')
     : url.endsWith('/dynamic-voting-config.json') ? fixture('stage-dynamic-voting-config.json')
-      : url.endsWith(`/shielded-vote/v1/round/${ROUND_ID}`) ? fixture('stage-round.json') : undefined;
+      : url.endsWith(`/shielded-vote/v1/round/${ROUND_ID}`) ? openRound() : undefined;
   return body ? new Response(body, { status: 200 }) : new Response('not found', { status: 404 });
 };
 
