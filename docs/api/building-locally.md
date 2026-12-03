@@ -146,9 +146,9 @@ among the outputs:
 Only `packages/react-native` has committed sources. The other directories commit only
 their `package.json`; the script copies everything else from `packages/react-native`.
 
-The script strips the libraries it packs. Android libraries need `llvm-strip`
-(`LLVM_STRIP`, `llvm-strip` on `PATH`, or the NDK's); iOS libraries use Xcode's `strip`
-on macOS, or `llvm-strip` elsewhere. `--no-strip` packs them as built, for a local app only. `npm pack` in each
+The script strips the libraries it packs with `llvm-strip` (`LLVM_STRIP`, `llvm-strip`
+on `PATH`, the NDK's, or Rust's from `rustup component add llvm-tools`). iOS archives
+get `--strip-debug` only: Xcode's `strip` leaves Rust static archives that fail to link. `--no-strip` packs them as built, for a local app only. `npm pack` in each
 package runs `check-react-native-package.js` (with `--variant voting` for the voting
 packages) first, and refuses unstripped libraries, a two-platform package without both
 platforms, or libraries from another build.
