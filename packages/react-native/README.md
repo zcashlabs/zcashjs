@@ -5,30 +5,36 @@ The native Zakura core for [`@zcashlabs/zcash.js`](https://github.com/zcashlabs/
 and `x86_64`) and a C++ TurboModule. Your app imports only `@zcashlabs/zcash.js`; on React Native it runs on
 this package instead of WebAssembly, with the same results, errors and storage format.
 
-It comes in two builds from the same source:
+It comes as six packages, all built from the same source:
 
-| Package | Use it for |
-| --- | --- |
-| `@zcashlabs/zcash.js-native` | Wallets |
-| `@zcashlabs/zcash.js-native-voting` | Wallets plus coin-holder voting with [`@zcashlabs/zcash.js-voting`](https://zcashlabs.github.io/zcashjs/api/voting.html) |
+| | Android and iOS | Android only | iOS only |
+| --- | --- | --- | --- |
+| Wallets | `@zcashlabs/zcash.js-native` | `@zcashlabs/zcash.js-native-android` | `@zcashlabs/zcash.js-native-ios` |
+| Wallets plus [voting](https://zcashlabs.github.io/zcashjs/api/voting.html) | `@zcashlabs/zcash.js-native-voting` | `@zcashlabs/zcash.js-native-voting-android` | `@zcashlabs/zcash.js-native-voting-ios` |
 
-Install one of them, never both. Everything below applies to either; use the name of the one you install.
+Install exactly one package per platform: the two-platform package, or the Android and/or iOS package.
+Never install two for the same platform; the Expo plugin and the package's JavaScript refuse that. The
+single-platform packages leave out the other platform's libraries. Everything below applies to each of them;
+use the name of the one you install.
 
 This package is experimental.
 
 ## Install
 
-Install from the `next` tag. A wallet app:
+Install from the `next` tag. A wallet app on both platforms:
 
 ```sh
 npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
 ```
 
-An app that also votes:
+An app that also votes (with `@zcashlabs/zcash.js-voting`):
 
 ```sh
 npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native-voting@next @zcashlabs/zcash.js-voting@next
 ```
+
+For one platform, install its package instead, for example `@zcashlabs/zcash.js-native-android@next`. After
+changing which native package the app has, rebuild the native app.
 
 The packages share one version, and this package pins `@zcashlabs/zcash.js` to its exact version. A bare
 `@zcashlabs/zcash.js` resolves an older version without React Native support, which then fails that pin.
@@ -43,8 +49,8 @@ The packages share one version, and this package pins `@zcashlabs/zcash.js` to i
 
 ## Expo
 
-Add the config plugin to your app config (`@zcashlabs/zcash.js-native-voting` for the voting build), then
-make a development build (`npx expo prebuild` or `eas build`):
+Add the config plugin of the native package you installed to your app config, then make a development build
+(`npx expo prebuild` or `eas build`):
 
 ```json
 {
@@ -82,8 +88,8 @@ Hermes has no `crypto.getRandomValues`: generate a new mnemonic from native entr
 React Native's default `fetch` cannot stream: light-client block streams need a streaming `fetch` such as
 `expo/fetch`, passed as `transportOptions.fetch`.
 
-With `@zcashlabs/zcash.js-native`, `createVoting` fails with `RUNTIME_UNAVAILABLE`; voting needs
-`@zcashlabs/zcash.js-native-voting`.
+With a wallet build, `createVoting` fails with `RUNTIME_UNAVAILABLE`; voting needs a voting build
+(`-native-voting`, `-native-voting-android` or `-native-voting-ios`).
 
 ## Documentation
 

@@ -59,15 +59,17 @@ storage requirements and current limitations.
 
 ## React Native applications
 
-Install the SDK and its native companion, then import the SDK as usual:
+Install the SDK and a native package, then import the SDK as usual:
 
 ```sh
 npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
 cd ios && pod install   # bare React Native; Expo: add the plugin and run a development build
 ```
 
-Both packages must be the same version: `-native` pins the SDK's exact version as a peer
-dependency, so installing one from `next` and the other without a tag conflicts.
+Both packages must be the same version: the native package pins the SDK's exact version as
+a peer dependency, so installing one from `next` and the other without a tag conflicts.
+`@zcashlabs/zcash.js-native` covers both platforms; single-platform packages and voting
+builds are listed in [platforms](platforms.md#react-native). Install one per platform.
 
 The React Native build runs the Zakura core as a native library instead of
 WebAssembly, so it needs the New Architecture: React Native 0.79+, or Expo SDK 53+.

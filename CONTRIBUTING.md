@@ -30,7 +30,7 @@ CI runs by path:
 | --- | --- | --- |
 | `sdk.yml` | everything except `docs/**` | lint, build, Node tests; Node storage on macOS and Windows |
 | `bindings.yml` | `bindings/**` | xtask tests, codec generation, one Zakura version, cargo-deny (licenses, advisories, sources), core and native tests, C ABI, native/WebAssembly parity, owner lease on Linux, macOS and Windows |
-| `react-native.yml` | everything except `docs/**` | Hermes-like simulation and the real Hermes run; native builds and example apps only for changes that can reach a device (`bindings/` crates, xtask or lockfile, `packages/react-native`, `src/runtime`, the example app, React Native build scripts) |
+| `react-native.yml` | everything except `docs/**` | Hermes-like simulation and the real Hermes run; native builds and example apps only for changes that can reach a device (`bindings/` crates, xtask or lockfile, every `packages/react-native*` package, `src/runtime`, the example app, React Native build scripts) |
 | `reproducible.yml` | weekly and on demand | two clean builds produce byte-identical WebAssembly |
 | `docs.yml` | every pull request | guide typecheck, build and link validation |
 

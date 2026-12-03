@@ -129,12 +129,32 @@ npm run build
 node scripts/build-react-native-package.js --require android,ios /tmp/native-android /tmp/native-ios
 ```
 
-The packaging script fills `packages/react-native` from one or more outputs (for example
-the Android and iOS builds, made on different machines) and merges their build receipts.
-Every output must be a wallet build of the same committed `bindings/` revision as
-`dist/react-native`. On macOS with the NDK, `--targets android,ios` builds both platforms
-into one output. A single-platform package works for local testing, but `npm pack` in
-`packages/react-native` refuses a package without both platforms.
+The packaging script takes one or more outputs (for example the Android and iOS builds,
+made on different machines) and merges their build receipts. Every output must be a
+build of the same committed `bindings/` revision as `dist/react-native`, in the script's
+variant (wallet unless `--variant voting`). On macOS with the NDK,
+`--targets android,ios` builds both platforms into one output.
+
+One run writes, for its variant, the two-platform package and one package per platform
+among the outputs:
+
+| Variant | Two platforms | Android | iOS |
+| --- | --- | --- | --- |
+| wallet | `packages/react-native` | `packages/react-native-android` | `packages/react-native-ios` |
+| voting | `packages/react-native-voting` | `packages/react-native-voting-android` | `packages/react-native-voting-ios` |
+
+Only `packages/react-native` has committed sources. The other directories commit only
+their `package.json`; the script copies everything else from `packages/react-native`.
+
+The script strips the libraries it packs. Android libraries need `llvm-strip`
+(`LLVM_STRIP`, `llvm-strip` on `PATH`, or the NDK's); iOS libraries use Xcode's `strip`
+on macOS, or `llvm-strip` elsewhere. `--no-strip` packs them as built, for a local app only. `npm pack` in each
+package runs `check-react-native-package.js` (with `--variant voting` for the voting
+packages) first, and refuses unstripped libraries, a two-platform package without both
+platforms, or libraries from another build.
+
+The usage is
+`build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] OUTPUT...`.
 
 `npm run test:react-native` builds the host library (`--targets host`). It runs
 `dist/react-native` in a Node process that lacks WebAssembly, workers and WebCrypto,
@@ -180,14 +200,10 @@ node scripts/build-react-native-package.js --variant voting --require android,io
 cd packages/react-native-voting && npm pack
 ```
 
-The script's usage is
-`build-react-native-package.js [--variant voting] [--require android,ios] OUTPUT...`.
-With `--variant voting`, every output must be a voting build; without it, every output
-must be a wallet build, which goes into `packages/react-native` as before. Only
-`package.json` is committed in `packages/react-native-voting`; the script copies the rest
-from `packages/react-native`. `npm pack` there runs
-`check-react-native-package.js --variant voting` first, which refuses a package without
-both platforms or with libraries from another build.
+With `--variant voting`, every output must be a voting build, and the run writes
+`packages/react-native-voting` and its `-android` and `-ios` packages (see
+[React Native](#react-native)). Their `npm pack` runs
+`check-react-native-package.js --variant voting` first.
 
 `npm run test:voting` runs voting against the voting builds: the React Native build on
 the host library, Node, and headless Firefox. It needs `npm run build`, the Rust

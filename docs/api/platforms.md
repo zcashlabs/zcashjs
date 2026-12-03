@@ -3,9 +3,9 @@
 | Capability | Node | Browser | React Native |
 | --- | --- | --- | --- |
 | Package imports | Node 22.23.4+, 24.22.1+ or 26.12.1+ (older Node 22.3+ runs with a `ZCASHJS_NODE_SECURITY` warning) | ESM bundler with modern WebAssembly support | Metro, React Native 0.79+ or Expo SDK 53+ (New Architecture), Hermes |
-| Zakura core | WebAssembly | WebAssembly | Native library (`@zcashlabs/zcash.js-native`) |
+| Zakura core | WebAssembly | WebAssembly | Native library (`@zcashlabs/zcash.js-native` or another [native package](#react-native)) |
 | Public queries | HTTP JSON-RPC | HTTP JSON-RPC with CORS | HTTP JSON-RPC |
-| Light queries | Native gRPC | gRPC-Web endpoint with CORS | Native gRPC (HTTP/2, in the native library); gRPC-Web with a supplied `fetch` |
+| Light queries | Native gRPC (optional `@grpc/grpc-js`) | gRPC-Web endpoint with CORS | Native gRPC (HTTP/2, in the native library); gRPC-Web with a supplied `fetch` |
 | Durable wallet storage | `node-filesystem` on Linux with `/usr/bin/flock` | `browser-opfs` in a secure context | `native-filesystem` in app storage |
 | At-rest encryption | Yes | Yes (`browser-opfs`) | Yes |
 | Disposable wallet | `memory` | `memory` | `memory` |
@@ -31,32 +31,42 @@ includes the asset configuration and an offline OPFS wallet check.
 
 ## React Native
 
-Install both packages; the app imports only `@zcashlabs/zcash.js`:
+Install the SDK and one native package; the app imports only `@zcashlabs/zcash.js`:
 
 ```sh
 npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
 ```
 
 Use the `next` tag for both: a bare `@zcashlabs/zcash.js` resolves an older version
-without React Native support, which then conflicts with `-native`'s exact peer pin.
+without React Native support, which then conflicts with the native package's exact peer
+pin.
 
-An app that votes installs `@zcashlabs/zcash.js-native-voting` in place of
-`@zcashlabs/zcash.js-native` (see [Coin-holder voting](voting.md#react-native)). The app
-imports neither and needs no code change: the SDK loads whichever native package is
-installed. Both are optional dependencies of `@zcashlabs/zcash.js`, so:
+The native core comes in six packages built from the same source:
+
+| | Android and iOS | Android only | iOS only |
+| --- | --- | --- | --- |
+| Wallets | `@zcashlabs/zcash.js-native` | `@zcashlabs/zcash.js-native-android` | `@zcashlabs/zcash.js-native-ios` |
+| Wallets plus [voting](voting.md#react-native) | `@zcashlabs/zcash.js-native-voting` | `@zcashlabs/zcash.js-native-voting-android` | `@zcashlabs/zcash.js-native-voting-ios` |
+
+Install exactly one package per platform: a two-platform package, or the Android
+and/or iOS package. Never two for the same platform: the Expo plugin and the package's
+JavaScript refuse that. After changing which native package the app has, rebuild the
+native app. The app imports none of them and needs no code change: the SDK loads
+whichever is installed. They are optional dependencies of `@zcashlabs/zcash.js`, so:
 
 - Metro must keep `allowOptionalDependencies` on. Expo's Metro config does; in a bare
   React Native app whose preset does not, set `resolver.allowOptionalDependencies: true`
   in `metro.config.js`.
 - With pnpm or Yarn Plug'n'Play, the native packages are optional peers of
-  `@zcashlabs/zcash.js`; install the one you use as a direct dependency of the app.
+  `@zcashlabs/zcash.js`; install the ones you use as direct dependencies of the app.
 
-`@zcashlabs/zcash.js-native` holds the prebuilt Zakura core (an iOS XCFramework and
-Android libraries for `arm64-v8a` and `x86_64`) and a C++ TurboModule, so it needs the
+The native packages hold the prebuilt Zakura core (an iOS XCFramework and Android
+libraries for `arm64-v8a` and `x86_64`, as each package's platforms require) and a C++
+TurboModule, so it needs the
 New Architecture and iOS 15.1+ / Android API 24+. The minimum is React Native 0.79,
 the first version that registers the iOS module through its module provider. With Expo
 that means SDK 53 or newer (React Native 0.79); SDK 52 ships React Native 0.76. Both
-packages must have the same version. With Expo, add `@zcashlabs/zcash.js-native` to
+packages must have the same version. With Expo, add the native package you installed to
 `plugins` and use a development build; Expo Go cannot load native modules. Expo SDK 53
 and newer already target iOS 15.1 or later, so the app needs no `deploymentTarget`
 setting; the plugin only refuses one set below 15.1. The plugin also
@@ -107,9 +117,10 @@ It builds against the repository checkout (`file:` dependencies and a locally bu
 package), so run it from a clone rather than copying it into another project. Its
 `App.js` shows the `file://` handling above.
 
-Voting on React Native needs `@zcashlabs/zcash.js-native-voting`, the voting build of
-the native library, installed instead of `@zcashlabs/zcash.js-native` and set up the
-same way; see [Coin-holder voting](voting.md#react-native).
+Voting on React Native needs a voting build of the native library
+(`@zcashlabs/zcash.js-native-voting` or its single-platform packages), installed instead
+of the wallet build and set up the same way; see
+[Coin-holder voting](voting.md#react-native).
 
 ### Light-client transports
 
