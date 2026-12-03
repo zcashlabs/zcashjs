@@ -109,6 +109,10 @@ Outputs: `android/jniLibs/<abi>/libzcashjs_bindings_native.so` (arm64-v8a, x86_6
 `ios/ZakuraNative.xcframework`, `include/`, `js/` and `native-build.json`, which records
 artifact hashes, the source revision, the variant, the dependency-graph digest and
 toolchains. The libraries report the same revision and digest at runtime (`identity()`).
+`symbols/` keeps the unstripped Android libraries (linked with a GNU build-id) and the
+iOS device library with its line tables, for symbolicating native crashes;
+`native-build.json` lists them under `symbols`, and the packages never ship them (see
+[native crash symbolication](../docs/api/platforms.md#native-crash-symbolication)).
 
 The mobile libraries are built with `cargo rustc --crate-type cdylib` (Android) and
 `--crate-type staticlib` (iOS) rather than `cargo build`: the crate also declares `rlib`

@@ -2,8 +2,9 @@
 // files in the package are exactly the ones its native-build.json lists, by name and
 // SHA-256, from one build of the committed bindings/ with every platform the package
 // ships, in the package's variant, and stripped, with iOS archives that export only the
-// C ABI and hold no LLVM bitcode. Six packages, all assembled from packages/react-native
-// by scripts/build-react-native-package.js:
+// C ABI and hold no LLVM bitcode, and Android libraries that carry a GNU build-id. Six
+// packages, all assembled from packages/react-native by
+// scripts/build-react-native-package.js:
 //
 //   variant  both platforms                     Android only             iOS only
 //   wallet   @zcashlabs/zcash.js-native         -native-android          -native-ios
@@ -96,6 +97,35 @@ export function elfUnstripped(path) {
     }
     return false;
   } finally { closeSync(fd); }
+}
+
+/**
+ * The GNU build-id (NT_GNU_BUILD_ID) of a 64-bit little-endian ELF file, as lowercase hex:
+ * what `readelf -n` prints, and what Play Console, Crashlytics and Sentry match a crashed
+ * library to its symbol file by (#291). Null when the file has none, undefined when it
+ * is not such an ELF file.
+ */
+export function elfBuildId(path) {
+  const data = readFileSync(path);
+  if (data.length < 64 || data.readUInt32BE(0) !== 0x7f454c46 || data[4] !== 2 || data[5] !== 1) return undefined;
+  const offset = Number(data.readBigUInt64LE(0x28)), size = data.readUInt16LE(0x3a), count = data.readUInt16LE(0x3c);
+  for (let index = 0; index < count; index++) {
+    const header = offset + index * size;
+    if (header + 0x28 > data.length) return null;
+    if (data.readUInt32LE(header + 4) !== 7 /* SHT_NOTE */) continue;
+    const start = Number(data.readBigUInt64LE(header + 0x18)), end = start + Number(data.readBigUInt64LE(header + 0x20));
+    if (end > data.length) return null;
+    for (let note = start; note + 12 <= end;) {
+      const [names, descs, type] = [0, 4, 8].map(field => data.readUInt32LE(note + field));
+      const desc = note + 12 + Math.ceil(names / 4) * 4;
+      if (desc + descs > end) break;
+      if (type === 3 && data.toString('latin1', note + 12, note + 12 + names) === 'GNU\0') {
+        return data.toString('hex', desc, desc + descs);
+      }
+      note = desc + Math.ceil(descs / 4) * 4;
+    }
+  }
+  return null;
 }
 
 // What the iOS archives may export: the C ABI of include/zakura_native.h (Mach-O names
@@ -451,6 +481,15 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
     const bitcode = machoArchiveBitcode(join(pkg, path));
     assert.ok(!bitcode.length, `${dir}/${path} holds LLVM bitcode (__LLVM/__bitcode) in ${bitcode.length} objects, such as `
       + `${bitcode.slice(0, 3).join(', ')}; ${hint} from a build-mobile that builds the iOS libraries with LTO`);
+  }
+  // Each Android library has a GNU build-id, so crash reports can be matched to its symbol
+  // file, and it is the build-id of the symbol file the receipt names for its ABI (#291).
+  for (const path of [...expected.keys()].filter(path => path.startsWith(PLATFORMS.android.package) && path.endsWith('.so'))) {
+    const id = elfBuildId(join(pkg, path));
+    if (id === undefined) continue; // Not a 64-bit ELF file: no build-id to check.
+    assert.ok(id, `${dir}/${path} has no GNU build-id, so its native crashes cannot be symbolicated; ${hint} from a build-mobile that links with --build-id`);
+    const symbol = receipt.symbols?.[`symbols/android/${path.slice(PLATFORMS.android.package.length)}`];
+    if (symbol) assert.equal(id, symbol.buildId, `${dir}/${path} is not the library of the symbol file its receipt names; ${hint}`);
   }
   // Shipped stripped: the receipt names the strip command per platform, and no Android
   // library keeps its symbol table or debug sections.

@@ -170,6 +170,29 @@ failing.
 The usage is
 `build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] OUTPUT...`.
 
+Each `build-mobile` output also keeps symbol files for
+[native crash symbolication](platforms.md#native-crash-symbolication) in `symbols/`,
+which the packaging script never packs:
+
+- `symbols/android/<abi>/libzcashjs_bindings_native.so`: each Android library as linked,
+  with its symbol table and line tables. It has the GNU build-id of the stripped library
+  in `jniLibs` and in the packages.
+- `symbols/ios/aarch64-apple-ios/libzcashjs_bindings_native.a`: the device library as
+  Cargo built it, before the prelink, with its line tables.
+
+`native-build.json` lists each symbol file's SHA-256 (and, on Android, its build-id)
+under `symbols`. The packaging script checks them and copies the list into each
+package's receipt, and the prepack guard checks that each packed Android library has the
+build-id of its symbol file.
+
+On iOS the prelink keeps the line tables out of the prelinked object: it records a
+debug map that names the objects in the Cargo build cache (`--cache`) instead. An app
+links the packed archive, which `--strip-debug` leaves without that map, so the app's
+dSYM gets Rust function names but no file and line numbers. For file and line numbers in
+an app you build yourself, pack the iOS output with `--no-strip` and archive the app on
+the Mac that built it, while its build cache is still there: Xcode's `dsymutil` follows
+the debug map into the cache and copies the line tables into the app's dSYM.
+
 `npm run test:react-native` builds the host library (`--targets host`). It runs
 `dist/react-native` in a Node process that lacks WebAssembly, workers and WebCrypto,
 against the actual native library, and checks that encrypted wallets move between

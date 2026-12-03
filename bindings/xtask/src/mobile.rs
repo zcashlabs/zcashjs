@@ -8,7 +8,9 @@
 //!
 //! Every library is stamped with the source revision and the dependency-graph digest
 //! (reported by `identity()`), and `native-build.json` records artifact hashes,
-//! toolchains and targets.
+//! toolchains and targets. `symbols/` keeps the unstripped Android libraries (with their
+//! GNU build-ids) and the iOS device library with its line tables, for symbolicating
+//! native crashes; the packages never ship them.
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{
@@ -131,6 +133,9 @@ pub fn build(
     let temp = builder.tempdir_in(parent)?;
     let output = temp.path();
     let mut artifacts = json!({});
+    // Symbol files: the unstripped libraries, for symbolicating native crashes. They are
+    // never packed into the npm packages (#291).
+    let mut symbols = json!({});
     fn record(artifacts: &mut Value, name: String, path: &Path) -> Result<()> {
         artifacts[name] = sha(path)?.into();
         Ok(())
@@ -209,22 +214,41 @@ pub fn build(
                         &cc,
                     );
                     // 16 KB page alignment is required for new Android apps (API 35+ devices).
+                    // A GNU build-id lets Play Console, Crashlytics and Sentry match a crash
+                    // to the library's symbols (#291).
                     android.set(
                         &format!("CARGO_TARGET_{}_RUSTFLAGS", env_triple.to_uppercase()),
-                        "-C link-arg=-Wl,-z,max-page-size=16384",
+                        "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--build-id=sha1",
                     );
                     cargo(&android, Some(triple), Some("cdylib"))?;
-                    let dir = output.join("android/jniLibs").join(abi);
-                    fs::create_dir_all(&dir)?;
-                    fs::copy(
-                        built(Some(triple), "libzcashjs_bindings_native.so"),
-                        dir.join("libzcashjs_bindings_native.so"),
+                    // The library as built, with its symbol table and line tables, goes to
+                    // symbols/; jniLibs gets a copy without the debug sections (#291).
+                    let name = "libzcashjs_bindings_native.so";
+                    let unstripped = format!("symbols/android/{abi}/{name}");
+                    fs::create_dir_all(output.join(&unstripped).parent().unwrap())?;
+                    fs::copy(built(Some(triple), name), output.join(&unstripped))?;
+                    let shipped = format!("android/jniLibs/{abi}/{name}");
+                    fs::create_dir_all(output.join(&shipped).parent().unwrap())?;
+                    run.run(
+                        root,
+                        text(&bin.join("llvm-strip")),
+                        &[
+                            "--strip-debug",
+                            "-o",
+                            text(&output.join(&shipped)),
+                            text(&output.join(&unstripped)),
+                        ],
                     )?;
-                    record(
-                        &mut artifacts,
-                        format!("android/jniLibs/{abi}/libzcashjs_bindings_native.so"),
-                        &dir.join("libzcashjs_bindings_native.so"),
-                    )?;
+                    let build_id = elf_build_id(&fs::read(output.join(&unstripped))?)
+                        .ok_or_else(|| format!("{unstripped} has no GNU build-id"))?;
+                    if elf_build_id(&fs::read(output.join(&shipped))?).as_ref() != Some(&build_id) {
+                        return Err(format!("{shipped} lost the build-id of {unstripped}").into());
+                    }
+                    record(&mut artifacts, shipped.clone(), &output.join(&shipped))?;
+                    symbols[&unstripped] = json!({
+                        "sha256": sha(&output.join(&unstripped))?,
+                        "buildId": build_id,
+                    });
                 }
             }
             "ios" => {
@@ -252,6 +276,16 @@ pub fn build(
                     )?;
                     libraries.push((triple, library));
                 }
+                // The device library as cargo built it, before the prelink: the objects
+                // that hold its DWARF line tables. `ld -r` leaves only a debug map in the
+                // prelinked object, naming these objects in the build cache (#291).
+                let unstripped = format!("symbols/ios/{IOS_DEVICE}/libzcashjs_bindings_native.a");
+                fs::create_dir_all(output.join(&unstripped).parent().unwrap())?;
+                fs::copy(
+                    built(Some(IOS_DEVICE), "libzcashjs_bindings_native.a"),
+                    output.join(&unstripped),
+                )?;
+                symbols[&unstripped] = json!({ "sha256": sha(&output.join(&unstripped))? });
                 // One fat simulator library (arm64 + x86_64), then the XCFramework.
                 let simulator = staging.join("simulator/libzcashjs_bindings_native.a");
                 let mut lipo = vec![
@@ -385,6 +419,7 @@ pub fn build(
             "androidApi": ANDROID_API,
             "tools": tools,
             "artifacts": artifacts,
+            "symbols": symbols,
             "js": inventory(&output.join("js"))?,
         }),
     )?;
@@ -470,6 +505,44 @@ pub fn prelink_apple(
     check_apple_exports(&symbols).map_err(|error| format!("{}: {error}", output.display()).into())
 }
 
+/// The GNU build-id (NT_GNU_BUILD_ID) of a 64-bit little-endian ELF file, as lowercase
+/// hex: what `readelf -n` prints, and what Play Console, Crashlytics and Sentry match a
+/// crash's library to its symbol file by. None when the file has none.
+pub fn elf_build_id(elf: &[u8]) -> Option<String> {
+    let u16_at = |at: usize| Some(u16::from_le_bytes(elf.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |at: usize| Some(u32::from_le_bytes(elf.get(at..at + 4)?.try_into().ok()?));
+    let u64_at =
+        |at: usize| Some(u64::from_le_bytes(elf.get(at..at + 8)?.try_into().ok()?) as usize);
+    if elf.get(..6)? != b"\x7fELF\x02\x01" {
+        return None;
+    }
+    let (table, size, count) = (u64_at(0x28)?, u16_at(0x3a)? as usize, u16_at(0x3c)?);
+    for index in 0..count as usize {
+        let header = table.checked_add(index.checked_mul(size)?)?;
+        if u32_at(header + 4)? != 7 {
+            continue; // Not SHT_NOTE.
+        }
+        let (start, length) = (u64_at(header + 0x18)?, u64_at(header + 0x20)?);
+        let notes = elf.get(start..start.checked_add(length)?)?;
+        let mut at = 0;
+        while at + 12 <= notes.len() {
+            let field = |offset: usize| {
+                u32::from_le_bytes(notes[at + offset..at + offset + 4].try_into().unwrap()) as usize
+            };
+            let (name_size, desc_size, kind) = (field(0), field(4), field(8));
+            let name = at + 12;
+            let desc = name + name_size.div_ceil(4) * 4;
+            let end = desc.checked_add(desc_size.div_ceil(4) * 4)?;
+            if kind == 3 && notes.get(name..name + name_size)? == b"GNU\0" {
+                let id = notes.get(desc..desc + desc_size)?;
+                return Some(id.iter().map(|byte| format!("{byte:02x}")).collect());
+            }
+            at = end;
+        }
+    }
+    None
+}
+
 /// The `ld -arch` and `-platform_version` names of an Apple target.
 fn apple_target(triple: &str) -> Result<(&'static str, &'static str)> {
     let arch = match triple.split('-').next() {
@@ -539,6 +612,11 @@ fn prerequisites(targets: &[String]) -> Result<Option<PathBuf>> {
                     other => return Err(format!("unsupported NDK host: {other:?}").into()),
                 };
                 let bin = ndk.join("toolchains/llvm/prebuilt").join(host).join("bin");
+                if !bin.join("llvm-strip").is_file() {
+                    return Err(
+                        format!("ANDROID_NDK_HOME has no llvm-strip ({})", bin.display()).into(),
+                    );
+                }
                 for (_, _, clang) in ANDROID {
                     let cc = bin.join(format!("{clang}{ANDROID_API}-clang"));
                     if !cc.is_file() {
@@ -591,6 +669,62 @@ mod tests {
             ("arm64", "macos")
         );
         assert!(apple_target("aarch64-linux-android").is_err());
+    }
+
+    /// A minimal ELF file: the header, one section's data and the section headers.
+    fn elf(kind: u32, data: &[u8]) -> Vec<u8> {
+        let mut file = vec![0u8; 64];
+        file[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        file.extend_from_slice(data);
+        let table = file.len();
+        file[0x28..0x30].copy_from_slice(&(table as u64).to_le_bytes());
+        file[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
+        file[0x3c..0x3e].copy_from_slice(&2u16.to_le_bytes());
+        file.extend_from_slice(&[0; 64]); // SHT_NULL
+        let mut header = [0u8; 64];
+        header[4..8].copy_from_slice(&kind.to_le_bytes());
+        header[0x18..0x20].copy_from_slice(&64u64.to_le_bytes());
+        header[0x20..0x28].copy_from_slice(&(data.len() as u64).to_le_bytes());
+        file.extend_from_slice(&header);
+        file
+    }
+
+    fn note(kind: u32, name: &[u8], desc: &[u8]) -> Vec<u8> {
+        let mut note = Vec::new();
+        for field in [name.len() as u32, desc.len() as u32, kind] {
+            note.extend_from_slice(&field.to_le_bytes());
+        }
+        for part in [name, desc] {
+            note.extend_from_slice(part);
+            note.resize(note.len().div_ceil(4) * 4, 0);
+        }
+        note
+    }
+
+    #[test]
+    fn elf_build_ids_are_read_from_the_gnu_note() {
+        let id = [
+            0xab, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f, 0x10, 0x11, 0x12, 0xff,
+        ];
+        // Android's own note comes first in an NDK library: skipped.
+        let notes = [
+            note(1, b"Android\0", &[24, 0, 0, 0]),
+            note(3, b"GNU\0", &id),
+        ]
+        .concat();
+        assert_eq!(
+            elf_build_id(&elf(7, &notes)).as_deref(),
+            Some("ab0102030405060708090a0b0c0d0e0f101112ff")
+        );
+        assert_eq!(
+            elf_build_id(&elf(7, &note(1, b"Android\0", &[24, 0, 0, 0]))),
+            None
+        );
+        assert_eq!(elf_build_id(&elf(1, &notes)), None); // Not a note section.
+        assert_eq!(elf_build_id(b"!<arch>\n"), None);
+        let truncated = elf(7, &notes);
+        assert_eq!(elf_build_id(&truncated[..100]), None);
     }
 
     #[test]

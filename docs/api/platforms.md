@@ -292,6 +292,42 @@ Without the mock, importing the SDK throws the native package's `ZakuraNativeErr
 the native core (wallets, scanning, proving) cannot run under Jest. Mock the SDK calls
 your components make, or test that logic on Node, where the SDK runs on WebAssembly.
 
+### Native crash symbolication
+
+A crash in the native core (a Rust panic that aborts, or a signal) is reported in
+`libzcashjs_bindings_native.so` on Android and in the app's own binary on iOS, where the
+static library is linked. The packaged libraries carry no debug information, so what a
+crash reporter shows depends on the platform.
+
+On iOS the app's dSYM covers the core: Xcode makes it when it archives the app (Debug
+Information Format "DWARF with dSYM File", the Release default), and it takes the Rust
+function names from the library's symbol table. Upload the app's dSYM as usual
+(Crashlytics' `upload-symbols` run script, `sentry-cli debug-files upload`, or App Store
+Connect); the core needs nothing extra. The names are mangled Rust symbols (`_R…`,
+`_ZN…`): Sentry demangles them, and `rustfilt` does by hand. File and line numbers
+need the core's debug information at the app's link, which only a native package you
+build yourself has (see
+[building the React Native packages](building-locally.md#react-native)).
+
+On Android the packaged `.so` is stripped, so `android.ndk.debugSymbolLevel` and the
+crash reporters' Gradle plugins, which work from the libraries the app packs, find no
+symbols for it, and frames show as addresses. Each library carries a GNU build-id
+(`readelf -n libzcashjs_bindings_native.so`), which crash reports record and which
+matches it to its unstripped copy: `symbols/android/<abi>/libzcashjs_bindings_native.so`
+in the `cargo xtask build-mobile` output that built it (`native-build.json` lists each
+symbol file's build-id under `symbols`). To upload them:
+
+- Play Console: zip the ABI directories (`arm64-v8a/libzcashjs_bindings_native.so`,
+  `x86_64/…`) together with the app's own native symbols, if it has any (the
+  `native-debug-symbols.zip` that `debugSymbolLevel` writes), and upload the zip under the
+  app version's **Downloads** tab in App bundle explorer.
+- Firebase Crashlytics: set `nativeSymbolUploadEnabled true` and
+  `unstrippedNativeLibsDir` to the `symbols/android` directory in the release build
+  type's `firebaseCrashlytics` block, then run
+  `./gradlew app:uploadCrashlyticsSymbolFileRelease`.
+- Sentry: `sentry-cli debug-files upload --org ORG --project PROJECT symbols/android`.
+  Sentry matches the files by build-id.
+
 ### Light-client transports
 
 The native library speaks gRPC over HTTP/2 itself, so React Native connects to standard
