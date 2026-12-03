@@ -222,8 +222,8 @@ export async function createVoting(wallet, options) {
   const runs = new Set();
 
   // A round's response, bound to the config and registered locally. Concurrent callers
-  // share one fetch; `fresh` fetches again (unless one is in flight), so round() and
-  // advance() see the round's current phase.
+  // share one fetch; `fresh` (round()) fetches again unless one is in flight, so the app
+  // sees the round's current phase, and later calls use what it fetched.
   function roundResponse(roundId, fresh = false) {
     open();
     const cached = rounds.get(roundId);
@@ -313,7 +313,7 @@ export async function createVoting(wallet, options) {
       const entry = { halt, finished: undefined };
       runs.add(entry);
       try {
-        const { round } = await Promise.race([roundResponse(roundId, true), stopped.then(() => { throw stopReason; })]);
+        const { round } = await Promise.race([roundResponse(roundId), stopped.then(() => { throw stopReason; })]);
         const context = JSON.stringify({
           channel,
           ...(nowSeconds === undefined ? {} : { nowSeconds }),
