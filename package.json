@@ -36,6 +36,7 @@
     "test:react-native": "node --test tests/react-native/simulated.check.js && node --test tests/react-native/cross-format.check.js && node --test tests/react-native/proving.check.js",
     "test:hermes": "scripts/test-hermes.sh",
     "test:voting": "node --test --test-concurrency=1 tests/react-native/voting.check.js tests/voting/node.check.js tests/voting/browser.check.js",
+    "test:voting:live": "node --test --test-concurrency=1 tests/voting/live.check.js",
     "test:opfs-encryption": "node --test tests/wallet/opfs-encryption.check.js"
   },
   "devDependencies": {
