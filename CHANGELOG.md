@@ -25,6 +25,10 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
 - Types for what the runtime returns: `QuiescenceKind`, `Eligibility`, `BundleLayout`,
   `PipelineInput`, `ProposalOption`, `RoundDescription` (#154).
 - `proposeCommand` refuses values starting with `-` (#158).
+- A round entry in the dynamic config that does not decode, or that no trusted key signed,
+  is skipped instead of failing the whole config; `voting.skippedRounds()` lists it with a
+  reason. Config failures are `CONFIG_INVALID` with a detail, and an unsupported config
+  version is `PROTOCOL_MISMATCH` (#160).
 
 ### React Native (`@zcashlabs/zcash.js-native`)
 - `scripts/build-react-native-package.js` merges Android and iOS `build-mobile` outputs

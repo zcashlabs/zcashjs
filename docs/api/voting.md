@@ -167,9 +167,12 @@ const voting = await createVoting(wallet, {
 - `fetch` replaces the global `fetch` for every request. `signal` cancels only
   `createVoting`'s own config fetches; later calls take their own signal.
 
-A round in the dynamic config that is malformed is skipped and reported, and the other
-rounds stay usable. If no round in the config is valid, `createVoting` fails with
-`CONFIG_INVALID`.
+A round entry in the config that does not decode, or that no trusted key signed, is left
+out of `rounds()`. `voting.skippedRounds()` lists it as
+`{ roundId, reason: 'malformed' | 'unauthenticated', detail? }`, and the other rounds stay
+usable. A config that is malformed as a whole rejects `createVoting` with `CONFIG_INVALID`
+(the message says why); one advertising versions this build does not support rejects with
+`PROTOCOL_MISMATCH`.
 
 ## Vote
 
@@ -239,8 +242,8 @@ Failures are `Error`s with a `code`:
 | --- | --- |
 | `INVALID_ARGUMENT` | A bad option or input; the message names the field. |
 | `TRANSPORT_ERROR` | A request failed, was redirected or returned an HTTP error; the message names the URL, with the original error as `cause`. |
-| `PROTOCOL_MISMATCH` | A malformed config, a config with no dynamic config URLs or vote servers, or a malformed engine result. |
-| `CONFIG_INVALID` | No round in the dynamic config is valid. |
+| `CONFIG_INVALID` | The config fails to decode or validate, its static checksum does not match, or every mirror fails. The message carries the detail. |
+| `PROTOCOL_MISMATCH` | A config version this build does not support, or a malformed engine result. |
 | `RUNTIME_UNAVAILABLE` | The wallet does not run on a voting engine, or `options.engine` is missing on Node or in a browser. |
 | `ABORTED` | A `signal` aborted the call. |
 | `CLOSED` | Voting or the engine was closed. |

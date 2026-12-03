@@ -69,18 +69,22 @@ report = await voting.advance(roundId, {
 await voting.close();
 ```
 
+A round entry in the config that does not decode, or that no trusted key signed, is left out of `rounds()` and
+listed by `voting.skippedRounds()` as `{ roundId, reason: 'malformed' | 'unauthenticated', detail? }`; the other
+rounds stay usable. A config that is malformed as a whole rejects `createVoting` with `CONFIG_INVALID` (the error
+message says why), and one advertising versions this build does not support with `PROTOCOL_MISMATCH`.
+
 Byte inputs must be `Uint8Array`s: `hotkeySecret` (64 bytes) and every `treeState`. Anything else fails with
-`INVALID_ARGUMENT` naming the field. `config` must be an absolute `http(s)` URL. A malformed round in the
-dynamic config is skipped and reported, leaving the other rounds usable; a config with no valid round fails
-with `CONFIG_INVALID`.
+`INVALID_ARGUMENT` naming the field. `config` must be an absolute `http(s)` URL.
 
 `advance(roundId, { signal })` rejects with `ABORTED` once the driver has stopped. `close()` stops running
 `advance()` calls (they reject with `CLOSED`), waits for them, then closes the voting database. The `signal`
 option of `createVoting` covers only its own config fetches.
 
 Errors carry a `code`: `INVALID_ARGUMENT`, `TRANSPORT_ERROR` (with the URL, and the original error as `cause`),
-`PROTOCOL_MISMATCH` (a malformed config or engine result), `CONFIG_INVALID`, `RUNTIME_UNAVAILABLE` (no voting
-engine), `ABORTED` and `CLOSED`.
+`CONFIG_INVALID` (a config that fails to decode or validate, a checksum mismatch, or every mirror failing),
+`PROTOCOL_MISMATCH` (an unsupported config version or a malformed engine result), `RUNTIME_UNAVAILABLE` (no
+voting engine), `ABORTED` and `CLOSED`.
 
 ## Engines on Node and in browsers
 
