@@ -109,6 +109,13 @@ Outputs: `android/jniLibs/<abi>/libzcashjs_bindings_native.so` (arm64-v8a, x86_6
 `ios/ZakuraNative.xcframework`, `include/`, `js/` and `native-build.json`, which records
 artifact hashes, the source revision, the variant, the dependency-graph digest and
 toolchains. The libraries report the same revision and digest at runtime (`identity()`).
+
+Each iOS library is prelinked (`ld -r -exported_symbols_list`) into one object that
+exports only the C ABI (`_zb_*`), then archived: the static library would otherwise export
+rusqlite's bundled SQLite, secp256k1 and the rest, which clash with, or bind to, an app's
+own SQLite (expo-sqlite, op-sqlite, `-lsqlite3`). The build fails if `nm -g` shows any other
+symbol. `cargo xtask prelink-apple --target TRIPLE LIBRARY OUTPUT` runs the same step on
+any Apple staticlib, for example an `aarch64-apple-darwin` one on a Mac without the iOS SDK.
 zcash.js packages the Android and iOS outputs as `@zcashlabs/zcash.js-native` with
 `scripts/build-react-native-package.js --require android,ios ANDROID_OUTPUT IOS_OUTPUT`;
 see [Build from source](../docs/api/building-locally.md#react-native).

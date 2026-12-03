@@ -224,11 +224,23 @@ pub fn build(
                         &["target", "add", triple, "--toolchain", channel],
                     )?;
                     cargo(&run, Some(triple), &["--lib"])?;
-                    libraries.push((triple, built(Some(triple), "libzcashjs_bindings_native.a")));
                 }
-                // One fat simulator library (arm64 + x86_64), then the XCFramework.
+                // Each target's library as one object that exports only the C ABI (#282).
                 let staging = output.join("ios-staging");
                 fs::create_dir_all(staging.join("simulator"))?;
+                for triple in std::iter::once(IOS_DEVICE).chain(IOS_SIMULATOR.iter().copied()) {
+                    let library = staging.join(triple).join("libzcashjs_bindings_native.a");
+                    fs::create_dir_all(library.parent().unwrap())?;
+                    prelink_apple(
+                        &run,
+                        root,
+                        triple,
+                        &built(Some(triple), "libzcashjs_bindings_native.a"),
+                        &library,
+                    )?;
+                    libraries.push((triple, library));
+                }
+                // One fat simulator library (arm64 + x86_64), then the XCFramework.
                 let simulator = staging.join("simulator/libzcashjs_bindings_native.a");
                 let mut lipo = vec![
                     "-create".to_string(),
@@ -377,6 +389,119 @@ pub fn build(
     Ok(())
 }
 
+/// What the Apple archives export: the C ABI in include/zakura_native.h, as a Mach-O
+/// symbol pattern. Everything else stays inside the library.
+pub const APPLE_EXPORTS: &str = "_zb_*";
+
+/// Prelinks a Rust static library for an Apple target into one relocatable object
+/// that exports only the C ABI (`ld -r -exported_symbols_list`), and wraps it as the
+/// static archive at `output` (#282). The staticlib exports everything it links:
+/// rusqlite's bundled SQLite (`sqlite3_*`), secp256k1, ring and compiler-builtins.
+/// An app that links its own SQLite (expo-sqlite, op-sqlite, `-lsqlite3`) would then
+/// either fail to link (duplicate symbols, under `-all_load`) or silently bind one
+/// library's SQLite calls to the other's copy. After the prelink these symbols are
+/// local to the object: they can neither clash nor be interposed.
+pub fn prelink_apple(
+    run: &Runner,
+    root: &Path,
+    triple: &str,
+    library: &Path,
+    output: &Path,
+) -> Result<()> {
+    let (arch, platform) = apple_target(triple)?;
+    // The deployment target rustc built the Rust objects for (honours
+    // IPHONEOS_DEPLOYMENT_TARGET and friends).
+    let printed = run.capture(
+        root,
+        "rustc",
+        &["--print", "deployment-target", "--target", triple],
+    )?;
+    let version = printed
+        .trim()
+        .split_once('=')
+        .map(|(_, version)| version.to_string())
+        .ok_or_else(|| format!("unexpected rustc --print deployment-target: {printed}"))?;
+    let work = tempfile::tempdir()?;
+    let exports = work.path().join("exports.txt");
+    fs::write(&exports, format!("{APPLE_EXPORTS}\n"))?;
+    let object = work.path().join("libzcashjs_bindings_native.o");
+    // Xcode's tools, through xcrun: never another ld, libtool or nm on PATH.
+    run.run(
+        root,
+        "xcrun",
+        &[
+            "ld",
+            "-r",
+            "-arch",
+            arch,
+            "-platform_version",
+            platform,
+            &version,
+            &version,
+            "-exported_symbols_list",
+            text(&exports),
+            "-force_load",
+            text(library),
+            "-o",
+            text(&object),
+        ],
+    )?;
+    if output.exists() {
+        fs::remove_file(output)?;
+    }
+    run.run(
+        root,
+        "xcrun",
+        &["libtool", "-static", "-o", text(output), text(&object)],
+    )?;
+    let symbols = run.capture(root, "xcrun", &["nm", "-g", "-U", "-j", text(output)])?;
+    check_apple_exports(&symbols).map_err(|error| format!("{}: {error}", output.display()).into())
+}
+
+/// The `ld -arch` and `-platform_version` names of an Apple target.
+fn apple_target(triple: &str) -> Result<(&'static str, &'static str)> {
+    let arch = match triple.split('-').next() {
+        Some("aarch64") => "arm64",
+        Some("x86_64") => "x86_64",
+        _ => return Err(format!("unsupported Apple target: {triple}").into()),
+    };
+    let platform = match triple.split_once("-apple-").map(|(_, os)| os) {
+        Some("ios") if arch == "x86_64" => "ios-simulator",
+        Some("ios") => "ios",
+        Some("ios-sim") => "ios-simulator",
+        Some("darwin") => "macos",
+        _ => return Err(format!("unsupported Apple target: {triple}").into()),
+    };
+    Ok((arch, platform))
+}
+
+/// Checks `nm -g -U -j` output: the archive defines the C ABI and no other external
+/// symbol.
+pub fn check_apple_exports(nm: &str) -> std::result::Result<(), String> {
+    let prefix = APPLE_EXPORTS.trim_end_matches('*');
+    let symbols: Vec<&str> = nm
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.ends_with(':'))
+        .collect();
+    let unexpected: Vec<&str> = symbols
+        .iter()
+        .copied()
+        .filter(|symbol| !symbol.starts_with(prefix))
+        .collect();
+    if !unexpected.is_empty() {
+        return Err(format!(
+            "exports {} symbols outside the C ABI ({APPLE_EXPORTS}), such as {}",
+            unexpected.len(),
+            unexpected[..unexpected.len().min(5)].join(", ")
+        ));
+    }
+    if !symbols.contains(&"_zb_abi_version") {
+        return Err("does not export the C ABI (_zb_abi_version)".into());
+    }
+    Ok(())
+}
+
 /// Checks the targets and the host tools they need before anything is built or
 /// written. Returns the NDK's LLVM `bin` directory when android is a target.
 fn prerequisites(targets: &[String]) -> Result<Option<PathBuf>> {
@@ -432,4 +557,43 @@ fn prerequisites(targets: &[String]) -> Result<Option<PathBuf>> {
         }
     }
     Ok(ndk_bin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apple_targets_map_to_ld_names() {
+        assert_eq!(apple_target("aarch64-apple-ios").unwrap(), ("arm64", "ios"));
+        assert_eq!(
+            apple_target("aarch64-apple-ios-sim").unwrap(),
+            ("arm64", "ios-simulator")
+        );
+        assert_eq!(
+            apple_target("x86_64-apple-ios").unwrap(),
+            ("x86_64", "ios-simulator")
+        );
+        assert_eq!(
+            apple_target("aarch64-apple-darwin").unwrap(),
+            ("arm64", "macos")
+        );
+        assert!(apple_target("aarch64-linux-android").is_err());
+    }
+
+    #[test]
+    fn apple_archives_export_only_the_c_abi() {
+        let hidden = "\nlib.a(libzcashjs_bindings_native.o):\n_zb_abi_version\n_zb_call\n";
+        assert_eq!(check_apple_exports(hidden), Ok(()));
+        // The staticlib as cargo builds it: bundled SQLite and the rest are global.
+        let error = check_apple_exports(
+            "lib.a(sqlite3.o):\n_sqlite3_open_v2\n_sqlite3_close\n\nlib.a(x.o):\n_zb_abi_version\n",
+        )
+        .unwrap_err();
+        assert!(error.contains("exports 2 symbols"), "{error}");
+        assert!(error.contains("_sqlite3_open_v2"), "{error}");
+        assert!(check_apple_exports("lib.a(x.o):\n")
+            .unwrap_err()
+            .contains("_zb_abi_version"));
+    }
 }
