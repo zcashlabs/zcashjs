@@ -88,7 +88,9 @@ the system clock, which decides the round's phase; omit it outside tests.
 
 `advance(roundId, { signal })` rejects with `ABORTED` once the driver has stopped. `close()` stops running
 `advance()` calls (they reject with `CLOSED`), waits for them, then closes the voting database. The `signal`
-option of `createVoting` covers only its own config fetches.
+option of `createVoting` covers only its own config fetches. Every method that can make network requests
+(`createVoting`, `round`, `ballot`, `eligibility`, `setupBundles`, `advance`, `resolveAnchor`) takes `{ signal }`
+and rejects with `ABORTED` when it aborts. Round fetches also stop at a default timeout.
 
 Errors carry a `code`:
 
