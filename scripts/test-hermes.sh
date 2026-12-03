@@ -32,8 +32,8 @@ if [ "${#missing[@]}" -gt 0 ]; then
 fi
 
 # React Native package (CallInvoker headers, pinned Hermes commit).
-"$root/scripts/check-react-native-cpp.sh" >/dev/null
-rn="$root/build/rn-cpp-check/rn"
+RN_VERSION="$RN_VERSION" "$root/scripts/check-react-native-cpp.sh" >/dev/null
+rn="$root/build/rn-cpp-check/$RN_VERSION/rn"
 hermes_commit="$(sed -n 's/.*-\([0-9a-f]\{40\}\)$/\1/p' "$rn/sdks/.hermesversion")"
 [ -n "$hermes_commit" ]
 if [ ! -d "$work/hermes-src" ]; then

@@ -15,8 +15,8 @@ const IOS_MINIMUM = [15, 1];
 
 // Expo apps set the iOS deployment target through the expo-build-properties plugin
 // (`["expo-build-properties", { "ios": { "deploymentTarget": "15.1" } }]`); without it,
-// prebuild uses the Expo SDK's default, which is 15.1 for every SDK that supports
-// React Native 0.77.
+// prebuild uses the Expo SDK's default, 15.1 or newer for every SDK that supports
+// React Native 0.79 (Expo SDK 53 and newer).
 function iosDeploymentTarget(config) {
   for (const plugin of config.plugins ?? []) {
     const [name, options] = Array.isArray(plugin) ? plugin : [plugin];
