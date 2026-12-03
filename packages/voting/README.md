@@ -111,14 +111,19 @@ Errors carry a `code`:
 
 ## Engines on Node and in browsers
 
-```js
+```ts
+import { createWalletClient } from '@zcashlabs/zcash.js';
+import { createVoting } from '@zcashlabs/zcash.js-voting';
 import { createEngine } from '@zcashlabs/zcash.js-voting/engine';
 
-const engine = await createEngine({ root });   // Node: `root` is an existing directory the engine sees as `/`
-// Browsers: const engine = await createEngine({ directory });   // an OPFS directory, default `zcash-voting`
-const wallet = await createWalletClient(endpoint, { network: 'testnet',
-  storage: { kind: 'native-filesystem', path: '/wallet' }, runtime: { engine } });
-const voting = await createVoting(wallet, { engine, config, network: 'testnet', walletId: 'main' });
+export async function openOnNode(root: string, endpoint: string, config: string) {
+  const engine = await createEngine({ root });   // Node: `root` is an existing directory the engine sees as `/`
+  // Browsers: const engine = await createEngine({ directory });   // an OPFS directory, default `zcash-voting`
+  const wallet = await createWalletClient(endpoint, { network: 'testnet',
+    storage: { kind: 'native-filesystem', path: '/wallet' }, runtime: { engine } });
+  const voting = await createVoting(wallet, { engine, config, network: 'testnet', walletId: 'main' });
+  return { engine, wallet, voting };
+}
 ```
 
 `createEngine` returns a promise on both hosts, and `close()` does too. The engine (`engine/engine.wasm`, about
@@ -141,20 +146,34 @@ and reopen. On React Native, a panic is caught per runtime instead. Calls on a c
 
 `createRoundBuilder({ engine, fetch })` covers what a round operator can do without keys:
 
-```js
+```ts
+import type { LightClient } from '@zcashlabs/zcash.js';
 import { createRoundBuilder } from '@zcashlabs/zcash.js-voting';
+import type { RoundAnchor } from '@zcashlabs/zcash.js-voting';
+import type { VotingEngine } from '@zcashlabs/zcash.js-voting/engine';
 
-const builder = createRoundBuilder({ engine });
-// The snapshot the PIR fleet serves, joined with lightwalletd's tree state at that height.
-const anchor = await builder.resolveAnchor({ pir: 'https://stage.pir.valargroup.org', light, network: 'testnet' });
-const proposals = [
-  { id: 1, title: 'Fund the grant', options: [{ index: 0, label: 'Support' }, { index: 1, label: 'Oppose' }] },
-];
-const description = await builder.describeRound({ anchor, proposals, voteEndTime });
-// Write `description` to a file, then run the dry-run proposal:
-const command = builder.proposeCommand({ descriptionPath, node, chainId, from });
+export async function describe(engine: VotingEngine, light: LightClient, voteEndTime: number) {
+  const builder = createRoundBuilder({ engine });
+  // The snapshot the PIR fleet serves, joined with lightwalletd's tree state at that height.
+  const anchor = await builder.resolveAnchor({ pir: 'https://stage.pir.valargroup.org', light, network: 'testnet' });
+  const proposals = [
+    { id: 1, title: 'Fund the grant', options: [{ index: 0, label: 'Support' }, { index: 1, label: 'Oppose' }] },
+  ];
+  return { anchor, description: await builder.describeRound({ anchor, proposals, voteEndTime }) };
+}
+
+// Write `description` to a file, then print the dry-run proposal:
+export function propose(engine: VotingEngine, descriptionPath: string, node: string, chainId: string, from: string) {
+  return createRoundBuilder({ engine }).proposeCommand({ descriptionPath, node, chainId, from });
+}
+
 // Once the ceremony has produced the round id and election key:
-const { entry, publicKey } = await builder.attestRound({ roundId, eaPk, layout: anchor.pirLayout, keyId, secret });
+export async function attest(engine: VotingEngine, anchor: RoundAnchor,
+  roundId: string, eaPk: Uint8Array, keyId: string, secret: Uint8Array) {
+  const { entry, publicKey } = await createRoundBuilder({ engine })
+    .attestRound({ roundId, eaPk, layout: anchor.pirLayout, keyId, secret });
+  return { entry, publicKey };
+}
 ```
 
 - `resolveAnchor` refuses a PIR fleet that serves another network or a non-Ironwood pool. It
