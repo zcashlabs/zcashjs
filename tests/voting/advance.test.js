@@ -98,3 +98,92 @@ test('advance() names the delegation after the round title by default (#148)', a
   await voting.advance('aa'.repeat(32), { delegation: { ...delegation, roundName: 'custom' } });
   assert.deepEqual(contexts.map(c => c.delegation.roundName), ['round', 'custom']);
 });
+
+// A driver that keeps asking for one request after another until a reply is refused
+// before dispatch, as a stopped run's are; `events` records the order things happen in.
+function requestingEngine(events) {
+  let id = 0, refused, end;
+  const ended = new Promise(resolve => { end = resolve; });
+  const engine = scriptedEngine({ advance: async () => {
+    await new Promise(resolve => { refused = resolve; });
+    events.push('driver ended');
+    end();
+    return ok({ quiescence: { kind: 'idle' } });
+  } });
+  const start = engine.start;
+  engine.start = async (runtime, name, args) => {
+    if (name === 'voting_host_next') {
+      return ok({ id: ++id, method: 'GET', url: 'https://helper.invalid/', headers: [], body: '', timeoutMs: 60_000,
+        maxResponseBytes: 1024 });
+    }
+    if (name === 'voting_host_reply') {
+      if (JSON.parse(decodeArgs(args)[2]).failure === 'before') refused();
+      return Uint8Array.of(0, 4, 1);
+    }
+    if (name === 'voting_close') { events.push('voting_close'); return ok(); }
+    return start(runtime, name, args);
+  };
+  return { engine, ended };
+}
+// Config and round fetches answer at once; helper requests wait for their signal.
+const hangingFetch = async (url, init) => {
+  if (!url.startsWith('https://helper.invalid')) return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) };
+  return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+};
+const openVoting = (engine, extra = {}) => createVoting({ [ENGINE]: { runtime: 1, generation: 1 } }, { engine,
+  config: 'https://config.invalid/static.json', network: 'testnet', walletId: 'w', fetch: hangingFetch, ...extra });
+
+test('advance({ signal }) stops the run and rejects once the driver has ended (#151)', async () => {
+  const events = [];
+  const { engine } = requestingEngine(events);
+  const voting = await openVoting(engine);
+  const controller = new AbortController();
+  const running = voting.advance('aa'.repeat(32), { signal: controller.signal });
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(running.finally(() => events.push('advance settled')), { code: 'ABORTED' });
+  assert.deepEqual(events, ['driver ended', 'advance settled']);
+  const aborted = AbortSignal.abort();
+  await assert.rejects(voting.advance('aa'.repeat(32), { signal: aborted }), { code: 'ABORTED' });
+});
+
+test('close() stops a running advance() and closes only after its driver ends (#151)', async () => {
+  const events = [];
+  const { engine } = requestingEngine(events);
+  const voting = await openVoting(engine);
+  const running = voting.advance('aa'.repeat(32));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await voting.close();
+  await assert.rejects(running, { code: 'CLOSED' });
+  assert.deepEqual(events, ['driver ended', 'voting_close']);
+  assert.throws(() => voting.rounds(), { code: 'CLOSED' });
+  await assert.rejects(voting.generateHotkey(), { code: 'CLOSED' });
+});
+
+test('a failing host call does not abandon the driver (#151)', async () => {
+  const events = [];
+  const engine = scriptedEngine({ advance: () => new Promise(resolve => setTimeout(() => {
+    events.push('driver ended');
+    resolve(ok({ quiescence: { kind: 'idle' } }));
+  }, 30)) });
+  const start = engine.start;
+  engine.start = async (runtime, name, args) => {
+    if (name === 'voting_host_next') throw Object.assign(new Error('engine refused'), { code: 'INVALID_ARGUMENT' });
+    return start(runtime, name, args);
+  };
+  const voting = await openVoting(engine);
+  await assert.rejects(voting.advance('aa'.repeat(32)).finally(() => events.push('advance settled')), /engine refused/);
+  assert.deepEqual(events, ['driver ended', 'advance settled']);
+});
+
+test('the createVoting signal only covers createVoting (#151)', async () => {
+  const controller = new AbortController();
+  const voting = await openVoting(scriptedEngine({ advance: () => ok({ quiescence: { kind: 'idle' } }) }), {
+    signal: controller.signal,
+    fetch: async (url, init) => {
+      if (init.signal?.aborted) throw new Error('aborted');
+      return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) };
+    },
+  });
+  controller.abort();
+  assert.equal((await voting.round('aa'.repeat(32))).title, 'round');
+});
