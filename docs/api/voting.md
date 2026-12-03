@@ -186,8 +186,11 @@ export async function openVoting(wallet: WalletClient) {
 ```
 
 - `config` must be an absolute `http(s)` URL of a static config pinned by its SHA-256
-  checksum. The static config names the dynamic config and vote servers, and the keys that
-  must sign each round's election key.
+  checksum: `?checksum=sha256:` followed by 64 hex digits. A URL without the pin fails
+  with `INVALID_ARGUMENT`. `allowUnpinnedConfig: true` accepts an unpinned URL and trusts
+  whatever static config the server returns, so use it only for a config you control,
+  such as a local test deployment. The static config names the dynamic config and vote
+  servers, and the keys that must sign each round's election key.
 - `path` is the voting database. Omit it: it defaults to `voting.db` in the wallet's
   directory. An **encrypted** wallet requires the default, because its voting data is
   encrypted with the wallet's key; passing a `path` for an encrypted wallet fails with
@@ -345,7 +348,8 @@ dry-run command and never broadcasts.
 
 ## Trust
 
-- The static config is pinned by its SHA-256 checksum, and each round's election key
+- The static config is pinned by its SHA-256 checksum (unless `allowUnpinnedConfig`
+  is set), and each round's election key
   must be signed by a key it names.
 - Vote-chain round metadata supplies the snapshot height and roots. A server
   advertising an election key the config did not sign is refused.

@@ -83,7 +83,10 @@ mirror's error: `TRANSPORT_ERROR` if it could not be fetched, `CONFIG_INVALID` o
 refused. `round()` tries the vote servers the same way.
 
 Byte inputs must be `Uint8Array`s: `hotkeySecret` (64 bytes) and every `treeState`. Anything else fails with
-`INVALID_ARGUMENT` naming the field. `config` must be an absolute `http(s)` URL.
+`INVALID_ARGUMENT` naming the field. `config` must be an absolute `http(s)` URL pinned with
+`?checksum=sha256:<64 hex digits>`; an unpinned URL fails with `INVALID_ARGUMENT` unless you pass
+`allowUnpinnedConfig: true`, which trusts whatever static config the server returns (use it only for a config you
+control).
 
 `advance(roundId, { nowSeconds })` runs the driver as if the time were `nowSeconds` (Unix seconds) instead of
 the system clock, which decides the round's phase; omit it outside tests.
@@ -205,7 +208,7 @@ dry-run command and never broadcasts.
 
 ## Trust
 
-- The static config is pinned by its SHA-256 checksum; each round's election key must be signed by a key it names.
+- The static config is pinned by its SHA-256 checksum (unless `allowUnpinnedConfig` is set); each round's election key must be signed by a key it names.
 - Vote-chain round metadata supplies the snapshot height and roots; a server advertising an election key the
   config did not sign is refused.
 - The hotkey secret is app-owned, like a mnemonic. Delegation is signed by the wallet's own key authority for the
