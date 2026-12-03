@@ -5,6 +5,8 @@
 //! zcash.js glue runs unchanged on React Native (JSI) and in host tests (FFI).
 mod dispatch;
 pub mod ffi;
+#[cfg(all(feature = "grpc", not(target_family = "wasm")))]
+pub mod grpc;
 mod proving;
 mod runtime;
 #[cfg(feature = "wallet")]
@@ -31,6 +33,8 @@ pub fn identity() -> String {
         "target": format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
         "wallet": cfg!(feature = "wallet"),
         "voting": cfg!(feature = "voting"),
+        // Native gRPC to lightwalletd (src/grpc.rs), which zcash.js uses on React Native.
+        "grpc": cfg!(all(feature = "grpc", not(target_family = "wasm"))),
     })
     .to_string()
 }
