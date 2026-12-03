@@ -110,7 +110,8 @@ export function verifyMobileBuild(output, { revision, variant }) {
 
 /**
  * The companion packages publish in lockstep with the SDK: same version, registry and
- * tag, and exact peer pins on it. @zcashlabs/zcash.js-native-voting is the voting build
+ * tag, and exact peer pins on it; the SDK's optional peers on the native packages pin
+ * the same version. @zcashlabs/zcash.js-native-voting is the voting build
  * of @zcashlabs/zcash.js-native, assembled from its sources: everything but its name,
  * description, repository directory and prepack matches. Returns the SDK version.
  */
@@ -124,6 +125,11 @@ export function checkCompanionPackages(base = root) {
     assert.equal(companion.version, sdk.version, `${path} version must match the SDK`);
     assert.deepEqual(companion.publishConfig, sdk.publishConfig, `${path} publishConfig must match the SDK`);
     for (const peer of peers) assert.equal(companion.peerDependencies?.[peer], sdk.version, `${path} peer pin on ${peer}`);
+  }
+  // The SDK's React Native build loads whichever native package the app has: optional peers.
+  for (const peer of ['@zcashlabs/zcash.js-native', '@zcashlabs/zcash.js-native-voting']) {
+    assert.equal(sdk.peerDependencies?.[peer], sdk.version, `the SDK's peer pin on ${peer}`);
+    assert.equal(sdk.peerDependenciesMeta?.[peer]?.optional, true, `the SDK's peer on ${peer} must be optional`);
   }
   const [wallet, voting] = ['packages/react-native', 'packages/react-native-voting'].map(read);
   const shared = manifest => Object.fromEntries(Object.entries(manifest)

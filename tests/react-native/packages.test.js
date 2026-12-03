@@ -29,6 +29,11 @@ test('a companion peer pin on another SDK version is refused', () => {
       assert.throws(() => checkCompanionPackages(copy), pattern);
       write(path, manifest(path));
     };
+    // The SDK's React Native build loads either native package: optional peers at its version.
+    refused('.', sdk => { sdk.peerDependencies['@zcashlabs/zcash.js-native-voting'] = '0.0.0'; },
+      /the SDK's peer pin on @zcashlabs\/zcash.js-native-voting/);
+    refused('.', sdk => { delete sdk.peerDependenciesMeta['@zcashlabs/zcash.js-native']; },
+      /the SDK's peer on @zcashlabs\/zcash.js-native must be optional/);
     refused('packages/voting', voting => { voting.peerDependencies['@zcashlabs/zcash.js-native-voting'] = '0.0.0'; },
       /packages\/voting peer pin on @zcashlabs\/zcash.js-native-voting/);
     refused('packages/react-native-voting', native => { native.version = '0.0.0'; }, /packages\/react-native-voting version/);

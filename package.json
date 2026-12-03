@@ -88,5 +88,17 @@
   "dependencies": {
     "@grpc/grpc-js": "1.14.7"
   },
+  "peerDependencies": {
+    "@zcashlabs/zcash.js-native": "1.0.0-rc.2",
+    "@zcashlabs/zcash.js-native-voting": "1.0.0-rc.2"
+  },
+  "peerDependenciesMeta": {
+    "@zcashlabs/zcash.js-native": {
+      "optional": true
+    },
+    "@zcashlabs/zcash.js-native-voting": {
+      "optional": true
+    }
+  },
   "license": "MIT"
 }
