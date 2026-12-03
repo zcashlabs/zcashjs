@@ -64,7 +64,7 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
 
 ### Documentation
 - A [coin-holder voting](docs/api/voting.md) chapter; `@next` install commands; React
-  Native 0.77+ / Expo SDK 53+ minimums; `file://` paths on Expo; building both native
+  Native 0.79+ / Expo SDK 53+ minimums; `file://` paths on Expo; building both native
   platforms and the voting variant; `test:hermes`, `test:voting` and `docs:validate`
   prerequisites (#143).
 - The React Native wallet example no longer passes a `fetch` to a native gRPC endpoint;
