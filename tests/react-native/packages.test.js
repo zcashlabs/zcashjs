@@ -495,6 +495,36 @@ test('each native package carries only the notices of its native library (#292)'
   }
 });
 
+test('the prepack guard runs the check in the repository and skips outside it (#292)', () => {
+  const work = mkdtempSync(join(tmpdir(), 'zcash-prepack-'));
+  try {
+    const prepack = (cwd, path) => spawnSync(manifest(path).scripts.prepack, { cwd, shell: true, encoding: 'utf8' });
+    // In the repository: the check, with the package's flags (no libraries are built here).
+    let run = prepack(join(root, 'packages/react-native-voting-ios'), 'packages/react-native-voting-ios');
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /^@zcashlabs\/zcash\.js-native-voting-ios cannot be packed: packages\/react-native-voting-ios has no native-build\.json/m);
+    // A git-URL or copied install, without the repository's scripts/: not checked, not broken.
+    mkdirSync(join(work, 'a/b'), { recursive: true });
+    run = prepack(join(work, 'a/b'), 'packages/react-native');
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stderr, /^Not checked: no \.\.\/\.\.\/scripts\/check-react-native-package\.js outside the zcash\.js repository$/m);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('the native packages declare the Node their build tooling needs and a podspec source CocoaPods can fetch (#292)', () => {
+  for (const { dir, name } of NATIVE_PACKAGES) {
+    // React Native 0.79's own minimum: app.plugin.js and react-native.config.js run in the app's tooling.
+    assert.deepEqual(manifest(dir).engines, { node: '>=18' }, dir);
+    assert.equal(manifest(dir).peerDependencies['react-native'], '>=0.79.0', dir);
+    assert.equal(manifest(dir).name, name);
+  }
+  // Not a Git tag that may not exist: the npm tarball of the package the podspec is in.
+  assert.match(readFileSync(join(root, 'packages/react-native/ZakuraNative.podspec'), 'utf8'),
+    /s\.source\s*=\s*\{ :http => "https:\/\/registry\.npmjs\.org\/#\{package\["name"\]\}\/-\/#\{package\["name"\]\.split\("\/"\)\.last\}-#\{package\["version"\]\}\.tgz",\s*:flatten => true \}/);
+});
+
 test('the iOS packages carry a privacy manifest for the required-reason APIs the library calls (#289)', () => {
   // What `plutil -convert json` makes of the committed manifest.
   assert.deepEqual(checkPrivacyManifest(join(root, 'packages/react-native')), {

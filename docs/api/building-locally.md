@@ -162,6 +162,9 @@ The check also refuses a package for iOS whose `ios/PrivacyInfo.xcprivacy` is mi
 does not parse, declares tracking or collected data, gives a reason Apple does not list
 for a category, or leaves out a category the library uses (see
 [Platforms](platforms.md#react-native)), or whose podspec does not ship it.
+Outside this repository, where `../../scripts` is missing (a copy of a package
+directory, or a Git-URL install), `prepack` skips the check and says so instead of
+failing.
 
 The usage is
 `build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] OUTPUT...`.

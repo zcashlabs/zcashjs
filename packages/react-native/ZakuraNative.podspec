@@ -17,7 +17,11 @@ Pod::Spec.new do |s|
   s.license      = package["license"]
   s.authors      = "Zcash Labs"
   s.platforms    = { :ios => "15.1" }
-  s.source       = { :git => "https://github.com/zcashlabs/zcashjs.git", :tag => "v#{s.version}" }
+  # Apps install the pod from node_modules (a :path pod, through autolinking), which never
+  # reads this. Tools that do (`pod spec lint`, `pod repo push`) get the npm tarball the
+  # package is installed from: its files are this pod's, under the tarball's package/.
+  s.source       = { :http => "https://registry.npmjs.org/#{package["name"]}/-/#{package["name"].split("/").last}-#{package["version"]}.tgz",
+                     :flatten => true }
 
   s.source_files = "cpp/**/*.{h,cpp}", "ios/**/*.{h,mm}", "include/*.h"
   s.public_header_files = "ios/ZakuraModuleProvider.h"
