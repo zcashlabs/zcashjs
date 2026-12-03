@@ -1,7 +1,7 @@
 // Expo config plugin. Expo Go cannot load native modules: use a development build
-// (`npx expo prebuild` / `eas build`). The module needs the New Architecture and
-// iOS 15.1+; this plugin checks both, and limits Android to the 64-bit ABIs the
-// native library ships (arm64-v8a, x86_64).
+// (`npx expo prebuild` / `eas build`). The module needs the New Architecture on both
+// platforms, iOS 15.1+ and Android API 24+; this plugin checks them, and limits Android
+// to the 64-bit ABIs the native library ships (arm64-v8a, x86_64).
 // Resolved from the app (Expo runs prebuild in the project root), so a linked or
 // hoisted copy of this package uses the app's own Expo.
 const { withGradleProperties } = require(require.resolve('expo/config-plugins', { paths: [process.cwd(), __dirname] }));
@@ -12,17 +12,34 @@ const { name: packageName } = require('./package.json');
 const PACKAGES = ['@zcashlabs/zcash.js-native', '@zcashlabs/zcash.js-native-voting'];
 const ANDROID_ABIS = 'arm64-v8a,x86_64';
 const IOS_MINIMUM = [15, 1];
+const ANDROID_API_MINIMUM = 24;
+const PLATFORM_NAMES = { android: 'Android', ios: 'iOS' };
 
-// Expo apps set the iOS deployment target through the expo-build-properties plugin
-// (`["expo-build-properties", { "ios": { "deploymentTarget": "15.1" } }]`); without it,
-// prebuild uses the Expo SDK's default, 15.1 or newer for every SDK that supports
-// React Native 0.79 (Expo SDK 53 and newer).
-function iosDeploymentTarget(config) {
+// The expo-build-properties options (`["expo-build-properties", { ios: ..., android: ... }]`),
+// which prebuild applies over the app config's own fields.
+function buildProperties(config) {
+  let options = {};
   for (const plugin of config.plugins ?? []) {
-    const [name, options] = Array.isArray(plugin) ? plugin : [plugin];
-    if (name === 'expo-build-properties' && options?.ios?.deploymentTarget != null) return String(options.ios.deploymentTarget);
+    const [name, value] = Array.isArray(plugin) ? plugin : [plugin];
+    if (name === 'expo-build-properties' && value) options = value;
   }
-  return config.ios?.deploymentTarget == null ? undefined : String(config.ios.deploymentTarget);
+  return options;
+}
+
+// Expo apps set the iOS deployment target through expo-build-properties
+// (`{ "ios": { "deploymentTarget": "15.1" } }`); without it, prebuild uses the Expo
+// SDK's default, 15.1 or newer for every SDK that supports React Native 0.79 (Expo
+// SDK 53 and newer).
+function iosDeploymentTarget(config) {
+  const target = buildProperties(config).ios?.deploymentTarget ?? config.ios?.deploymentTarget;
+  return target == null ? undefined : String(target);
+}
+
+// Expo reads newArchEnabled per platform, then from the top level
+// (`config.android?.newArchEnabled ?? config.newArchEnabled`), and expo-build-properties
+// overrides both. Unset is the Expo SDK's default, the New Architecture.
+function newArchEnabled(config, platform) {
+  return buildProperties(config)[platform]?.newArchEnabled ?? config[platform]?.newArchEnabled ?? config.newArchEnabled;
 }
 
 function installed(projectRoot) {
@@ -38,15 +55,23 @@ module.exports = function withZakuraNative(config) {
     throw new Error(`The app installs both ${both.join(' and ')}; they are the same native module. `
       + 'Keep @zcashlabs/zcash.js-native for the wallet, or @zcashlabs/zcash.js-native-voting for the wallet with voting.');
   }
-  if (config.newArchEnabled === false) {
-    throw new Error(`${packageName} requires the React Native New Architecture (newArchEnabled).`);
+  // Apps that build only some platforms list them in `platforms`.
+  const platforms = Object.keys(PLATFORM_NAMES).filter(platform => !config.platforms || config.platforms.includes(platform));
+  const legacy = platforms.filter(platform => newArchEnabled(config, platform) === false);
+  if (legacy.length) {
+    throw new Error(`${packageName} requires the React Native New Architecture; the app turns it off on `
+      + `${legacy.map(platform => PLATFORM_NAMES[platform]).join(' and ')} (newArchEnabled: false).`);
   }
-  const target = iosDeploymentTarget(config);
+  const target = platforms.includes('ios') ? iosDeploymentTarget(config) : undefined;
   if (target !== undefined) {
     const [major = Number.NaN, minor = 0] = target.trim().split('.').map(Number);
     if (!(major > IOS_MINIMUM[0] || (major === IOS_MINIMUM[0] && minor >= IOS_MINIMUM[1]))) {
       throw new Error(`${packageName} requires iOS 15.1 or newer; the app's iOS deployment target is ${target}.`);
     }
+  }
+  const minSdk = platforms.includes('android') ? buildProperties(config).android?.minSdkVersion : undefined;
+  if (minSdk != null && !(Number(minSdk) >= ANDROID_API_MINIMUM)) {
+    throw new Error(`${packageName} requires Android API ${ANDROID_API_MINIMUM} or newer; the app's minSdkVersion is ${minSdk}.`);
   }
   return withGradleProperties(config, config => {
     const properties = config.modResults;
