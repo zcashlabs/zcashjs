@@ -165,9 +165,22 @@ committed `bindings/` revision and the engine's SHA-256), then writes `engine/en
 `engine/build.json` (revision and SHA-256) and the license notices into `packages/voting`.
 `npm pack` in `packages/voting` runs it first and stops if the check fails.
 
-The React Native voting build uses the same command with `--targets android` or
-`--targets ios` and `--variant voting`. Its outputs have the wallet build's layout and
-library names, but `scripts/build-react-native-package.js` accepts only wallet builds.
+`@zcashlabs/zcash.js-native-voting`, the React Native voting build, is generated from
+the same source as `@zcashlabs/zcash.js-native`. Build its libraries with
+`--variant voting`, then assemble `packages/react-native-voting`:
+
+```sh
+cd bindings
+cargo xtask build-mobile --targets android --variant voting --output /tmp/native-voting-android
+cargo xtask build-mobile --targets ios --variant voting --output /tmp/native-voting-ios   # macOS
+cd -
+npm run build
+node scripts/build-react-native-package.js --variant voting --require android,ios \
+  /tmp/native-voting-android /tmp/native-voting-ios
+```
+
+Every output must then be a voting build; the wallet build goes into
+`packages/react-native` as before.
 
 `npm run test:voting` runs voting against the voting builds: the React Native build on
 the host library, Node, and headless Firefox. It needs `npm run build`, the Rust

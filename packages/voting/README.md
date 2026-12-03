@@ -5,7 +5,7 @@ Shielded coin-holder voting for [`@zcashlabs/zcash.js`](https://github.com/zcash
 
 **Platforms:** Node and browsers, with the voting engine compiled to WebAssembly
 (`@zcashlabs/zcash.js-voting/engine`, with `engine.wasm` shipped in this package), and React Native (iOS,
-Android) with the voting build of `@zcashlabs/zcash.js-native`. Browsers need a bundler and cross-origin
+Android) with `@zcashlabs/zcash.js-native-voting`, the voting build of the native core. Browsers need a bundler and cross-origin
 isolation. The developer guide's [voting chapter](https://zcashlabs.github.io/zcashjs/api/voting.html) covers
 setup on each platform.
 
@@ -15,16 +15,18 @@ this package with `fetch`.
 
 ## Install
 
-This package, the SDK and (on React Native) the native companion share one version, install from the `next` tag, and pin
-each other's exact version:
+This package, the SDK and (on React Native) the native core share one version, install from the `next` tag,
+and pin each other's exact version:
 
 ```sh
+# Node and browsers
 npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next
-# React Native: also @zcashlabs/zcash.js-native@next
+# React Native
+npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native-voting@next @zcashlabs/zcash.js-voting@next
 ```
 
-`@zcashlabs/zcash.js-native` on npm is the wallet build. Voting on React Native needs the voting build of
-the native library, built from source with `cargo xtask build-mobile --variant voting`; with the wallet build,
+On React Native, `@zcashlabs/zcash.js-native-voting` (the voting build of the native core) replaces
+`@zcashlabs/zcash.js-native`: install one or the other, never both. With `@zcashlabs/zcash.js-native`,
 `createVoting` fails with `RUNTIME_UNAVAILABLE`.
 
 ## Flow

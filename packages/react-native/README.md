@@ -1,23 +1,37 @@
-# @zcashlabs/zcash.js-native
+# zcash.js native core for React Native
 
 The native Zakura core for [`@zcashlabs/zcash.js`](https://github.com/zcashlabs/zcashjs) on React Native
 (iOS and Android). It holds the prebuilt Rust core (an iOS XCFramework and Android libraries for `arm64-v8a`
 and `x86_64`) and a C++ TurboModule. Your app imports only `@zcashlabs/zcash.js`; on React Native it runs on
 this package instead of WebAssembly, with the same results, errors and storage format.
 
-This is an experimental prerelease.
+It comes in two builds from the same source:
+
+| Package | Use it for |
+| --- | --- |
+| `@zcashlabs/zcash.js-native` | Wallets |
+| `@zcashlabs/zcash.js-native-voting` | Wallets plus coin-holder voting with [`@zcashlabs/zcash.js-voting`](https://zcashlabs.github.io/zcashjs/api/voting.html) |
+
+Install one of them, never both. Everything below applies to either; use the name of the one you install.
+
+This package is experimental.
 
 ## Install
 
-Install both packages from the `next` tag:
+Install from the `next` tag. A wallet app:
 
 ```sh
 npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
 ```
 
-The two packages share one version, and this package pins `@zcashlabs/zcash.js` to its exact version. A
-bare `@zcashlabs/zcash.js` resolves an older version without React Native support, which then fails that
-pin.
+An app that also votes:
+
+```sh
+npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native-voting@next @zcashlabs/zcash.js-voting@next
+```
+
+The packages share one version, and this package pins `@zcashlabs/zcash.js` to its exact version. A bare
+`@zcashlabs/zcash.js` resolves an older version without React Native support, which then fails that pin.
 
 ## Requirements
 
@@ -29,8 +43,8 @@ pin.
 
 ## Expo
 
-Add the config plugin to your app config, then make a development build (`npx expo prebuild` or
-`eas build`):
+Add the config plugin to your app config (`@zcashlabs/zcash.js-native-voting` for the voting build), then
+make a development build (`npx expo prebuild` or `eas build`):
 
 ```json
 {
@@ -62,13 +76,14 @@ const wallet = await createWalletClient(endpoint, {
 React Native's default `fetch` cannot stream: light-client block streams need a streaming `fetch` such as
 `expo/fetch`, passed as `transportOptions.fetch`.
 
-Coin-holder voting (`@zcashlabs/zcash.js-voting`) needs the voting build of this package; see
-[Coin-holder voting](https://zcashlabs.github.io/zcashjs/api/voting.html#react-native).
+With `@zcashlabs/zcash.js-native`, `createVoting` fails with `RUNTIME_UNAVAILABLE`; voting needs
+`@zcashlabs/zcash.js-native-voting`.
 
 ## Documentation
 
 The developer guide's [React Native section](https://zcashlabs.github.io/zcashjs/api/platforms.html#react-native)
-covers setup, storage paths, proving parameters and streaming `fetch`. The
+covers setup, storage paths, proving parameters and streaming `fetch`, and
+[Coin-holder voting](https://zcashlabs.github.io/zcashjs/api/voting.html#react-native) covers voting. The
 [full guide](https://zcashlabs.github.io/zcashjs/) covers the SDK itself.
 
 ## License

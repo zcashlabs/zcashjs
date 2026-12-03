@@ -92,8 +92,9 @@ It builds against the repository checkout (`file:` dependencies and a locally bu
 package), so run it from a clone rather than copying it into another project. Its
 `App.js` shows the `file://` handling above.
 
-Voting on React Native needs the voting build of the native library; see
-[Coin-holder voting](voting.md#react-native).
+Voting on React Native needs `@zcashlabs/zcash.js-native-voting`, the voting build of
+the native library, installed instead of `@zcashlabs/zcash.js-native` and set up the
+same way; see [Coin-holder voting](voting.md#react-native).
 
 ### Light-client transports
 
