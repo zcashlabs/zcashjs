@@ -185,9 +185,14 @@ export interface RoundDescription {
 export interface RoundBuilder {
   resolveAnchor(args: { pir: string; light: { getTreeState(args: { height: number; signal?: AbortSignal }): Promise<{ encoded: Uint8Array }> };
     network: 'mainnet' | 'testnet' | 'regtest'; signal?: AbortSignal }): Promise<RoundAnchor>;
+  /** `voteEndTime` is in Unix seconds and in the future; milliseconds or a past time reject with `INVALID_ARGUMENT`. */
   describeRound(args: { anchor: RoundAnchor; proposals: BallotProposal[]; voteEndTime: number }): Promise<RoundDescription>;
   proposeCommand(args: { descriptionPath: string; node: string; chainId: string; from: string }): string[];
-  attestRound(args: { roundId: string; eaPk: Uint8Array; layout: PirLayout; keyId: string; secret: Uint8Array }):
+  /**
+   * `eaPk`: the round's 32-byte election key, as bytes or as the base64 `rounds()` lists.
+   * `secret`: the 32-byte ed25519 signing key named `keyId` (1 to 128 characters) in the static config.
+   */
+  attestRound(args: { roundId: string; eaPk: Uint8Array | string; layout: PirLayout; keyId: string; secret: Uint8Array }):
     Promise<{ entry: { auth_version: number; ea_pk: string; signatures: { key_id: string; alg: string; sig: string }[] }; publicKey: string }>;
 }
 export function createRoundBuilder(options?: { engine?: Pick<EngineTransport, 'start'>; fetch?: typeof fetch }): RoundBuilder;
