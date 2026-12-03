@@ -45,6 +45,15 @@ test('storage, signer and proving-file calls never block the JavaScript thread (
   assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), { owner: true, files: true });
 });
 
+test('without the native package the React Native build reports RUNTIME_UNAVAILABLE (#302)', () => {
+  assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
+  const output = execFileSync(process.execPath, ['--import', './web-globals.mjs', 'missing-native-scenario.mjs'], {
+    cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 120000,
+  });
+  const unavailable = 'RUNTIME_UNAVAILABLE (names the package)';
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), { defineNetwork: unavailable, createWalletClient: unavailable });
+});
+
 test('wallet calls stay bounded under React Native 0.88\'s own AbortSignal.any (#301)', { timeout: 1800000 }, () => {
   assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
   const mobile = buildMobileHost();
