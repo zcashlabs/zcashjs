@@ -10,6 +10,8 @@ default-members = ["crates/core", "crates/wasm", "crates/native"]
 exclude = ["lightwire", "transparent-address", "xtask"]
 
 # Native mobile libraries (cargo xtask build-mobile). The WASM build keeps `release`.
+# Fat LTO applies only where xtask builds one crate type (`cargo rustc --crate-type`):
+# Cargo skips it for the crate's `rlib` (#290).
 [profile.mobile]
 inherits = "release"
 lto = "fat"
