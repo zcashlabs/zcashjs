@@ -35,3 +35,23 @@ test('without expo-build-properties the plugin falls back to ios.deploymentTarge
   assert.deepEqual(config.gradle, [{ type: 'property', key: 'reactNativeArchitectures', value: 'arm64-v8a,x86_64' }]);
   assert.throws(() => withZakuraNative({ newArchEnabled: false }), /New Architecture/);
 });
+
+test('the Expo plugin refuses an app with both -native and -native-voting installed', () => {
+  const project = mkdtempSync(join(tmpdir(), 'zcash-expo-project-'));
+  try {
+    const install = name => {
+      mkdirSync(join(project, 'node_modules', name), { recursive: true });
+      writeFileSync(join(project, 'node_modules', name, 'package.json'), JSON.stringify({ name }));
+    };
+    const config = { _internal: { projectRoot: project } };
+    install('@zcashlabs/zcash.js-native-voting');
+    assert.doesNotThrow(() => withZakuraNative(config));
+    install('@zcashlabs/zcash.js-native');
+    assert.throws(() => withZakuraNative(config),
+      /installs both @zcashlabs\/zcash.js-native and @zcashlabs\/zcash.js-native-voting/);
+    // Without an Expo project root, the working directory (where prebuild runs) is the app.
+    assert.doesNotThrow(() => withZakuraNative({}));
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});

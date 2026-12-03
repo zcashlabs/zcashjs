@@ -109,18 +109,29 @@ export function verifyMobileBuild(output, { revision, variant }) {
 }
 
 /**
- * The companion packages publish in lockstep with the SDK: same version and exact
- * peer pins on it. Returns the SDK version.
+ * The companion packages publish in lockstep with the SDK: same version, registry and
+ * tag, and exact peer pins on it. @zcashlabs/zcash.js-native-voting is the voting build
+ * of @zcashlabs/zcash.js-native, assembled from its sources: everything but its name,
+ * description, repository directory and prepack matches. Returns the SDK version.
  */
 export function checkCompanionPackages(base = root) {
   const read = path => JSON.parse(readFileSync(join(base, path, 'package.json'), 'utf8'));
   const sdk = read('.');
   for (const [path, peers] of [['packages/react-native', ['@zcashlabs/zcash.js']],
-    ['packages/voting', ['@zcashlabs/zcash.js', '@zcashlabs/zcash.js-native']]]) {
+    ['packages/react-native-voting', ['@zcashlabs/zcash.js']],
+    ['packages/voting', ['@zcashlabs/zcash.js', '@zcashlabs/zcash.js-native-voting']]]) {
     const companion = read(path);
     assert.equal(companion.version, sdk.version, `${path} version must match the SDK`);
+    assert.deepEqual(companion.publishConfig, sdk.publishConfig, `${path} publishConfig must match the SDK`);
     for (const peer of peers) assert.equal(companion.peerDependencies?.[peer], sdk.version, `${path} peer pin on ${peer}`);
   }
+  const [wallet, voting] = ['packages/react-native', 'packages/react-native-voting'].map(read);
+  const shared = manifest => Object.fromEntries(Object.entries(manifest)
+    .filter(([key]) => !['name', 'description', 'repository', 'scripts'].includes(key)));
+  assert.deepEqual(shared(voting), shared(wallet), 'packages/react-native-voting/package.json must match packages/react-native');
+  assert.deepEqual({ ...voting.repository, directory: wallet.repository.directory }, wallet.repository,
+    'packages/react-native-voting repository');
+  assert.equal(voting.scripts?.prepack, `${wallet.scripts.prepack} --variant voting`, 'packages/react-native-voting prepack');
   return sdk.version;
 }
 

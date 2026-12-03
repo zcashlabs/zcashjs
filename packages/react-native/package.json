@@ -21,6 +21,7 @@
   },
   "files": [
     "index.js",
+    "install.js",
     "url.js",
     "index.d.ts",
     "app.plugin.js",

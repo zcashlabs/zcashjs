@@ -42,7 +42,7 @@
   },
   "peerDependencies": {
     "@zcashlabs/zcash.js": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-native": "1.0.0-rc.2"
+    "@zcashlabs/zcash.js-native-voting": "1.0.0-rc.2"
   },
   "exports": {
     ".": {
@@ -60,7 +60,7 @@
     "./package.json": "./package.json"
   },
   "peerDependenciesMeta": {
-    "@zcashlabs/zcash.js-native": {
+    "@zcashlabs/zcash.js-native-voting": {
       "optional": true
     }
   }

@@ -84,3 +84,8 @@ __pycache__/
 /packages/voting/engine/engine.wasm
 /packages/voting/engine/build.json
 /packages/voting/licenses/
+
+# @zcashlabs/zcash.js-native-voting is assembled from packages/react-native by
+# scripts/build-react-native-package.js --variant voting: only its package.json is committed.
+/packages/react-native-voting/*
+!/packages/react-native-voting/package.json
