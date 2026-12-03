@@ -34,8 +34,21 @@ export interface VotingOptions {
 
 export interface ProposalOption { index: number; label: string; description?: string }
 export interface Proposal { id: number; title: string; options: readonly ProposalOption[] }
+/** The round's parameters from the vote chain, bound to the signed config (zcash_voting's VotingRoundParams). */
+export interface RoundParams {
+  /** The round id, 64 lowercase hex characters. */
+  vote_round_id: string;
+  /** The snapshot height: fetch the tree state there for `eligibility`, `setupBundles` and delegation. */
+  snapshot_height: number;
+  /** The election public key the config signed, as byte values. */
+  ea_pk: readonly number[];
+  /** The note commitment tree root at the snapshot, as byte values. */
+  nc_root: readonly number[];
+  /** The nullifier IMT root at the snapshot, as byte values. */
+  nullifier_imt_root: readonly number[];
+}
 export interface Round {
-  roundParams: unknown;
+  roundParams: RoundParams;
   title: string;
   proposals: readonly Proposal[];
   voteEndTime: number;
