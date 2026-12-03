@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "setup": "npm install --no-audit --no-fund && npx expo prebuild --clean",
+    "setup:voting": "npm install --no-audit --no-fund && npm install --no-audit --no-fund --no-save @zcashlabs/zcash.js-native@file:../../packages/react-native-voting @zcashlabs/zcash.js-voting@file:../../packages/voting expo-secure-store@~14.2.4 && npx expo prebuild --clean",
     "android": "npx expo run:android",
     "ios": "npx expo run:ios",
     "e2e:android": "npx expo run:android --variant release --no-bundler && maestro test e2e/offline.yaml",
