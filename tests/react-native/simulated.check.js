@@ -31,6 +31,7 @@ test('the React Native build runs the shared checks and native wallets without W
   assert.deepEqual(results.durable, { reopenedAccounts: 1 });
   assert.deepEqual(results.provingRequired, { endpoint: true, options: true }, 'refused up front without proving (#330)');
   assert.deepEqual(results.unsafeDirectory, { code: 'STORAGE_ERROR', detail: 'STORAGE_DIRECTORY_UNSAFE' });
+  assert.deepEqual(results.missingParent, ['INVALID_ARGUMENT', 'INVALID_ARGUMENT'], 'a missing parent is the caller\'s path (#432)');
   assert.equal(results.restoreSigner, true, 'mnemonic signer restoration on the native engine (#110)');
   assert.equal(results.example, 4);
   assert.deepEqual(results.queue, { admitted: 64, overflow: 'RESOURCE_LIMIT' }, 'default maxQueuedJobs (#343)');

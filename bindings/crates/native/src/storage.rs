@@ -102,13 +102,23 @@ fn io_code(error: &std::io::Error) -> &'static str {
     }
 }
 
+/// Why the wallet directory could not be created. A parent that is missing or not a
+/// directory is the caller's path, not a storage fault (#432): the SDK creates only the
+/// wallet directory itself.
+fn create_code(error: &std::io::Error) -> &'static str {
+    match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => "INVALID_ARGUMENT",
+        _ => io_code(error),
+    }
+}
+
 #[cfg(unix)]
 fn prepare_directory(directory: &Path) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     match std::fs::DirBuilder::new().mode(0o700).create(directory) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(io_code(&e).into()),
+        Err(e) => return Err(create_code(&e).into()),
     }
     // Refuse symlinks, other owners and group/world access, like the Node host: the
     // wallet database is plaintext unless a key is given. A directory the app created
@@ -160,7 +170,7 @@ fn prepare_directory(directory: &Path) -> Result<(), String> {
     match std::fs::create_dir(directory) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(io_code(&e).into()),
+        Err(e) => return Err(create_code(&e).into()),
     }
     let meta = std::fs::symlink_metadata(directory).map_err(|e| io_code(&e))?;
     if !meta.is_dir() {
@@ -470,6 +480,26 @@ fn uri_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wallet directory whose parent is missing, or is a file, is the caller's path
+    /// (INVALID_ARGUMENT), not a storage fault (#432).
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_or_file_parent_is_an_invalid_argument() {
+        let dir = std::env::temp_dir().join(format!("zakura-parent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            prepare_directory(&dir.join("rel/ative")),
+            Err("INVALID_ARGUMENT".to_string())
+        );
+        std::fs::write(dir.join("file"), b"").unwrap();
+        assert_eq!(
+            prepare_directory(&dir.join("file/wallet")),
+            Err("INVALID_ARGUMENT".to_string())
+        );
+        assert_eq!(prepare_directory(&dir.join("wallet")), Ok(()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// A plaintext database zeroes what it frees (#350).
     #[test]

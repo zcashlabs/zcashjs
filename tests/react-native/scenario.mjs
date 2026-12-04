@@ -1,6 +1,6 @@
 // Runs inside the simulated React Native environment (see simulated.test.js).
 import './hermes-environment.mjs';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -98,6 +98,16 @@ try {
       await (await sdk.createWalletClient('http://127.0.0.1:1', { network: regtest, storage: { kind: 'native-filesystem', path: shared }, proving })).close();
       results.unsafeDirectory = 'opened';
     } catch (error) { results.unsafeDirectory = { code: error.code, detail: error.detail }; }
+    // A path whose parent is missing, or is a file, is the caller's mistake, not a storage
+    // fault (#432): the SDK creates only the wallet directory itself.
+    writeFileSync(join(root, 'file'), '');
+    results.missingParent = [];
+    for (const path of [join(root, 'rel/ative'), join(root, 'file/wallet')]) {
+      try {
+        await (await sdk.createWalletClient('http://127.0.0.1:1', { network: regtest, storage: { kind: 'native-filesystem', path }, proving })).close();
+        results.missingParent.push('opened');
+      } catch (error) { results.missingParent.push(error.code); }
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 
   // Mnemonic signer restoration on the native engine (#110), as on the bundled WASM runtime.
