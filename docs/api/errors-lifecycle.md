@@ -129,6 +129,15 @@ rejects or a body that breaks off is `ASSET_UNAVAILABLE` with `detail: 'NETWORK_
 `retryable` and recovery `none`, so an app that branches on `isZcashError` and `code`
 handles a phone without network like any other failure.
 
+On React Native's native gRPC, a connection that stops answering (after a network change,
+for example) fails its calls, and an open `streamMempool`, with a `retryable`
+`TRANSPORT_ERROR` within about 10 seconds of the keepalive PING that finds it, rather
+than a `TIMEOUT` at the deadline or a stream that never ends. Retry the call or reopen the
+stream; it connects again. See
+[connection keepalive](platforms.md#native-grpc-connection-keepalive). Node's gRPC
+transport does the same, with
+[slightly different timing](platforms.md#node-grpc-connection-keepalive).
+
 `STORAGE_BUSY` is `retryable` with recovery `none`: another connection holds a lock for a
 moment, so retry the call; there is nothing to reopen. Building a transaction reports
 `INSUFFICIENT_FUNDS`, `SYNC_REQUIRED` (scan first) or `STALE_PROPOSAL` (a note changed;

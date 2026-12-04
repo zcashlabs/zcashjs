@@ -3,7 +3,9 @@
 // messages; the native library (bindings/crates/native/src/grpc.rs) carries their bytes
 // and owns the deadlines, which follow the gRPC-Web transport's: one per unary call,
 // one per wait for the server's next stream message, and the mempool stream only until
-// it opens. An abort cancels the native call, which resets its HTTP/2 stream.
+// it opens. An abort cancels the native call, which resets its HTTP/2 stream. HTTP/2
+// keepalive PINGs find a connection a network change left dead (#375): its calls, an
+// open mempool stream too, fail with STATUS_14, a retryable TRANSPORT_ERROR here.
 import type { LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
 import type { NativeTransport } from '../runtime/platform.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';

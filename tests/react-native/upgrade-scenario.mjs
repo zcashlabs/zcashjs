@@ -25,14 +25,16 @@ try {
   const other = join(root, 'other-revision.js');
   // The bundler inlines the revision where it is compared: replace every copy.
   writeFileSync(other, source.replaceAll(`"${pinned[1]}"`, `"${'0'.repeat(40)}"`));
+  // Every React Native wallet names its proving parameter files (#330); none of these proves.
+  const proving = sdk => sdk.nativeProving({ directory: join(root, 'zcash-params') });
   const mismatched = await import(other);
   results.otherRevision = await outcome(mismatched.createWalletClient('http://127.0.0.1:1',
-    { network: 'testnet', storage: { kind: 'memory' } }));
+    { network: 'testnet', storage: { kind: 'memory' }, proving: proving(mismatched) }));
 
   const sdk = await import(bundle);
   const path = join(root, 'wallet');
   const open = () => sdk.createWalletClient('http://127.0.0.1:1',
-    { network: 'testnet', storage: { kind: 'native-filesystem', path } });
+    { network: 'testnet', storage: { kind: 'native-filesystem', path }, proving: proving(sdk) });
   results.fresh = await outcome(open());
   const file = join(path, 'wallet.db');
   const original = readFileSync(file);
