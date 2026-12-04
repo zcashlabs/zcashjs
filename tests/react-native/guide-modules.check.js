@@ -1,6 +1,6 @@
 // The copyable React Native modules in the guide, run rather than only typechecked (#370):
-// MobileWallet (react-native-wallet.md), VotingSession (voting.md) and ForegroundWallet
-// (platforms.md), taken from the markdown, compiled as an app's bundler would, and run in
+// MobileWallet (react-native-wallet.md), VotingSession (voting.md), ForegroundWallet
+// (platforms.md) and openWallet (upgrading.md, #424), taken from the markdown, compiled as an app's bundler would, and run in
 // the simulated React Native environment against the voting build of the native host
 // library, with stand-ins for the Expo modules and AppState (guide-modules-scenario.mjs).
 // Offline by default. ZCASHJS_GUIDE_LIVE=1 also restores and creates MobileWallet accounts
@@ -20,6 +20,7 @@ const modules = {
   MobileWallet: 'docs/api/react-native-wallet.md',
   VotingSession: 'docs/api/voting.md',
   ForegroundWallet: 'docs/api/platforms.md',
+  openWallet: 'docs/api/upgrading.md',
 };
 const packages = {
   '@zcashlabs/zcash.js': join(import.meta.dirname, 'guide-sdk.mjs'),
@@ -27,10 +28,11 @@ const packages = {
 };
 
 /** The ```ts block of `page` that exports `name`, compiled to JavaScript with its imports resolved. */
-function extract(name, page) {
+function extract(name, page, sdk = packages) {
   const markdown = readFileSync(join(root, page), 'utf8');
   const blocks = [...markdown.matchAll(/^```(?:ts|typescript)[^\n]*\n([\s\S]*?)^```/gm)]
-    .map(match => match[1]).filter(block => block.includes(`export class ${name} `));
+    .map(match => match[1])
+    .filter(block => block.includes(`export class ${name} `) || block.includes(`export async function ${name}(`));
   assert.equal(blocks.length, 1, `${page}: one block exports ${name}`);
   // `declare`d stand-ins for the app's imports compile to nothing: the scenario provides them.
   const { outputText, diagnostics } = ts.transpileModule(blocks[0], {
@@ -43,8 +45,8 @@ function extract(name, page) {
   if (name === 'VotingSession') assert.equal(outputText.match(voting)?.length, 1, `${page}: ${name} calls createVoting once`);
   return outputText.replace(/^const ENDPOINT = ('[^']+');$/m, 'const ENDPOINT = globalThis.__guideEndpoint ?? $1;')
     .replace(voting, 'createVoting(wallet, { fetch: globalThis.__guideVotingFetch, ').replace(/^(import .* from )'([^']+)';$/gm, (_, head, specifier) => {
-    assert.ok(packages[specifier], `${page}: ${name} imports ${specifier}, which the scenario does not provide`);
-    return `${head}${JSON.stringify(pathToFileURL(packages[specifier]).href)};`;
+    assert.ok(sdk[specifier], `${page}: ${name} imports ${specifier}, which the scenario does not provide`);
+    return `${head}${JSON.stringify(pathToFileURL(sdk[specifier]).href)};`;
   });
 }
 
@@ -55,6 +57,15 @@ function run(t, live) {
   const compiled = mkdtempSync(join(tmpdir(), 'zcash-rn-guide-'));
   t.after(() => rmSync(compiled, { recursive: true, force: true }));
   for (const [name, page] of Object.entries(modules)) writeFileSync(join(compiled, `${name}.mjs`), extract(name, page));
+  // upgrading.md's openWallet again, with an SDK built for another native revision: the same
+  // bundle with its pinned revision replaced, as in upgrade-scenario.mjs.
+  const source = readFileSync(join(root, 'dist/react-native/index.js'), 'utf8');
+  const pinned = /expectedNativeRevision = "([a-f0-9]{40})"/.exec(source);
+  assert.ok(pinned, 'the bundle pins a native revision');
+  const other = join(compiled, 'other-revision.mjs');
+  writeFileSync(other, source.replaceAll(`"${pinned[1]}"`, `"${'0'.repeat(40)}"`));
+  writeFileSync(join(compiled, 'openWalletOtherRevision.mjs'),
+    extract('openWallet', modules.openWallet, { '@zcashlabs/zcash.js': other }));
   const output = execFileSync(process.execPath, ['--import', './register.mjs', 'guide-modules-scenario.mjs'], {
     cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: live ? 3000000 : 600000,
     env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zcashjs-native-bridge'),
@@ -90,11 +101,12 @@ test('the guide\'s React Native modules run against the native library', { timeo
   });
   assert.deepEqual(results.voting, {
     openOffline: 'Offline: voting opens when back online', voteOffline: 'Offline: try again when back online',
-    sharedWallet: true, hotkeyClass: 'after-first-unlock', hotkeyBytes: 64, remembered: true,
+    sharedWallet: true, hotkeyClass: 'when-unlocked', hotkeyBytes: 64, mnemonicPrompts: 1, remembered: true,
     // getTreeState offline is the light client's TRANSPORT_ERROR (a ZcashError): offline, as voting's own.
     ballotStatus: 'Offline: try again when back online',
     closedWithWallet: true, resumed: 'Open the ballot to finish voting', reopenedShared: true, storageBusy: 0, closed: true,
   });
+  assert.deepEqual(results.upgrade, { fresh: 'open', newer: 'newer-database', otherRevision: 'update-app' });
 });
 
 test('live: MobileWallet restores and creates accounts on testnet', {

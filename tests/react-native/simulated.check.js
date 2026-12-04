@@ -48,7 +48,7 @@ test('storage, signer and proving-file calls never block the JavaScript thread (
   assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), { owner: true, files: true });
 });
 
-test('JavaScript from another native revision, and a newer wallet schema, are refused (#336)', { timeout: 1800000 }, () => {
+test('JavaScript from another native revision, and a newer wallet schema, are refused (#336, #424)', { timeout: 1800000 }, () => {
   assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
   const mobile = buildMobileHost();
   const output = execFileSync(process.execPath, ['--no-warnings', '--import', './register.mjs', 'upgrade-scenario.mjs'], {
@@ -57,8 +57,10 @@ test('JavaScript from another native revision, and a newer wallet schema, are re
       ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs') },
   });
   const newer = { code: 'MIGRATION_REQUIRED', unchanged: true };
+  const mismatch = { code: 'PROTOCOL_MISMATCH', detail: 'NATIVE_REVISION_MISMATCH' };
   assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), {
-    otherRevision: { code: 'PROTOCOL_MISMATCH', detail: 'NATIVE_REVISION_MISMATCH' },
+    stateless: [mismatch, mismatch],
+    otherRevision: mismatch,
     fresh: 'opened',
     newer: { migration: newer, table: newer },
     reopened: 'opened',

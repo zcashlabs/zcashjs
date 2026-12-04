@@ -2,6 +2,7 @@
 // native library: JavaScript from another native revision (an over-the-air update that
 // changed the SDK) is refused with its own detail, and a wallet database written by a
 // newer schema is refused with MIGRATION_REQUIRED and left byte for byte unchanged.
+// Stateless calls such as defineNetwork refuse the other revision too (#424).
 import './hermes-environment.mjs';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,6 +29,14 @@ try {
   // Every React Native wallet names its proving parameter files (#330); none of these proves.
   const proving = sdk => sdk.nativeProving({ directory: join(root, 'zcash-params') });
   const mismatched = await import(other);
+  // Stateless calls check the revision too, when their bindings load (#424), and keep failing.
+  const refused = async call => {
+    try { await call(); return 'accepted'; } catch (error) {
+      return { code: error.code, ...(error.detail ? { detail: error.detail } : {}) };
+    }
+  };
+  results.stateless = [await refused(() => mismatched.defineNetwork('testnet')),
+    await refused(() => mismatched.defineNetwork('mainnet'))];
   results.otherRevision = await outcome(mismatched.createWalletClient('http://127.0.0.1:1',
     { network: 'testnet', storage: { kind: 'memory' }, proving: proving(mismatched) }));
 

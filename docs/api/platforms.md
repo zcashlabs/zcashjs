@@ -274,8 +274,9 @@ simulator, with two Expo SDKs:
 | 53 (the minimum) | 0.79 | API 34 emulator | Simulator, Xcode 16.4 |
 | 58 | 0.88 | API 34 emulator | Simulator, Xcode 26 |
 
-Versions between them are expected to work but are not tested, and neither are bare
-React Native apps (outside the parity and Hermes checks) or physical devices.
+CI also builds a bare React Native 0.79 app (community CLI autolinking, no Expo) for
+release and runs it on the same Android emulator and iOS simulator. Versions in between
+are expected to work but are not tested, and neither are physical devices.
 
 On iOS the native package ships its own privacy manifest, `PrivacyInfo.xcprivacy`, in a
 `ZakuraNativePrivacy` resource bundle that CocoaPods adds to the app; Xcode includes it

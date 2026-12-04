@@ -51,9 +51,22 @@ const virtual = {
   // type, and catch-alls do not blame the caller's input for it (#343).
   '\0native-bindings': `import { createStatelessBindings } from ${JSON.stringify(nativeShim)};
 import { guardNativeTransport, nativeTransport } from ${JSON.stringify(join(dist, 'runtime/platform.js'))};
+import { failure } from ${JSON.stringify(join(dist, 'errors.js'))};
 let bindings, selected;
 const transport = () => guardNativeTransport(selected ?? nativeTransport());
-const get = () => bindings ??= createStatelessBindings(transport());
+// The library must come from the bindings revision this JavaScript was built against, as a
+// wallet's initialize checks: an over-the-air update that changed the SDK without a native
+// rebuild fails every stateless call (defineNetwork, codecs, viewing keys, PCZT) too (#424).
+const get = () => {
+  if (bindings) return bindings;
+  const loaded = createStatelessBindings(transport());
+  if (loaded.identity().revision !== ${JSON.stringify(revision)}) {
+    throw failure('PROTOCOL_MISMATCH', 'runtime', 'configure', 'The native library is from another version '
+      + 'of the SDK: rebuild the app with the native package version that matches the SDK.',
+      false, undefined, undefined, undefined, 'NATIVE_REVISION_MISMATCH');
+  }
+  return bindings = loaded;
+};
 /** The engine for stateless calls when it is not the JSI module (runtime.engine). */
 export function useNativeTransport(native) {
   if (selected !== native) { selected = native; bindings = undefined; }

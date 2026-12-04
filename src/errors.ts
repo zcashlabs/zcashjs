@@ -43,10 +43,12 @@ export function invalidArgument(detail?: string): ZcashError {
 /**
  * Rethrow the SDK's own RUNTIME_UNAVAILABLE: on React Native the native bindings report a
  * missing native package with it, and a catch-all that maps native failures to
- * INVALID_ARGUMENT must not blame the caller's input for it (#302).
+ * INVALID_ARGUMENT must not blame the caller's input for it (#302). The same holds for
+ * their native revision mismatch (#424).
  */
 export function passUnavailable(error: unknown): void {
-  if (isZcashError(error) && error.code === 'RUNTIME_UNAVAILABLE') throw error;
+  if (isZcashError(error) && (error.code === 'RUNTIME_UNAVAILABLE'
+    || error.detail === 'NATIVE_REVISION_MISMATCH')) throw error;
 }
 
 /** Native failure tags that say the library answered in a form this SDK does not read. */

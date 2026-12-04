@@ -469,6 +469,7 @@ export class MobileWallet {
   /**
    * An existing account, from its phrase, scanned from the height it was first used at, or from
    * a date shortly before that. Scanning starts there: the earlier, the more to download.
+   * Only the seed's first account (index 0) is restored: this module holds one account.
    */
   async restoreAccount(phrase: string, from: { height: number } | { date: Date }) {
     const wallet = this.opened();
@@ -635,6 +636,12 @@ only costs a longer scan, one too late misses what the account received before i
 before mid-2022 still means gigabytes: before restoring from one, check the connection
 (`isConnectionExpensive` from `@react-native-community/netinfo` is `true` on cellular data
 and metered Wi-Fi) and offer to wait for Wi-Fi.
+
+It restores only the seed's first account, `accountIndex(0)`, the one `createAccount`
+makes and most wallets use. Funds another wallet received on later accounts of the same
+seed (index 1 and up) are not found. An app that supports those imports each index it
+needs with `wallet.accounts.import`, with the same phrase and birthday, and keeps a
+signer per account.
 
 ### Proving parameters
 

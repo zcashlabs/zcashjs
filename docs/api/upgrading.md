@@ -72,11 +72,12 @@ versions built with the same SDK version.
 
 ### Detect a mismatch at runtime
 
-A mismatch shows when the app opens a wallet. Catch it and ask the user to update the
+A mismatch shows when the app opens a wallet, or on its first other call into the native
+library, such as `defineNetwork`. Catch it and ask the user to update the
 app from the store, rather than reporting a broken wallet:
 
-```ts
-import { createWalletClient, isZcashError } from '@zcashlabs/zcash.js';
+```ts react-native
+import { createWalletClient, isZcashError, nativeProving } from '@zcashlabs/zcash.js';
 import type { WalletClient } from '@zcashlabs/zcash.js';
 
 export type Opened =
@@ -84,11 +85,15 @@ export type Opened =
   | { readonly kind: 'update-app' } // this JavaScript needs a newer native build
   | { readonly kind: 'newer-database' }; // a newer SDK version wrote this wallet
 
-export async function openWallet(endpoint: string, path: string, key: Uint8Array): Promise<Opened> {
+// `params` is the directory given to downloadProvingParameters.
+export async function openWallet(
+  endpoint: string, path: string, key: Uint8Array, params: string,
+): Promise<Opened> {
   try {
     const wallet = await createWalletClient(endpoint, {
       network: 'mainnet',
       storage: { kind: 'native-filesystem', path, encryptionKey: key },
+      proving: nativeProving({ directory: params }),
     });
     return { kind: 'open', wallet };
   } catch (error) {
