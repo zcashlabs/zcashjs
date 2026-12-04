@@ -5,6 +5,8 @@ import { driverCalls } from './driver.js';
 import { createVoting } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+// The rounds the scripted config authenticates: round ids are checked against them before any fetch (#426).
+const AUTHENTICATED = ['aa', 'ab', 'bb'].map(b => ({ round_id: b.repeat(32), ea_pk: '' }));
 // The wallet's network: the SDK's testnet preset, known by its genesis block (#211).
 const TESTNET = { identity: 'zcash-testnet', genesisHash: '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38' };
 // A static config source pinned by its checksum (#189); the scripted engines never check it.
@@ -30,7 +32,7 @@ async function scripted({ round = () => ({ status: 1 }), kind = 'no_work_left', 
     return ({
       identity: () => ok({ voting: true }),
       voting_config_static: () => ok({ dynamic_config_urls: ['https://config.invalid/dynamic.json'] }),
-      voting_config_resolve: () => ok({ authenticated_rounds: [], vote_servers: [{ url: 'https://vote.invalid' }] }),
+      voting_config_resolve: () => ok({ authenticated_rounds: AUTHENTICATED, vote_servers: [{ url: 'https://vote.invalid' }] }),
       voting_open: () => Uint8Array.of(0, 1, 1, 0, 0, 0),
       voting_round_trusted: () => ok({ title: 'round', proposals: [], ...round() }),
       voting_round_ensure: () => ok(),
@@ -213,7 +215,7 @@ const clone = value => JSON.parse(JSON.stringify(value));
 // A voting instance whose servers answer with `proposals[server]` (a server mapped to null fails).
 async function servers(proposals) {
   const fetched = [];
-  const resolve = () => ok({ authenticated_rounds: [], vote_servers: SERVERS.map(url => ({ url })) });
+  const resolve = () => ok({ authenticated_rounds: AUTHENTICATED, vote_servers: SERVERS.map(url => ({ url })) });
   const { voting, calls } = await scripted({
     engineCalls: {
       voting_config_resolve: resolve,
@@ -280,4 +282,17 @@ test('one vote server: nothing to cross-check (#425)', async () => {
   assert.deepEqual((await voting.round(roundId)).proposals, PROPOSALS);
   await voting.ballot(roundId, choices);
   assert.ok(calls.includes('voting_ballot'));
+});
+
+test('a round the config does not authenticate is refused before any request (#426)', async () => {
+  const { voting, fetched, calls } = await scripted();
+  const unauthenticated = 'cc'.repeat(32);
+  const before = fetched.length;
+  await assert.rejects(voting.round(unauthenticated), { code: 'INVALID_ARGUMENT', message: /does not authenticate/ });
+  await assert.rejects(voting.ballot(unauthenticated, [{ proposalId: 1, option: 0 }]), { code: 'INVALID_ARGUMENT' });
+  await assert.rejects(voting.advance(unauthenticated), { code: 'INVALID_ARGUMENT' });
+  assert.equal(fetched.length, before, 'no vote server was asked');
+  assert.ok(!calls.includes('voting_round_trusted'));
+  await voting.round(roundId);
+  assert.equal(fetched.filter(url => url.includes('/round/')).length, 1);
 });

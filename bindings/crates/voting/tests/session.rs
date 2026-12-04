@@ -1,4 +1,4 @@
-//! Voting storage, the app-owned hotkey, and delegation preparation reaching
+//! Voting storage, the app-owned hotkey, and the delegation pipeline reaching
 //! zcash_voting through the open core wallet.
 use zcashjs_bindings_voting::session;
 
@@ -10,22 +10,6 @@ fn scratch(name: &str) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     root
-}
-
-fn prepare_request(hotkey_secret: &[u8], account: &str) -> String {
-    let tree_state = <zcash_voting::backend::zcash_client_backend::proto::service::TreeState as prost::Message>::encode_to_vec(
-        &zcash_voting::backend::zcash_client_backend::proto::service::TreeState { network: "regtest".into(), height: 100, ..Default::default() },
-    );
-    serde_json::json!({
-        "network": "regtest",
-        "roundParams": { "vote_round_id": ROUND_ID, "snapshot_height": 100, "ea_pk": vec![1u8; 32], "nc_root": vec![0u8; 32], "nullifier_imt_root": vec![0u8; 32] },
-        "roundName": "test",
-        "anchorTreeState": hex::encode(tree_state),
-        "accountUuid": account,
-        "hotkeySecret": hex::encode(hotkey_secret),
-        "bundleIndex": 0,
-    })
-    .to_string()
 }
 
 #[test]
@@ -131,45 +115,6 @@ fn voting_databases_open_and_close_by_handle() {
         session::open(root.join("voting.db").to_str().unwrap(), "").unwrap_err(),
         "INVALID_ARGUMENT"
     );
-    std::fs::remove_dir_all(&root).unwrap();
-}
-
-#[test]
-fn delegation_preparation_runs_on_the_open_wallet() {
-    zcashjs_bindings_core::host::install(&zcashjs_bindings_core::host::StdHost).unwrap();
-    let root = scratch("prepare");
-    let generation = zcashjs_bindings_core::api::storage_initialize_path(
-        root.join("wallet.db").to_str().unwrap(),
-        "zcash-js-network/1",
-        PARAMS.as_bytes(),
-        &[3u8; 32],
-    )
-    .unwrap();
-    let database = session::open(root.join("voting.db").to_str().unwrap(), "wallet-1").unwrap();
-    let (secret, _) = session::generate_hotkey("regtest").unwrap();
-    let request = prepare_request(&secret, "00000000-0000-0000-0000-000000000000");
-    assert_eq!(
-        session::prepare_delegation(generation + 1000, database, &request).unwrap_err(),
-        "STALE_HANDLE"
-    );
-    assert_eq!(
-        session::prepare_delegation(generation, database + 1000, &request).unwrap_err(),
-        "STALE_HANDLE"
-    );
-    assert_eq!(
-        session::prepare_delegation(generation, database, "{}").unwrap_err(),
-        "INVALID_ARGUMENT"
-    );
-    // zcash_voting reads the core wallet's scan state through the hook: a new
-    // wallet is not scanned to the snapshot yet.
-    let error = session::prepare_delegation(generation, database, &request).unwrap_err();
-    assert!(
-        error.starts_with("SYNC_REQUIRED: ")
-            && error.contains("not synced to voting snapshot height 100"),
-        "{error}"
-    );
-    session::close(database).unwrap();
-    zcashjs_bindings_core::api::storage_close(generation).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }
 
@@ -438,3 +383,40 @@ fn the_derived_hotkey_is_pinned() {
 /// BIP-39 seed of `MNEMONIC`, then BLAKE2b-512 keyed with that spending key, personalized
 /// "ZcashJS_VotingHK", over 0x01 || 0x07 || "regtest" || the round id (Python's hashlib).
 const PINNED: &str = "143dd8f2929e98832a06b8c4d1fbad6be6fb1957a417472ea8c53d4993a9a69acb8d80228b71b02ac034a85a53e975919a97c2f24dae41c4d89d2b94c839a253";
+
+/// #426: a voting reader that is reading the wallet (a SHARED lock on its own connection,
+/// as the delegation pipeline's readers take) no longer fails the owner's commit at once
+/// with STORAGE_BUSY: once a reader source exists, the owner waits for the read to end.
+#[test]
+fn the_owner_commits_while_a_voting_reader_reads() {
+    let root = scratch("busy");
+    let generation = open_wallet(&root);
+    let import = r#"{"accountIndex":0,"birthday":"fullScan"}"#;
+    let _opener = session::core_wallet(generation).unwrap();
+    let reader = rusqlite::Connection::open_with_flags(
+        root.join("wallet.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM accounts", [], |r| r.get(0))
+        .unwrap();
+    // Longer than the import takes to reach its commit, so the commit meets the read.
+    let held = std::time::Duration::from_secs(2);
+    let ends = std::thread::spawn(move || {
+        std::thread::sleep(held);
+        reader.execute_batch("COMMIT").unwrap();
+    });
+    let created = zcashjs_bindings_core::api::signer_create_account(
+        generation,
+        "account_import_hd",
+        import,
+        MNEMONIC.as_bytes().to_vec(),
+        Vec::new(),
+    );
+    assert!(created.is_ok(), "{created:?}");
+    ends.join().unwrap();
+    zcashjs_bindings_core::api::storage_close(generation).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}
