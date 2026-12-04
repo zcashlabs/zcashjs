@@ -1071,6 +1071,32 @@ Finish or `return()` the light client's streams (a `for await` loop that ends or
 dropped iterator. Instead it cancels a native stream that has gone unread for 5 minutes,
 which closes its connection stream; reading it after that fails with `TIMEOUT`.
 
+#### Native gRPC connection keepalive
+
+A phone that moves between Wi-Fi and cellular, or sleeps its radio, can leave the native
+transport's HTTP/2 connection half-open: nothing arrives and nothing fails. The native
+library therefore sends an HTTP/2 PING after 15 seconds without hearing from the server,
+whether or not a call is open, and closes the connection if the server doesn't answer
+within 10 seconds. Its calls then fail with a `retryable` `TRANSPORT_ERROR` (gRPC
+`UNAVAILABLE`) instead of waiting out their deadline, an open `streamMempool` ends with
+that error instead of hanging, and the next call opens a new connection. Retry the call,
+or open the stream again. A call that ends because the server sent a GOAWAY, for any
+reason, fails with the same retryable error.
+
+A call that reuses a connection that has been quiet for 3 seconds sends a PING at once,
+so the first call after a network change fails within about 10 seconds.
+
+lightwalletd (grpc-go) closes a connection that receives more than three PINGs within
+5 minutes while the server itself sends nothing. So while a stream stays silent, such as
+`streamMempool` between transactions, the library sends three PINGs, then one every
+5 minutes 10 seconds. A connection that dies after that is found within about 5 minutes
+20 seconds. If a server still closes a connection for too many PINGs, the library sends
+that server at most one PING every 5 minutes 10 seconds for the rest of the process.
+
+Node's transport does the same within what `@grpc/grpc-js` allows; see
+[Node gRPC connection keepalive](#node-grpc-connection-keepalive) for where the two
+differ.
+
 ## Node gRPC connection keepalive
 
 A laptop that sleeps or changes networks, or a NAT or load balancer that drops an idle
@@ -1083,7 +1109,7 @@ that error instead of hanging, and the next call opens a new connection. Retry t
 or open the stream again. A call that ends because the server sent a GOAWAY, for any
 reason, fails with the same retryable error.
 
-This follows the timing of [React Native's native gRPC transport](#light-client-transports)
+This follows the timing of [React Native's native gRPC transport](#native-grpc-connection-keepalive)
 as closely as `@grpc/grpc-js` allows. It differs in these ways:
 
 - `@grpc/grpc-js` sends a PING 15 seconds after the previous one was answered, whatever
