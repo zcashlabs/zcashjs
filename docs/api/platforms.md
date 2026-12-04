@@ -328,9 +328,11 @@ gone, and its inputs stay spendable. Before a user moves to a new device, let pe
 payments complete, or abandon them. Handle a
 wallet directory the app has no key for the same way, for example one an earlier
 version left in a backed-up directory and a restore brought back (opening it with a new
-key fails with `STORAGE_KEY_MISMATCH`): remove the directory, then create the wallet
-again and recover the account. Do this only when the key is gone (the Keychain or
-Keystore has no such item), not when reading it fails while the device is locked. An app that kept its wallet in the documents
+key fails with `STORAGE_KEY_MISMATCH`): move the directory aside rather than delete it,
+then create the wallet again and recover the account. Do this only when the key is gone
+(the read resolves `null`; on Android that includes an item expo-secure-store can no longer
+decrypt), not when reading it fails while the device is locked (see
+[a wallet without a readable key](react-native-wallet.md#a-wallet-without-a-readable-key)). An app that kept its wallet in the documents
 directory moves the wallet directory, while no wallet has it open, into
 `noBackupDirectory()`; the files do not record their location.
 
