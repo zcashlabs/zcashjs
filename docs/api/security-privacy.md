@@ -1,16 +1,40 @@
 # Security and privacy
 
-::: tip Proposed Contract
 Keep spending secrets out of wallet SQLite and ordinary backups. Treat viewing keys, history, addresses, memos, PCZTs and operation records as sensitive even when they cannot spend funds.
-:::
 
 ## Data paths
 
 Applications own mnemonic generation, backup and input collection. Supplied secret bytes are copied into the authority domain; memory signers expose only opaque authority. Best-effort clearing cannot erase every JS copy, string, garbage-collected allocation or crash artifact. WASM and workers are not secure enclaves and cannot defend against malicious application code in the same trust domain.
 
-Wallet storage includes viewing authority, recovery metadata and financial history. Node filesystem storage supports [authenticated at-rest encryption](wallet-runtime.md#encrypt-storage-at-rest) with a key the application supplies; without that key, or with OPFS, the files are plaintext. No persistent spending-secret vault is established. Exporting a UFVK/UIVK requires explicit disclosure acknowledgment; outgoing recovery is limited by key policy and available transaction data.
+Wallet storage includes viewing authority, recovery metadata and financial history. Persistent storage on every platform (Node filesystem, browser OPFS and React Native native storage) supports [authenticated at-rest encryption](wallet-runtime.md#encrypt-storage-at-rest) with a 32-byte key the application supplies, in one shared format. Without that key the files are plaintext; memory storage is never encrypted. Encryption does not hide file sizes, write timing or the `owner.lock` file. No persistent spending-secret vault is established. Exporting a UFVK/UIVK requires explicit disclosure acknowledgment; outgoing recovery is limited by key policy and available transaction data.
 
-On React Native, [Secrets](react-native-wallet.md#secrets) shows where to keep the mnemonic and the storage key: the Keychain or Keystore, with the accessibility class background work needs, and the mnemonic behind biometrics.
+## React Native
+
+The same rules apply on a device, with these additions (details in
+[Platforms](platforms.md#react-native)):
+
+- Keep the wallet and proving parameters in `noBackupDirectory()` from the native
+  package, which iOS and Android never back up. A wallet in a backed-up directory is
+  copied off the device, in plaintext unless it uses `encryptionKey`.
+- Pass an `encryptionKey` and keep it in the Keychain (iOS) or a Keystore-backed store
+  (Android), for example as a `ThisDeviceOnly` item. A database restored without its key
+  cannot be opened (`STORAGE_KEY_MISMATCH`); recover the account from its mnemonic instead.
+- The SDK creates the storage directory with mode `0700` and refuses an existing one that
+  is a symlink, belongs to another user or is open to group or other users
+  (`STORAGE_ERROR`, `detail: 'STORAGE_DIRECTORY_UNSAFE'`).
+- iOS data protection decides when the files can be read: with
+  `NSFileProtectionComplete`, background work while the device is locked fails with
+  `STORAGE_ERROR`.
+- Mnemonics and keys reach the native library as bytes; clear your arrays after the call.
+  Native code is no more a secure enclave than WebAssembly, and code in the same app can
+  read the wallet's memory.
+- The native library makes no requests of its own: only the ones the app asks for, to
+  the servers it chooses. Its iOS privacy manifest declares no tracking and no collected
+  data.
+- The SDK and the native package install app-wide globals when the engine lacks them
+  (see [Platforms](platforms.md#react-native)).
+
+[Secrets](react-native-wallet.md#secrets) shows where to keep the mnemonic and the storage key: the Keychain or Keystore, with the accessibility class background work needs, and the mnemonic behind biometrics.
 
 ## Network disclosure
 
