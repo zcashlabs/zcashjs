@@ -103,7 +103,7 @@ test('a round fetch fails with TRANSPORT_ERROR after 30 s without a response (#1
   await settle();
   assert.equal(signals[0].aborted, false);
   t.mock.timers.tick(1);
-  await assert.rejects(round, { code: 'TRANSPORT_ERROR', message: /no response within 30000 ms/ });
+  await assert.rejects(round, { code: 'TRANSPORT_ERROR', message: /no response within 30 seconds/ });
   assert.ok(signals[0].aborted);
 });
 

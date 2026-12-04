@@ -15,7 +15,10 @@ void bindings().catch(() => { /* Reported when first used. */ });
 // The ~51 MB of parameters a proof loads are released a minute after the last proof, or
 // on the app's memory warning (raised by the native package), not kept for the life of
 // the process (#285). The next proof loads and verifies them again.
-const residency = nativeResidencyPolicy(() => native?.proving_unload());
+// The unload runs on the native file thread, after the loads queued before it (#350).
+const residency = nativeResidencyPolicy(() => {
+  native?.proving_unload().catch(() => { /* Still loaded; the next idle period tries again. */ });
+});
 installNativeProving(async (path, sha256, length) => {
   if (!native) throw 'ASSET_UNAVAILABLE';
   return native.proving_load(path, sha256, length);

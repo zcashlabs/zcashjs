@@ -33,7 +33,8 @@ use sha2::Sha256;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Once, Weak};
 use zeroize::{Zeroize, Zeroizing};
 
 pub const NAME: &str = "zakura-enc";
@@ -64,6 +65,9 @@ impl std::fmt::Display for AdmitError {
 
 pub struct Keys {
     master: [u8; 32],
+    /// Set when the wallet closes (`forget`): files still open with these keys fail
+    /// every read, write and truncation from then on (#350).
+    revoked: AtomicBool,
 }
 impl Drop for Keys {
     // `zeroize`: a plain store to a value about to be freed is removed as dead (#349).
@@ -76,6 +80,7 @@ impl Keys {
     pub fn new(master: &[u8]) -> Option<Self> {
         Some(Self {
             master: master.try_into().ok()?,
+            revoked: AtomicBool::new(false),
         })
     }
 
@@ -166,7 +171,15 @@ fn open_sealed(key: &[u8; 32], sealed: &[u8], aad: &[u8]) -> Option<Zeroizing<Ve
 
 // ---- registration -----------------------------------------------------------------
 
-static DIRECTORIES: Mutex<Option<HashMap<PathBuf, Arc<Keys>>>> = Mutex::new(None);
+enum Entry {
+    Live(Arc<Keys>),
+    /// Forgotten keys some file still holds open: a voting driver detached when its
+    /// wallet closed (#350). Until the last such file closes, the directory's encrypted
+    /// files cannot be opened, since the platform VFS would write them in plaintext.
+    Revoked(Weak<Keys>),
+}
+
+static DIRECTORIES: Mutex<Option<HashMap<PathBuf, Entry>>> = Mutex::new(None);
 
 pub fn register(directory: &Path, keys: Keys) -> Result<(), String> {
     install()?;
@@ -174,13 +187,30 @@ pub fn register(directory: &Path, keys: Keys) -> Result<(), String> {
         .lock()
         .map_err(|_| "DOMAIN_INVALID")?
         .get_or_insert_with(HashMap::new)
-        .insert(directory.to_path_buf(), Arc::new(keys));
+        .insert(directory.to_path_buf(), Entry::Live(Arc::new(keys)));
     Ok(())
 }
+/// Forgets and revokes the directory's keys as its wallet closes: nothing may read or
+/// write its encrypted files after that, not even a file opened before (#296, #350).
 pub fn forget(directory: &Path) {
-    if let Ok(mut d) = DIRECTORIES.lock() {
-        d.as_mut().map(|d| d.remove(directory));
+    let mut directories = DIRECTORIES.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(directories) = directories.as_mut() else {
+        return;
+    };
+    if let Some(Entry::Live(keys)) = directories.remove(directory) {
+        keys.revoked.store(true, Ordering::Release);
+        if Arc::strong_count(&keys) > 1 {
+            directories.insert(
+                directory.to_path_buf(),
+                Entry::Revoked(Arc::downgrade(&keys)),
+            );
+        }
     }
+    // Revoked keys no file holds any more fence nothing.
+    directories.retain(|_, entry| match entry {
+        Entry::Live(_) => true,
+        Entry::Revoked(keys) => keys.strong_count() > 0,
+    });
 }
 /// Encrypted file kinds: odd kinds are databases (page format), even kinds their
 /// rollback journals (log format).
@@ -199,13 +229,21 @@ const fn is_database(kind: u8) -> bool {
     kind % 2 == 1
 }
 fn registered(directory: &Path) -> Option<Arc<Keys>> {
+    match DIRECTORIES.lock().ok()?.as_ref()?.get(directory)? {
+        Entry::Live(keys) => Some(keys.clone()),
+        Entry::Revoked(_) => None,
+    }
+}
+/// Whether `directory`'s forgotten keys are still held by an open file.
+fn fenced(directory: &Path) -> bool {
     DIRECTORIES
         .lock()
-        .ok()?
-        .as_ref()?
-        .get(directory)?
-        .clone()
-        .into()
+        .ok()
+        .and_then(|d| match d.as_ref()?.get(directory)? {
+            Entry::Revoked(keys) => Some(keys.strong_count() > 0),
+            Entry::Live(_) => None,
+        })
+        .unwrap_or(false)
 }
 fn keys_for(path: &Path) -> Option<(Arc<Keys>, u8)> {
     let kind = kind_of(path.file_name()?.to_str()?)?;
@@ -232,7 +270,17 @@ fn wal_file(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.ends_with("-wal") || n.ends_with("-shm"))
-        && path.parent().is_some_and(|d| registered(d).is_some())
+        && path
+            .parent()
+            .is_some_and(|d| registered(d).is_some() || fenced(d))
+}
+/// An encrypted file of a fenced directory (see [`Entry::Revoked`]).
+fn fenced_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .and_then(kind_of)
+        .is_some()
+        && path.parent().is_some_and(fenced)
 }
 
 // ---- encrypted file state (ports of PageFile / LogFile) -------------------------
@@ -658,6 +706,16 @@ enum Encrypted {
     Page(PageFile),
     Log(LogFile),
 }
+impl Encrypted {
+    /// Whether the file's keys were revoked: its wallet closed (#350).
+    fn revoked(&self) -> bool {
+        let keys = match self {
+            Encrypted::Page(p) => &p.keys,
+            Encrypted::Log(l) => &l.keys,
+        };
+        keys.revoked.load(Ordering::Acquire)
+    }
+}
 struct State {
     file: Encrypted,
     read_only: bool,
@@ -707,6 +765,9 @@ unsafe extern "C" fn x_read(
 ) -> c_int {
     guarded(ffi::SQLITE_IOERR_READ, || {
         let (state, real) = unsafe { parts(file) };
+        if state.file.revoked() {
+            return ffi::SQLITE_IOERR_READ;
+        }
         let target = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, amount as usize) };
         let read = match &state.file {
             Encrypted::Page(p) => p.read(&real, target, offset as u64),
@@ -733,6 +794,9 @@ unsafe extern "C" fn x_write(
         if state.read_only {
             return ffi::SQLITE_READONLY;
         }
+        if state.file.revoked() {
+            return ffi::SQLITE_IOERR_WRITE;
+        }
         let source = unsafe { std::slice::from_raw_parts(buf as *const u8, amount as usize) };
         let result = match &mut state.file {
             Encrypted::Page(p) => p.write(&real, source, offset as u64),
@@ -748,6 +812,9 @@ unsafe extern "C" fn x_write(
 unsafe extern "C" fn x_truncate(file: *mut ffi::sqlite3_file, size: ffi::sqlite3_int64) -> c_int {
     guarded(ffi::SQLITE_IOERR_TRUNCATE, || {
         let (state, real) = unsafe { parts(file) };
+        if state.file.revoked() {
+            return ffi::SQLITE_IOERR_TRUNCATE;
+        }
         let result = match &mut state.file {
             Encrypted::Page(p) => p.truncate(&real, size as u64),
             Encrypted::Log(l) => l.truncate(&real, size as u64),
@@ -877,6 +944,11 @@ unsafe extern "C" fn v_open(
         };
         // A WAL beside encrypted databases would hold their pages in plaintext.
         if path.as_deref().is_some_and(wal_file) {
+            return ffi::SQLITE_CANTOPEN;
+        }
+        // Its wallet closed while a detached voting driver still had the database open:
+        // a new journal from the platform VFS would hold its pages in plaintext (#350).
+        if path.as_deref().is_some_and(fenced_file) {
             return ffi::SQLITE_CANTOPEN;
         }
         let target = path.as_deref().and_then(keys_for);
@@ -1075,6 +1147,57 @@ mod tests {
             guarded(ffi::SQLITE_IOERR_READ, || ffi::SQLITE_OK),
             ffi::SQLITE_OK
         );
+    }
+    /// A detached voting driver may still hold its database when the wallet closes
+    /// (#350): from then on it can neither read nor write, and no plaintext journal can
+    /// be opened beside it.
+    #[test]
+    fn forgotten_keys_fail_open_files_and_fence_new_ones() {
+        let dir = std::env::temp_dir().join(format!("zakura-vfs-revoke-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        register(&dir, Keys::new(&[5u8; 32]).unwrap()).unwrap();
+        let path = dir.join("voting.db");
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE;
+        let open = || rusqlite::Connection::open_with_flags_and_vfs(&path, flags, NAME);
+        let conn = open().unwrap();
+        conn.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);")
+            .unwrap();
+        forget(&dir);
+        assert!(conn.execute_batch("INSERT INTO t VALUES (2);").is_err());
+        assert!(
+            conn.query_row("SELECT count(*) FROM t", [], |r| r.get::<_, i64>(0))
+                .is_err()
+        );
+        // Nothing reached the disk in plaintext.
+        let header = |name: &str| {
+            std::fs::read(dir.join(name))
+                .ok()
+                .map(|b| b[..8.min(b.len())].to_vec())
+        };
+        assert_eq!(header("voting.db"), Some(MAGIC.to_vec()));
+        assert!(header("voting.db-journal").is_none_or(|h| h.is_empty() || h == MAGIC));
+        // While it holds the revoked keys, the database and its journal cannot be opened.
+        assert!(fenced(&dir));
+        assert!(
+            open()
+                .and_then(|c| c.execute_batch("SELECT * FROM t"))
+                .is_err()
+        );
+        drop(conn);
+        assert!(!fenced(&dir));
+        // Registered again (the wallet reopened), the database is whole.
+        register(&dir, Keys::new(&[5u8; 32]).unwrap()).unwrap();
+        let conn = open().unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        drop(conn);
+        forget(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
     fn seal_round_trips_and_binds_aad() {

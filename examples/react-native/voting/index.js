@@ -40,12 +40,19 @@ export async function eligibility({ zcash, wallet, light, session, roundId, roun
   return { accountId: account.id, treeState, result };
 }
 
-/** The hotkey for this round: loaded from secure storage, or created and stored before first use. */
+/** The hotkey for this round: loaded from secure storage, or created and stored before first use (never once lost). */
 async function hotkey(session, roundId) {
   if (!secureStore) throw Error('expo-secure-store is not installed: run npm run setup:voting');
   const key = `zcashjs-voting-hotkey-${roundId.slice(0, 32)}`;
   const kept = await secureStore.getItemAsync(key);
   if (kept) return Uint8Array.from(kept.match(/../g), byte => parseInt(byte, 16));
+  // null is not proof nothing was stored: on Android it is also what expo-secure-store returns for an item it can
+  // no longer decrypt. A round already bound to a hotkey cannot use a new one, so ask the engine first: a run
+  // without a hotkey drives only what needs none, and reports the round's plan.
+  const { quiescence, plan } = await session.advance(roundId);
+  if (plan ? plan.hotkey_bound : quiescence.kind !== 'round_closed') {
+    throw Error('The voting hotkey for this round is lost from secure storage: its vote cannot be completed');
+  }
   const { secret } = await session.generateHotkey();
   await secureStore.setItemAsync(key, Array.from(secret, byte => byte.toString(16).padStart(2, '0')).join(''));
   return secret;
@@ -58,7 +65,10 @@ async function hotkey(session, roundId) {
  */
 export async function vote({ session, roundId, round, accountId, treeState, mnemonic, log }) {
   const hotkeySecret = await hotkey(session, roundId);
-  const signerToken = await session.signer(accountId, mnemonic);
+  // The mnemonic as UTF-8 bytes, cleared after signer() (a string could not be cleared).
+  const bytes = new TextEncoder().encode(mnemonic);
+  let signerToken;
+  try { signerToken = await session.signer(accountId, bytes); } finally { bytes.fill(0); }
   const [first, ...rest] = round.proposals;
   await session.ballot(roundId, [{ proposalId: first.id, option: first.options[0].index },
     ...rest.map(p => ({ proposalId: p.id, option: null }))]);

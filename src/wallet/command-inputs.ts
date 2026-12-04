@@ -32,11 +32,15 @@ function accountInput(command: WalletCommand, args: unknown) {
   const input = fields(args, command === 'account_import'
     ? ['viewingKey', 'birthday', 'name', 'viewOnly', 'enabledPools', 'signal']
     : command === 'account_create_mnemonic_signer'
-      ? ['mnemonic', 'passphrase', 'name', 'signal']
+      ? ['mnemonic', 'passphrase', 'name', 'birthday', 'signal']
       : ['mnemonic', 'passphrase', 'accountIndex', 'birthday', 'name', 'signal']);
   if (mnemonicCommand(command) && (!(input.mnemonic instanceof Uint8Array)
     || input.passphrase !== undefined && !(input.passphrase instanceof Uint8Array))) throw invalidArgument();
-  if (command === 'account_create_mnemonic_signer' || input.birthday === 'fullScan') return input;
+  if (command === 'account_create_mnemonic_signer') {
+    if (input.birthday === undefined) return input;
+    // A new account has no history to scan, so creation takes a checkpoint only (#356).
+    if (input.birthday === 'fullScan') throw invalidArgument();
+  } else if (input.birthday === 'fullScan') return input;
   const birthday = fields(
     input.birthday,
     ['network', 'firstScanHeight', 'priorTreeState', 'recoverUntilExclusive', 'source'],

@@ -72,6 +72,38 @@ int main(void) {
   blocking = zb_call(0, (const uint8_t *)"grpc_next", 9, next, sizeof next);
   CHECK(blocking.ptr[0] == 2 && memmem(blocking.ptr, blocking.len, "METHOD_NOT_SUPPORTED", 20) != NULL, "zb_call refuses grpc_next");
   zb_buffer_free(blocking);
+  /* Sessions (#350): calls and runtimes of a session; closing it destroys its runtimes
+   * and refuses its later calls. */
+  uint64_t session = zb_session_open();
+  CHECK(session != 0, "session");
+  uint64_t owned = zb_session_runtime_create(session);
+  CHECK(owned != 0, "session runtime");
+  struct completion in_session = {0, -1};
+  zb_session_call_start_cb(session, 0, (const uint8_t *)"identity", 8, NULL, 0, complete, &in_session);
+  while (atomic_load(&in_session.calls) == 0) sched_yield();
+  CHECK(in_session.status == 0, "session call");
+  struct completion on_owner = {0, -1};
+  zb_session_call_start_cb(session, owned, (const uint8_t *)"identity", 8, NULL, 0, complete, &on_owner);
+  while (atomic_load(&on_owner.calls) == 0) sched_yield();
+  CHECK(on_owner.status == 0, "session owner call");
+  ZbBuffer sync = zb_session_call(session, 0, (const uint8_t *)"identity", 8, NULL, 0);
+  CHECK(sync.len > 1 && sync.ptr[0] == 0, "session blocking call");
+  zb_buffer_free(sync);
+  /* Like zb_call, zb_session_call refuses calls that would wait on another thread. */
+  blocking = zb_session_call(session, owned, (const uint8_t *)"identity", 8, NULL, 0);
+  CHECK(blocking.ptr[0] == 2 && memmem(blocking.ptr, blocking.len, "METHOD_NOT_SUPPORTED", 20) != NULL, "zb_session_call refuses a runtime");
+  zb_buffer_free(blocking);
+  blocking = zb_session_call(session, 0, (const uint8_t *)"grpc_next", 9, next, sizeof next);
+  CHECK(blocking.ptr[0] == 2 && memmem(blocking.ptr, blocking.len, "METHOD_NOT_SUPPORTED", 20) != NULL, "zb_session_call refuses grpc_next");
+  zb_buffer_free(blocking);
+  zb_session_close(session);
+  zb_session_close(session);
+  ZbBuffer gone = zb_session_call(session, 0, (const uint8_t *)"identity", 8, NULL, 0);
+  CHECK(gone.len > 1 && gone.ptr[0] == 2 && memmem(gone.ptr, gone.len, "CLOSED", 6) != NULL, "closed session refuses calls");
+  zb_buffer_free(gone);
+  ZbBuffer destroyed = zb_call_wait(zb_call_start(owned, (const uint8_t *)"identity", 8, NULL, 0));
+  CHECK(destroyed.ptr[0] == 2 && memmem(destroyed.ptr, destroyed.len, "CLOSED", 6) != NULL, "closed session's runtime destroyed");
+  zb_buffer_free(destroyed);
   puts("abi ok");
   return 0;
 }

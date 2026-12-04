@@ -478,6 +478,13 @@ async function createOwner(
     stopped: ZcashError | undefined;
   let nextId = 0;
   const waiting = new Map<number, { resolve(value: Record<string, unknown>): void; reject(error: unknown): void }>();
+  // Once admitted, the owner's threads keep Node alive only while a control reply is
+  // awaited. Open wallets hold their own session ports, and a caller-owned signer
+  // that outlives its wallet holds the authority port only while a call is queued.
+  const hold = () => {
+    const keep = startup.phase !== 'admitted' || waiting.size > 0;
+    for (const value of [worker, ...children]) value?.hold?.(keep);
+  };
   const destroy = () => destroying ??= Promise.resolve().then(async () => {
     if (startup.phase === 'admitted') forget();
     try {
@@ -528,9 +535,11 @@ async function createOwner(
       try {
         check();
         waiting.set(id, { resolve, reject });
+        hold();
         worker!.postMessage({ ...value, id }, transfer);
       } catch (error) {
         waiting.delete(id);
+        hold();
         reject(error);
       }
     },
@@ -568,6 +577,7 @@ async function createOwner(
       return;
     }
     waiting.delete(data.id);
+    hold();
     if (data?.type === 'failure') {
       const codes = [
         'STORAGE_ERROR',
@@ -633,6 +643,7 @@ async function createOwner(
           maxPcztBytes: runtime.maxPcztBytes,
         },
         budget,
+        false,
       );
       sessions.add(authority);
     } catch (error) {
@@ -641,6 +652,7 @@ async function createOwner(
       throw error;
     }
     startup.phase = 'admitted';
+    hold();
     return {
       token: Object.freeze({}),
       identity: Object.freeze(validatedIdentity),
@@ -749,6 +761,12 @@ async function createOwner(
       },
       removeEvents: () => {
         control.port1.onmessage = null;
+      },
+      // A Node MessagePort to a hosted engine; React Native's ports have no ref.
+      hold: (keep) => {
+        const port = control.port1 as { ref?(): void; unref?(): void };
+        if (keep) port.ref?.();
+        else port.unref?.();
       },
     };
     startup.phase = 'executing';
