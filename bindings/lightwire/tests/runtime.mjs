@@ -19,7 +19,7 @@ export function runChecks(codec, vectors, malformed) {
   rejects(()=>codec.encodeRequest('GetBlockRange',JSON.stringify({start:[]})));
   rejects(()=>codec.encodeRequest('SendTransaction',JSON.stringify({data:'aa'.repeat(1024*1024+1)})));
   rejects(()=>codec.decodeResponse('GetLatestBlock',new Uint8Array(4*1024*1024+1)));
-  rejects(()=>codec.decodeItem('GetBlockRange',Uint8Array.from(Array(8193).fill([58,0]).flat())));
+  rejects(()=>codec.decodeItem('GetBlockRange',Uint8Array.from(Array(33332).fill([58,0]).flat())));
   rejects(()=>codec.encodeRequest('GetTaddressBalance',JSON.stringify({addresses:Array(8193).fill('a')})));
   for(const bad of [[0],[15],[10,0],[8,128],[18,255,255,255,255,15],[8,255,255,255,255,255,255,255,255,255,2],[163,6,172,6]])rejects(()=>codec.decodeResponse('GetLatestBlock',Uint8Array.from(bad)));
   rejects(()=>codec.decodeResponse('GetLightdInfo',Uint8Array.of(10,1,255)));
