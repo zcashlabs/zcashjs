@@ -693,14 +693,17 @@ On React Native:
   until the vote is cast. On Android, a foreground service with a visible notification
   keeps the process running while a long vote is proved, if the app wants voting to
   continue in the background.
-- **Shares while backgrounded.** Schedule a background task: `BGTaskScheduler`
-  (`BGAppRefreshTask`) on iOS and `WorkManager` periodic work on Android, for example
-  through Expo's `expo-background-task`. The system picks when it runs (on Android at
-  most every 15 minutes, on iOS when it sees fit), which suits work that only has to
-  happen before the round ends. In the task, open the wallet and voting, call
-  `trackShares` for each round with shares pending, and close both. The task gets about
-  30 seconds, which is usually enough for a pass. If shares are still pending near `voteEndTime`, a
-  local notification asking the voter to open the app is the reliable fallback.
+- **Shares while backgrounded.** Schedule a background task: `BGTaskScheduler` on iOS and
+  `WorkManager` periodic work on Android, for example through Expo's
+  `expo-background-task`, which submits a `BGProcessingTaskRequest` on iOS (see
+  [background passes](platforms.md#background-passes-expo-background-task)). The system
+  picks when it runs (on Android at most every 15 minutes, on iOS when it sees fit), which
+  suits work that only has to happen before the round ends. In the task, open the wallet
+  and voting, call `trackShares` for each round with shares pending, and close both. iOS
+  decides how long the task may run and can end it at any time, so give the pass a time
+  limit through its `signal`; an unfinished pass continues in the next one. If shares are
+  still pending near `voteEndTime`, a local notification asking the voter to open the app
+  is the reliable fallback.
 
 Proving is not suited to background tasks: keep it in the foreground.
 
@@ -766,10 +769,20 @@ export class VotingSession {
   /** After each open of the wallet (start, return to the foreground): opens voting and resumes every round. */
   private opened(wallet: WalletClient) {
     this.foreground = new AbortController();
+    this.connect(wallet, this.foreground.signal);
+  }
+
+  /** Opens voting, then resumes every round. Offline, it tries again every 30 s until the wallet closes. */
+  private connect(wallet: WalletClient, signal: AbortSignal) {
     const voting = createVoting(wallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID });
-    voting.catch(error => this.failed(null, error).catch(() => this.status('Voting could not open')));
     this.open = { wallet, voting };
-    void this.resume();
+    voting.then(() => { if (this.open?.voting === voting) void this.resume(); }, async error => {
+      await this.failed(null, error).catch(() => this.status('Voting could not open'));
+      if (this.open?.voting !== voting || signal.aborted) return;   // closed meanwhile
+      if (!isVotingError(error) || error.code !== 'TRANSPORT_ERROR') return; // the next foreground tries again
+      const timer = setTimeout(() => this.connect(wallet, signal), 30_000);
+      signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    });
   }
 
   /** Before each close of the wallet (background, stop): stops the runs, then closes voting. */
@@ -935,7 +948,9 @@ export class VotingSession {
       if (roundId !== null) await this.forget(roundId).catch(() => {});
       return this.status('Not eligible in this round');
     }
-    if (error.code === 'TRANSPORT_ERROR') return this.status('Offline: will retry');
+    if (error.code === 'TRANSPORT_ERROR') {                       // opening voting retries; a vote does not
+      return this.status(roundId === null ? 'Offline: voting opens when back online' : 'Offline: try again when back online');
+    }
     this.status(`Voting failed (${error.code})`);
   }
 }
@@ -962,6 +977,12 @@ database: every open round holding a ballot or more. Rounds past `voteEndTime` a
 out, since `openRounds()` lists only rounds still taking ballots; the app can no longer act
 on those anyway. Each rebuild runs `advance` once per open round, without a hotkey.
 
+Opening voting fetches its configs. When that fails with `TRANSPORT_ERROR` (offline, say),
+the session shows "Offline: voting opens when back online" and tries again every 30
+seconds while the wallet is open, then resumes every round. Other failures to open wait for
+the next return to the foreground. A `vote` that fails with `TRANSPORT_ERROR`, or meets
+voting not open yet, is not retried: the voter opens the ballot again once online.
+
 `loadMnemonic` stands for the app's own: it reads the mnemonic from secure storage as
 UTF-8 bytes, after asking the voter to unlock it, and refuses a missing one rather than
 passing an empty mnemonic. The session clears the bytes after `signer()`.
@@ -976,6 +997,10 @@ the app has the wallet open (`mobileWallet.current !== null`). Otherwise open th
 the wallet module's [background task](react-native-wallet.md#background-tasks) does, with
 the storage key and `proving`, then open voting on it, call `trackShares` for each stored
 round, and close voting, then the wallet.
+
+`VotingSession` runs in this repository's tests, offline, together with the wallet module,
+against the voting build of the native library in a simulated React Native environment
+(`tests/react-native/guide-modules.check.js`).
 
 ## Errors
 
@@ -1032,6 +1057,14 @@ keeps the engine's code as `error.engineCode`, for diagnostics only.
 `signer()` runs on the wallet's key authority, so it can also reject with the wallet's
 own codes (see [Errors and cleanup](errors-lifecycle.md)), still as a `VotingError`.
 `resolveAnchor` passes on the light client's `ZcashError` when `light.getTreeState` fails.
+
+A native panic is reported differently by the two APIs on React Native. A voting call
+rejects with `RUNTIME_PANIC`, then calls on that runtime with `DOMAIN_INVALID`. A wallet
+call rejects with `RUNTIME_UNAVAILABLE` (recovery `reopen`), then calls on the wallet with
+`WORKER_CRASHED` or `CLOSED` (see
+[native panics on React Native](errors-lifecycle.md#native-panics-on-react-native)). An
+app that votes handles both sets the same way: close voting and the wallet, then open both
+again.
 
 Known limitation: a wallet running on a different engine from `options.engine` is not
 detected.

@@ -216,7 +216,10 @@ The native core catches a Rust panic in a wallet call instead of letting it end 
 and reports a fixed code, never the panic's text. The call fails with
 `RUNTIME_UNAVAILABLE`, stage `runtime`, recovery `reopen`, and the wallet is invalidated:
 its native runtime is discarded, so other calls on it fail as above, and the app opens
-the wallet again. The rest of the app, and other wallets, keep running. A panic is a bug
+the wallet again. The rest of the app, and other wallets, keep running. Voting calls on
+the same runtime report a panic with codes of their own, `RUNTIME_PANIC` and then
+`DOMAIN_INVALID` (see [voting errors](voting.md#errors)): an app that votes handles both
+sets by closing voting and the wallet and opening both again. A panic is a bug
 in zcash.js: report it with synthetic data. (A panic the core cannot catch, such as one
 during another panic, aborts the app; see
 [native crash symbolication](platforms.md#native-crash-symbolication).)

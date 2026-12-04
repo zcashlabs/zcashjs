@@ -1,8 +1,11 @@
 //! Sessions (#350): closing one releases what its JavaScript runtime left behind on
 //! runtime 0 (gRPC calls, native objects) and its runtimes, as a bundle reload does.
+use std::ffi::c_void;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use zcashjs_bindings_native::ffi::{
-    zb_buffer_free, zb_session_call, zb_session_close, zb_session_open, zb_session_runtime_create,
+    ZbBuffer, zb_buffer_free, zb_session_call, zb_session_call_start_cb, zb_session_close,
+    zb_session_open, zb_session_runtime_create,
 };
 use zcashjs_bindings_native::wire::{self, Value};
 
@@ -28,6 +31,33 @@ fn call(session: u64, runtime: u64, name: &str, args: &[Value]) -> Vec<u8> {
     let bytes = unsafe { std::slice::from_raw_parts(buffer.ptr, buffer.len) }.to_vec();
     unsafe { zb_buffer_free(buffer) };
     bytes
+}
+
+unsafe extern "C" fn completed(context: *mut c_void, result: ZbBuffer) {
+    let sender = unsafe { Box::from_raw(context.cast::<mpsc::Sender<Vec<u8>>>()) };
+    let bytes = unsafe { std::slice::from_raw_parts(result.ptr, result.len) }.to_vec();
+    unsafe { zb_buffer_free(result) };
+    let _ = sender.send(bytes);
+}
+
+/// One call of `session` on `runtime`, started and awaited as the JSI transport's
+/// `start` makes it: the blocking `zb_session_call` refuses a runtime's calls (#376).
+fn started(session: u64, runtime: u64, name: &str, args: &[Value]) -> Vec<u8> {
+    let args = encode(args);
+    let (sender, receiver) = mpsc::channel();
+    unsafe {
+        zb_session_call_start_cb(
+            session,
+            runtime,
+            name.as_ptr(),
+            name.len(),
+            args.as_ptr(),
+            args.len(),
+            Some(completed),
+            Box::into_raw(Box::new(sender)).cast(),
+        )
+    };
+    receiver.recv_timeout(Duration::from_secs(10)).unwrap()
 }
 
 fn value(bytes: &[u8]) -> Value {
@@ -89,9 +119,9 @@ fn closing_a_session_destroys_its_runtimes() {
     let session = opened();
     let runtime = zb_session_runtime_create(session);
     assert_ne!(runtime, 0);
-    assert_eq!(call(session, runtime, "identity", &[])[0], wire::OK);
+    assert_eq!(started(session, runtime, "identity", &[])[0], wire::OK);
     zb_session_close(session);
-    assert_eq!(call(0, runtime, "identity", &[]), wire::fatal("CLOSED"));
+    assert_eq!(started(0, runtime, "identity", &[]), wire::fatal("CLOSED"));
 }
 
 #[test]
@@ -162,4 +192,29 @@ fn opened() -> u64 {
     let session = zb_session_open();
     assert_ne!(session, 0);
     session
+}
+
+/// The JSI transport's synchronous `call` is `zb_session_call`: like `zb_call`, it runs
+/// only calls that finish on the calling thread and refuses the rest unrun (#376).
+#[test]
+fn a_session_blocking_call_refuses_calls_that_finish_elsewhere() {
+    let session = opened();
+    let refused = wire::fatal("METHOD_NOT_SUPPORTED");
+    assert_eq!(call(session, 0, "identity", &[])[0], wire::OK);
+    assert_eq!(call(session, 0, "grpc_next", &[Value::U32(1)]), refused);
+    assert_eq!(call(session, 0, "proving_unload", &[]), refused);
+    let path = Value::Str("/nonexistent/zakura/sapling-spend.params".into());
+    assert_eq!(
+        call(session, 0, "file_size", std::slice::from_ref(&path)),
+        refused
+    );
+    let runtime = zb_session_runtime_create(session);
+    assert_eq!(call(session, runtime, "identity", &[]), refused);
+    // Started instead, they run.
+    assert_eq!(started(session, runtime, "identity", &[])[0], wire::OK);
+    assert_eq!(
+        started(session, 0, "file_size", &[path]),
+        wire::ok(Value::None)
+    );
+    zb_session_close(session);
 }
