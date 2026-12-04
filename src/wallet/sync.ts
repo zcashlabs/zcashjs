@@ -236,11 +236,13 @@ export class WalletSync {
         targetReached: this.reached,
         enhancement: { actionable: pending.requests.length - delayed, delayed },
         // The backend's own measure of scan work, in note commitments (#430).
-        workEstimate: progress ? Object.freeze({
-          completed: BigInt(progress.completed),
-          total: BigInt(progress.total),
-          scope: 'backend-sapling-orchard-only' as const,
-        }) : null,
+        workEstimate: progress
+          ? Object.freeze({
+              completed: BigInt(progress.completed),
+              total: BigInt(progress.total),
+              scope: 'backend-sapling-orchard-only' as const,
+            })
+          : null,
         lastError: this.lastError,
       };
     }

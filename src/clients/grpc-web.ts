@@ -1,4 +1,6 @@
-import { signalAborted, refuseSignalProxy, waitFor, currentAddListener, currentRemoveListener, OwnAbortController } from '../abort.js';
+import {
+  signalAborted, refuseSignalProxy, waitFor, currentAddListener, currentRemoveListener, OwnAbortController,
+} from '../abort.js';
 import { bodyReader, refuseRedirect, selectFetch } from './body.js';
 import type { BodyReader, ReadResult } from './body.js';
 import type { FetchLike, FetchLikeResponse, LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
