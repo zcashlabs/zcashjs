@@ -4,7 +4,7 @@ import { Client, Metadata, connectivityState, credentials, status } from '@grpc/
 import type { CustomLightTransport, LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
 import { isGrpcNotFound, recordNotFound } from './grpc-status.js';
-import { anySignal } from '../abort.js';
+import { anySignal, releaseSignal } from '../abort.js';
 import { grpcNodeKeepalive, isCalmOrigin, markCalmOrigin } from './grpc-node-keepalive.js';
 
 const service = '/cash.z.wallet.sdk.rpc.CompactTxStreamer/';
@@ -238,6 +238,8 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
     function cleanup() {
       clearTimeout(timer);
       dependent?.removeEventListener('abort', onAbort);
+      // Unfollow the caller's signal now, not at GC (#341): Hermes defers WeakRef clearing.
+      releaseSignal(dependent);
       call?.cancel();
       if (held) {
         const entry = held;
