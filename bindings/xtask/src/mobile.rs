@@ -11,8 +11,9 @@
 //! toolchains and targets. `symbols/` keeps the unstripped Android libraries (with their
 //! GNU build-ids) and the iOS device library with its line tables, for symbolicating
 //! native crashes; the native packages never ship them (the symbols packages do). The
-//! Android and iOS libraries name the checkout, crate sources, NDK and cache by fixed
-//! names (`path_maps`), so a build from another path is byte-identical.
+//! libraries name the checkout, crate and toolchain sources, NDK and cache by fixed
+//! names (`path_maps`), so a build from another path is byte-identical, and the build
+//! fails if a shipped file still names the builder's directories (#390).
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{
@@ -92,7 +93,6 @@ pub fn build(
     }
     let ndk = prerequisites(targets)?;
     let Source { revision, commit } = source(root)?;
-    let maps = path_maps(root, &cache, ndk.as_deref().and_then(Path::parent))?;
     let toolchain: toml::Value = fs::read_to_string(root.join("rust-toolchain.toml"))?.parse()?;
     let channel = toolchain["toolchain"]["channel"]
         .as_str()
@@ -101,6 +101,12 @@ pub fn build(
     run.set("RUSTUP_TOOLCHAIN", channel);
     run.set("CARGO_TARGET_DIR", cache.join(variant.target_dir()));
     run.set("ZAKURA_NATIVE_REVISION", &revision);
+    // Cargo's default home, as the Runner drops CARGO_HOME.
+    let cargo_home = PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?).join(".cargo");
+    let mut extra = vec![(cache.as_path(), "/cache")];
+    let ndk_root = ndk.as_deref().and_then(Path::parent);
+    extra.extend(ndk_root.map(|ndk| (ndk, "/ndk")));
+    let maps = path_maps(&run, root, &cargo_home, &extra)?;
     // The graph digest covers exactly what the native library links.
     let mut tree = vec![
         "tree",
@@ -374,16 +380,15 @@ pub fn build(
                 wasi.set(
                     "CFLAGS_wasm32_wasip1_threads",
                     format!(
-                        "--target={TRIPLE} --sysroot={}/share/wasi-sysroot -pthread",
-                        sdk.display()
+                        "--target={TRIPLE} --sysroot={}/share/wasi-sysroot -pthread {}",
+                        sdk.display(),
+                        c_path_maps(&maps)
                     ),
                 );
+                // Path-independent, as the Android and iOS libraries (#390).
                 wasi.set(
                     "CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS",
-                    format!(
-                        "--cfg tokio_unstable --remap-path-prefix={}=/source",
-                        root.display()
-                    ),
+                    format!("--cfg tokio_unstable {}", rust_path_maps(&maps)),
                 );
                 // The release profile (thin LTO): the same profile as the SDK's WASM builds.
                 let mut args = vec![
@@ -413,6 +418,25 @@ pub fn build(
             }
             _ => unreachable!("checked by prerequisites()"),
         }
+    }
+    // Nothing the packages ship names the builder's directories (#390). The host build
+    // is for tests only. The iOS archives are checked as packed, after --strip-debug:
+    // as built they keep a debug map naming their objects in the cache (see above).
+    let work = tempfile::tempdir()?;
+    for name in artifacts.as_object().expect("an object").keys() {
+        let mut file = output.join(name);
+        if name.starts_with("host/") {
+            continue;
+        } else if name.starts_with("ios/") && name.ends_with(".a") {
+            let packed = work.path().join("packed.a");
+            run.run(
+                root,
+                text(&llvm_objcopy(&run, root)?),
+                &["--strip-debug", text(&file), text(&packed)],
+            )?;
+            file = packed;
+        }
+        check_no_build_paths(&file, name, &maps)?;
     }
     fs::create_dir_all(output.join("include"))?;
     fs::copy(
@@ -654,51 +678,6 @@ pub fn check_apple_exports(nm: &str) -> std::result::Result<(), String> {
 
 /// Checks the targets and the host tools they need before anything is built or
 /// written. Returns the NDK's LLVM `bin` directory when android is a target.
-/// The directories a build reads from, each with the fixed name it has in the Android and
-/// iOS libraries' panic messages and debug information: the checkout, Cargo's home (crate
-/// sources), the NDK's toolchain and the build cache (generated sources and C objects).
-/// Two builds of one revision from different paths are then byte-identical, GNU
-/// build-ids included, and the symbol files name no builder's directories (#291). A
-/// later map wins where two match, so the cache, by default inside the checkout, is last.
-fn path_maps(
-    root: &Path,
-    cache: &Path,
-    ndk: Option<&Path>,
-) -> Result<Vec<(PathBuf, &'static str)>> {
-    // Runner drops CARGO_HOME, so cargo reads crates from the default home.
-    let home = env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo"));
-    let mut maps = vec![(root.to_path_buf(), "/source")];
-    maps.extend(home.map(|home| (home, "/cargo")));
-    maps.extend(ndk.map(|ndk| (ndk.to_path_buf(), "/ndk")));
-    maps.push((cache.to_path_buf(), "/cache"));
-    // RUSTFLAGS and CFLAGS split on whitespace.
-    if let Some((path, _)) = maps
-        .iter()
-        .find(|(path, _)| text(path).contains(char::is_whitespace))
-    {
-        return Err(format!(
-            "build-mobile needs paths without spaces: {}",
-            path.display()
-        )
-        .into());
-    }
-    Ok(maps)
-}
-fn rust_path_maps(maps: &[(PathBuf, &str)]) -> String {
-    let flags: Vec<String> = maps
-        .iter()
-        .map(|(path, name)| format!("--remap-path-prefix={}={name}", path.display()))
-        .collect();
-    flags.join(" ")
-}
-fn c_path_maps(maps: &[(PathBuf, &str)]) -> String {
-    let flags: Vec<String> = maps
-        .iter()
-        .map(|(path, name)| format!("-ffile-prefix-map={}={name}", path.display()))
-        .collect();
-    flags.join(" ")
-}
-
 fn prerequisites(targets: &[String]) -> Result<Option<PathBuf>> {
     let mut ndk_bin = None;
     for target in targets {
@@ -764,21 +743,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn build_paths_get_fixed_names_with_the_cache_last() -> Result<()> {
-        let maps = path_maps(
-            Path::new("/work/zcash.js/bindings"),
-            Path::new("/work/zcash.js/bindings/.cache/sdk"),
-            Some(Path::new("/ndk/toolchains/llvm/prebuilt/linux-x86_64")),
-        )?;
-        let names: Vec<&str> = maps.iter().map(|(_, name)| *name).collect();
-        assert_eq!(names, ["/source", "/cargo", "/ndk", "/cache"]);
+    fn build_paths_get_fixed_names_the_most_specific_last() -> Result<()> {
+        let map = |path: &str, name: &str| (PathBuf::from(path), name.to_string());
+        let maps = order_path_maps(vec![
+            map("/home/builder", "~"),
+            map("/home/builder/.rustup", "/rustup"),
+            map("/home/builder/work/zcash.js/bindings", "/source"),
+            map("/home/builder/.cargo", "/cargo"),
+            map(
+                "/home/builder/.rustup/toolchains/1.93-x86_64-unknown-linux-gnu/lib/rustlib/src/rust",
+                "/rustc/abc",
+            ),
+            map("/home/builder/work/zcash.js/bindings/.cache/sdk", "/cache"),
+            map("/ndk/toolchains/llvm/prebuilt/linux-x86_64", "/ndk"),
+        ])?;
+        let names: Vec<&str> = maps.iter().map(|(_, name)| name.as_str()).collect();
+        // rustc and clang apply the last map that matches.
+        assert_eq!(
+            names,
+            [
+                "~",
+                "/rustup",
+                "/cargo",
+                "/source",
+                "/ndk",
+                "/cache",
+                "/rustc/abc"
+            ]
+        );
         let rust = rust_path_maps(&maps);
-        assert!(rust.starts_with("--remap-path-prefix=/work/zcash.js/bindings=/source "));
-        assert!(rust.ends_with(" --remap-path-prefix=/work/zcash.js/bindings/.cache/sdk=/cache"));
+        assert!(rust.starts_with("--remap-path-prefix=/home/builder=~ "));
+        assert!(rust.contains(" --remap-path-prefix=/home/builder/.cargo=/cargo "));
         let c = c_path_maps(&maps);
         assert!(c.contains("-ffile-prefix-map=/ndk/toolchains/llvm/prebuilt/linux-x86_64=/ndk "));
-        assert!(c.ends_with(" -ffile-prefix-map=/work/zcash.js/bindings/.cache/sdk=/cache"));
-        let error = path_maps(Path::new("/my work/bindings"), Path::new("/cache"), None)
+        assert!(c.contains(
+            " -ffile-prefix-map=/home/builder/work/zcash.js/bindings/.cache/sdk=/cache "
+        ));
+        let error = order_path_maps(vec![map("/my work/bindings", "/source")])
             .unwrap_err()
             .to_string();
         assert!(
@@ -786,6 +787,33 @@ mod tests {
             "{error}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_shipped_file_naming_the_builders_directories_fails() {
+        let needles = |extra: &[&str]| -> Vec<String> {
+            BUILD_PATH_MARKERS
+                .iter()
+                .chain(extra)
+                .map(|needle| needle.to_string())
+                .collect()
+        };
+        // A panic location of the shipped arm64 library of #390.
+        let leaked = b"\0\0capacity overflow\0/home/jack/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.1/src/sync/mutex.rs\0/Users/a/.cargo/registry/src/x/lib.rs\0";
+        let error = build_paths_in(leaked, &needles(&[])).unwrap_err();
+        assert!(error.contains("1 × \"/home/\" (such as /home/jack/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.1/src/sync/mutex.rs)"), "{error}");
+        assert!(error.contains("1 × \"/Users/\""), "{error}");
+        assert!(error.contains("2 × \".cargo/\""), "{error}");
+        // The same strings with the build's fixed names.
+        let mapped = b"\0/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.1/src/sync/mutex.rs\0/rustc/abc/library/core/src/panicking.rs\0/source/crates/native/src/ffi.rs\0~/other/x.rs\0";
+        assert_eq!(build_paths_in(mapped, &needles(&[])), Ok(()));
+        // A build directory outside any home, by its own path.
+        let error = build_paths_in(
+            b"/opt/build/zcash.js/bindings/crates/x.rs",
+            &needles(&["/opt/build/"]),
+        )
+        .unwrap_err();
+        assert!(error.contains("\"/opt/build/\""), "{error}");
     }
 
     #[test]

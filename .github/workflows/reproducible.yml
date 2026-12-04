@@ -147,3 +147,37 @@ jobs:
           cat a.sha256
           diff a.sha256 b.sha256
           diff a.receipt.json b.receipt.json
+
+  # The WASI engine of both variants (#390): engine.wasm and the receipt, byte-identical
+  # from either path. build-mobile itself fails if engine.wasm names the builder's
+  # directories (its checkout, Cargo's or rustup's home).
+  wasi:
+    name: WASI (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [wallet, voting]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: bindings
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: First build
+        run: cargo xtask build-mobile --targets wasi --variant ${{ matrix.variant }} --output "$RUNNER_TEMP/a" --cache "$RUNNER_TEMP/cache-a"
+      - name: Second build, from another path
+        run: |
+          cp -a "$GITHUB_WORKSPACE" "$RUNNER_TEMP/elsewhere"
+          cd "$RUNNER_TEMP/elsewhere/bindings"
+          cargo xtask build-mobile --targets wasi --variant ${{ matrix.variant }} --output "$RUNNER_TEMP/b" --cache "$RUNNER_TEMP/cache-b"
+      - name: Compare every built file
+        run: |
+          cd "$RUNNER_TEMP"
+          list() { (cd "$1" && find . -type f ! -name '*.log' -print0 | sort -z | xargs -0 -r sha256sum); }
+          list a > a.sha256
+          list b > b.sha256
+          # An empty build must fail, not compare equal to another empty build.
+          grep -q ' ./wasi/engine.wasm$' a.sha256 || { echo "no engine.wasm built"; exit 1; }
+          cat a.sha256
+          diff a.sha256 b.sha256

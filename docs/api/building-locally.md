@@ -212,14 +212,21 @@ are not those of the variant's native packages of the same revision: each of the
 list the same symbol files and libraries for every platform it ships, and each of its
 Android libraries must have the build-id of its symbol file in the symbols package.
 
-The Android and iOS builds name the checkout, the crate sources in Cargo's home, the
-NDK and the build cache as `/source`, `/cargo`, `/ndk` and `/cache` in panic messages
-and debug information. Two builds of one revision from different paths are then
-byte-identical, build-ids included, and the symbol files name no directory of the
-machine that built them. The scheduled reproducible-build workflow checks this for both
-variants on both platforms. The one exception is the debug map in the iOS XCFramework's
-archives, which names their objects in the build cache (see below) and which packing
-strips: the workflow compares those archives as packed.
+Every native build (Android, iOS, the WASI engine and the SDK's WebAssembly) names the
+checkout, the crate sources in Cargo's home, rustup's home, the NDK and the build cache
+as `/source`, `/cargo`, `/rustup`, `/ndk` and `/cache` in panic messages, `file!()`
+strings and debug information, the toolchain's library sources by the
+`/rustc/<commit>` name its prebuilt standard library already uses, and any other path
+under the builder's home directory as `~`. Two builds of one revision from different
+paths are then byte-identical, build-ids included, and neither the libraries nor the
+symbol files name a directory of the machine that built them. The build fails if a
+file it ships still contains `/home/`, `/Users/`, `.cargo/`, `.rustup/` or one of those
+directories, and so do the React Native packages' prepack guard and the voting
+package's build. The scheduled reproducible-build workflow checks both variants on
+Android, iOS and WASI. The one exception is the debug map in the iOS XCFramework's
+archives, which names their objects on the machine that built them (see below) and which
+packing strips: the workflow compares those archives as packed, and the build checks
+them that way.
 
 On iOS the prelink keeps the line tables out of the prelinked object: it records a
 debug map that names the objects in the Cargo build cache (`--cache`) instead. An app
