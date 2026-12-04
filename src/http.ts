@@ -1,4 +1,6 @@
-import { bridgeSignal, delay as sharedDelay, schedule as scheduleTimer, waitFor, OwnAbortController, OwnAbortSignal } from './abort.js';
+import {
+  bridgeSignal, delay as sharedDelay, schedule as scheduleTimer, waitFor, OwnAbortController, OwnAbortSignal,
+} from './abort.js';
 import type { BlockHash, FetchLikeResponse, HttpTransport, Op, TransportOptions, ZcashError } from './types.js';
 import { failure, invalidArgument, isZcashError } from './errors.js';
 import { JsonNumber, parseJson, protocolError } from './json.js';
