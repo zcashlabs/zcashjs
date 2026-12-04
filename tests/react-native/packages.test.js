@@ -697,24 +697,128 @@ test('property lists are parsed strictly', () => {
   assert.throws(() => parsePlist('{"NSPrivacyTracking": false}'), /not an XML property list/);
 });
 
-test('CI points the example at packed tarballs, as an app installs them (#292)', async () => {
-  const { exampleFromPacks, tarball } = await import('../../scripts/example-from-packs.js');
+test('CI points the example at packed tarballs, as an app installs them (#292, #344)', async () => {
+  const { NATIVE_SETS, exampleFromPacks, tarball } = await import('../../scripts/example-from-packs.js');
   const work = mkdtempSync(join(tmpdir(), 'zcash-example-packs-'));
   try {
     const example = join(work, 'example'), packs = join(work, 'packs');
     mkdirSync(example);
     mkdirSync(packs);
-    writeFileSync(join(example, 'package.json'), readFileSync(join(root, 'examples/react-native/package.json')));
+    const reset = () => {
+      for (const file of ['package.json', 'app.json']) writeFileSync(join(example, file), readFileSync(join(root, 'examples/react-native', file)));
+    };
+    const read = file => JSON.parse(readFileSync(join(example, file), 'utf8'));
+    const pluginNames = () => read('app.json').expo.plugins.map(entry => (Array.isArray(entry) ? entry[0] : entry));
+    reset();
     const version = manifest('.').version;
     assert.equal(tarball('@zcashlabs/zcash.js-native', '1.0.0-rc.2'), 'zcashlabs-zcash.js-native-1.0.0-rc.2.tgz');
     assert.throws(() => exampleFromPacks({ packs, example }), /no .*zcashlabs-zcash\.js-.*\.tgz: run npm pack/);
+    // Every package CI packs for an app, each named as npm pack names it.
+    const names = ['@zcashlabs/zcash.js', ...new Set(Object.values(NATIVE_SETS).flat())];
+    assert.deepEqual(names.slice(1).sort(), [...['', '-android', '-ios', '-voting', '-voting-android', '-voting-ios']
+      .map(suffix => `@zcashlabs/zcash.js-native${suffix}`), '@zcashlabs/zcash.js-voting'].sort());
+    for (const name of names) {
+      const dir = name === '@zcashlabs/zcash.js' ? '.' : name === '@zcashlabs/zcash.js-voting' ? 'packages/voting'
+        : `packages/react-native${name.slice('@zcashlabs/zcash.js-native'.length)}`;
+      assert.equal(manifest(dir).name, name);
+      assert.equal(manifest(dir).version, version, `${name} is packed at the SDK's version`);
+    }
     for (const name of ['@zcashlabs/zcash.js', '@zcashlabs/zcash.js-native']) writeFileSync(join(packs, tarball(name, version)), '');
     const dependencies = exampleFromPacks({ packs, example, expo: '58' });
     assert.equal(dependencies['@zcashlabs/zcash.js'], `file:${join(packs, tarball('@zcashlabs/zcash.js', version))}`);
     assert.equal(dependencies['@zcashlabs/zcash.js-native'], `file:${join(packs, tarball('@zcashlabs/zcash.js-native', version))}`);
     assert.equal(dependencies.expo, '~58.0.0');
-    assert.deepEqual(JSON.parse(readFileSync(join(example, 'package.json'), 'utf8')).dependencies, dependencies);
+    assert.deepEqual(read('package.json').dependencies, dependencies);
+    assert.ok(pluginNames().includes('@zcashlabs/zcash.js-native'));
     assert.throws(() => exampleFromPacks({ packs, example, expo: 'latest' }), /--expo takes an Expo SDK major version/);
+    for (const native of ['both', 'toString', '']) {
+      assert.throws(() => exampleFromPacks({ packs, example, native }), /--native takes one of all, android, ios, voting, voting-android, voting-ios/);
+    }
+
+    // --native: the other packages under their own names, in place of the two-platform
+    // package in package.json and as app.json's config plugin.
+    reset();
+    assert.throws(() => exampleFromPacks({ packs, example, native: 'voting' }), /no .*zcashlabs-zcash\.js-native-voting-.*\.tgz/);
+    for (const name of names) writeFileSync(join(packs, tarball(name, version)), '');
+    for (const [native, installed] of Object.entries(NATIVE_SETS)) {
+      reset();
+      const pinned = read('package.json').dependencies;
+      const swapped = exampleFromPacks({ packs, example, native });
+      const zcashlabs = Object.keys(swapped).filter(name => name.startsWith('@zcashlabs/'));
+      assert.deepEqual(zcashlabs.sort(), ['@zcashlabs/zcash.js', ...installed].sort(), native);
+      for (const name of zcashlabs) assert.equal(swapped[name], `file:${join(packs, tarball(name, version))}`);
+      // Everything else stays as the example pins it.
+      for (const [name, range] of Object.entries(pinned)) if (!name.startsWith('@zcashlabs/')) assert.equal(swapped[name], range);
+      const plugins = pluginNames();
+      assert.equal(plugins.filter(name => name.startsWith('@zcashlabs/')).join(), installed[0], native);
+      assert.ok(plugins.includes('expo-build-properties'));
+    }
+    // The native package's plugin with options keeps them.
+    reset();
+    const app = read('app.json');
+    app.expo.plugins[app.expo.plugins.indexOf('@zcashlabs/zcash.js-native')] = ['@zcashlabs/zcash.js-native', { x: 1 }];
+    writeFileSync(join(example, 'app.json'), JSON.stringify(app));
+    exampleFromPacks({ packs, example, native: 'ios' });
+    assert.deepEqual(read('app.json').expo.plugins.find(entry => Array.isArray(entry) && entry[0].startsWith('@zcashlabs/')),
+      ['@zcashlabs/zcash.js-native-ios', { x: 1 }]);
+    // An app.json without the plugin is refused, not left pointing at another package.
+    reset();
+    writeFileSync(join(example, 'app.json'), JSON.stringify({ expo: { plugins: ['expo-build-properties'] } }));
+    assert.throws(() => exampleFromPacks({ packs, example, native: 'android' }), /app\.json has no @zcashlabs\/zcash\.js-native plugin/);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('CI makes a bare React Native app from the community CLI template and the packed tarballs (#344)', async () => {
+  const { bareAppFromPacks, tarball } = await import('../../scripts/example-from-packs.js');
+  const work = mkdtempSync(join(tmpdir(), 'zcash-bare-packs-'));
+  try {
+    const app = join(work, 'app'), packs = join(work, 'packs');
+    mkdirSync(join(app, 'android'), { recursive: true });
+    mkdirSync(packs);
+    // The parts of the React Native 0.79 template the script changes, as it writes them.
+    const template = () => {
+      writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'ZcashBare', dependencies: { react: '19.0.0', 'react-native': '0.79.7' } }));
+      writeFileSync(join(app, 'metro.config.js'), "const {getDefaultConfig, mergeConfig} = require('@react-native/metro-config');\n\n"
+        + '/**\n * Metro configuration\n */\nconst config = {};\n\nmodule.exports = mergeConfig(getDefaultConfig(__dirname), config);\n');
+      writeFileSync(join(app, 'android/gradle.properties'), 'org.gradle.jvmargs=-Xmx2048m\n'
+        + '# ./gradlew <task> -PreactNativeArchitectures=x86_64\nreactNativeArchitectures=armeabi-v7a,arm64-v8a,x86,x86_64\nnewArchEnabled=true\n');
+      writeFileSync(join(app, 'App.tsx'), 'export default function App() { return null; }\n');
+    };
+    template();
+    const version = manifest('.').version;
+    assert.throws(() => bareAppFromPacks({ packs, app }), /no .*zcashlabs-zcash\.js-.*\.tgz: run npm pack/);
+    for (const name of ['@zcashlabs/zcash.js', '@zcashlabs/zcash.js-native']) writeFileSync(join(packs, tarball(name, version)), '');
+    const dependencies = bareAppFromPacks({ packs, app });
+    assert.deepEqual(dependencies, { react: '19.0.0', 'react-native': '0.79.7',
+      '@zcashlabs/zcash.js': `file:${join(packs, tarball('@zcashlabs/zcash.js', version))}`,
+      '@zcashlabs/zcash.js-native': `file:${join(packs, tarball('@zcashlabs/zcash.js-native', version))}` });
+    const metro = readFileSync(join(app, 'metro.config.js'), 'utf8');
+    assert.match(metro, /const config = \{\n {2}resolver: \{ allowOptionalDependencies: true \},\n\};/);
+    const { allowOptionalDependencies } = new Function('require', 'module', '__dirname', `${metro}; return module.exports;`)(
+      () => ({ getDefaultConfig: () => ({}), mergeConfig: (base, config) => config.resolver }), {}, app);
+    assert.equal(allowOptionalDependencies, true);
+    const gradle = readFileSync(join(app, 'android/gradle.properties'), 'utf8');
+    assert.match(gradle, /^reactNativeArchitectures=arm64-v8a,x86_64$/m);
+    assert.match(gradle, /^# \.\/gradlew <task> -PreactNativeArchitectures=x86_64$/m);
+    const source = readFileSync(join(app, 'App.tsx'), 'utf8');
+    assert.match(source, /from '@zcashlabs\/zcash\.js-native'/);
+    assert.match(source, /<Text testID="result">/);
+    assert.match(source, /'All checks passed'/);
+    assert.deepEqual(readFileSync(join(app, 'checks/index.js')), readFileSync(join(root, 'examples/react-native/checks/index.js')));
+
+    // A template that changed shape fails rather than builds without the setting; an Expo
+    // app is refused.
+    template();
+    writeFileSync(join(app, 'metro.config.js'), 'module.exports = {};\n');
+    assert.throws(() => bareAppFromPacks({ packs, app }), /cannot set resolver\.allowOptionalDependencies/);
+    assert.equal(JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).dependencies['@zcashlabs/zcash.js'], undefined, 'nothing written');
+    template();
+    writeFileSync(join(app, 'android/gradle.properties'), 'newArchEnabled=true\n');
+    assert.throws(() => bareAppFromPacks({ packs, app }), /cannot set reactNativeArchitectures/);
+    writeFileSync(join(app, 'package.json'), JSON.stringify({ dependencies: { expo: '~53.0.0', 'react-native': '0.79.2' } }));
+    assert.throws(() => bareAppFromPacks({ packs, app }), /is an Expo app/);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
