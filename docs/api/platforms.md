@@ -48,7 +48,10 @@ package does not include them; a wallet gets them the first time a proof needs t
 download server) unless a `baseUrl` names another: a mirror or the app's own copy of the two
 files, an `https:` URL ending in `/` (or `http:` on `localhost`, `127.0.0.1` or `[::1]`, for
 development). The SDK fetches `baseUrl` + file name. Whatever the host, the files are checked
-against the SDK's pinned lengths and SHA-256s, so a mirror cannot change them.
+against the SDK's pinned lengths and SHA-256s, so a mirror cannot change them. The host sees
+the device's IP address and when it downloads the parameters, which suggests that the wallet
+is about to make a Sapling proof; it sees no keys, addresses or transactions. Self-host or
+use the package to avoid that request.
 
 ```ts
 import { createWalletClient, downloadedProving } from '@zcashlabs/zcash.js';
@@ -69,6 +72,62 @@ from it: a browser wallet that omits `proving` fails its first Sapling proof wit
 origin) and pass `proving: downloadedProving({ baseUrl })`, or install
 `@zcashlabs/zcash.js-sapling-params` and let the bundler emit them. `directory` is refused in
 browsers (`INVALID_ARGUMENT`).
+
+**Resume.** On Node and React Native, a download writes `<file>.part` and renames it into
+place once the whole file has the pinned length and SHA-256. An interrupted or cancelled
+download (`signal`, which ends it with `ABORTED`) keeps the `.part` file; the next attempt
+resumes it with an HTTP `Range` request, or starts over if the server ignores the range.
+Bytes that fail the check are deleted. Files already present and valid are not downloaded
+again. Browser fetches do not resume.
+
+**Errors.** A proof (or `downloadProvingParameters`) fails with:
+
+- `ASSET_UNAVAILABLE` when the files cannot be fetched: no network, an HTTP error, a host
+  without CORS in a browser, a missing package file, or `downloadedProving` options on React
+  Native. Retry when the device is online; nothing unverified was kept.
+- `ASSET_INTEGRITY` when a downloaded or installed file does not match the pinned length and
+  SHA-256 (a broken mirror, a truncated or changed file), or the `-sapling-params` package is
+  for other parameters than the SDK's pins. The bad bytes are not used; a download deletes them.
+- `ABORTED` when the caller's `signal` cancels it.
+
+**First run.** About 51 MB is a large download on a phone plan. Before the first Sapling
+send, tell the user, suggest Wi-Fi, and download ahead of time rather than in the middle of a
+send: `downloadProvingParameters` on React Native and Node. Show progress by counting the
+bytes that pass through the `fetch` you give it. The download reads only `ok`, `status`,
+`headers` and `body` (or `arrayBuffer()` without a body) of each response, so a wrapper that
+counts the chunks it reads needs no stream classes, which Hermes lacks:
+
+```ts
+import { downloadProvingParameters } from '@zcashlabs/zcash.js';
+
+const TOTAL = 47_958_396 + 3_592_860;
+
+export async function prepareProving(directory: string, streamingFetch: typeof fetch,
+  onProgress: (fraction: number) => void, signal?: AbortSignal) {
+  let received = 0;
+  const counting = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await streamingFetch(input, init);
+    const reader = response.body?.getReader();
+    if (!reader) return response;
+    const read = async () => {
+      const chunk = await reader.read();
+      if (!chunk.done) {
+        received += chunk.value.byteLength;
+        onProgress(Math.min(received / TOTAL, 1));
+      }
+      return chunk;
+    };
+    const body = { getReader: () => ({ read, cancel: (reason?: unknown) => reader.cancel(reason) }) };
+    return { ok: response.ok, status: response.status, headers: response.headers, body,
+      arrayBuffer: () => response.arrayBuffer() } as unknown as Response;
+  }) as typeof fetch;
+  await downloadProvingParameters({ directory, fetch: counting, ...(signal ? { signal } : {}) });
+}
+```
+
+A resumed download starts counting from zero; files already in place are not fetched and
+add nothing. Keep the download in the foreground or retry it later: it resumes where it
+stopped.
 
 **Offline and air-gapped.** `@zcashlabs/zcash.js-sapling-params` carries the two files and
 their SHA-256s (also as `SHA256SUMS`); with `proving: packagedProving(saplingParams)` a wallet
@@ -277,8 +336,11 @@ Give `downloadProvingParameters` a streaming `fetch` such as `expo/fetch`. Its c
 straight to the file. React Native's default `fetch` cannot stream: it hands over each
 file whole (about 47 MB for the spend parameters) as base64 text, which is decoded and
 copied again, so the JavaScript heap peaks well above 100 MB, enough to end the app on a
-low-memory Android device. Its `signal` cancels the download with `ABORTED` and leaves no
-partial file.
+low-memory Android device. Its `signal` cancels the download with `ABORTED` and keeps the
+`.part` file, which the next call resumes with a `Range` request. It downloads from
+`https://download.z.cash/downloads/` unless `baseUrl` names a mirror or the app's own copy.
+Size, host, resume, errors and the first-run experience are covered in
+[proving parameters](#proving-parameters).
 
 `nativeProving` is exported from every entry but works only on React Native: elsewhere
 `nativeProving(...)` returns options without error, but a proof made with them fails.

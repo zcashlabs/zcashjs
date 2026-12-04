@@ -185,3 +185,31 @@ test('downloaded proving options are checked when they are made', async () => {
   assert.equal(await code(downloadProvingParameters({ directory: 'relative' })), 'INVALID_ARGUMENT');
   assert.ok(!existsSync('relative'));
 });
+
+test('a fetch wrapper counting the chunks it reads reports progress (docs/api/platforms.md)', async t => {
+  const folder = await directory(t), server = await serve(t);
+  const TOTAL = spend.byteLength + output.byteLength;
+  const progress = [];
+  let received = 0;
+  // The wrapper the platforms guide shows: only ok, status, headers and body are read.
+  const counting = async (input, init) => {
+    const response = await fetch(input, init);
+    const reader = response.body?.getReader();
+    if (!reader) return response;
+    const read = async () => {
+      const chunk = await reader.read();
+      if (!chunk.done) {
+        received += chunk.value.byteLength;
+        progress.push(Math.min(received / TOTAL, 1));
+      }
+      return chunk;
+    };
+    const body = { getReader: () => ({ read, cancel: reason => reader.cancel(reason) }) };
+    return { ok: response.ok, status: response.status, headers: response.headers, body,
+      arrayBuffer: () => response.arrayBuffer() };
+  };
+  await downloadProvingParameters({ directory: folder, baseUrl: server.baseUrl, fetch: counting });
+  assert.equal(progress.at(-1), 1);
+  assert.ok(progress.every((value, index) => index === 0 || value >= progress[index - 1]));
+  assert.ok((await readFile(join(folder, spend.assetId))).equals(real[spend.assetId]));
+});

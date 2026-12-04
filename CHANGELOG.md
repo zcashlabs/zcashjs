@@ -91,6 +91,12 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
 - The React Native wallet example no longer passes a `fetch` to a native gRPC endpoint;
   the React Native pages describe both light-client transports and a streaming `fetch`
   for bare React Native apps (#217).
+- A "Proving parameters" section on the platforms page, for every platform: size, the
+  default host `https://download.z.cash/downloads/` and `baseUrl`, resume from the
+  `.part` file (an aborted download keeps it; the page said it left none), the
+  `ASSET_UNAVAILABLE` / `ASSET_INTEGRITY` failures, and the first-run experience (suggest
+  Wi-Fi, download ahead, show progress with a counting `fetch`). The security page notes
+  that the download host sees the device's IP address (#335).
 
 ## 1.0.0-rc.2
 
