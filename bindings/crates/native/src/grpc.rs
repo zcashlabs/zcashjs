@@ -30,7 +30,8 @@
 //! A server behind a private CA can be reached through gRPC-Web with a custom `fetch`.
 //!
 //! All calls run on one Tokio thread (`zakura-grpc`) and share one HTTP/2 connection per
-//! origin, closed after 30 s unused or on a connection failure.
+//! origin, closed after 30 s unused or on a connection failure. A new connection races the
+//! server's addresses, Happy Eyeballs style (`net.rs`, #428).
 //!
 //! Keepalive (#375): a phone that changes networks, or sleeps its radio, leaves a
 //! connection half-open, where nothing fails and nothing arrives. Each connection sends
@@ -898,17 +899,14 @@ async fn connection(origin: &Origin) -> Result<(SendRequest<Bytes>, Lease), &'st
         entry.health.probe();
         return Ok(lease(entry));
     }
-    // Resolved apart from connecting, so a name that does not resolve is told apart (#431).
-    let addresses: Vec<_> = tokio::net::lookup_host((origin.host.as_str(), origin.port))
+    // A name that does not resolve is told apart from addresses that refuse (#431); the
+    // addresses race, Happy Eyeballs style (#428).
+    let tcp = crate::net::connect(&origin.host, origin.port)
         .await
-        .map_err(|_| DNS_FAILED)?
-        .collect();
-    if addresses.is_empty() {
-        return Err(DNS_FAILED);
-    }
-    let tcp = tokio::net::TcpStream::connect(&addresses[..])
-        .await
-        .map_err(|_| CONNECT_FAILED)?;
+        .map_err(|failure| match failure {
+            crate::net::Failure::Resolve(_) => DNS_FAILED,
+            crate::net::Failure::Connect(_) => CONNECT_FAILED,
+        })?;
     let _ = tcp.set_nodelay(true);
     let builder = {
         let mut builder = h2::client::Builder::new();

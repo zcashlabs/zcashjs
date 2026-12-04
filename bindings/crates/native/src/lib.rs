@@ -9,6 +9,8 @@ pub mod ffi;
 pub mod grpc;
 #[cfg(all(feature = "voting", not(target_family = "wasm")))]
 mod http;
+#[cfg(all(any(feature = "grpc", feature = "voting"), not(target_family = "wasm")))]
+mod net;
 mod proving;
 mod runtime;
 mod session;

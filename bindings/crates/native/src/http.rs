@@ -688,9 +688,13 @@ impl Client {
         let failed = |what: &str, error: &dyn std::fmt::Display| {
             RouteError::before_dispatch(format!("{}:{} {what}: {error}", key.host, key.port))
         };
-        let tcp = tokio::net::TcpStream::connect((key.host.as_str(), key.port))
+        // "resolve: ..." for a name that does not resolve, "connect: ..." when no address
+        // accepts (#431).
+        let tcp = crate::net::connect(&key.host, key.port)
             .await
-            .map_err(|error| failed("connect", &error))?;
+            .map_err(|failure| {
+                RouteError::before_dispatch(format!("{}:{} {failure}", key.host, key.port))
+            })?;
         let _ = tcp.set_nodelay(true);
         if !key.tls {
             // Plain http:// is HTTP/1.1, as fetch speaks it.

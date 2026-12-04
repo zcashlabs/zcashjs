@@ -106,30 +106,131 @@ pub(crate) fn panic_report(location: Option<&std::panic::Location<'_>>) -> Strin
 }
 
 /// Replace the default panic hook, which prints the panic's message (and so possibly
-/// keys, addresses or amounts) to standard error, with one that prints only where it
-/// happened. The call still fails with RUNTIME_PANIC. Installed once, by the first
-/// runtime or call; the hook is process-wide (#376). A developer debugging the core
-/// (or a failing test) can keep Rust's default hook with `ZCASHJS_NATIVE_PANIC_MESSAGES=1`.
+/// keys, addresses or amounts) to standard error, with one that reports only where it
+/// happened: to standard error, and to the system log where an app's standard error goes
+/// nowhere (logcat on Android, os_log on Apple platforms, #428). The call still fails with
+/// RUNTIME_PANIC. Installed once, by the first runtime or call; the hook is process-wide
+/// (#376). A hook installed before it (another library's, or a crash reporter's) still
+/// runs after the report, with the panic as Rust gives it: it is the app's (#428). Rust's
+/// default hook is not chained, since it prints the message. A developer debugging the
+/// core (or a failing test) can keep Rust's default hook with
+/// `ZCASHJS_NATIVE_PANIC_MESSAGES=1`.
 fn quiet_panics() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         if std::env::var_os("ZCASHJS_NATIVE_PANIC_MESSAGES").is_some_and(|v| v == "1") {
             return;
         }
-        std::panic::set_hook(Box::new(|info| {
-            use std::io::Write;
-            // Not `eprintln!`, which panics (aborting, inside a panic) if stderr is closed.
-            let _ = writeln!(std::io::stderr(), "{}", panic_report(info.location()));
+        let previous = app_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let report = panic_report(info.location());
+            {
+                use std::io::Write;
+                // Not `eprintln!`, which panics (aborting, inside a panic) if stderr is closed.
+                let _ = writeln!(std::io::stderr(), "{report}");
+            }
+            system_log(&report);
+            if let Some(previous) = &previous {
+                previous(info);
+            }
         }));
     });
 }
 
+type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+
+/// The panic hook installed before ours, unless it is Rust's default one. `take_hook`
+/// returns the default hook when none was set, and leaves the default installed: a second
+/// `take_hook` returns it, which identifies it (the same function and vtable in std).
+fn app_hook() -> Option<PanicHook> {
+    let current = std::panic::take_hook();
+    let default = std::panic::take_hook();
+    let is_default = std::ptr::eq(
+        &*current as *const (dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send),
+        &*default as *const (dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send),
+    );
+    (!is_default).then_some(current)
+}
+
+/// Writes `report` (which holds no panic message) to the platform log an app team reads.
+#[cfg(target_os = "android")]
+fn system_log(report: &str) {
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(priority: i32, tag: *const u8, text: *const u8) -> i32;
+    }
+    const ANDROID_LOG_ERROR: i32 = 6;
+    let Ok(text) = std::ffi::CString::new(report) else {
+        return;
+    };
+    unsafe {
+        __android_log_write(
+            ANDROID_LOG_ERROR,
+            c"zcashjs".as_ptr().cast(),
+            text.as_ptr().cast(),
+        )
+    };
+}
+
+/// Writes `report` (which holds no panic message) to the platform log an app team reads:
+/// `os_log_error(OS_LOG_DEFAULT, "%{public}s", report)`, which is a C macro over
+/// `_os_log_impl` and an encoded argument buffer.
+#[cfg(target_vendor = "apple")]
+fn system_log(report: &str) {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        static __dso_handle: u8;
+        static _os_log_default: u8;
+        fn _os_log_impl(
+            dso: *const c_void,
+            log: *const c_void,
+            kind: u8,
+            format: *const u8,
+            buffer: *const u8,
+            size: u32,
+        );
+    }
+    const OS_LOG_TYPE_ERROR: u8 = 0x10;
+    // The format must live in the image: the log stores its offset, not its text. Where
+    // clang puts os_log formats.
+    #[unsafe(link_section = "__TEXT,__oslogstring,cstring_literals")]
+    static FORMAT: [u8; 11] = *b"%{public}s\0";
+    let Ok(text) = std::ffi::CString::new(report) else {
+        return;
+    };
+    // Summary (has non-scalar arguments), argument count, then the one argument:
+    // descriptor (string, public), size, and the pointer's bytes.
+    let pointer = (text.as_ptr() as usize).to_ne_bytes();
+    let mut buffer = [0u8; 4 + size_of::<usize>()];
+    buffer[..4].copy_from_slice(&[0x02, 1, 0x22, size_of::<usize>() as u8]);
+    buffer[4..].copy_from_slice(&pointer);
+    unsafe {
+        _os_log_impl(
+            (&raw const __dso_handle).cast(),
+            (&raw const _os_log_default).cast(),
+            OS_LOG_TYPE_ERROR,
+            FORMAT.as_ptr().cast(),
+            buffer.as_ptr(),
+            buffer.len() as u32,
+        );
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_vendor = "apple")))]
+fn system_log(_report: &str) {}
+
 /// Runtime-0 calls that finish on another thread, never on the caller's: network
-/// calls on the gRPC thread and [`OFF_THREAD`] calls on the file worker. The blocking
-/// `zb_call` refuses them rather than block its caller (the JavaScript thread) on them (#376).
+/// calls on the gRPC thread, voting fetches and waits, and [`OFF_THREAD`] calls on the
+/// file worker. The blocking `zb_call` refuses them rather than block its caller (the
+/// JavaScript thread) on them (#376).
 pub fn deferred(name: &str) -> bool {
     #[cfg(all(feature = "grpc", not(target_family = "wasm")))]
     if crate::grpc::DEFERRED.contains(&name) {
+        return true;
+    }
+    // `voting_fetch` finishes on the HTTP thread, `voting_wait` when the run has news (#428).
+    #[cfg(feature = "voting")]
+    if crate::voting::DEFERRED.contains(&name) {
         return true;
     }
     OFF_THREAD.contains(&name)
