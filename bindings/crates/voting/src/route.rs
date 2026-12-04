@@ -3,8 +3,9 @@
 //! `zcash_voting` sends helper posts, vote-chain calls and vote-tree sync
 //! through one [`RouteHttp`] executor, and PIR through a fleet built over the
 //! same route ([`pir_fleet`]). [`HostRoute`] is that executor: it hands every
-//! request to the host (zcash.js, which uses the platform's `fetch`), so this
-//! crate opens no connections of its own.
+//! request to the host, so this crate opens no connections of its own: zcash.js
+//! performs them with the platform's `fetch` ([`Queue`]), or the native engine
+//! with its own HTTP client on React Native (#346).
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -183,6 +184,8 @@ impl HostFetch for Queue {
             pending.waiting.push_back((id, request));
             pending.replies.insert(id, sender);
         }
+        // A host waiting on the channel takes the request now (#346).
+        crate::wake::notify(&self.channel);
         Box::pin(async move {
             receiver.await.unwrap_or_else(|_| {
                 Err(HostFailure::AfterDispatch(
@@ -207,6 +210,16 @@ pub fn next_request(channel: &str) -> Option<(u64, HostRequest)> {
         }
     }
     None
+}
+
+/// Whether `channel` has a request for the host to take (one somebody still waits for).
+pub fn has_requests(channel: &str) -> bool {
+    channels().get(channel).is_some_and(|pending| {
+        pending
+            .waiting
+            .iter()
+            .any(|(id, _)| pending.replies.get(id).is_some_and(|r| !r.is_closed()))
+    })
 }
 
 /// The host's answer to request `id` on `channel`. Returns `false` when nothing is

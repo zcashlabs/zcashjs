@@ -22,3 +22,6 @@ export async function createNew() {
   if (!synced.targetReached) return; // stopped before establishing current local state
   return wallet.accounts.create({ mnemonic }); // local state only; may fail SYNC_REQUIRED
 }
+export async function createNewBeforeSync() {
+  return wallet.accounts.create({ mnemonic, birthday }); // no sync needed, as for import
+}

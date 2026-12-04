@@ -6,5 +6,4 @@ export const srcExclude = [
   'api/host-mapping.md',
   'api/public-api.md',
   'api/principles.md',
-  'api/security-privacy.md',
 ];

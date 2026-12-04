@@ -53,8 +53,15 @@ and an iOS simulator with Maestro (`e2e/offline.yaml`). CI installs the packages
 an app does: it packs the SDK and the two-platform native package with `npm pack` (the
 native package's prepack check included), points the example at the `.tgz` files with
 `scripts/example-from-packs.js`, and runs it on the pinned Expo SDK 53 and on Expo SDK
-58 (React Native 0.88), moved to with `--expo 58` and `npx expo install --fix`. Expo Go cannot load the native
-module; use a development build.
+58 (React Native 0.88), moved to with `--expo 58` and `npx expo install --fix`. It also runs
+the example with the other native packages installed from their `.tgz` files under their
+own names (`example-from-packs.js --native`): `@zcashlabs/zcash.js-native-android` on
+Android and `@zcashlabs/zcash.js-native-ios` on iOS, and the voting build below on both.
+The app finds `noBackupDirectory()` in whichever native package it has (`native.js`); an
+app imports it from the one package it installs. A bare React Native app (community CLI,
+no Expo) made from the same tarballs and checks is built for release and run too
+(`example-from-packs.js --bare`). Expo Go cannot load the native module; use a development
+build.
 
 ## Voting variant
 
@@ -77,14 +84,23 @@ npm run setup:voting   # instead of npm run setup
 npm run android        # or: npm run ios
 ```
 
-`setup:voting` installs `packages/react-native-voting` in place of `packages/react-native`
-(under the same dependency name, so the app's imports and its config plugin stay as they
-are), plus `@zcashlabs/zcash.js-voting` and `expo-secure-store`, without changing
-`package.json`. Run `npm run setup` to go back to the wallet build. The config and
+`setup:voting` installs `packages/react-native-voting` under its own name,
+`@zcashlabs/zcash.js-native-voting`, plus `@zcashlabs/zcash.js-voting` and
+`expo-secure-store`, and removes `@zcashlabs/zcash.js-native` from `node_modules` (an app has
+one native package), all without changing `package.json`. The app picks up whichever is
+installed: `app.config.js` swaps in the voting package's config plugin, and `native.js`
+loads `noBackupDirectory()` from it. Run `npm run setup` to go back to the wallet build. The config and
 lightwalletd endpoint are in `app.json` (`expo.extra.voting`). The screen needs the
 network; the voting hotkey is kept with `expo-secure-store` before the first delegation, so
 a vote resumes after a restart. The mnemonic you type is used for the eligibility check and
-the signer only, and is not stored.
+the signer only, and is not stored: it is turned into bytes, which are cleared once the
+signer token stands in for it. Going to the background stops a vote or share pass at its
+next checkpoint (Vote resumes it); once voted, the screen runs the delayed share passes
+(`trackShares`) while the app is in the foreground. A real app also runs them from a
+background task (see [Delayed share work](../../docs/api/voting.md#delayed-share-work)).
 
-CI builds and packs the voting libraries for both platforms but runs only the wallet build
-of the example on its emulator and simulator.
+CI installs the packed `@zcashlabs/zcash.js-native-voting` and `@zcashlabs/zcash.js-voting`
+under their own names (`example-from-packs.js --native voting`), builds the example for
+release on Android and iOS, and checks with Maestro (`e2e/voting.yaml`) that the voting
+screen appears after the offline checks. The rounds it lists need the network and are not
+checked there.

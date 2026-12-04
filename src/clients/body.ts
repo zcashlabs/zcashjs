@@ -1,11 +1,13 @@
 import { failure } from '../errors.js';
+import type { FetchLike, FetchLikeBody, FetchLikeResponse } from '../types.js';
 
 /** Reader over a fetch response body. Streaming bodies are read incrementally;
  * implementations without ReadableStream bodies (e.g. React Native's default fetch)
  * are read once with arrayBuffer() and delivered as a single chunk.
  */
+export type ReadResult = Awaited<ReturnType<ReturnType<FetchLikeBody['getReader']>['read']>>;
 export interface BodyReader {
-  read(): Promise<ReadableStreamReadResult<Uint8Array>>;
+  read(): Promise<ReadResult>;
   cancel(): void;
 }
 
@@ -19,7 +21,7 @@ export function streamingUnavailable() {
  * redirects natively and ignores it. Refuse a response the platform reports as redirected,
  * or whose final URL differs from the requested one, where the fetch exposes them (#303).
  */
-export function refuseRedirect(response: Response, requested: string): void {
+export function refuseRedirect(response: FetchLikeResponse, requested: string): void {
   let redirected = false;
   try {
     const final: unknown = response.url;
@@ -50,8 +52,8 @@ const SLICE = 64 * 1024;
  * A buffered body without one is held by the platform's fetch before it reaches the
  * SDK, so only a streaming fetch bounds memory against an untrusted server (#116).
  */
-export function bodyReader(response: Response, streaming: boolean, maxBytes: number): BodyReader | undefined {
-  const body = response.body as ReadableStream<Uint8Array> | null | undefined;
+export function bodyReader(response: FetchLikeResponse, streaming: boolean, maxBytes: number): BodyReader | undefined {
+  const body = response.body;
   if (body && typeof body.getReader === 'function') {
     const reader = body.getReader();
     return {
@@ -104,8 +106,8 @@ export function bodyReader(response: Response, streaming: boolean, maxBytes: num
 }
 
 /** Selected fetch: the caller's implementation, or the global one at call time. */
-export function selectFetch(supplied: typeof fetch | undefined): typeof fetch {
-  const selected = supplied ?? (globalThis as { fetch?: typeof fetch }).fetch;
+export function selectFetch(supplied: FetchLike | undefined): FetchLike {
+  const selected = supplied ?? (globalThis as { fetch?: FetchLike }).fetch;
   if (typeof selected !== 'function') {
     throw failure('RUNTIME_UNAVAILABLE', 'transport', 'configure', 'No fetch implementation is available.');
   }

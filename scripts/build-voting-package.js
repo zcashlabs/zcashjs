@@ -7,13 +7,14 @@
 // The engine is a `cargo xtask build-mobile --targets wasi --variant voting` output of the
 // committed bindings/, the same revision the SDK pins: the given output, or the one
 // buildVotingEngine() builds (or reuses from .cache/native). Its receipt is checked
-// (variant voting, that revision, engine.wasm's SHA-256) before engine/engine.wasm,
+// (variant voting, that revision, engine.wasm's SHA-256), and the engine must name none of
+// the builder's directories (#390), before engine/engine.wasm,
 // engine/build.json and the third-party notices are copied into the package.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { buildVotingEngine, checkCompanionPackages, nativeSource, verifyMobileBuild } from './build-native-wallet.js';
+import { assertNoBuildPaths, buildVotingEngine, checkCompanionPackages, nativeSource, verifyMobileBuild } from './build-native-wallet.js';
 
 const root = resolve(import.meta.dirname, '..');
 const pkg = join(root, 'packages/voting');
@@ -34,6 +35,7 @@ function buildVotingPackage(given) {
   const bytes = readFileSync(join(output, 'wasi/engine.wasm'));
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   assert.equal(sha256, receipt.artifacts['wasi/engine.wasm'], `${output}: engine.wasm checksum`);
+  assertNoBuildPaths(join(output, 'wasi/engine.wasm'));
   writeFileSync(join(pkg, 'engine/engine.wasm'), bytes);
   writeFileSync(join(pkg, 'engine/build.json'), `${JSON.stringify({
     nativeRevision: revision,
