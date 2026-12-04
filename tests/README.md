@@ -86,6 +86,12 @@ the Rust toolchain (it builds the native host library, as `test:react-native` do
 cmake, make, g++, git, ICU (`libicu-dev`) and network access; the first run clones and
 builds Hermes under `build/hermes-check/` and reuses it later.
 
+Reload safety (#279, #280) is covered by `test:hermes` (`tests/react-native/hermes/reload.js`),
+which destroys and recreates the JS runtime itself. In an app it can only be exercised in
+a Debug build: in a Release build `DevSettings.reload()` does nothing, and the example
+app's Maestro flows in CI are Release builds, so they never reload. A device check of
+reloading mid-sync or mid-vote must run a Debug build (#432).
+
 ## Voting checks
 
 `npm run test:voting` (after `npm run build`) runs `@zcashlabs/zcash.js-voting` against

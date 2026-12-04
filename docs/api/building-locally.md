@@ -186,16 +186,18 @@ Apple's list of required-reason APIs, plus any of those APIs the package's Objec
 and C++ glue names.
 Outside this repository, where `../../scripts` is missing (a copy of a package
 directory, or a Git-URL install), `prepack` skips the check and says so instead of
-failing.
+failing, unless the directory holds a `native-build.json`: native libraries are never
+packed unchecked, so it fails instead.
 
 The usage is
 `build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] [--out DIR] OUTPUT...`.
 With `--out DIR` it writes the packages, the symbols package included, to
 `DIR/react-native[-voting][-android|-ios|-symbols]` instead of `packages/`, copies `packages/react-native`'s committed files there too, and
 changes nothing in the checkout, so a read-only checkout can be packaged. It checks each
-package it writes against the checkout. `npm pack` in such a directory runs the same
-check when `DIR/../scripts` is this repository's (for example `--out build-out` at the
-repository root), and otherwise skips it as above.
+package it writes against the checkout. Each package there also gets a
+`.zcashjs-checkout` file, which is never packed, naming the checkout, so `npm pack` in it
+runs that checkout's check wherever `DIR` is. If the checkout has moved, or the file is
+gone, `prepack` fails; assemble the packages again.
 
 Each package's `README.md` is `packages/react-native`'s, with the lines that name the
 package (its name, build and platforms, and the plugin and import examples) written for
