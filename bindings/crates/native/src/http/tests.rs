@@ -611,3 +611,38 @@ fn unusable_urls_and_untrusted_servers_fail_before_dispatch() {
     });
     assert!(server.seen().is_empty());
 }
+
+/// The host's own GETs (#348): the status and body as received, a redirect returned
+/// unfollowed, no cookie stored or sent, the body limit kept, a refused URL reported.
+#[test]
+fn the_hosts_gets_keep_the_drivers_properties() {
+    let server = server(Mode::Plain);
+    let got = |url: String, max: usize| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::get(url, Duration::from_secs(10), max, move |outcome| {
+            tx.send(outcome).unwrap()
+        });
+        rx.recv_timeout(Duration::from_secs(20)).unwrap()
+    };
+    let response = got(format!("{}/bytes?n={MIB}", server.base), 8 * MIB).unwrap();
+    assert_eq!((response.status, response.body), (200, pattern(MIB, 7)));
+    let response = got(format!("{}/redirect", server.base), MIB).unwrap();
+    assert_eq!(response.status, 302);
+    assert_eq!(
+        got(format!("{}/missing", server.base), MIB).unwrap().status,
+        404
+    );
+    let error = got(format!("{}/bytes?n={MIB}", server.base), MIB - 1).unwrap_err();
+    assert!(error.message.contains("exceeds"), "{error:?}");
+    let paths: Vec<String> = server.seen().iter().map(|s| s.path.clone()).collect();
+    assert_eq!(paths, ["/bytes", "/redirect", "/missing", "/bytes"]);
+    assert!(
+        server
+            .seen()
+            .iter()
+            .all(|seen| !seen.headers.contains_key("cookie")),
+        "a cookie was sent"
+    );
+    let error = got("ftp://example.invalid/".into(), MIB).unwrap_err();
+    assert_eq!(error.phase, RoutePhase::BeforeDispatch);
+}

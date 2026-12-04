@@ -2,7 +2,8 @@
 //! wallet domain and the voting databases live. The round driver itself runs on
 //! a thread of its own (#296), and on native targets performs its own HTTP
 //! (src/http.rs, #346). Structured results are JSON; byte strings in JSON are hex.
-//! Request and response bodies the host carries are bytes, never in JSON.
+//! Request and response bodies the host carries, and the hotkey, are bytes, never in
+//! JSON (#346, #348).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -585,12 +586,49 @@ fn ready(channel: &str, requests: bool) -> bool {
 ///   progress, or, with flag 1, it queued a request for the host. At once if it already
 ///   has. The host then takes what there is, and waits again.
 ///
+/// - `voting_get(url, timeoutMs, maxBytes)` performs one GET over the engine's own HTTP
+///   (#348): the host's config, round and round-list fetches on React Native, which
+///   then, like the driver's requests, carry no cookies and never follow a redirect. It
+///   resolves with bytes, the status (u16 LE) then the body, whatever the status; a
+///   request that fails rejects with `TRANSPORT_ERROR: <why>`.
+///
 /// Returns `finish` back for other names.
 pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
     name: &str,
     args: &Args,
     finish: F,
 ) -> Result<(), F> {
+    #[cfg(not(target_family = "wasm"))]
+    if name == "voting_get" {
+        let parsed = args
+            .check(3)
+            .and_then(|()| Ok((args.str(0)?.to_owned(), args.u32(1)?, args.u32(2)?)));
+        match parsed {
+            Ok((url, timeout_ms, max_bytes)) if timeout_ms > 0 && max_bytes > 0 => {
+                crate::http::get(
+                    url,
+                    std::time::Duration::from_millis(timeout_ms.into()),
+                    max_bytes as usize,
+                    move |outcome| {
+                        finish(match outcome {
+                            Ok(response) => {
+                                let mut out = Vec::with_capacity(2 + response.body.len());
+                                out.extend_from_slice(&response.status.to_le_bytes());
+                                out.extend_from_slice(&response.body);
+                                crate::wire::ok(Value::Bytes(out))
+                            }
+                            Err(error) => {
+                                crate::wire::error(format!("TRANSPORT_ERROR: {}", error.message))
+                            }
+                        })
+                    },
+                );
+            }
+            Ok(_) => finish(crate::wire::error("INVALID_ARGUMENT")),
+            Err(code) => finish(crate::wire::error(code)),
+        }
+        return Ok(());
+    }
     if name != "voting_wait" {
         return Err(finish);
     }
@@ -683,7 +721,8 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
                 a.bytes(4)?,
             ))
         }),
-        // (source, staticConfig, dynamicConfig, roundList, nowSeconds) -> JSON [{roundId, round}] (#298)
+        // (source, staticConfig, dynamicConfig, roundList or overview, nowSeconds)
+        //   -> JSON [{roundId, round}] (#298, #348)
         "voting_open_rounds" => a.check(5).and_then(|()| {
             text(round::open_rounds_json(
                 a.str(0)?,
@@ -715,12 +754,15 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
                 a.bytes(4)?,
             ))
         }),
+        // (network) -> bytes: the 64-byte secret, then the 43-byte address (#348). Bytes,
+        // never hex in JSON, so the host can clear every copy it holds; the secret's copies
+        // here are wiped (`zeroize`), in one allocation of the result's exact size.
         "voting_hotkey_generate" => a.check(1).and_then(|()| {
             let (secret, address) = session::generate_hotkey(a.str(0)?)?;
-            Ok(Value::Str(
-                serde_json::json!({ "secret": hex::encode(secret), "address": hex::encode(address) })
-                    .to_string(),
-            ))
+            let mut out = Vec::with_capacity(secret.len() + address.len());
+            out.extend_from_slice(&secret);
+            out.extend_from_slice(&address);
+            Ok(Value::Bytes(out))
         }),
         // (channel) -> JSON {events: [RoundDriveEventView], dropped, ended} or none (#295)
         "voting_progress_next" => a

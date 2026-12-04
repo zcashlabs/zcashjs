@@ -103,7 +103,7 @@ pub async fn track_shares<R: RouteHttp>(
     };
     track_pending_shares(&voting_db, &params, &client, &|| false)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(crate::session::coded)
 }
 
 /// One ballot decision from the host: a 0-based option index, or `null` to skip.
@@ -144,6 +144,6 @@ pub fn set_ballot<R: RouteHttp>(
     )?;
     let plan = executor
         .set_ballot_intents(&intents)
-        .map_err(|e| e.to_string())?;
+        .map_err(crate::session::coded)?;
     Ok(format!("{plan:?}"))
 }

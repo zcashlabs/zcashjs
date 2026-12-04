@@ -191,6 +191,39 @@ impl RouteHttp for NativeRoute {
     }
 }
 
+/// One GET of `url` for the host (#348), on the HTTP thread, with the same properties as
+/// the driver's requests: no cookies, no redirects followed (a 3xx is returned as
+/// received), `timeout` for the whole request and a body of at most `max` bytes.
+/// `finish` gets its outcome, on the HTTP thread; it never runs on the calling thread.
+pub fn get(
+    url: String,
+    timeout: Duration,
+    max: usize,
+    finish: impl FnOnce(Result<RouteResponse, RouteError>) + Send + 'static,
+) {
+    let work = async move {
+        let route = NativeRoute::new(Net::new(1));
+        let request = RouteRequest {
+            method: Method::GET,
+            url: &url,
+            headers: &[],
+            body: Vec::new(),
+            timeout,
+            connect_timeout: None,
+            max_response_bytes: max,
+        };
+        route.execute(request, &|| {}).await
+    };
+    match runtime() {
+        Some(runtime) => {
+            runtime.spawn(async move { finish(work.await) });
+        }
+        None => finish(Err(RouteError::before_dispatch(
+            "the engine's HTTP thread is unavailable",
+        ))),
+    }
+}
+
 /// Runs `work` on the HTTP thread and waits for it; dropping the wait aborts it (as
 /// zcash_voting's own deadline does). `lost` names a task that never finished.
 async fn on_http<T: Send + 'static>(
