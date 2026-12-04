@@ -678,8 +678,14 @@ export class VotingSession {
     const wallet = await createWalletClient(endpoint, {
       network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: storageKey },
     });
-    const light = await createLightClient(endpoint, { network: 'testnet' });
-    const voting = await createVoting(wallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID });
+    let light: LightClient, voting: Voting;
+    try {
+      light = await createLightClient(endpoint, { network: 'testnet' });
+      voting = await createVoting(wallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID });
+    } catch (error) {
+      await wallet.close(); // offline, say: a retry would otherwise find the wallet still open (STORAGE_BUSY)
+      throw error;
+    }
     const session = new VotingSession(wallet, light, voting, status);
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') void session.resume();
@@ -713,9 +719,21 @@ export class VotingSession {
   private async rounds(): Promise<string[]> {
     return JSON.parse(await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`) ?? '[]') as string[];
   }
-  private async remember(roundId: string, keep: boolean) {
-    const rounds = (await this.rounds()).filter(id => id !== roundId).concat(keep ? [roundId] : []);
-    await SecureStore.setItemAsync(`voting-rounds.${WALLET_ID}`, JSON.stringify(rounds), secure);
+  private saved: Promise<void> = Promise.resolve();
+  /** Adds or removes a round, one change at a time: concurrent changes would drop each other's. */
+  private remember(roundId: string, keep: boolean) {
+    const change = this.saved.then(async () => {
+      const rounds = (await this.rounds()).filter(id => id !== roundId).concat(keep ? [roundId] : []);
+      await SecureStore.setItemAsync(`voting-rounds.${WALLET_ID}`, JSON.stringify(rounds), secure);
+    });
+    this.saved = change.catch(() => {});
+    return change;
+  }
+  /** Forgets a round that is over for this wallet, with its hotkey. */
+  private async forget(roundId: string) {
+    await this.remember(roundId, false);
+    this.hotkeys.delete(`voting-hotkey.${WALLET_ID}.${roundId}`);
+    await SecureStore.deleteItemAsync(`voting-hotkey.${WALLET_ID}.${roundId}`);
   }
 
   private progress = (event: RoundEvent) => {
@@ -738,7 +756,10 @@ export class VotingSession {
       const state = await this.light.getTreeState({ height: round.roundParams.snapshot_height, signal });
       await this.wallet.sync({ target: state.point });
       const input = { accountId: account.id, treeState: state.encoded, signal };
-      if (!(await this.voting.eligibility(roundId, input)).eligible) return this.status('Not eligible in this round');
+      if (!(await this.voting.eligibility(roundId, input)).eligible) {
+        await this.forget(roundId);                         // nothing was delegated: never resumed
+        return this.status('Not eligible in this round');
+      }
       await this.voting.setupBundles(roundId, input);
       const mnemonic = await loadMnemonic();                // signer() needs it after every app start
       let signerToken: number;
@@ -746,7 +767,7 @@ export class VotingSession {
       const report = await this.voting.advance(roundId, { hotkeySecret, signal, onProgress: this.progress,
         delegation: { accountId: account.id, signerToken, treeState: state.encoded } });
       await this.after(roundId, report);
-    } catch (error) { this.failed(error); }
+    } catch (error) { await this.failed(roundId, error); }
   }
 
   /** On start and on every return to the foreground: drive each round until it needs the voter. */
@@ -758,7 +779,7 @@ export class VotingSession {
         const report = await this.voting.advance(roundId, { hotkeySecret: await this.hotkey(roundId), signal,
           onProgress: this.progress });
         await this.after(roundId, report);
-      } catch (error) { this.failed(error); }
+      } catch (error) { await this.failed(roundId, error); }
     }
   }
 
@@ -766,8 +787,7 @@ export class VotingSession {
     switch (report.quiescence.kind) {
       case 'background_share_work_only': this.trackShares(roundId); return this.status('Vote cast');
       case 'no_work_left': case 'round_closed':
-        await this.remember(roundId, false);
-        await SecureStore.deleteItemAsync(`voting-hotkey.${WALLET_ID}.${roundId}`);
+        await this.forget(roundId);
         return this.status('Done');
       case 'needs_ballot': case 'needs_bundle_setup': case 'needs_delegation_signatures':
         return this.status('Open the ballot to finish voting');
@@ -787,10 +807,13 @@ export class VotingSession {
     void pass();
   }
 
-  private failed(error: unknown) {
+  private async failed(roundId: string, error: unknown) {
     const code = (error as { code?: string }).code;
     if (code === 'ABORTED' || code === 'CLOSED') return;          // left the foreground, or closing
-    if (code === 'NOT_ELIGIBLE') return this.status('Not eligible in this round');
+    if (code === 'NOT_ELIGIBLE') {                                // from setupBundles: nothing was delegated
+      await this.forget(roundId).catch(() => {});
+      return this.status('Not eligible in this round');
+    }
     if (code === 'TRANSPORT_ERROR') return this.status('Offline: will retry');
     this.status(`Voting failed: ${(error as Error).message}`);
   }
