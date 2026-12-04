@@ -26,6 +26,10 @@ export interface VotingOptions {
   path?: string;
   /** Scopes this wallet's voting state within the database. */
   walletId: string;
+  /**
+   * Performs every request in place of the global `fetch`. On React Native the engine performs the round
+   * driver's requests itself unless this is given; given, they go through it, on the JavaScript thread.
+   */
   fetch?: typeof fetch;
   /**
    * Cancels createVoting's own config fetches (`ABORTED`); later calls take their own signal.
@@ -185,7 +189,8 @@ export interface Voting {
   /**
    * A new voting hotkey. The engine never stores it: store `secret` (like a mnemonic) per wallet and round
    * before its first use, and load it on every later run. A hotkey made again for a round already started
-   * cannot vote with the weight delegated to the first.
+   * cannot vote with the weight delegated to the first. `secret` is the only copy left: clear it with
+   * `fill(0)` once stored.
    */
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
   /**
