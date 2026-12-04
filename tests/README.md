@@ -91,6 +91,14 @@ It builds the host and WASI voting engines from `bindings/` on first use, so it 
 Rust toolchain and a C compiler, plus Firefox and a compatible geckodriver on PATH (or
 `GECKODRIVER`). The unit tests in `tests/voting/*.test.js` run with `npm test`.
 
+`test:voting` also runs the guide's copyable React Native modules
+(`tests/react-native/guide-modules.check.js`): `MobileWallet` from
+`docs/api/react-native-wallet.md`, `VotingSession` from `docs/api/voting.md` and
+`ForegroundWallet` from `docs/api/platforms.md`, compiled from the markdown and run offline
+on the host voting library, with stand-ins for the Expo modules and `AppState`. With
+`ZCASHJS_GUIDE_LIVE=1` it also restores and creates a `MobileWallet` account on testnet
+through `testnet.zec.rocks` and syncs both to the tip; no funds are needed.
+
 Those checks stop where the round needs the wallet's notes (`needs_bundle_setup`): the rest
 of the pipeline needs notes at a snapshot, a PIR fleet over the chain's nullifiers and a vote
 chain. Without them, `cargo test --release -p zcashjs-bindings-voting --test proofs` (in

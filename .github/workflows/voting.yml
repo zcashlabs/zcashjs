@@ -3,13 +3,14 @@ name: Voting
 # @zcashlabs/zcash.js-voting end to end on every platform's engine: the React Native
 # build against the voting host library, Node against the WASI voting engine, and
 # headless Firefox against the same engine in workers with OPFS.
+# Docs changes are skipped, except the pages whose modules guide-modules.check.js runs.
 on:
   push:
     branches: [main]
-    paths-ignore: ['docs/**']
+    paths: ['**', '!docs/**', 'docs/api/react-native-wallet.md', 'docs/api/voting.md', 'docs/api/platforms.md']
   pull_request:
     branches: [main]
-    paths-ignore: ['docs/**']
+    paths: ['**', '!docs/**', 'docs/api/react-native-wallet.md', 'docs/api/voting.md', 'docs/api/platforms.md']
   workflow_dispatch:
 
 permissions:

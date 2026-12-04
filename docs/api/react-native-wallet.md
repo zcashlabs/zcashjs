@@ -97,7 +97,11 @@ ID, Touch ID or a fingerprint:
   `getItemAsync` resolves `null` from then on. The mnemonic is not lost, since the user
   has its written backup, but the app must ask for it again and store it again (the
   module below does this with `relinkMnemonic`, which checks the phrase against the
-  account first).
+  account first). Delete the old item before storing the phrase again: iOS keeps the
+  invalidated item, so expo-secure-store's write gets `errSecDuplicateItem` from
+  `SecItemAdd` and falls back to `SecItemUpdate`, which needs the biometrics the item no
+  longer accepts. (This
+  failure has not been reproduced on a device; deleting first avoids it either way.)
 - A cancelled or failed prompt rejects `getItemAsync`. That is the user's answer, not
   damaged storage: leave the item in place.
 - `SecureStore.canUseBiometricAuthentication()` is `false` when the device has no
@@ -111,7 +115,11 @@ background sync or share pass opens the wallet with the key alone and never sign
 mnemonic can use the stricter `WHEN_UNLOCKED_THIS_DEVICE_ONLY`, because it is only read
 in the foreground, when the user is about to sign.
 
-Test on a device: simulators and emulators do not require biometric authentication.
+Simulators and emulators can test the prompts. On the iOS Simulator, turn on Features >
+Face ID (or Touch ID) > Enrolled, then answer a prompt with Matching or Non-matching Face.
+On an Android emulator, enroll a fingerprint in the emulator's Settings, and touch the sensor from
+the emulator's Extended controls > Fingerprint (or `adb -e emu finger touch 1`). Check the
+behavior after a biometric change on a device too.
 
 ### Restore the signer on each launch
 
@@ -171,24 +179,30 @@ A complete wallet module for an Expo app, on testnet. It opens the wallet with t
 stored key, creates or restores the account, attaches its signer, follows sync with
 `watchSync`, shows a receive address, sends, and closes the wallet when the app goes to
 the background, opening it again on return. Errors are handled by `code`. The UI renders
-each `WalletState` it reports and calls the public methods.
+each `WalletState` it reports and calls the public methods. The app constructs it with
+the directory to keep the wallet in: `noBackupDirectory()` from the native package it
+installed (`@zcashlabs/zcash.js-native`, or `@zcashlabs/zcash.js-native-voting` in an app
+that votes; see [Platforms](platforms.md#react-native)).
 
 ```ts
 import {
   accountIndex, createLightClient, createWalletClient, downloadProvingParameters, formatZec,
   isZcashError, nativeProving, parseZec, resolveBirthday,
 } from '@zcashlabs/zcash.js';
-import type { AccountRecord, CreatedAccount, MemorySigner, SignerBinding, SyncStatus, WalletClient } from '@zcashlabs/zcash.js';
-import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
+import type {
+  AccountRecord, CreatedAccount, LightClient, MemorySigner, SignerBinding, SyncStatus, WalletClient,
+} from '@zcashlabs/zcash.js';
 
 // In the app: `import * as SecureStore from 'expo-secure-store'`, `import * as Crypto from 'expo-crypto'`,
-// `import { Directory } from 'expo-file-system'`, `import { fetch as expoFetch } from 'expo/fetch'`,
+// `import { Directory } from 'expo-file-system'` (on Expo SDK 53: from 'expo-file-system/next'),
+// `import { fetch as expoFetch } from 'expo/fetch'`,
 // `import { AppState } from 'react-native'`, `import { entropyToMnemonic } from '@scure/bip39'` and
 // `import { wordlist } from '@scure/bip39/wordlists/english.js'`. Hermes provides TextEncoder.
 interface SecureStoreOptions { keychainAccessible?: number; requireAuthentication?: boolean; authenticationPrompt?: string }
 declare const SecureStore: {
   getItemAsync(key: string, options?: SecureStoreOptions): Promise<string | null>;
   setItemAsync(key: string, value: string, options?: SecureStoreOptions): Promise<void>;
+  deleteItemAsync(key: string, options?: SecureStoreOptions): Promise<void>;
   canUseBiometricAuthentication(): boolean;
   AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: number;
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: number;
@@ -217,7 +231,6 @@ const mnemonicOptions = (): SecureStoreOptions => ({
 const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16));
 const appError = (code: string, message: string) => Object.assign(Error(message), { code });
-const paths = () => ({ wallet: `${noBackupDirectory()}/wallet`, params: `${noBackupDirectory()}/zcash-params` });
 
 export type WalletState =
   | { kind: 'opening' | 'closed' | 'needs-account' }
@@ -234,6 +247,21 @@ export type SendResult =
 async function withBytes<T>(phrase: string, use: (mnemonic: Uint8Array) => Promise<T>): Promise<T> {
   const mnemonic = new TextEncoder().encode(phrase);
   try { return await use(mnemonic); } finally { mnemonic.fill(0); }
+}
+
+/**
+ * Stores the phrase behind biometrics. The old item goes first: after a biometric change iOS
+ * keeps it but cannot update it, so writing over it would fail.
+ */
+async function storeMnemonic(phrase: string) {
+  await SecureStore.deleteItemAsync(MNEMONIC);
+  await SecureStore.setItemAsync(MNEMONIC, phrase, mnemonicOptions());
+}
+
+/** Roughly the height at `date`: blocks come every 75 s; a day and 10% early, to be safe. */
+async function heightAt(light: LightClient, date: Date) {
+  const { height } = await light.getTip();
+  return Math.max(1, height - Math.ceil(Math.max(0, Date.now() - date.getTime()) / 75_000 * 1.1) - 1152);
 }
 
 /** The stored key, or a new one. A wallet directory without its key cannot be opened: it is removed. */
@@ -255,7 +283,12 @@ export class MobileWallet {
   private watching: Promise<void> = Promise.resolve();
   private queue: Promise<void> = Promise.resolve();
   private subscription: { remove(): void } | null = null;
-  constructor(private readonly report: (state: WalletState) => void) {}
+  /** `directory`: `noBackupDirectory()`, from the native package the app installed. */
+  constructor(private readonly directory: string, private readonly report: (state: WalletState) => void) {}
+
+  private paths() {
+    return { wallet: `${this.directory}/wallet`, params: `${this.directory}/zcash-params` };
+  }
 
   /** Opens the wallet, then closes it in the background and reopens it in the foreground. */
   start() {
@@ -283,7 +316,7 @@ export class MobileWallet {
     if (this.wallet) return;
     this.report({ kind: 'opening' });
     this.foreground = new AbortController();
-    const { wallet: path, params } = paths();
+    const { wallet: path, params } = this.paths();
     const key = await storageKey(path);
     let wallet: WalletClient;
     try {
@@ -320,7 +353,9 @@ export class MobileWallet {
     this.watching = (async () => {
       try {
         for await (const status of wallet.watchSync({ signal })) {
-          this.report({ kind: status.targetReached ? 'synced' : 'syncing', status }); // lastError: retried by the watcher
+          // Sends need the tip scanned and every transaction enhanced; the watcher finishes enhancing on a later poll.
+          const synced = status.targetReached && status.enhancement.actionable === 0;
+          this.report({ kind: synced ? 'synced' : 'syncing', status }); // lastError: retried by the watcher
         }
       } catch (error) { if (!signal.aborted) this.failed(error); } // a terminal error; the next foreground retries
     })();
@@ -342,12 +377,15 @@ export class MobileWallet {
     return true;
   }
 
-  /** An existing account, from its phrase. A first-use height scans less than a full scan. */
-  async restoreAccount(phrase: string, firstScanHeight?: number) {
+  /**
+   * An existing account, from its phrase, scanned from the height it was first used at, or from
+   * a date shortly before that. Scanning starts there: the earlier, the more to download.
+   */
+  async restoreAccount(phrase: string, from: { height: number } | { date: Date }) {
     const wallet = this.opened();
-    const birthday = firstScanHeight === undefined ? 'fullScan' as const : await resolveBirthday({
-      light: await createLightClient(ENDPOINT, { network: NETWORK }), firstScanHeight,
-    });
+    const light = await createLightClient(ENDPOINT, { network: NETWORK });
+    const firstScanHeight = 'height' in from ? from.height : await heightAt(light, from.date);
+    const birthday = await resolveBirthday({ light, firstScanHeight });
     const created = await withBytes(phrase, mnemonic =>
       wallet.accounts.import({ mnemonic, accountIndex: accountIndex(0), birthday })); // INVALID_MNEMONIC: ask again
     await this.adopt(wallet, phrase, created);
@@ -359,7 +397,7 @@ export class MobileWallet {
     this.account = account;
     this.follow(wallet);
     // Last: if storing fails, the account still exists and the next send asks for the phrase.
-    await SecureStore.setItemAsync(MNEMONIC, phrase, mnemonicOptions());
+    await storeMnemonic(phrase);
   }
 
   private async bind(wallet: WalletClient, account: AccountRecord, signer: MemorySigner) {
@@ -400,7 +438,7 @@ export class MobileWallet {
     const signer = await withBytes(phrase, mnemonic =>
       wallet.accounts.restoreSigner({ accountId: account.id, mnemonic })); // ACCOUNT_KEY_MISMATCH: not this wallet's
     if (this.signer) await signer.dispose(); else await this.hold(wallet, this.bind(wallet, account, signer));
-    await SecureStore.setItemAsync(MNEMONIC, phrase, mnemonicOptions());
+    await storeMnemonic(phrase);
   }
 
   /** The address to show for receiving: the current one, or a new one the first time. */
@@ -426,7 +464,7 @@ export class MobileWallet {
     if (!account) throw Error('The wallet has no account');
     const signal = this.foreground.signal;
     try {
-      await downloadProvingParameters({ directory: paths().params, fetch: expoFetch, signal }); // skips valid files
+      await downloadProvingParameters({ directory: this.paths().params, fetch: expoFetch, signal }); // skips valid files
       await this.signing(wallet, account);
       const pending = await wallet.send({ accountId: account.id, to, amount: parseZec(zec), idempotencyKey: requestId, signal });
       const confirmed = await pending.wait({ confirmations: 1, timeoutMs: 900_000, signal }); // watchSync keeps scanning
@@ -457,6 +495,28 @@ export class MobileWallet {
 The module keeps its secrets as [above](#secrets): the storage key is read on every open,
 in the foreground or in a background task, and never needs a prompt; the mnemonic is
 read only to sign, behind biometrics, and its bytes are cleared after each call.
+
+The module runs in this repository's tests, against the native library in a simulated
+React Native environment, with stand-ins for the Expo modules and `AppState`
+(`tests/react-native/guide-modules.check.js`): offline, and on request against testnet,
+where it restores and creates accounts, syncs them and has a send refused for lack of
+funds. It has not been run in an app on a device.
+
+It reports `synced` once the tip is scanned and every transaction found is enhanced, the
+state a send needs: before that, `send` fails with `SYNC_REQUIRED`. Enhancement left
+pending at the tip finishes with a later block.
+
+### Restoring an account
+
+`restoreAccount` takes the height the account was first used at, or a date shortly before
+it, and has no default. Without one the wallet would scan the whole chain
+(`'fullScan'`), about 15 GB of download (see
+[data and battery for the first sync](platforms.md#data-and-battery-for-the-first-sync)).
+Ask the user when they made the wallet; a month and year is enough. A date a little early
+only costs a longer scan, one too late misses what the account received before it. A date
+before mid-2022 still means gigabytes: before restoring from one, check the connection
+(`isConnectionExpensive` from `@react-native-community/netinfo` is `true` on cellular data
+and metered Wi-Fi) and offer to wait for Wi-Fi.
 
 ### Foreground and background
 

@@ -616,14 +616,17 @@ On React Native:
   either way. On Android, a foreground service with a visible notification keeps the
   process running while a long vote is proved, if the app wants voting to continue in
   the background. Otherwise ask the voter to keep the app open until the vote is cast.
-- **Shares while backgrounded.** Schedule a background task: `BGTaskScheduler`
-  (`BGAppRefreshTask`) on iOS and `WorkManager` periodic work on Android, for example
-  through Expo's `expo-background-task`. The system picks when it runs (on Android at
-  most every 15 minutes, on iOS when it sees fit), which suits work that only has to
-  happen before the round ends. In the task, open the wallet and voting, call
-  `trackShares` for each round with shares pending, and close both. The task gets about
-  30 seconds, which is usually enough for a pass. If shares are still pending near `voteEndTime`, a
-  local notification asking the voter to open the app is the reliable fallback.
+- **Shares while backgrounded.** Schedule a background task: `BGTaskScheduler` on iOS and
+  `WorkManager` periodic work on Android, for example through Expo's
+  `expo-background-task`, which submits a `BGProcessingTaskRequest` on iOS (see
+  [background passes](platforms.md#background-passes-expo-background-task)). The system
+  picks when it runs (on Android at most every 15 minutes, on iOS when it sees fit), which
+  suits work that only has to happen before the round ends. In the task, open the wallet
+  and voting, call `trackShares` for each round with shares pending, and close both. iOS
+  decides how long the task may run and can end it at any time, so give the pass a time
+  limit through its `signal`; an unfinished pass continues in the next one. If shares are
+  still pending near `voteEndTime`, a local notification asking the voter to open the app
+  is the reliable fallback.
 
 Proving is not suited to background tasks: keep it in the foreground.
 
@@ -789,7 +792,9 @@ export class VotingSession {
 bytes, for example `new TextEncoder().encode(await SecureStore.getItemAsync('mnemonic') ?? '')`
 after asking the voter to unlock it; the session clears the bytes after `signer()`. In a background task (see
 [Delayed share work](#delayed-share-work)), open the wallet and voting the same way, call
-`trackShares` for each stored round, and close both.
+`trackShares` for each stored round, and close both. `VotingSession` runs in this
+repository's tests, offline, against the voting build of the native library in a simulated
+React Native environment (`tests/react-native/guide-modules.check.js`).
 
 ## Errors
 
@@ -821,6 +826,14 @@ keeps the engine's code as `error.engineCode`, for diagnostics only.
 
 `signer()` runs on the wallet's key authority, so it can also reject with the wallet's
 own codes (see [Errors and cleanup](errors-lifecycle.md)).
+
+A native panic is reported differently by the two APIs on React Native. A voting call
+rejects with `RUNTIME_PANIC`, then calls on that runtime with `DOMAIN_INVALID`. A wallet
+call rejects with `RUNTIME_UNAVAILABLE` (recovery `reopen`), then calls on the wallet with
+`WORKER_CRASHED` or `CLOSED` (see
+[native panics on React Native](errors-lifecycle.md#native-panics-on-react-native)). An
+app that votes handles both sets the same way: close voting and the wallet, then open both
+again.
 
 Known limitation: a wallet running on a different engine from `options.engine` is not
 detected.
