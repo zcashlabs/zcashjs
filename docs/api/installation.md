@@ -84,6 +84,21 @@ a peer dependency, so installing one from `next` and the other without a tag con
 `@zcashlabs/zcash.js-native` covers both platforms; single-platform packages and voting
 builds are listed in [platforms](platforms.md#react-native). Install one per platform.
 
+The native packages are optional peer dependencies of `@zcashlabs/zcash.js`: install the
+one you use directly, as above. The SDK's React Native build `require`s all six and skips
+the missing ones, so Metro must allow optional dependencies. Expo's Metro config does. In
+a bare React Native app whose preset does not, set it in `metro.config.js`:
+
+```js
+const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
+module.exports = mergeConfig(getDefaultConfig(__dirname), {
+  resolver: { allowOptionalDependencies: true },
+});
+```
+
+CI tests Expo SDK 53 (React Native 0.79) and Expo SDK 58 (React Native 0.88) on an
+Android emulator and an iOS simulator; see [tested versions](platforms.md#react-native).
+
 The React Native build runs the Zakura core as a native library instead of
 WebAssembly, so it needs the New Architecture: React Native 0.79+, or Expo SDK 53+.
 Storage and proving paths are absolute file paths, not `file://` URIs. Wallet storage is `native-filesystem`,

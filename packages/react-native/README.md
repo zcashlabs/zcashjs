@@ -47,6 +47,20 @@ The packages share one version, and this package pins `@zcashlabs/zcash.js` to i
 - iOS 15.1 or newer; Android API 24 or newer on a 64-bit device (`arm64-v8a` or `x86_64`).
 - With Expo: SDK 53 or newer (React Native 0.79) and a development build. SDK 52 ships React Native 0.76.
   Expo Go cannot load native modules.
+- Metro with `allowOptionalDependencies` on. The native packages are optional peer dependencies of
+  `@zcashlabs/zcash.js`, whose React Native build `require`s all six and skips the missing ones. Expo's Metro
+  config has it on; in a bare React Native app whose preset does not, set it in `metro.config.js`:
+
+  ```js
+  const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
+  module.exports = mergeConfig(getDefaultConfig(__dirname), {
+    resolver: { allowOptionalDependencies: true },
+  });
+  ```
+
+Tested: CI runs the repository's Expo example on an Android API 34 emulator and an iOS simulator with Expo SDK
+53 (React Native 0.79) and Expo SDK 58 (React Native 0.88). Versions in between, bare React Native apps and
+physical devices are not tested.
 
 ## Expo
 
@@ -73,7 +87,8 @@ Storage and proving parameters live in app directories, given as absolute paths 
 out of the documents directory, which iOS and Android back up: `noBackupDirectory()` returns a directory the
 OS keeps but never backs up (`Library/Application Support/zcash.js`, excluded with
 `NSURLIsExcludedFromBackupKey`, on iOS; `zcash.js` in `noBackupFilesDir` on Android). A wallet is then not
-restored onto a new device; the app recovers the account from its mnemonic instead.
+restored onto a new device; the app recovers the account from its mnemonic instead, which brings back funds and
+mined history but not the operation journal or payments still in progress.
 
 ```js
 import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
