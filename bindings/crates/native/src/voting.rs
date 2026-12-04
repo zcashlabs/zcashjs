@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::wire::{Args, Value};
 use zcashjs_bindings_voting::zcash_voting::{
@@ -55,12 +56,16 @@ thread_local! {
 /// rollback journal in plaintext. Later calls on those handles get STALE_HANDLE.
 ///
 /// Drivers still running on those databases are cancelled first, and this waits for
-/// them to end: none may write after the wallet's keys are gone.
-pub fn close_for_wallet(generation: u32) {
+/// them to end until `deadline` (#350). A driver still running then (one mid-proof
+/// cannot stop until the proof ends) is detached: its outcome is dropped when it ends,
+/// and it cannot write after the wallet's keys are gone, because closing the wallet
+/// revokes them (`vfs::forget`), which fails every later read, write and open of the
+/// encrypted files (#296, #297). The wallet is then closed and can be reopened at once.
+pub fn close_for_wallet(generation: u32, deadline: Instant) {
     let handles = BOUND
         .with(|b| b.borrow_mut().remove(&generation))
         .unwrap_or_default();
-    stop_drives(&handles);
+    stop_drives(&handles, deadline);
     for handle in handles {
         let _ = session::close(handle);
     }
@@ -74,7 +79,9 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
             let generation = a.opt_u32(2)?;
             let target = crate::storage::voting_database(generation, a.str(0)?)?;
             let handle = session::open(&target.open_as, a.str(1)?)?;
-            if let Err(error) = crate::storage::voting_sealed(&target) {
+            if let Err(error) = crate::storage::voting_sealed(&target).and_then(|()| {
+                crate::storage::configure_voting(&target, &session::database(handle)?.conn())
+            }) {
                 let _ = session::close(handle);
                 return Err(error);
             }
@@ -85,7 +92,7 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
         }),
         "voting_close" => a.check(1).and_then(|()| {
             let handle = a.u32(0)?;
-            stop_drives(&[handle]);
+            stop_drives(&[handle], Instant::now() + STOP_WAIT);
             session::close(handle).map(|()| Value::None)
         }),
         // (database, network, source, staticConfig, dynamicConfig, roundId, roundResponse, roundName)
@@ -178,14 +185,23 @@ struct Delegation {
 /// the host takes it with `voting_advance_result`.
 struct Drive {
     owner: std::thread::ThreadId,
+    /// The session that started it (#350), whose close cancels it.
+    session: u64,
     database: u32,
     control: ChainSubmissionControl,
     outcome: Option<Outcome>,
+    /// Nobody will take the outcome (its database closed, or its session): the run
+    /// removes the drive when it ends instead of keeping the outcome.
+    detached: bool,
 }
 
 static DRIVES: Mutex<BTreeMap<String, Drive>> = Mutex::new(BTreeMap::new());
 /// Signalled whenever a driver ends.
 static ENDED: Condvar = Condvar::new();
+/// The longest closing a voting database or its wallet waits for its drivers to stop,
+/// well inside the 30 s a reopen waits for a destroyed runtime (`storage::DRAIN_WAIT`),
+/// so the wallet reopens after a reload even when a driver is mid-proof (#350).
+pub const STOP_WAIT: Duration = Duration::from_secs(10);
 /// Running drivers plus outcomes not yet taken.
 const MAX_DRIVES: usize = 64;
 /// The driver's stack: proving orchestration and SQLite need more than the default.
@@ -210,7 +226,8 @@ impl Drop for Run {
         let mut drives = drives();
         // Under DRIVES, so a concurrent `voting_cancel` cannot reopen the channel.
         route::close(&self.channel);
-        if self.started {
+        let detached = drives.get(&self.channel).is_some_and(|d| d.detached);
+        if self.started && !detached {
             let outcome = self
                 .outcome
                 .take()
@@ -220,6 +237,10 @@ impl Drop for Run {
             }
         } else {
             drives.remove(&self.channel);
+            if detached {
+                // Its progress events too: nobody is left to take them.
+                let _ = progress::take(&self.channel);
+            }
         }
         drop(drives);
         ENDED.notify_all();
@@ -227,11 +248,15 @@ impl Drop for Run {
 }
 
 /// Cancels the drivers started on this owner thread over `handles`, and waits for
-/// them to end.
-fn stop_drives(handles: &[u32]) {
+/// them to end until `deadline`. Those still running then are detached (#350): their
+/// outcomes are dropped when they end.
+fn stop_drives(handles: &[u32], deadline: Instant) {
     let owner = std::thread::current().id();
     let ours = |drive: &Drive| {
-        drive.owner == owner && handles.contains(&drive.database) && drive.outcome.is_none()
+        drive.owner == owner
+            && handles.contains(&drive.database)
+            && drive.outcome.is_none()
+            && !drive.detached
     };
     let mut drives = drives();
     for (channel, drive) in drives.iter() {
@@ -241,7 +266,39 @@ fn stop_drives(handles: &[u32]) {
         }
     }
     while drives.values().any(ours) {
-        drives = ENDED.wait(drives).unwrap_or_else(|p| p.into_inner());
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            drives
+                .values_mut()
+                .filter(|drive| ours(drive))
+                .for_each(|drive| drive.detached = true);
+            break;
+        }
+        drives = ENDED
+            .wait_timeout(drives, left)
+            .unwrap_or_else(|p| p.into_inner())
+            .0;
+    }
+}
+
+/// Cancels the drivers `session` started and forgets their outcomes (#350): after a
+/// reload no JavaScript is left to take them. Running ones are detached and end on
+/// their own, at their next checkpoint.
+pub fn release_session(session: u64) {
+    let mut drives = drives();
+    let mut ended = Vec::new();
+    for (channel, drive) in drives.iter_mut().filter(|(_, d)| d.session == session) {
+        if drive.outcome.is_some() {
+            ended.push(channel.clone());
+        } else {
+            drive.detached = true;
+            drive.control.cancel();
+            route::cancel(channel);
+        }
+    }
+    for channel in ended {
+        drives.remove(&channel);
+        let _ = progress::take(&channel);
     }
 }
 
@@ -249,6 +306,11 @@ fn stop_drives(handles: &[u32]) {
 /// it (or its outcome is not yet taken). The run frees the channel if it drops unstarted.
 fn reserve(channel: &str, database: u32, control: &ChainSubmissionControl) -> Result<Run, String> {
     let mut drives = drives();
+    // Under DRIVES, so `release_session` finds every drive it allowed.
+    let session = crate::session::current();
+    if !crate::session::is_open(session) {
+        return Err("CLOSED".into());
+    }
     if drives.contains_key(channel) {
         return Err("INVALID_ARGUMENT".into());
     }
@@ -259,9 +321,11 @@ fn reserve(channel: &str, database: u32, control: &ChainSubmissionControl) -> Re
         channel.to_string(),
         Drive {
             owner: std::thread::current().id(),
+            session,
             database,
             control: control.clone(),
             outcome: None,
+            detached: false,
         },
     );
     Ok(Run {
@@ -486,9 +550,20 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
         "voting_round_attest" => a.check(5).and_then(|()| {
             text(zcashjs_bindings_voting::builder::attest_round(a.str(0)?, a.bytes(1)?, a.str(2)?, a.str(3)?, a.bytes(4)?))
         }),
+        // {address, secret}: built in one exact allocation, the secret wiped (#349).
         "voting_hotkey_generate" => a.check(1).and_then(|()| {
             let (secret, address) = session::generate_hotkey(a.str(0)?)?;
-            Ok(Value::Str(serde_json::json!({ "secret": hex::encode(secret), "address": hex::encode(address) }).to_string()))
+            let secret = zeroize::Zeroizing::new(secret);
+            let mut json = String::with_capacity(2 * (address.len() + secret.len()) + 26);
+            json.push_str("{\"address\":\"");
+            json.push_str(&hex::encode(address));
+            json.push_str("\",\"secret\":\"");
+            for b in secret.iter() {
+                json.push(char::from(b"0123456789abcdef"[usize::from(b >> 4)]));
+                json.push(char::from(b"0123456789abcdef"[usize::from(b & 15)]));
+            }
+            json.push_str("\"}");
+            Ok(Value::Str(json))
         }),
         // (channel) -> JSON {events: [RoundDriveEventView], dropped, ended} or none (#295)
         "voting_progress_next" => a.check(1).and_then(|()| Ok(progress::take(a.str(0)?).map_or(Value::None, Value::Str))),
@@ -523,4 +598,92 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
         _ => return None,
     };
     Some(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// A driver on `channel` over `database` that runs until the sender drops, as one
+    /// mid-proof runs until its proof ends whatever cancels it.
+    fn stuck(channel: &str, database: u32) -> (mpsc::Sender<()>, ChainSubmissionControl) {
+        let (tx, rx) = mpsc::channel::<()>();
+        let control = ChainSubmissionControl::new(1);
+        let run = reserve(channel, database, &control).unwrap();
+        start(run, move || {
+            let _ = rx.recv();
+            Ok(Value::None)
+        })
+        .unwrap();
+        (tx, control)
+    }
+
+    fn until(condition: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            assert!(Instant::now() < deadline, "condition not reached");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_stuck_driver_is_detached_once_the_wait_is_over() {
+        let (release, control) = stuck("test-stuck", 9001);
+        let started = Instant::now();
+        stop_drives(&[9001], Instant::now() + Duration::from_millis(100));
+        // The close goes on (and the wallet can reopen) while the driver still runs.
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(control.is_cancelled());
+        assert!(drives()["test-stuck"].detached);
+        assert_eq!(advance_result("test-stuck"), Ok(Value::None));
+        // When it ends, its outcome is dropped and the channel is free again.
+        drop(release);
+        until(|| !drives().contains_key("test-stuck"));
+        assert_eq!(advance_result("test-stuck"), Err("STALE_HANDLE".into()));
+        let (release, _) = stuck("test-stuck", 9001);
+        drop(release);
+        until(|| drives().get("test-stuck").is_some_and(|d| d.outcome.is_some()));
+        assert_eq!(advance_result("test-stuck"), Ok(Value::None));
+    }
+
+    #[test]
+    fn a_driver_that_stops_in_time_keeps_its_outcome() {
+        let (release, _) = stuck("test-prompt", 9002);
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(release);
+        });
+        stop_drives(&[9002], Instant::now() + Duration::from_secs(5));
+        stopper.join().unwrap();
+        assert!(!drives()["test-prompt"].detached);
+        assert_eq!(advance_result("test-prompt"), Ok(Value::None));
+    }
+
+    #[test]
+    fn closing_a_session_cancels_its_drivers_and_drops_their_outcomes() {
+        let session = crate::session::open().unwrap();
+        let (release, control) = crate::session::enter(session, || {
+            let (done, _) = stuck("test-session-ended", 9003);
+            drop(done);
+            stuck("test-session-running", 9003)
+        });
+        let (theirs, _) = stuck("test-session-other", 9003);
+        until(|| drives().get("test-session-ended").is_some_and(|d| d.outcome.is_some()));
+        crate::session::close(session);
+        assert!(!drives().contains_key("test-session-ended"));
+        assert!(control.is_cancelled());
+        assert!(drives()["test-session-running"].detached);
+        assert!(!drives()["test-session-other"].detached);
+        drop(release);
+        until(|| !drives().contains_key("test-session-running"));
+        // A closed session starts no driver.
+        let refused = crate::session::enter(session, || {
+            reserve("test-session-late", 9003, &ChainSubmissionControl::new(1)).err()
+        });
+        assert_eq!(refused, Some("CLOSED".into()));
+        drop(theirs);
+        until(|| drives().get("test-session-other").is_some_and(|d| d.outcome.is_some()));
+        assert_eq!(advance_result("test-session-other"), Ok(Value::None));
+    }
 }

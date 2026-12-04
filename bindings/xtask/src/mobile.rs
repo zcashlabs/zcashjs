@@ -244,6 +244,14 @@ pub fn build(
                     if elf_build_id(&fs::read(output.join(&shipped))?).as_ref() != Some(&build_id) {
                         return Err(format!("{shipped} lost the build-id of {unstripped}").into());
                     }
+                    check_wiping_free(
+                        &run,
+                        root,
+                        &bin.join("llvm-objdump"),
+                        &output.join(&shipped),
+                        "zb_buffer_free",
+                    )
+                    .map_err(|error| format!("{shipped}: {error}"))?;
                     record(&mut artifacts, shipped.clone(), &output.join(&shipped))?;
                     symbols[&unstripped] = json!({
                         "sha256": sha(&output.join(&unstripped))?,
@@ -280,6 +288,14 @@ pub fn build(
                         &built(Some(triple), "libzcashjs_bindings_native.a"),
                         &library,
                     )?;
+                    check_wiping_free(
+                        &run,
+                        root,
+                        &llvm_tool(&run, root, "llvm-objdump", "LLVM_OBJDUMP")?,
+                        &library,
+                        "_zb_buffer_free",
+                    )
+                    .map_err(|error| format!("{}: {error}", library.display()))?;
                     libraries.push((triple, library));
                 }
                 // The device library as cargo built it, before the prelink: the objects
@@ -531,7 +547,12 @@ pub fn prelink_apple(
 /// The active toolchain's llvm-objcopy (`rustup component add llvm-tools`), on rustc's
 /// own LLVM, or `LLVM_OBJCOPY`.
 fn llvm_objcopy(run: &Runner, root: &Path) -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("LLVM_OBJCOPY") {
+    llvm_tool(run, root, "llvm-objcopy", "LLVM_OBJCOPY")
+}
+
+/// `tool` from the active toolchain's llvm-tools, or the path in `$variable`.
+fn llvm_tool(run: &Runner, root: &Path, tool: &str, variable: &str) -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os(variable) {
         return Ok(PathBuf::from(path));
     }
     let sysroot = run.capture(root, "rustc", &["--print", "sysroot"])?;
@@ -540,19 +561,79 @@ fn llvm_objcopy(run: &Runner, root: &Path) -> Result<PathBuf> {
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
         .ok_or("unexpected rustc -vV: no host line")?;
-    let tool = Path::new(sysroot.trim())
+    let path = Path::new(sysroot.trim())
         .join("lib/rustlib")
         .join(host.trim())
-        .join("bin/llvm-objcopy");
-    if tool.exists() {
-        Ok(tool)
+        .join("bin")
+        .join(tool);
+    if path.exists() {
+        Ok(path)
     } else {
         Err(format!(
-            "{} not found: run `rustup component add llvm-tools`, or set LLVM_OBJCOPY",
-            tool.display()
+            "{} not found: run `rustup component add llvm-tools`, or set {variable}",
+            path.display()
         )
         .into())
     }
+}
+
+/// Disassembles `symbol` (`zb_buffer_free`) in `library` and checks it still wipes the
+/// buffer before freeing it (#349): an optimizer that drops the wipe leaves a bare free.
+fn check_wiping_free(
+    run: &Runner,
+    root: &Path,
+    objdump: &Path,
+    library: &Path,
+    symbol: &str,
+) -> Result<()> {
+    let disassembly = run.capture(
+        root,
+        text(objdump),
+        &[
+            &format!("--disassemble-symbols={symbol}"),
+            "--no-show-raw-insn",
+            text(library),
+        ],
+    )?;
+    check_wipe(&disassembly).map_err(Into::into)
+}
+
+/// Checks `llvm-objdump --disassemble-symbols=zb_buffer_free` output (arm64 or x86_64):
+/// the function stores zero bytes, `zeroize`'s volatile writes, and is not only the
+/// null checks and a tail call to `free` it compiles to when they are optimized away.
+pub fn check_wipe(disassembly: &str) -> std::result::Result<(), String> {
+    let instructions: Vec<String> = disassembly
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(address, _)| {
+            let address = address.trim();
+            !address.is_empty() && address.chars().all(|c| c.is_ascii_hexdigit())
+        })
+        .map(|(_, instruction)| instruction.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|instruction| !instruction.is_empty())
+        .collect();
+    if instructions.is_empty() {
+        return Err("has no zb_buffer_free to disassemble".into());
+    }
+    let zeroing = |i: &String| {
+        // arm64: a store of the zero register; x86_64: a store of an immediate 0.
+        ["strb wzr,", "sturb wzr,", "str wzr,", "str xzr,", "stp xzr, xzr,"]
+            .iter()
+            .any(|op| i.starts_with(op))
+            || ["movb $0x0, ", "movw $0x0, ", "movl $0x0, ", "movq $0x0, "]
+                .iter()
+                .any(|op| i.starts_with(op) && i.contains('('))
+            || i.contains("memset")
+            || i.contains("bzero")
+    };
+    if !instructions.iter().any(zeroing) {
+        return Err(format!(
+            "zb_buffer_free frees without wiping ({} instructions, no zero store): the \
+             optimizer removed the wipe of secret results (#349)",
+            instructions.len()
+        ));
+    }
+    Ok(())
 }
 
 /// The GNU build-id (NT_GNU_BUILD_ID) of a 64-bit little-endian ELF file, as lowercase

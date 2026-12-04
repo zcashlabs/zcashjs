@@ -3521,6 +3521,7 @@ dependencies = [
  "zakura-lightwire",
  "zcashjs-bindings-core",
  "zcashjs-bindings-voting",
+ "zeroize",
 ]
 
 [[package]]

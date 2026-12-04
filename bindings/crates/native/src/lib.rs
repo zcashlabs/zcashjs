@@ -9,12 +9,15 @@ pub mod ffi;
 pub mod grpc;
 mod proving;
 mod runtime;
+mod session;
 #[cfg(feature = "wallet")]
 mod storage;
 #[cfg(feature = "wallet")]
 mod vfs;
 #[cfg(feature = "voting")]
 mod voting;
+#[cfg(all(test, feature = "wallet"))]
+mod wipe_tests;
 pub mod wire;
 
 /// Version of the C ABI and argument encoding. Bump on incompatible change.

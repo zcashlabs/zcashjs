@@ -10,6 +10,7 @@
 //! Status: 0 = ok(value), 1 = error(string code, thrown as a JS string exactly like
 //! wasm-bindgen), 2 = fatal(string; runtime invalid), 3 = pending (poll only),
 //! 4 = error object(string message, thrown as a JS Error like wasm-bindgen JsError).
+use zeroize::Zeroize;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -31,11 +32,34 @@ pub const ERROR_OBJECT: u8 = 4;
 /// Upper bound for one encoded argument list (largest export input is 4 MiB PCZTs).
 const MAX_INPUT: usize = 64 * 1024 * 1024;
 
-pub fn decode_args(mut input: &[u8]) -> Result<Vec<Value>, &'static str> {
+impl Value {
+    /// Wipes a string or byte value in place (`zeroize`: volatile writes the optimizer
+    /// keeps, #349). Arguments and results can carry seeds, mnemonics, keys and PCZTs.
+    pub fn wipe(&mut self) {
+        match self {
+            Value::Bytes(b) => b.zeroize(),
+            Value::Str(s) => s.zeroize(),
+            _ => {}
+        }
+    }
+}
+
+pub fn decode_args(input: &[u8]) -> Result<Vec<Value>, &'static str> {
     if input.len() > MAX_INPUT {
         return Err("RESOURCE_LIMIT");
     }
     let mut values = Vec::new();
+    // A malformed list still wipes what it decoded before the error (#349).
+    match decode_into(input, &mut values) {
+        Ok(()) => Ok(values),
+        Err(code) => {
+            values.iter_mut().for_each(Value::wipe);
+            Err(code)
+        }
+    }
+}
+
+fn decode_into(mut input: &[u8], values: &mut Vec<Value>) -> Result<(), &'static str> {
     fn take<'a>(input: &mut &'a [u8], n: usize) -> Result<&'a [u8], &'static str> {
         if input.len() < n {
             return Err("INVALID_ARGUMENT");
@@ -49,14 +73,17 @@ pub fn decode_args(mut input: &[u8]) -> Result<Vec<Value>, &'static str> {
     }
     while !input.is_empty() {
         let tag = take(&mut input, 1)?[0];
-        values.push(match tag {
+        let value = match tag {
             0 => Value::None,
             1 => Value::U32(u32::from_le_bytes(take(&mut input, 4)?.try_into().unwrap())),
             2 => {
                 let n = len(&mut input)?;
+                // Bytes that are not UTF-8 are wiped too: they may still be a secret.
                 Value::Str(
-                    String::from_utf8(take(&mut input, n)?.to_vec())
-                        .map_err(|_| "INVALID_ARGUMENT")?,
+                    String::from_utf8(take(&mut input, n)?.to_vec()).map_err(|e| {
+                        e.into_bytes().zeroize();
+                        "INVALID_ARGUMENT"
+                    })?,
                 )
             }
             3 => {
@@ -70,9 +97,23 @@ pub fn decode_args(mut input: &[u8]) -> Result<Vec<Value>, &'static str> {
             },
             5 => Value::Handle(u64::from_le_bytes(take(&mut input, 8)?.try_into().unwrap())),
             _ => return Err("INVALID_ARGUMENT"),
-        });
+        };
+        // Growing the list moves its values, not their heap bytes: nothing to wipe.
+        values.push(value);
     }
-    Ok(values)
+    Ok(())
+}
+
+/// The encoded size of `value`.
+fn encoded_len(value: &Value) -> usize {
+    match value {
+        Value::None => 1,
+        Value::U32(_) => 5,
+        Value::Str(s) => 5 + s.len(),
+        Value::Bytes(b) => 5 + b.len(),
+        Value::Bool(_) => 2,
+        Value::Handle(_) => 9,
+    }
 }
 
 pub fn encode_value(out: &mut Vec<u8>, value: &Value) {
@@ -103,14 +144,20 @@ pub fn encode_value(out: &mut Vec<u8>, value: &Value) {
     }
 }
 
+/// The result, allocated once at its exact size: a vector that grew would free each
+/// smaller copy of a secret result unwiped, and `ffi` hands it out without reallocating.
 pub fn encode_result(status: u8, value: &Value) -> Vec<u8> {
-    let mut out = vec![status];
+    let mut out = Vec::with_capacity(1 + encoded_len(value));
+    out.push(status);
     encode_value(&mut out, value);
     out
 }
 
-pub fn ok(value: Value) -> Vec<u8> {
-    encode_result(OK, &value)
+/// A successful result. The value is wiped once encoded: the result is its only copy.
+pub fn ok(mut value: Value) -> Vec<u8> {
+    let out = encode_result(OK, &value);
+    value.wipe();
+    out
 }
 pub fn error(code: impl Into<String>) -> Vec<u8> {
     encode_result(ERROR, &Value::Str(code.into()))
@@ -179,13 +226,7 @@ impl Args {
 impl Drop for Args {
     // Arguments may carry mnemonics, seeds and passphrases; never leave copies behind.
     fn drop(&mut self) {
-        for value in &mut self.0 {
-            match value {
-                Value::Bytes(b) => b.iter_mut().for_each(|x| *x = 0),
-                Value::Str(s) => unsafe { s.as_bytes_mut().iter_mut().for_each(|x| *x = 0) },
-                _ => {}
-            }
-        }
+        self.0.iter_mut().for_each(Value::wipe);
     }
 }
 

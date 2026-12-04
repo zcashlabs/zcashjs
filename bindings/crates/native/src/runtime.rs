@@ -11,7 +11,11 @@
 //! Runtime 0 runs stateless functions on the calling thread, except network calls
 //! (the gRPC thread) and file and proving-parameter calls ([`OFF_THREAD`], one shared
 //! worker thread), so the caller (the JavaScript thread on React Native) never waits
-//! on the network or on disk (#281).
+//! on the network or on disk (#281). The rest stay on the calling thread (#350): the
+//! binding API they serve is synchronous, as it is in the WebAssembly build, so the
+//! caller would wait for them on any thread. Most are short; PCZT parsing, combining
+//! and redacting, `viewing_open` and `lightwire_decode` grow with their (bounded)
+//! inputs, and `grpc_open` only validates and queues its call for the gRPC thread.
 use crate::wire::{self, Args, Value};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -65,6 +69,8 @@ struct Job {
 
 struct Runtime {
     jobs: Mutex<Option<Sender<Job>>>,
+    /// The session that created it (#350), whose close destroys it.
+    session: u64,
 }
 
 static RUNTIMES: Mutex<Option<HashMap<u64, Arc<Runtime>>>> = Mutex::new(None);
@@ -89,8 +95,9 @@ fn panic_message(_payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// Stateless calls that read or write files: `proving_load` reads and hashes about
-/// 50 MB, `file_sha256` a whole parameter file. `start` runs them in order on one
-/// worker thread, shared by every caller, instead of on the calling thread.
+/// 50 MB, `file_sha256` a whole parameter file, and `proving_unload` frees what the
+/// loads hold. `start` runs them in order on one worker thread, shared by every caller,
+/// instead of on the calling thread.
 const OFF_THREAD: &[&str] = &[
     "proving_load",
     "file_sha256",
@@ -98,8 +105,11 @@ const OFF_THREAD: &[&str] = &[
     "file_size",
     "file_remove",
     "file_commit",
+    // Frees about 51 MB of parameters, in order with the loads queued before it (#350).
+    "proving_unload",
 ];
 struct FileJob {
+    session: u64,
     name: String,
     args: Args,
     finish: Box<dyn FnOnce(Vec<u8>) + Send>,
@@ -115,8 +125,14 @@ fn offload(job: FileJob) -> Result<(), FileJob> {
         let spawned = std::thread::Builder::new()
             .name("zakura-files".into())
             .spawn(move || {
-                for FileJob { name, args, finish } in rx {
-                    let result = run_stateless(&name, &args);
+                for FileJob {
+                    session,
+                    name,
+                    args,
+                    finish,
+                } in rx
+                {
+                    let result = crate::session::enter(session, || run_stateless(&name, &args));
                     drop(args);
                     finish(result);
                 }
@@ -166,14 +182,14 @@ pub fn run_stateless(name: &str, args: &Args) -> Vec<u8> {
         Ok(None) => {}
         Err(payload) => return wire::fatal(panic_message(&*payload)),
     }
+    // A panic here is RUNTIME_PANIC, as in the gRPC branch, never a fall-through to
+    // METHOD_NOT_SUPPORTED (#350).
     #[cfg(feature = "voting")]
-    if let Ok(Some(outcome)) =
-        catch_unwind(AssertUnwindSafe(|| crate::voting::stateless(name, args)))
-    {
-        return match outcome {
-            Ok(value) => wire::ok(value),
-            Err(code) => wire::error(code),
-        };
+    match catch_unwind(AssertUnwindSafe(|| crate::voting::stateless(name, args))) {
+        Ok(Some(Ok(value))) => return wire::ok(value),
+        Ok(Some(Err(code))) => return wire::error(code),
+        Ok(None) => {}
+        Err(payload) => return wire::fatal(panic_message(&*payload)),
     }
     match catch_unwind(AssertUnwindSafe(|| crate::dispatch::stateless(name, args))) {
         Ok(Some(Ok(Ok(value)))) => wire::ok(value),
@@ -187,7 +203,16 @@ pub fn run_stateless(name: &str, args: &Args) -> Vec<u8> {
 }
 
 pub fn create() -> Result<u64, &'static str> {
+    create_in(0)
+}
+
+/// Create a runtime for `session` (#350): its calls belong to the session, and closing
+/// the session destroys it.
+pub fn create_in(session: u64) -> Result<u64, &'static str> {
     let mut runtimes = RUNTIMES.lock().map_err(|_| "DOMAIN_INVALID")?;
+    if !crate::session::is_open(session) {
+        return Err("CLOSED");
+    }
     let runtimes = runtimes.get_or_insert_with(HashMap::new);
     if runtimes.len() >= MAX_RUNTIMES {
         return Err("RESOURCE_LIMIT");
@@ -197,7 +222,7 @@ pub fn create() -> Result<u64, &'static str> {
     std::thread::Builder::new()
         .name("zakura-wallet-owner".into())
         .stack_size(OWNER_STACK)
-        .spawn(move || {
+        .spawn(move || crate::session::enter(session, || {
             for Job {
                 name,
                 mut args,
@@ -225,13 +250,14 @@ pub fn create() -> Result<u64, &'static str> {
             let mut draining = DRAINING.lock().unwrap_or_else(|p| p.into_inner());
             *draining -= 1;
             DRAINED.notify_all();
-        })
+        }))
         .map_err(|_| "RUNTIME_UNAVAILABLE")?;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     runtimes.insert(
         id,
         Arc::new(Runtime {
             jobs: Mutex::new(Some(tx)),
+            session,
         }),
     );
     Ok(id)
@@ -273,6 +299,23 @@ pub fn destroy(id: u64) {
     }
 }
 
+/// Destroy every runtime `session` created (#350).
+pub fn destroy_session(session: u64) {
+    let ids: Vec<u64> = RUNTIMES
+        .lock()
+        .ok()
+        .and_then(|r| {
+            r.as_ref().map(|r| {
+                r.iter()
+                    .filter(|(_, rt)| rt.session == session)
+                    .map(|(id, _)| *id)
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    ids.into_iter().for_each(destroy);
+}
+
 /// Waits up to `timeout` for destroyed runtimes to finish closing their wallets.
 /// False at once if none is closing, so a directory busy for another reason is not
 /// waited on (a JS reload destroys the old runtimes just before reopening, #279).
@@ -305,6 +348,20 @@ pub fn start(runtime: u64, name: String, args: Args) -> u64 {
 /// `done` runs exactly once with the result: on the thread that finishes the call,
 /// which may be this one before `start_with` returns.
 pub fn start_with(runtime: u64, name: String, args: Args, done: Option<Completion>) -> u64 {
+    start_in(0, runtime, name, args, done)
+}
+
+/// Start a call of `session` (#350), as `start_with`. A closed session's call fails
+/// with CLOSED. Runtime 0's calls run as the session's, so the state they leave (gRPC
+/// calls, objects, voting drivers) is released when it closes; a runtime's calls are
+/// its creating session's.
+pub fn start_in(
+    session: u64,
+    runtime: u64,
+    name: String,
+    args: Args,
+    done: Option<Completion>,
+) -> u64 {
     // Admission comes first, so a refused call never runs with its result dropped.
     let tickets = TICKETS
         .lock()
@@ -325,7 +382,10 @@ pub fn start_with(runtime: u64, name: String, args: Args, done: Option<Completio
         COMPLETIONS.fetch_add(1, Ordering::AcqRel);
     }
     let ticket = Ticket::new(done);
-    if runtime == 0 {
+    if !crate::session::is_open(session) {
+        ticket.finish(wire::fatal("CLOSED"));
+    } else if runtime == 0 {
+        crate::session::enter(session, || {
         // Network calls finish their ticket from the gRPC thread; the caller never blocks.
         // A panic there (or here) drops `finish`, which then fails the ticket (#285).
         let finish = Finish(Some(ticket.clone()));
@@ -340,6 +400,7 @@ pub fn start_with(runtime: u64, name: String, args: Args, done: Option<Completio
         let finish = Some(move |bytes: Vec<u8>| finish.call(bytes));
         if let Some(finish) = finish {
             let job = FileJob {
+                session,
                 name,
                 args,
                 finish: Box::new(finish),
@@ -350,10 +411,14 @@ pub fn start_with(runtime: u64, name: String, args: Args, done: Option<Completio
                 Some(job)
             };
             // A job the worker never ran drops its `Finish`, which fails the ticket.
-            if let Some(FileJob { name, args, finish }) = local {
+            if let Some(FileJob {
+                name, args, finish, ..
+            }) = local
+            {
                 finish(run_stateless(&name, &args));
             }
         }
+        });
     } else {
         let target = RUNTIMES
             .lock()

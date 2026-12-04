@@ -21,6 +21,11 @@ codegen-units = 1
 debug = "line-tables-only"
 strip = "none"
 
+# The native crate's tests check that secrets are wiped before their memory is freed,
+# which only optimized code gets wrong (#349, src/wipe_tests.rs): test it optimized.
+[profile.test.package.zcashjs-bindings-native]
+opt-level = 3
+
 # zakura-wallet-lib's zakura-core feature (zakura-core/wallet-libraries#410), from our fork until released.
 [patch.crates-io]
 zakura-wallet-lib = { git = "https://github.com/jp4g/wallet-libraries", branch = "zcashjs/registry-deps" }
