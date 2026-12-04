@@ -309,30 +309,57 @@ example picks each proposal's first option); `option: null` skips a proposal.
 ### The hotkey
 
 The hotkey is the key the account's voting weight is delegated to, and the key every
-ballot in the round is cast with. The engine never stores it: the app does. Once an
-account has delegated to a hotkey, only that hotkey can vote with the weight, so a new
-hotkey made on a rerun (after an app restart, say) loses the round's vote.
+ballot in the round is cast with. Once an account has delegated to a hotkey, only that
+hotkey can vote with the weight: a different hotkey on a later run loses the round's vote.
 
-- Make one hotkey per wallet and round, and **store it before anything uses it**: before
-  `setupBundles` and the first `advance`.
-- On every later run, **load it**; never call `generateHotkey()` again for that round.
-- Keep it like a mnemonic: in the Keychain on iOS and Keystore-backed storage on Android
-  (for example `expo-secure-store`, set up as in [Secrets](react-native-wallet.md#secrets)),
-  the operating system's credential store on desktops.
-  Delete it once the round has ended and `advance` reports `no_work_left` or
-  `round_closed`.
-- **Never take a missing hotkey for a new round.** A read that finds nothing is not proof
-  that nothing was stored. On Android, expo-secure-store resolves `null` for an item it
-  can no longer decrypt (`readJSONEncodedItem` in `SecureStoreModule.kt`, versions 14.2
-  and 58.0): its Keystore key is gone or was replaced (the item is deleted then), or it
-  was permanently invalidated. Every item of one keychain service shares that key, so
-  they are all lost at once. Before making a hotkey for a round, ask the engine whether
-  the round is already bound to one: `advance(roundId)` without `hotkeySecret` drives only
-  the work that needs no hotkey, and its report's `plan.hotkey_bound` is `true` once a
-  delegation has gone past being prepared, or a vote or share exists. A bound round's
-  hotkey is lost: report that to the voter, and never make another for the round, since
-  the weight stays delegated to the lost one. Keep the round's other state; a share pass
+`deriveHotkey(roundId, { accountId, signerToken })` makes the hotkey recoverable. The
+engine derives it from the account's spending key (so from the mnemonic) and the round id:
+the same mnemonic, account and round give the same hotkey on any device, so it survives an
+uninstall, a new phone, or an app that lost its copy mid-round. Another round, or another
+account, gives an unrelated hotkey. `signerToken` is the one `signer()` returns for the
+account.
+
+- **Derive it, and keep a copy only as a cache**: in the Keychain on iOS and
+  Keystore-backed storage on Android (for example `expo-secure-store`, set up as in
+  [Secrets](react-native-wallet.md#secrets)), the operating system's credential store on
+  desktops, keyed by wallet, account and round. Load the copy on later runs, so voting does not
+  need the mnemonic again; derive it again (and so ask for the mnemonic) when the copy is
+  gone. A read that finds nothing is not proof that nothing was stored: on Android,
+  expo-secure-store resolves `null` for an item it can no longer decrypt
+  (`readJSONEncodedItem` in `SecureStoreModule.kt`, versions 14.2 and 58.0), because its
+  Keystore key is gone or was replaced (the item is deleted then), or was permanently
+  invalidated, and every item of one keychain service shares that key. For a derived
+  hotkey that costs only a mnemonic prompt.
+- Keep the copy like a mnemonic. Delete it once `advance` reports `no_work_left`. Do not
+  delete it on `round_closed` alone: that comes from the vote server's unsigned status or
+  the device's clock (see [Trust](#trust)), so a dishonest server or a wrong clock could
+  claim an open round is closed. Losing the copy now only costs another mnemonic prompt,
+  but the round is still worth resuming until the chain is done with it.
+- A round started with a hotkey from `generateHotkey()` (random, and not recoverable) must
+  keep using that one: store it before anything uses it (before `setupBundles` and the
+  first `advance`), load it on every later run, and never derive or generate another for
+  that round. **Never take a missing random hotkey for a new round**: before generating
+  one, ask the engine whether the round is already bound to a hotkey (`hotkeyBound` below).
+  `advance(roundId)` without `hotkeySecret` drives only the work that needs no hotkey, and
+  its report's `plan.hotkey_bound` is `true` once a delegation has gone past being
+  prepared, or a vote or share exists. A bound round whose random hotkey is gone has lost
+  it: report that to the voter, and never make another for the round, since the weight
+  stays delegated to the lost one. Keep the round's other state; a share pass
   (`trackShares`) needs no hotkey.
+
+Why derived and not stored in `voting.db`: the database is lost in exactly the cases that
+lose the hotkey (an Android uninstall deletes the app's files and Keystore keys, and a new
+device has neither), and an unencrypted wallet's `voting.db` would hold the hotkey in
+plaintext. A derived hotkey is recovered from the mnemonic the voter keeps anyway, and with
+it, zcash_voting rebuilds the same delegation (`recoverable_bundle_policy_v1`) after the
+voting database is lost. Deriving it is safe because nothing about the voter becomes
+linkable: the derivation is a keyed BLAKE2b-512 PRF, keyed with the account's Orchard
+spending key, with a personalization (`ZcashJS_VotingHK`) used for nothing else and the
+network and round id as input, so each round and account gets its own hotkey, as
+zcash_voting asks of a fresh one, and without the spending key the hotkey cannot be told
+apart from a random one or tied to the account or its other rounds. Anyone who could derive
+it already holds the spending key, and so the funds and the delegation; the hotkey reveals
+nothing about the spending key.
 
 ```ts
 import type { RoundReport, Voting } from '@zcashlabs/zcash.js-voting';
@@ -345,47 +372,36 @@ export interface SecretStore {
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16));
-const loading = new Map<string, Promise<Uint8Array>>();
 
 /**
- * Whether the round already holds delegation, vote or share state for a hotkey. A run without
- * one drives only what needs none; a finalized round is not driven (no plan) and takes nothing more.
+ * The account's hotkey for the round: the cached copy, or derived again from a signer token
+ * (`signerToken()` asks for the mnemonic only then) and cached.
+ */
+export async function hotkeyFor(voting: Voting, store: SecretStore, walletId: string, roundId: string,
+  accountId: string, signerToken: () => Promise<number>) {
+  const key = `voting-hotkey.${walletId}.${accountId}.${roundId}`;
+  const cached = await store.get(key);
+  if (cached) return fromHex(cached);
+  const { secret } = await voting.deriveHotkey(roundId, { accountId, signerToken: await signerToken() });
+  await store.set(key, toHex(secret)); // a cache: deriving again gives the same hotkey
+  return secret;
+}
+
+/**
+ * Only for a round started with `generateHotkey()`: whether the round already holds delegation,
+ * vote or share state for a hotkey. A run without one drives only what needs none; a finalized
+ * round is not driven (no plan) and takes nothing more.
  */
 export async function hotkeyBound(voting: Voting, roundId: string) {
   const { quiescence, plan } = await voting.advance(roundId) as RoundReport & { plan?: { hotkey_bound: boolean } };
   return plan ? plan.hotkey_bound : quiescence.kind !== 'round_closed';
 }
-
-/**
- * The wallet's hotkey for the round: the stored one, or a new one, stored before it is returned.
- * Rejects with code `HOTKEY_LOST` when nothing is stored but the round is bound to a hotkey.
- */
-export function hotkeyFor(voting: Voting, store: SecretStore, walletId: string, roundId: string) {
-  const key = `voting-hotkey.${walletId}.${roundId}`;
-  let hotkey = loading.get(key);           // two callers at once must not make two hotkeys
-  if (!hotkey) {
-    hotkey = (async () => {
-      const stored = await store.get(key);
-      if (stored) return fromHex(stored);
-      // null: never stored, or (Android) stored but no longer readable. Only the engine can tell.
-      if (await hotkeyBound(voting, roundId)) {
-        throw Object.assign(Error('The hotkey for this round is lost: its vote cannot be completed'), { code: 'HOTKEY_LOST' });
-      }
-      const { secret } = await voting.generateHotkey();
-      await store.set(key, toHex(secret)); // persisted before any call can use it
-      return secret;
-    })();
-    loading.set(key, hotkey);
-    hotkey.catch(() => loading.delete(key));
-  }
-  return hotkey;
-}
 ```
 
 `signer()` tokens last as long as the wallet is open: after an app restart, delegating
 needs `signer()` again, and so the mnemonic again. Load it from secure storage only when
-the round needs a delegation (`needs_bundle_setup` or `needs_delegation_signatures`),
-pass it as bytes, and clear them after the call.
+the round needs a delegation (`needs_bundle_setup` or `needs_delegation_signatures`) or
+the hotkey's cached copy is gone, pass it as bytes, and clear them after the call.
 
 `round.status` is a `RoundStatus`: `PENDING` (4) while the key ceremony runs, `ACTIVE`
 (1) while voting is open, `TALLYING` (2) after `voteEndTime`, `FINALIZED` (3) once
@@ -404,7 +420,7 @@ import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
 import type { Round, Voting } from '@zcashlabs/zcash.js-voting';
 
 export async function delegate(wallet: WalletClient, light: LightClient, voting: Voting,
-  roundId: string, round: Round, hotkeySecret: Uint8Array, mnemonic: Uint8Array) {
+  roundId: string, round: Round, mnemonic: Uint8Array) {
   const [account] = await wallet.accounts.list();
   if (!account) throw Error('The wallet has no account');
   const accountId = account.id;                                  // the wallet's account UUID
@@ -415,6 +431,8 @@ export async function delegate(wallet: WalletClient, light: LightClient, voting:
 
   let signerToken: number;
   try { signerToken = await voting.signer(accountId, mnemonic); } finally { mnemonic.fill(0); }
+  // The recoverable hotkey; cache it as "The hotkey" shows, so voting later needs no mnemonic.
+  const { secret: hotkeySecret } = await voting.deriveHotkey(roundId, { accountId, signerToken });
   const eligibility = await voting.eligibility(roundId, { accountId, treeState });
   if (!eligibility.eligible) return undefined;                   // no eligible notes at the snapshot
   await voting.setupBundles(roundId, { accountId, treeState }); // the account's notes at the snapshot, in bundles
@@ -534,7 +552,7 @@ resolves.
 | `needs_delegation_signatures` | Bundles (`bundles`) wait for a signature the driver cannot make itself. | `advance()` again with `delegation` (a `signerToken` from `signer()`). |
 | `background_share_work_only` | The vote is cast; only helper shares (`shares`) a helper accepted, or may hold, remain. They finish by confirmation polling, which `advance()` never does. | Call `trackShares()` on a timer (see [Delayed share work](#delayed-share-work)). Nothing for the voter to do. |
 | `no_work_left` | Nothing is owed for this round. | Stop driving it. |
-| `round_closed` | Voting has ended (status past `ACTIVE`, or `voteEndTime` reached); `unmet` is what the driver would otherwise have asked for. | Stop asking the voter. Keep calling `trackShares()` until vote end while shares are unconfirmed. |
+| `round_closed` | Voting has ended (status past `ACTIVE`, or `voteEndTime` reached); `unmet` is what the driver would otherwise have asked for. | Stop asking the voter. Keep calling `trackShares()` until vote end while shares are unconfirmed. Keep the round and its hotkey: the status is the vote server's, unsigned (see [The hotkey](#the-hotkey)). |
 | `failures` | Every remaining step belongs to a bundle a failure skipped this run (`report.failures`, `report.skipped_bundles`). | Show the failure; `advance()` again later (on the next foreground or after a backoff, say a minute). A run starts every bundle afresh. |
 | `chain_recovery_stalled` | A submission's recovery ended without a result (`step`, `chain_outcome`); it is not lost. | `advance()` again later, with a backoff. |
 | `chain_terminal` | A chain submission ended without a confirmation (`step`, `chain_outcome`). A rejected combined delegation-and-vote batch is retired and cast afresh on the next run. | `advance()` again once; if it repeats, show the outcome and stop. |
@@ -613,7 +631,7 @@ export function nextStep(report: RoundReport): Next {
   switch (report.quiescence.kind) {
     case 'needs_ballot': case 'needs_bundle_setup': case 'needs_delegation_signatures': return 'ask';
     case 'background_share_work_only': return 'track';
-    case 'no_work_left': case 'round_closed': return 'done';
+    case 'no_work_left': case 'round_closed': return 'done'; // round_closed: keep its hotkey (see "The hotkey")
     case 'persisted_chain_terminal': return 'attention';
     default: return 'retry'; // failures, chain_recovery_stalled, chain_terminal, pass_budget_exhausted, cancelled
   }
@@ -641,7 +659,12 @@ again after every app start.
 #### Delayed share work
 
 After a vote is cast, its shares go to helpers, which publish them at deliberately
-staggered times, up to hours later, so a vote cannot be linked to its shares by timing.
+staggered times so a vote cannot be linked to its shares by timing. Apart from one share a
+round sent at once, each share's time is drawn at random from up to 7 days later
+(`SHARE_SUBMIT_AT_MAX_DELAY_SECONDS` in zcash_voting), and never after the round's
+last-moment window begins: two fifths of the time from the key ceremony to `voteEndTime`,
+at most six hours, before `voteEndTime`. Inside that window, or for a round too short
+for one, shares are sent at once.
 Until each share is confirmed, the wallet must check on it and send it to another helper
 if it is overdue. `advance()` never does this: it ends with `background_share_work_only`
 (or later `no_work_left`). `voting.trackShares(roundId)` does one pass of that work and
@@ -669,17 +692,22 @@ export function trackShares(voting: Voting, roundId: string, signal: AbortSignal
 
 A pass that runs late is not lost work: it confirms what it can and resends overdue
 shares, as long as it runs before the round's `voteEndTime`, after which nothing can be
-resent. Make sure one runs in the last hours before the end.
+resent. Every delayed share is due before the last-moment window, so make sure one pass
+runs inside that window: in the last hours before `voteEndTime` (at most six, less for a
+short round).
 
 On React Native:
 
 - **Foreground.** Listen to `AppState`. On `active`, run the resume loop and start the
-  share timer for each round that needs it. On any other state, abort both, `inactive`
-  included: iOS reports `inactive` just before it moves the app to the background.
-  `advance()` rejects with `ABORTED` at once, and the next resume continues from the last
-  saved step.
+  share timer for each round that needs it. On `background`, abort both: `advance()`
+  rejects with `ABORTED` at once, and the next resume continues from the last saved step.
+  Ignore `inactive`: a Face ID or keychain prompt (unlocking the mnemonic, say), a call or
+  Control Center makes iOS `inactive` for a moment, and aborting there would stop the vote
+  the prompt was for. The [wallet module](react-native-wallet.md#foreground-and-background)
+  does the same, and closes the wallet only on `background`. Wait for an aborted run to end
+  before resuming that round, so two drivers never run on one round.
 - **Don't start a proof on the way out.** The driver checks for a stop before each
-  proof, so aborting on `inactive` keeps it from starting a proof that the OS would cut
+  proof, so aborting on `background` keeps it from starting a proof that the OS would cut
   off. Don't call `advance()` (or `resume()`) unless `AppState.currentState` is
   `active`, and not from a background task (see below).
 - **Leaving the foreground mid-proof.** Aborting doesn't wait for the proof in progress:
@@ -716,9 +744,10 @@ Proving is not suited to background tasks: keep it in the foreground.
 
 ## React Native example
 
-A voting module for a React Native app: secure storage for the hotkey and mnemonic,
-resuming rounds on start and foreground, progress, share passes, cancellation and
-errors. The UI calls `vote` from a ballot screen and shows `status`.
+A voting module for a React Native app: the recoverable hotkey with a cached copy, the
+mnemonic only when needed, resuming rounds on start and foreground, one run per round at a
+time, progress, share passes, cancellation and errors. The UI calls `vote` from a ballot
+screen and shows `status`.
 
 It runs on the wallet that the [wallet module](react-native-wallet.md#wallet-module)
 (`MobileWallet`) opens, with its storage key and `proving`, and never opens the wallet
@@ -735,37 +764,52 @@ import type { Choice, RoundEvent, RoundReport, Voting } from '@zcashlabs/zcash.j
 
 // In the app: `import * as SecureStore from 'expo-secure-store'`.
 declare const SecureStore: {
-  getItemAsync(key: string): Promise<string | null>;
+  getItemAsync(key: string, options?: { keychainAccessible?: number }): Promise<string | null>;
   setItemAsync(key: string, value: string, options?: { keychainAccessible?: number }): Promise<void>;
-  deleteItemAsync(key: string): Promise<void>;
+  deleteItemAsync(key: string, options?: { keychainAccessible?: number }): Promise<void>;
   AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: number;
 };
 // From the wallet module: `import type { MobileWallet, WalletUser } from './wallet'`.
 interface WalletUser { opened(wallet: WalletClient): void; closing(): Promise<void> }
-interface MobileWallet { use(user: WalletUser): () => void }
+interface MobileWallet { readonly current: WalletClient | null; use(user: WalletUser): () => void }
 
 const CONFIG = 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f';
 const WALLET_ID = 'main';
 // The background share task reads these on a locked phone; WHEN_UNLOCKED items are unreadable there.
 const secure = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
+// A round_closed round is forgotten this long after the end time recorded when its vote
+// was cast: a margin for a wrong clock, since the server's status is not signed.
+const FORGET_AFTER_SECONDS = 30 * 24 * 60 * 60;
 const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16));
 /** A run's report with the plan it read (absent for a finalized round, which is not driven). */
 type Planned = RoundReport & { plan?: { hotkey_bound: boolean } };
 
+/** A round this wallet takes part in: the account, and the end time it had when the vote was cast. */
+interface Joined { roundId: string; accountId: string; voteEndTime: number }
+
 export class VotingSession {
   private foreground = new AbortController();
-  private hotkeys = new Map<string, Promise<Uint8Array>>();
   private open: { wallet: WalletClient; voting: Promise<Voting> } | null = null;
+  /** The run in progress on each round: a new one waits for it, aborted or not. */
+  private runs = new Map<string, Promise<void>>();
+  /** Signer tokens of this open of the wallet: they end when it closes. */
+  private signerTokens = new Map<string, Promise<number>>();
+  /** Rounds with a share timer running in the foreground: one each. */
+  private tracking = new Set<string>();
   private readonly release: () => void;
   private constructor(mobileWallet: MobileWallet, readonly light: LightClient,
-    private readonly status: (text: string) => void) {
+    private readonly status: (text: string) => void, private readonly loadMnemonic: () => Promise<Uint8Array>) {
     this.release = mobileWallet.use({ opened: wallet => this.opened(wallet), closing: () => this.closing() });
   }
 
-  /** Voting on the wallet module's wallet: it follows the wallet's opens and closes. */
-  static async start(mobileWallet: MobileWallet, endpoint: string, status: (text: string) => void) {
-    return new VotingSession(mobileWallet, await createLightClient(endpoint, { network: 'testnet' }), status);
+  /**
+   * Voting on the wallet module's wallet: it follows the wallet's opens and closes. `loadMnemonic`
+   * returns the mnemonic as UTF-8 bytes, after asking the voter to unlock it.
+   */
+  static async start(mobileWallet: MobileWallet, endpoint: string, status: (text: string) => void,
+    mnemonic: () => Promise<Uint8Array> = loadMnemonic) {
+    return new VotingSession(mobileWallet, await createLightClient(endpoint, { network: 'testnet' }), status, mnemonic);
   }
 
   async close() {
@@ -792,13 +836,17 @@ export class VotingSession {
     });
   }
 
-  /** Before each close of the wallet (background, stop): stops the runs, then closes voting. */
+  /**
+   * Before each close of the wallet (background, stop): stops the runs, then closes voting. The wallet
+   * module closes on `background` only, never on `inactive`, so a Face ID prompt does not stop a vote.
+   */
   private async closing() {
     const open = this.open;
     this.open = null;
     this.foreground.abort();               // advance() stops; the next resume continues from the last saved step
+    this.signerTokens.clear();             // they end with this open of the wallet
     const voting = await open?.voting.catch(() => undefined);
-    await voting?.close();                 // waits for calls in flight, such as a proof
+    await voting?.close();                 // waits for calls in flight; a proof in progress is saved by the engine
   }
 
   private async session() {
@@ -807,60 +855,80 @@ export class VotingSession {
     return { wallet: open.wallet, voting: await open.voting };
   }
 
-  /** The wallet's hotkey for the round: stored before first use, loaded on every later run. */
-  private hotkey(roundId: string) {
-    const key = `voting-hotkey.${WALLET_ID}.${roundId}`;
-    let hotkey = this.hotkeys.get(key);
-    if (!hotkey) {
-      hotkey = (async () => {
-        const stored = await SecureStore.getItemAsync(key);
-        if (stored) return fromHex(stored);
-        // null: never stored, or (Android) stored but no longer readable. A round already bound to a hotkey
-        // cannot use a new one: its weight stays delegated to the lost one.
-        const { voting } = await this.session();
-        const { quiescence, plan } = await voting.advance(roundId) as Planned; // no hotkey: drives only what needs none
-        if (plan ? plan.hotkey_bound : quiescence.kind !== 'round_closed') {
-          throw Object.assign(Error('The hotkey for this round is lost'), { code: 'HOTKEY_LOST' });
-        }
-        const { secret } = await voting.generateHotkey();
-        await SecureStore.setItemAsync(key, toHex(secret), secure);
-        return secret;
+  /** Runs `work` on the round once the round's previous run has ended: two drivers never share a round. */
+  private serialized(roundId: string, work: () => Promise<void>) {
+    const run = (this.runs.get(roundId) ?? Promise.resolve()).then(work).catch(error => this.failed(roundId, error));
+    this.runs.set(roundId, run);
+    void run.finally(() => { if (this.runs.get(roundId) === run) this.runs.delete(roundId); });
+    return run;
+  }
+
+  /** A signer token for the account, from the mnemonic: asked for once per open of the wallet, and only when needed. */
+  private signerToken(voting: Voting, accountId: string) {
+    let token = this.signerTokens.get(accountId);
+    if (!token) {
+      token = (async () => {
+        const mnemonic = await this.loadMnemonic();
+        try { return await voting.signer(accountId, mnemonic); } finally { mnemonic.fill(0); }
       })();
-      this.hotkeys.set(key, hotkey);
-      hotkey.catch(() => this.hotkeys.delete(key));
+      this.signerTokens.set(accountId, token);
+      token.catch(() => this.signerTokens.delete(accountId));
     }
-    return hotkey;
+    return token;
+  }
+
+  /**
+   * The account's hotkey for the round: the cached copy, or derived again from the mnemonic and cached.
+   * A missing copy (never stored, or on Android no longer readable) costs a mnemonic prompt, never the vote.
+   */
+  private async hotkey(voting: Voting, roundId: string, accountId: string) {
+    const key = `voting-hotkey.${WALLET_ID}.${accountId}.${roundId}`;
+    const cached = await SecureStore.getItemAsync(key, secure);
+    if (cached) return fromHex(cached);
+    const signerToken = await this.signerToken(voting, accountId);
+    const { secret } = await voting.deriveHotkey(roundId, { accountId, signerToken });
+    await SecureStore.setItemAsync(key, toHex(secret), secure); // a cache: deriving again gives the same hotkey
+    return secret;
   }
 
   /** Rounds this wallet takes part in, kept so a restart can resume them. */
-  private async rounds(): Promise<string[]> {
-    const stored = await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`);
-    if (stored !== null) return JSON.parse(stored) as string[];
+  private async joined(): Promise<Joined[]> {
+    const stored = await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`, secure);
+    if (stored !== null) return JSON.parse(stored) as Joined[];
     // Never stored, or (Android) stored but no longer readable: rebuilt from the voting database, never
     // started from [], which remember() would then store over the rounds still in progress.
-    const { voting } = await this.session();
-    const rounds: string[] = [];
-    for (const { roundId } of await voting.openRounds()) {
+    const { wallet, voting } = await this.session();
+    const [account] = await wallet.accounts.list();
+    if (!account) return [];
+    const rounds: Joined[] = [];
+    for (const { roundId, round } of await voting.openRounds()) {
       const { quiescence, plan } = await voting.advance(roundId) as Planned; // a ballot, bundles or more
-      if (plan?.hotkey_bound || quiescence.kind !== 'needs_ballot') rounds.push(roundId);
+      if (plan?.hotkey_bound || quiescence.kind !== 'needs_ballot') {
+        rounds.push({ roundId, accountId: account.id, voteEndTime: round.voteEndTime });
+      }
     }
     return rounds;
   }
-  private saved: Promise<void> = Promise.resolve();
-  /** Adds or removes a round, one change at a time: concurrent changes would drop each other's. */
-  private remember(roundId: string, keep: boolean) {
+  private saved: Promise<unknown> = Promise.resolve();
+  /** Changes the stored rounds, one change at a time (concurrent ones would drop each other's): the list before. */
+  private change(edit: (rounds: Joined[]) => Joined[]) {
     const change = this.saved.then(async () => {
-      const rounds = (await this.rounds()).filter(id => id !== roundId).concat(keep ? [roundId] : []);
-      await SecureStore.setItemAsync(`voting-rounds.${WALLET_ID}`, JSON.stringify(rounds), secure);
+      const rounds = await this.joined();
+      await SecureStore.setItemAsync(`voting-rounds.${WALLET_ID}`, JSON.stringify(edit(rounds)), secure);
+      return rounds;
     });
     this.saved = change.catch(() => {});
     return change;
   }
-  /** Forgets a round that is over for this wallet, with its hotkey. */
+  private remember(round: Joined) {
+    return this.change(rounds => rounds.filter(r => r.roundId !== round.roundId).concat([round]));
+  }
+  /** Forgets a round that is over for this wallet, with its hotkey's cached copy. */
   private async forget(roundId: string) {
-    await this.remember(roundId, false);
-    this.hotkeys.delete(`voting-hotkey.${WALLET_ID}.${roundId}`);
-    await SecureStore.deleteItemAsync(`voting-hotkey.${WALLET_ID}.${roundId}`);
+    const before = await this.change(rounds => rounds.filter(r => r.roundId !== roundId));
+    for (const { accountId } of before.filter(r => r.roundId === roundId)) {
+      await SecureStore.deleteItemAsync(`voting-hotkey.${WALLET_ID}.${accountId}.${roundId}`, secure);
+    }
   }
 
   private progress = (event: RoundEvent) => {
@@ -871,56 +939,60 @@ export class VotingSession {
   };
 
   /** From the ballot screen: records the choices, delegates the account and casts the vote. */
-  async vote(roundId: string, choices: readonly Choice[], loadMnemonic: () => Promise<Uint8Array>) {
-    const signal = this.foreground.signal;
-    try {
+  vote(roundId: string, choices: readonly Choice[]) {
+    return this.serialized(roundId, async () => {
+      const signal = this.foreground.signal;
       const { wallet, voting } = await this.session();
       const round = await voting.round(roundId, { signal });
-      const hotkeySecret = await this.hotkey(roundId);   // stored before anything uses it
-      await this.remember(roundId, true);
-      await voting.ballot(roundId, choices, { signal });
       const [account] = await wallet.accounts.list();
       if (!account) throw Error('The wallet has no account');
+      const accountId = account.id;
+      await this.remember({ roundId, accountId, voteEndTime: round.voteEndTime });
+      await voting.ballot(roundId, choices, { signal });
       const state = await this.light.getTreeState({ height: round.roundParams.snapshot_height, signal });
       // Waits for a running watchSync pass, then scans to the snapshot in a pass of its own.
       const synced = await wallet.sync({ target: state.point, signal });
       if (!synced.targetReached) return this.status('Sync stopped: open the ballot again');
-      const input = { accountId: account.id, treeState: state.encoded, signal };
+      const input = { accountId, treeState: state.encoded, signal };
       if (!(await voting.eligibility(roundId, input)).eligible) {
         await this.forget(roundId);                         // nothing was delegated: never resumed
         return this.status('Not eligible in this round');
       }
       await voting.setupBundles(roundId, input);
-      const mnemonic = await loadMnemonic();                // signer() needs it after every app start
-      let signerToken: number;
-      try { signerToken = await voting.signer(account.id, mnemonic); } finally { mnemonic.fill(0); }
+      const signerToken = await this.signerToken(voting, accountId); // signer() needs the mnemonic after every open
+      const hotkeySecret = await this.hotkey(voting, roundId, accountId);
       const report = await voting.advance(roundId, { hotkeySecret, signal, onProgress: this.progress,
-        delegation: { accountId: account.id, signerToken, treeState: state.encoded } });
+        delegation: { accountId, signerToken, treeState: state.encoded } });
       await this.after(roundId, report);
-    } catch (error) { await this.failed(roundId, error); }
+    });
   }
 
-  /** On start and on every return to the foreground: drive each round until it needs the voter. */
+  /** On each open of the wallet: drive each round, one after another, until it needs the voter. */
   private async resume() {
     const signal = this.foreground.signal;
-    let rounds: string[];
-    try { rounds = await this.rounds(); } catch (error) { return this.failed(null, error); } // a rebuild needs voting
-    for (const roundId of rounds) {
-      try {
+    let rounds: Joined[];
+    try { rounds = await this.joined(); } catch (error) { return this.failed(null, error); } // a rebuild needs voting
+    for (const { roundId, accountId, voteEndTime } of rounds) {
+      await this.serialized(roundId, async () => {
+        if (signal.aborted) return;
         const { voting } = await this.session();
-        const report = await voting.advance(roundId, { hotkeySecret: await this.hotkey(roundId), signal,
+        const report = await voting.advance(roundId, { hotkeySecret: await this.hotkey(voting, roundId, accountId), signal,
           onProgress: this.progress });
+        // round_closed is the server's unsigned status (or the clock): forget the round only well after its end.
+        if (report.quiescence.kind === 'round_closed' && Date.now() / 1000 > voteEndTime + FORGET_AFTER_SECONDS) {
+          return this.forget(roundId);
+        }
         await this.after(roundId, report);
-      } catch (error) { await this.failed(roundId, error); }
+      });
     }
   }
 
   private async after(roundId: string, report: RoundReport) {
     switch (report.quiescence.kind) {
       case 'background_share_work_only': this.trackShares(roundId); return this.status('Vote cast');
-      case 'no_work_left': case 'round_closed':
-        await this.forget(roundId);
-        return this.status('Done');
+      case 'no_work_left': await this.forget(roundId); return this.status('Done');
+      // Kept, with its hotkey: a dishonest server or a wrong clock can report an open round as closed.
+      case 'round_closed': return this.status('The round has closed');
       case 'needs_ballot': case 'needs_bundle_setup': case 'needs_delegation_signatures':
         return this.status('Open the ballot to finish voting');
       case 'persisted_chain_terminal': return this.status('This round needs attention');
@@ -928,15 +1000,20 @@ export class VotingSession {
     }
   }
 
-  /** Share passes while the app is in the foreground; a background task runs them otherwise. */
+  /** Share passes while the app is in the foreground, one timer per round; a background task runs them otherwise. */
   private trackShares(roundId: string) {
+    if (this.tracking.has(roundId)) return;
+    this.tracking.add(roundId);
     const signal = this.foreground.signal;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    signal.addEventListener('abort', () => { clearTimeout(timer); this.tracking.delete(roundId); });
     const pass = async () => {
       let delay: number | null = 60;
       try {
         delay = (await (await this.session()).voting.trackShares(roundId, { signal })).next_delay_seconds;
       } catch { /* retry in a minute; a close aborts the signal */ }
-      if (delay !== null && !signal.aborted) setTimeout(() => void pass(), delay * 1000);
+      if (delay !== null && !signal.aborted) timer = setTimeout(() => void pass(), delay * 1000);
+      else this.tracking.delete(roundId);
     };
     void pass();
   }
@@ -946,64 +1023,108 @@ export class VotingSession {
     const code = (error as { code?: unknown }).code;
     // Left the foreground, or closing: from the wallet, voting, or session() once the wallet closed.
     if (code === 'ABORTED' || code === 'CLOSED') return;
-    if (isZcashError(error)) return this.status(`Wallet error (${error.code})`);   // sync, tree state
-    if (code === 'HOTKEY_LOST') {                                 // the session's own, from hotkey()
-      return this.status('This round\'s voting key is lost from secure storage: the vote cannot be completed');
+    // Offline, from voting or the light client (getTreeState is a ZcashError): opening voting retries; a vote does not.
+    if ((isVotingError(error) || isZcashError(error)) && error.code === 'TRANSPORT_ERROR') {
+      return this.status(roundId === null ? 'Offline: voting opens when back online' : 'Offline: try again when back online');
     }
+    if (isZcashError(error)) return this.status(`Wallet error (${error.code})`);   // sync, tree state
     if (!isVotingError(error)) throw error;                       // the app's own error, for its caller
     if (error.code === 'NOT_ELIGIBLE') {                          // from setupBundles: nothing was delegated
       if (roundId !== null) await this.forget(roundId).catch(() => {});
       return this.status('Not eligible in this round');
     }
-    if (error.code === 'TRANSPORT_ERROR') {                       // opening voting retries; a vote does not
-      return this.status(roundId === null ? 'Offline: voting opens when back online' : 'Offline: try again when back online');
-    }
     this.status(`Voting failed (${error.code})`);
   }
 }
 
-/** The mnemonic as UTF-8 bytes, for vote(), which clears them after signer(). */
+/** The mnemonic as UTF-8 bytes, for signer(), which the session clears after the call. */
 export async function loadMnemonic(): Promise<Uint8Array> {
   // expo-secure-store returns a string, which cannot be cleared: keep it to this call.
   const words = await SecureStore.getItemAsync('mnemonic');
   if (words === null) throw Error('No mnemonic is stored');
   return new TextEncoder().encode(words);
 }
+
+/**
+ * The background task's handler (expo-background-task, so BGTaskScheduler or WorkManager): a cold
+ * start, maybe on a locked phone. One share pass for each stored round, then voting and the wallet
+ * closed. It needs neither the mnemonic nor a hotkey, and proves nothing. `openWallet` opens the
+ * wallet as the wallet module's background task does, with the storage key and `proving`.
+ */
+export async function backgroundShares(mobileWallet: MobileWallet, openWallet: () => Promise<WalletClient>) {
+  if (mobileWallet.current !== null) return;                  // the app has it open: its own timers run the passes
+  const budget = new AbortController();
+  const timer = setTimeout(() => budget.abort(), 25_000);     // the task gets about 30 seconds
+  try {
+    const taskWallet = await openWallet();
+    try {
+      const voting = await createVoting(taskWallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID, signal: budget.signal });
+      try {
+        const rounds = JSON.parse(await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`, secure) ?? '[]') as Joined[];
+        for (const { roundId } of rounds) {
+          if (budget.signal.aborted) break;
+          try { await voting.trackShares(roundId, { signal: budget.signal }); } catch { /* the next task or the app retries */ }
+        }
+      } finally { await voting.close(); }
+    } finally { await taskWallet.close(); }
+  } finally { clearTimeout(timer); }
+}
 ```
 
 Start it once the wallet module exists: `await VotingSession.start(mobileWallet, ENDPOINT, setStatus)`.
-
-`SecureStore.getItemAsync` resolving `null` is not proof that an item was never written
-(see [The hotkey](#the-hotkey)), so the session treats it as unknown for both of its items.
-A missing hotkey for a round the engine has already bound to one fails with the session's own
-`HOTKEY_LOST`, never a new hotkey; `failed` checks for it before `isVotingError`, since it is
-not a `VotingError`. `failed` ignores `ABORTED` and `CLOSED` first, from whichever side: the
-wallet module closing the wallet ends the runs that way, as does `session()` between a
-close and the next open. A missing rounds list is rebuilt from the voting
-database: every open round holding a ballot or more. Rounds past `voteEndTime` are left
-out, since `openRounds()` lists only rounds still taking ballots; the app can no longer act
-on those anyway. Each rebuild runs `advance` once per open round, without a hotkey.
 
 Opening voting fetches its configs. When that fails with `TRANSPORT_ERROR` (offline, say),
 the session shows "Offline: voting opens when back online" and tries again every 30
 seconds while the wallet is open, then resumes every round. Other failures to open wait for
 the next return to the foreground. A `vote` that fails with `TRANSPORT_ERROR`, or meets
-voting not open yet, is not retried: the voter opens the ballot again once online.
+voting not open yet, is not retried: the voter opens the ballot again once online. That
+holds for the light client's `TRANSPORT_ERROR` too (`getTreeState` offline, a `ZcashError`),
+so `failed` checks the code before it tells wallet errors from voting errors.
 
 `loadMnemonic` stands for the app's own: it reads the mnemonic from secure storage as
 UTF-8 bytes, after asking the voter to unlock it, and refuses a missing one rather than
-passing an empty mnemonic. The session clears the bytes after `signer()`.
+passing an empty mnemonic. The session clears the bytes after `signer()`. It calls it only
+when a delegation needs a signer token or a hotkey's cached copy is gone, and at most once
+per open of the wallet: signer tokens end when the wallet closes.
+
+The session:
+
+- follows the wallet module: it stops its runs when the wallet closes, which happens on
+  `background` and never on `inactive`, so a Face ID prompt for the mnemonic does not stop
+  the vote it is for;
+- derives each round's hotkey (`deriveHotkey`) and caches a copy, keyed by wallet, account
+  and round. `SecureStore.getItemAsync` resolving `null` is not proof that an item was
+  never written (see [The hotkey](#the-hotkey)): a missing copy is derived again, at the
+  cost of a mnemonic prompt;
+- deletes a hotkey's cached copy only on `no_work_left`, or once a `round_closed` round is
+  30 days past the end time it had when the vote was cast: `round_closed` alone is the vote
+  server's unsigned status or the device's clock;
+- runs one `advance()` at a time per round: a vote waits for a resume still running on the
+  same round, and the reverse;
+- rebuilds a missing rounds list from the voting database: every open round holding a
+  ballot or more. Rounds past `voteEndTime` are left out, since `openRounds()` lists only
+  rounds still taking ballots; the app can no longer act on those anyway. Each rebuild runs
+  `advance` once per open round, without a hotkey;
+- stores the round list and hotkey copies with `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`, so a
+  background task on a locked phone can read them; a copy that does not move to a new
+  device is derived again there.
+
+`failed` ignores `ABORTED` and `CLOSED` first, from whichever side: the wallet module
+closing the wallet ends the runs that way, as does `session()` between a close and the next
+open.
 
 `wallet.sync({ target })` scans to the round's snapshot. While `watchSync` (the wallet
 module's) has a pass running, the targeted sync waits for that pass to finish and then runs
 its own; it does not fail with `STORAGE_BUSY`. Its `signal`, or the wallet closing, ends the
 wait with `ABORTED`.
 
-In a background task (see [Delayed share work](#delayed-share-work)), skip the pass while
-the app has the wallet open (`mobileWallet.current !== null`). Otherwise open the wallet as
-the wallet module's [background task](react-native-wallet.md#background-tasks) does, with
-the storage key and `proving`, then open voting on it, call `trackShares` for each stored
-round, and close voting, then the wallet.
+`backgroundShares` is the background task's handler (see
+[Delayed share work](#delayed-share-work)). It skips the pass while the app has the wallet
+open (`mobileWallet.current !== null`). Otherwise it opens the wallet as the wallet module's
+[background task](react-native-wallet.md#background-tasks) does, with the storage key and
+`proving`, then voting on it, calls `trackShares` for each stored round, and closes voting,
+then the wallet. Register it with `expo-background-task` (`TaskManager.defineTask` at the
+top level of the app's entry file, then `BackgroundTask.registerTaskAsync`).
 
 `VotingSession` runs in this repository's tests, offline, together with the wallet module,
 against the voting build of the native library in a simulated React Native environment
@@ -1034,7 +1155,6 @@ export async function attemptVoting<T>(work: () => Promise<T>) {
 }
 ```
 
-
 | Code | Meaning |
 | --- | --- |
 | `INVALID_ARGUMENT` | A bad option or input; the message names the field. |
@@ -1061,9 +1181,12 @@ The codes are the same on every platform. An engine failure with a code of its o
 is not in this table rejects with the documented code it means (or `VOTING_FAILED`), and
 keeps the engine's code as `error.engineCode`, for diagnostics only.
 
-`signer()` runs on the wallet's key authority, so it can also reject with the wallet's
-own codes (see [Errors and cleanup](errors-lifecycle.md)), still as a `VotingError`.
-`resolveAnchor` passes on the light client's `ZcashError` when `light.getTreeState` fails.
+`signer()` and `deriveHotkey()` run on the wallet's key authority, so they can also reject
+with the wallet's own codes (see [Errors and cleanup](errors-lifecycle.md)), still as a
+`VotingError` with a fixed message: `deriveHotkey()` rejects with `SIGNER_REQUIRED` for a
+token not bound to the account, and with `STALE_HANDLE` for one whose signer or wallet has
+closed. `resolveAnchor` passes on the light client's `ZcashError` when `light.getTreeState`
+fails.
 
 A native panic is reported differently by the two APIs on React Native. A voting call
 rejects with `RUNTIME_PANIC`, then calls on that runtime with `DOMAIN_INVALID`. A wallet
@@ -1101,8 +1224,11 @@ dry-run command and never broadcasts.
   the config. A dishonest or faulty vote server can show an open round as closed, or a
   closed one as open (the chain itself still refuses a ballot after the round ends).
   `openRounds`, `ballot` and `advance`'s `round_closed` all rely on them. To be
-  independent of one server, compare what several vote servers report.
-- The hotkey secret is application-owned, like a mnemonic. It goes to the engine as bytes,
+  independent of one server, compare what several vote servers report, and never destroy
+  anything on `round_closed` alone (see [The hotkey](#the-hotkey)).
+- The hotkey secret is as sensitive as a mnemonic for the round. `deriveHotkey` derives it
+  from the account's spending key, so the mnemonic recovers it; a copy the app caches, or
+  a random one from `generateHotkey`, is the app's to keep. It goes to the engine as bytes,
   and the package clears its own copies after each call; clear yours when done.
 - Requests carry no cookies or referrer (on React Native, unless a `fetch` you pass adds
   them). See [Network privacy](#network-privacy) for what servers can still link.

@@ -772,6 +772,72 @@ fn round_building_calls_are_reachable() {
     );
 }
 
+/// The recoverable hotkey through the native call path (#347): bytes, the same for the same
+/// mnemonic, account and round, on the owner thread where the signer lives.
+#[test]
+fn the_recoverable_hotkey_is_derived_on_the_owner_thread() {
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "zcashjs-native-voting-derive-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let generation = wallet(runtime, &root.join("wallet"), None);
+    let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+    let created = json(
+        call(
+            runtime,
+            "signer_create_account",
+            &[
+                Value::U32(generation),
+                s("account_import_hd"),
+                s(r#"{"accountIndex":0,"birthday":"fullScan"}"#),
+                b(mnemonic.as_bytes()),
+                b(b""),
+            ],
+        )
+        .unwrap(),
+    );
+    let token = created["signerToken"].as_u64().unwrap() as u32;
+    let account = created["account"]["id"].as_str().unwrap().to_string();
+    let derive = |round: &str| {
+        call(
+            runtime,
+            "voting_hotkey_derive",
+            &[
+                Value::U32(token),
+                Value::U32(generation),
+                s(&account),
+                s("regtest"),
+                s(round),
+            ],
+        )
+    };
+    // Not yet bound to the account.
+    assert_eq!(derive(ROUND_ID).unwrap_err(), "SIGNER_REQUIRED");
+    call(
+        runtime,
+        "signer_bind",
+        &[Value::U32(token), Value::U32(generation), s(&account)],
+    )
+    .unwrap();
+    let Value::Bytes(first) = derive(ROUND_ID).unwrap() else {
+        panic!("not bytes")
+    };
+    assert_eq!(first.len(), 64 + 43);
+    let Value::Bytes(again) = derive(ROUND_ID).unwrap() else {
+        panic!("not bytes")
+    };
+    assert_eq!(first, again);
+    let Value::Bytes(other) = derive(&"1".repeat(64)).unwrap() else {
+        panic!("not bytes")
+    };
+    assert_ne!(first[..64], other[..64]);
+    assert_eq!(derive("not a round").unwrap_err(), "INVALID_ARGUMENT");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Answers each connection on `listener` with the next of `replies`, and records each
 /// request's head.
 fn serve(

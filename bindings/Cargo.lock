@@ -3482,6 +3482,7 @@ name = "zcashjs-bindings-core"
 version = "0.1.0"
 dependencies = [
  "bip39",
+ "blake2b_simd",
  "getrandom 0.4.3",
  "hex",
  "incrementalmerkletree",

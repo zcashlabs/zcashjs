@@ -90,7 +90,9 @@ test('the guide\'s React Native modules run against the native library', { timeo
   });
   assert.deepEqual(results.voting, {
     openOffline: 'Offline: voting opens when back online', voteOffline: 'Offline: try again when back online',
-    sharedWallet: true, hotkeyClass: 'after-first-unlock', remembered: true, ballotStatus: 'Wallet error (TRANSPORT_ERROR)',
+    sharedWallet: true, hotkeyClass: 'after-first-unlock', hotkeyBytes: 64, remembered: true,
+    // getTreeState offline is the light client's TRANSPORT_ERROR (a ZcashError): offline, as voting's own.
+    ballotStatus: 'Offline: try again when back online',
     closedWithWallet: true, resumed: 'Open the ballot to finish voting', reopenedShared: true, storageBusy: 0, closed: true,
   });
 });

@@ -154,3 +154,51 @@ test('the config is verified on a runtime of its own, released on close; refresh
   await voting.close();
   assert.deepEqual(destroyed, [9]);
 });
+
+test('deriveHotkey() checks its inputs and returns the engine\'s bytes, clearing its copy (#347)', async () => {
+  let given, result;
+  const { voting } = await scripted({ engineCalls: {
+    voting_hotkey_derive: args => {
+      given = args.slice(); // owned() clears its arguments after the call
+      result = new Uint8Array(2 + 4 + 107);
+      result[1] = 3; new DataView(result.buffer).setUint32(2, 107, true);
+      result.fill(5, 6, 70); result.fill(6, 70);
+      return result;
+    },
+  } });
+  const hotkey = await voting.deriveHotkey(roundId, { accountId: 'acc', signerToken: 3 });
+  assert.ok(Object.isFrozen(hotkey));
+  assert.deepEqual([hotkey.secret.length, hotkey.address.length], [64, 43]);
+  assert.ok(hotkey.secret.every(b => b === 5) && hotkey.address.every(b => b === 6));
+  assert.ok(new TextDecoder().decode(given).includes(roundId));
+  assert.ok(result.subarray(6).every(b => b === 0), 'the engine result is cleared once copied');
+  for (const [id, input, field] of [['AA'.repeat(32), { accountId: 'a', signerToken: 1 }, /roundId/],
+    [roundId, { accountId: '', signerToken: 1 }, /accountId/], [roundId, { accountId: 'a', signerToken: -1 }, /signerToken/],
+    [roundId, undefined, /signerToken|accountId/]]) {
+    await assert.rejects(voting.deriveHotkey(id, input), { code: 'INVALID_ARGUMENT', message: field });
+  }
+  await voting.close();
+});
+
+test('deriveHotkey() keeps the wallet\'s codes, with fixed messages, from a failure frame or a rejecting transport (#347)', async () => {
+  const frame = text => {
+    const bytes = encoder.encode(text), out = new Uint8Array(6 + bytes.length);
+    out[0] = 1; out[1] = 2; new DataView(out.buffer).setUint32(2, bytes.length, true); out.set(bytes, 6);
+    return out;
+  };
+  let reply;
+  const { voting } = await scripted({ engineCalls: { voting_hotkey_derive: () => reply() } });
+  const input = { accountId: 'acc', signerToken: 3 };
+  const fixed = (code, engineText) => error => error.name === 'VotingError' && error.code === code
+    && !error.message.includes('acc-detail') && engineText.test(error.cause?.message);
+  reply = () => frame('SIGNER_REQUIRED: acc-detail');
+  await assert.rejects(voting.deriveHotkey(roundId, input), fixed('SIGNER_REQUIRED', /acc-detail/));
+  reply = () => frame('STALE_HANDLE');
+  await assert.rejects(voting.deriveHotkey(roundId, input), fixed('STALE_HANDLE', /STALE_HANDLE/));
+  // React Native's module rejects with the code as its message: started() makes it a VotingError too.
+  reply = () => Promise.reject(new Error('SIGNER_REQUIRED'));
+  await assert.rejects(voting.deriveHotkey(roundId, input), fixed('SIGNER_REQUIRED', /SIGNER_REQUIRED/));
+  reply = () => Promise.reject(new Error('engine fault acc-detail'));
+  await assert.rejects(voting.deriveHotkey(roundId, input), fixed('VOTING_FAILED', /acc-detail/));
+  await voting.close();
+});
