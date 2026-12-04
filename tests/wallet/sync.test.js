@@ -696,7 +696,7 @@ test('rewind refuses missing blocks, bad heights and a running sync (#29)', asyn
   await assert.rejects(owner.rewind({ height: 60 }), error => error.code === 'RECOVERY_REQUIRED');
   for (const height of [-1, 1.5, 2 ** 32, '10']) await assert.rejects(owner.rewind({ height }), error => error.code === 'INVALID_ARGUMENT');
   const first = owner.rewind({ height: 40 });
-  await assert.rejects(owner.rewind({ height: 30 }), error => error.code === 'STORAGE_BUSY' && error.retryable);
+  await assert.rejects(owner.rewind({ height: 30 }), error => error.code === 'STORAGE_BUSY' && error.retryable && error.recovery === 'none');
   await first;
   assert.deepEqual(state.rewinds, [40]);
 });
