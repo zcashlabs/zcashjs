@@ -764,17 +764,22 @@ module.exports = {
 };
 ```
 
-Jest has no native module, so the native package throws when it loads (the SDK loads it
-on import). Mock the package the app installed:
+Jest has no native module. Mock the package the app installed (the SDK loads it on
+import):
 
 ```js
 jest.mock('@zcashlabs/zcash.js-native', () => ({ noBackupDirectory: () => '/tmp/zcash.js' }));
 ```
 
-Without the mock, importing the SDK throws the native package's `ZakuraNativeError`
-("the native module is not in the app"). With it, the SDK imports, but code that needs
-the native core (wallets, scanning, proving) cannot run under Jest. Mock the SDK calls
-your components make, or test that logic on Node, where the SDK runs on WebAssembly.
+Without the mock, what happens depends on the platform the Jest preset emulates
+(`jest-expo` and `jest-expo/ios` emulate iOS, `jest-expo/android` Android). A package
+that ships that platform throws its `ZakuraNativeError` ("the native module is not in
+the app") when the SDK is imported. A package built for the other platform only (an
+`-android` build under iOS, or an `-ios` build under Android) does nothing on load, so
+the import succeeds, and the SDK throws `RUNTIME_UNAVAILABLE` when code first needs the
+native core. With the mock, the SDK imports on either platform, but code that needs the
+native core (wallets, scanning, proving) cannot run under Jest. Mock the SDK calls your
+components make, or test that logic on Node, where the SDK runs on WebAssembly.
 
 ### Native crash symbolication
 
