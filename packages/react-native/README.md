@@ -113,10 +113,27 @@ Hermes has no `crypto.getRandomValues`: generate a new mnemonic from native entr
 `react-native-get-random-values` in a bare app. See
 [Create a new mnemonic account](https://zcashlabs.github.io/zcashjs/api/accounts-signers.html#create-a-new-mnemonic-account).
 
-The native library speaks gRPC to a standard lightwalletd, so the wallet needs no `fetch`. A gRPC-Web endpoint
-needs `transportOptions.fetch`, and React Native's default `fetch` cannot stream: light-client block streams
-need a streaming `fetch` such as `expo/fetch`. The SDK's `fetch` options take `FetchLike`, which `expo/fetch`
-satisfies:
+The native library speaks gRPC over HTTP/2, so queries and block streams reach a standard lightwalletd (such as
+`https://testnet.zec.rocks:443`) with no `fetch`: leave `transportOptions.fetch` unset. Supplying
+`transportOptions.fetch` switches the wallet to gRPC-Web, which a standard lightwalletd refuses with
+`PROTOCOL_MISMATCH` (`detail: 'NATIVE_GRPC_ENDPOINT'`).
+
+A streaming `fetch` is needed only in two places. React Native's default `fetch` cannot stream, so give one such
+as `expo/fetch` to `downloadProvingParameters`, which writes the parameter files chunk by chunk. The SDK's `fetch`
+options take `FetchLike`, which `expo/fetch` satisfies:
+
+```ts react-native
+import { downloadProvingParameters } from '@zcashlabs/zcash.js';
+import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
+import { fetch } from 'expo/fetch';
+
+export async function fetchProvingParameters() {
+  await downloadProvingParameters({ directory: `${noBackupDirectory()}/zcash-params`, fetch });
+}
+```
+
+And to reach a gRPC-Web endpoint, pass it as `transportOptions.fetch`: block streams over gRPC-Web need a
+streaming `fetch`:
 
 ```ts react-native
 import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
@@ -134,13 +151,15 @@ export async function openOverGrpcWeb(endpoint: string, key: Uint8Array) {
 }
 ```
 
+See [light-client transports](https://zcashlabs.github.io/zcashjs/api/platforms.html#light-client-transports).
+
 With a wallet build, `createVoting` fails with `RUNTIME_UNAVAILABLE`; voting needs a voting build
 (`-native-voting`, `-native-voting-android` or `-native-voting-ios`).
 
 ## Documentation
 
 The developer guide's [React Native section](https://zcashlabs.github.io/zcashjs/api/platforms.html#react-native)
-covers setup, storage paths and backups, proving parameters and streaming `fetch`, the
+covers setup, storage paths and backups, proving parameters and light-client transports, the
 [app lifecycle and background sync](https://zcashlabs.github.io/zcashjs/api/platforms.html#app-lifecycle-and-background-sync)
 (AppState, iOS background tasks, Android background work, first-sync data use), and
 [store submission](https://zcashlabs.github.io/zcashjs/api/platforms.html#store-submission) (export
