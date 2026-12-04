@@ -85,6 +85,40 @@ pub fn generate_hotkey(network_name: &str) -> Result<(Vec<u8>, Vec<u8>), String>
     ))
 }
 
+/// The recoverable voting hotkey of bound account `account_id` for round
+/// `round_id` (64 lowercase hex digits), from core signer `token` (#347): its
+/// 64-byte secret, the same on every device for the same mnemonic, account and
+/// round, and its Orchard address. See `voting_hotkey_seed` in the core for
+/// the derivation.
+pub fn derive_hotkey(
+    token: u32,
+    generation: u32,
+    account_id: &str,
+    network_name: &str,
+    round_id: &str,
+) -> Result<(zeroize::Zeroizing<Vec<u8>>, Vec<u8>), String> {
+    let network = network(network_name)?;
+    let round: [u8; 32] = (round_id.len() == 64
+        && round_id
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+    .then(|| hex::decode(round_id).ok()?.try_into().ok())
+    .flatten()
+    .ok_or("INVALID_ARGUMENT")?;
+    let seed = zcashjs_bindings_core::wallet::signer::voting_hotkey_seed(
+        token,
+        generation,
+        account_id,
+        network_name,
+        &round,
+    )?;
+    let hotkey = VotingHotkey::from_stored_secret(seed.as_slice(), network).map_err(coded)?;
+    Ok((
+        zeroize::Zeroizing::new(hotkey.stored_secret().to_vec()),
+        hotkey.raw_orchard_address().to_vec(),
+    ))
+}
+
 /// What the host supplies to prepare one delegation bundle.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

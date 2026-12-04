@@ -151,3 +151,28 @@ test('the config is verified on a runtime of its own, released on close; refresh
   await voting.close();
   assert.deepEqual(destroyed, [9]);
 });
+
+test('deriveHotkey() checks its inputs and returns the engine\'s bytes, clearing its copy (#347)', async () => {
+  let given, result;
+  const { voting } = await scripted({ engineCalls: {
+    voting_hotkey_derive: args => {
+      given = args.slice(); // owned() clears its arguments after the call
+      result = new Uint8Array(2 + 4 + 107);
+      result[1] = 3; new DataView(result.buffer).setUint32(2, 107, true);
+      result.fill(5, 6, 70); result.fill(6, 70);
+      return result;
+    },
+  } });
+  const hotkey = await voting.deriveHotkey(roundId, { accountId: 'acc', signerToken: 3 });
+  assert.ok(Object.isFrozen(hotkey));
+  assert.deepEqual([hotkey.secret.length, hotkey.address.length], [64, 43]);
+  assert.ok(hotkey.secret.every(b => b === 5) && hotkey.address.every(b => b === 6));
+  assert.ok(new TextDecoder().decode(given).includes(roundId));
+  assert.ok(result.subarray(6).every(b => b === 0), 'the engine result is cleared once copied');
+  for (const [id, input, field] of [['AA'.repeat(32), { accountId: 'a', signerToken: 1 }, /roundId/],
+    [roundId, { accountId: '', signerToken: 1 }, /accountId/], [roundId, { accountId: 'a', signerToken: -1 }, /signerToken/],
+    [roundId, undefined, /signerToken|accountId/]]) {
+    await assert.rejects(voting.deriveHotkey(id, input), { code: 'INVALID_ARGUMENT', message: field });
+  }
+  await voting.close();
+});

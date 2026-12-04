@@ -275,6 +275,53 @@ pub fn orchard_spend_auth(
         })
     })
 }
+/// BLAKE2b personalization of [`voting_hotkey_seed`]: used for nothing else (#347).
+#[cfg(feature = "voting")]
+pub const VOTING_HOTKEY_PERSONALIZATION: &[u8; 16] = b"ZcashJS_VotingHK";
+
+/// The 64-byte voting hotkey seed of bound account `account_id` for one round
+/// (#347): BLAKE2b-512 keyed with the account's Orchard spending key (ZIP-32,
+/// from the wallet's seed), personalized with [`VOTING_HOTKEY_PERSONALIZATION`],
+/// over a version byte, the length-prefixed network name and the 32-byte round
+/// id. The same mnemonic, account and round give the same seed on any device;
+/// another round or account gives an unrelated one, and the seed reveals
+/// nothing about the key. Signer `token` must already be bound to the account
+/// in wallet `generation` (`signer_bind`), as [`orchard_spend_auth`] requires.
+#[cfg(feature = "voting")]
+pub fn voting_hotkey_seed(
+    token: u32,
+    generation: u32,
+    account_id: &str,
+    network: &str,
+    round_id: &[u8; 32],
+) -> Result<secrecy::zeroize::Zeroizing<[u8; 64]>, String> {
+    let account_id =
+        AccountUuid::from_uuid(uuid::Uuid::parse_str(account_id).map_err(|_| "INVALID_ARGUMENT")?);
+    let network = network.as_bytes();
+    let network_len = u8::try_from(network.len()).map_err(|_| "INVALID_ARGUMENT")?;
+    SIGNERS.with(|table| {
+        let table = table.try_borrow().map_err(|_| "STORAGE_BUSY")?;
+        let signer = table
+            .get(index(token)?)
+            .and_then(Option::as_ref)
+            .ok_or("STALE_HANDLE")?;
+        if !signer.bindings.contains(&(generation, account_id)) {
+            return Err("SIGNER_REQUIRED".into());
+        }
+        let hash = blake2b_simd::Params::new()
+            .hash_length(64)
+            .key(signer.key.orchard().to_bytes())
+            .personal(VOTING_HOTKEY_PERSONALIZATION)
+            .to_state()
+            .update(&[1, network_len])
+            .update(network)
+            .update(round_id)
+            .finalize();
+        let mut seed = secrecy::zeroize::Zeroizing::new([0u8; 64]);
+        seed.copy_from_slice(hash.as_bytes());
+        Ok(seed)
+    })
+}
 pub fn signer_unbind(token: u32, generation: u32, account_id: &str) -> Result<(), String> {
     let account_id =
         AccountUuid::from_uuid(uuid::Uuid::parse_str(account_id).map_err(|_| "INVALID_ARGUMENT")?);
