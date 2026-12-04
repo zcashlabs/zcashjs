@@ -1,16 +1,17 @@
 // React Native (Hermes) global fallbacks, evaluated before any other SDK module: it
 // imports only dependency-free modules, so later modules see the patched globals
-// when they capture intrinsics at load time (e.g. src/abort.ts).
+// when they capture intrinsics at load time.
+//
+// Only TextDecoder and TextEncoder are installed globally, and only where the engine has
+// none or a nonconforming one: @zcashlabs/zcash.js-voting, which the SDK does not bundle,
+// decodes and encodes with the globals (#300), and an app's own code expects them. What
+// else Hermes lacks stays local to the SDK (#343): Symbol.asyncIterator and structuredClone
+// come from react-native-intrinsics.ts, which the React Native build injects for the global
+// names, and the SDK reads abort state without AbortSignal reason or throwIfAborted.
 import { FallbackTextDecoder } from './text-decoder.js';
-import { cloneMessage } from './local-channel.js';
 
 const globals = globalThis as Record<string, unknown>;
 
-// Hermes has no Symbol.asyncIterator: `[Symbol.asyncIterator]()` methods would be
-// keyed "undefined" and for-await (lowered by Babel) could not find them.
-if (typeof Symbol.asyncIterator !== 'symbol') {
-  Object.defineProperty(Symbol, 'asyncIterator', { value: Symbol.for('Symbol.asyncIterator') });
-}
 type Decoder = { decode(input?: Uint8Array): string };
 
 function decoderUsable(): boolean {
@@ -47,48 +48,4 @@ if (typeof globals.TextEncoder !== 'function') {
       return Uint8Array.from(out);
     }
   };
-}
-
-if (typeof globals.structuredClone !== 'function') globals.structuredClone = (value: unknown) => cloneMessage(value);
-
-// React Native's abort-controller polyfill predates AbortSignal reasons.
-const signalPrototype = AbortSignal.prototype as AbortSignal & Record<string, unknown>;
-if (!Object.getOwnPropertyDescriptor(signalPrototype, 'reason')?.get) {
-  const reasons = new WeakMap<AbortSignal, unknown>();
-  const abort = AbortController.prototype.abort;
-  AbortController.prototype.abort = function (this: AbortController, reason?: unknown) {
-    if (!this.signal.aborted) {
-      reasons.set(this.signal, reason === undefined
-        ? Object.assign(new Error('This operation was aborted'), { name: 'AbortError' })
-        : reason);
-    }
-    return Reflect.apply(abort, this, []);
-  };
-  Object.defineProperty(signalPrototype, 'reason', {
-    configurable: true,
-    get(this: AbortSignal) {
-      return reasons.get(this);
-    },
-  });
-}
-if (typeof (AbortSignal as { abort?: unknown }).abort !== 'function') {
-  Object.defineProperty(AbortSignal, 'abort', {
-    configurable: true,
-    writable: true,
-    value(reason?: unknown) {
-      const controller = new AbortController();
-      controller.abort(reason);
-      return controller.signal;
-    },
-  });
-}
-if (typeof signalPrototype.throwIfAborted !== 'function') {
-  Object.defineProperty(signalPrototype, 'throwIfAborted', {
-    configurable: true,
-    writable: true,
-    value(this: AbortSignal) {
-      if (!this.aborted) return;
-      throw this.reason ?? Object.assign(new Error('This operation was aborted'), { name: 'AbortError' });
-    },
-  });
 }

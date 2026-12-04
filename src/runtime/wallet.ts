@@ -7,12 +7,13 @@ import type { RuntimeWorker } from './worker-platform.js';
 import type { NetworkDefinition, Op, RuntimeOptions, WalletStorage, WasmArtifact, ZcashError } from '../types.js';
 import { errorMessage, failure, invalidArgument, isZcashError } from '../errors.js';
 import { bindNetworkDefinition } from '../network-parameters.js';
-import { admitSignal } from '../abort.js';
+import { admitSignal, OwnAbortController } from '../abort.js';
 import { copyRecord } from '../clients/owned-plumbing.js';
 import { operation } from '../clients/light-chain-reads.js';
 import type { WalletQueueBudget } from '../wallet/host.js';
 import { attachWalletWorker } from '../wallet/host.js';
 import { acquireArtifacts, artifactEndpoint } from './artifacts.js';
+import { webPlatforms } from './build-flavor.js';
 import { bundledArtifact } from './bundled-assets.mjs';
 import { sameRecord, walletProfile } from './wallet-profile.js';
 import type { WalletRuntimeIdentity } from './wallet-profile.js';
@@ -107,8 +108,11 @@ export function runtimeOptions(value: unknown): RuntimeOptions {
     threading: { mode: 'baseline' },
     maxMemoryBytes: 1024 * 1024 * 1024,
     maxQueuedBytes: 128 * 1024 * 1024,
-    maxQueuedJobs: 8,
-    scanBatchSize: 16,
+    // Calls in flight per wallet (queued for its single owner, which runs them one at a time).
+    // A React screen mounting many queries at once needs room; each admitted call reserves
+    // 8 KiB of control space, and maxQueuedBytes bounds their payloads (#343).
+    maxQueuedJobs: 64,
+    scanBatchSize: 1000, // blocks per sync batch, the native ceiling (#430)
     maxPcztBytes: 4 * 1024 * 1024,
     onDiagnostic: undefined,
     engine: undefined as unknown,
@@ -243,8 +247,8 @@ export async function openWalletRuntime(
   const input = record(options, ['runtime', 'storage', 'network', 'signal']);
   const runtime = runtimeOptions(input.runtime);
   const { baseline, threading } = runtime;
-  const threaded = threading.mode === 'prefer-threaded' && (node || browserThreadingPrerequisites());
-  const fallback = threading.mode === 'prefer-threaded' && !node && !browserThreadingPrerequisites();
+  const threaded = webPlatforms && threading.mode === 'prefer-threaded' && (node || browserThreadingPrerequisites());
+  const fallback = webPlatforms && threading.mode === 'prefer-threaded' && !node && !browserThreadingPrerequisites();
   // Reserve native maximum, verified inventory + executable staging copies, one
   // WASM initialization copy, manifest working space, and admitted payload/control
   // records. This bounds owned-allocation admission, not the engine/process RSS.
@@ -265,7 +269,7 @@ export async function openWalletRuntime(
   const signal = input.signal;
   admitSignal(signal);
 
-  const pending = operation(signal);
+  const pending = operation(signal, undefined, cancelled);
   try {
     pending.check();
   } catch (error) {
@@ -295,7 +299,7 @@ export async function openWalletRuntime(
   );
   let entry = owners.get(key);
   if (!entry) {
-    const controller = new AbortController();
+    const controller = new OwnAbortController();
     entry = { refs: 0, wallets: 0, controller, ready: undefined! };
     const created = entry;
     const forget = () => {
@@ -478,6 +482,13 @@ async function createOwner(
     stopped: ZcashError | undefined;
   let nextId = 0;
   const waiting = new Map<number, { resolve(value: Record<string, unknown>): void; reject(error: unknown): void }>();
+  // Once admitted, the owner's threads keep Node alive only while a control reply is
+  // awaited. Open wallets hold their own session ports, and a caller-owned signer
+  // that outlives its wallet holds the authority port only while a call is queued.
+  const hold = () => {
+    const keep = startup.phase !== 'admitted' || waiting.size > 0;
+    for (const value of [worker, ...children]) value?.hold?.(keep);
+  };
   const destroy = () => destroying ??= Promise.resolve().then(async () => {
     if (startup.phase === 'admitted') forget();
     try {
@@ -528,9 +539,11 @@ async function createOwner(
       try {
         check();
         waiting.set(id, { resolve, reject });
+        hold();
         worker!.postMessage({ ...value, id }, transfer);
       } catch (error) {
         waiting.delete(id);
+        hold();
         reject(error);
       }
     },
@@ -546,7 +559,7 @@ async function createOwner(
       stop(mismatch());
       return;
     }
-    if (threaded && data?.type === 'pool') {
+    if (webPlatforms && threaded && data?.type === 'pool') {
       if (startup.phase !== 'executing' || !waiting.has(data.id)
         || !(data.module instanceof WebAssembly.Module)
         || !(data.memory instanceof WebAssembly.Memory)
@@ -568,6 +581,7 @@ async function createOwner(
       return;
     }
     waiting.delete(data.id);
+    hold();
     if (data?.type === 'failure') {
       const codes = [
         'STORAGE_ERROR',
@@ -588,14 +602,16 @@ async function createOwner(
       const detail = typeof data.detail === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(data.detail)
         ? data.detail
         : undefined;
+      // A busy store is another owner's lock, released when it closes: retry (#431).
+      const busy = known === 'STORAGE_BUSY';
       pending.reject(
         known
           ? failure(
               known,
               known.startsWith('STORAGE') || known === 'MIGRATION_REQUIRED' ? 'storage' : 'runtime',
-              'configure',
+              busy ? 'none' : 'configure',
               errorMessage(known),
-              false, undefined, undefined, undefined, detail,
+              busy, undefined, undefined, undefined, detail,
             )
           : unavailable(),
       );
@@ -633,14 +649,25 @@ async function createOwner(
           maxPcztBytes: runtime.maxPcztBytes,
         },
         budget,
+        false,
       );
       sessions.add(authority);
+      // A mnemonic account whose caller aborted before the native reply (#381): release its
+      // signer here, as the caller would have; a failed release ends the owner, as there.
+      budget.orphan = (token) => {
+        authority.signers.release({ token }).catch((error: unknown) => {
+          if (!isZcashError(error) || !['STALE_HANDLE', 'CLOSED', 'WORKER_CRASHED'].includes(error.code)) {
+            stop(failure('WORKER_CRASHED', 'runtime', 'reopen', 'Native authority cleanup failed.'));
+          }
+        });
+      };
     } catch (error) {
       authorityChannel.port1.close();
       authorityChannel.port2.close();
       throw error;
     }
     startup.phase = 'admitted';
+    hold();
     return {
       token: Object.freeze({}),
       identity: Object.freeze(validatedIdentity),
@@ -660,7 +687,7 @@ async function createOwner(
       ): Promise<OpenedWallet> {
         check();
         const channel = channels();
-        const ledger = bun && storage.kind !== 'memory'
+        const ledger = webPlatforms && bun && storage.kind !== 'memory'
           ? new Int32Array(new SharedArrayBuffer(LEDGER_INTS * 4))
           : undefined;
         if (ledger) ledgers.add(ledger);
@@ -750,6 +777,12 @@ async function createOwner(
       removeEvents: () => {
         control.port1.onmessage = null;
       },
+      // A Node MessagePort to a hosted engine; React Native's ports have no ref.
+      hold: (keep) => {
+        const port = control.port1 as { ref?(): void; unref?(): void };
+        if (keep) port.ref?.();
+        else port.unref?.();
+      },
     };
     startup.phase = 'executing';
     const ready = await request({ type: 'initialize' });
@@ -776,9 +809,9 @@ async function createOwner(
     return await admit(validatedIdentity, channels, () => undefined);
   }
 
-  try {
-    check();
-    if (reactNative || runtime.engine) return await bootstrapNative();
+  // Node and browsers: the verified WebAssembly artifacts in workers. The React Native
+  // bundle has none of it (webPlatforms is false there, #381).
+  async function bootstrapWasm() {
     const verified = await acquireArtifacts(
       baseline,
       { ...policy, mode: threaded ? 'threaded' : 'baseline', maxFiles: threaded ? 6 : 5 },
@@ -875,6 +908,12 @@ async function createOwner(
     } finally {
       verified.dispose();
     }
+  }
+
+  try {
+    check();
+    if (!webPlatforms || reactNative || runtime.engine) return await bootstrapNative();
+    return await bootstrapWasm();
   } catch (error) {
     const finalError = isZcashError(error) ? error : unavailable();
     stop(finalError);

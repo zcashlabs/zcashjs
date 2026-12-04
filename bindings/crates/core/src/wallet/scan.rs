@@ -17,8 +17,30 @@ use zcash_client_backend::{
 };
 
 // Hex JSON is private transport, not an additional compact-block encoding.
-const MAX_BLOCK_BYTES: usize = 2 * 1024 * 1024;
+/// The largest compact block of a valid block, and so the bytes one batch may carry (#429).
+///
+/// Consensus caps a block at 2,000,000 bytes. Its compact form keeps, at most: per transaction
+/// 56 bytes (framing, index, txid, fee); per transparent input 42 (41 in the block); per
+/// transparent output 13 plus its script (9 plus the script in the block: a value up to
+/// MAX_MONEY takes at most 8 varint bytes); per Sapling spend 36 (352), output 124 (948) and
+/// Orchard or Ironwood action 158 (884); and about 200 bytes of block fields, against a header
+/// of at least 140. A transaction takes at least 60 bytes with its first input and output, so
+/// the densest case, one-input one-output transactions with transparent data, compacts to
+/// 111 / 60 = 1.85 times the block: under 3.7 MB. Twice the block size bounds every valid
+/// block, and is under lightwire's 4 MiB message limit, through which every block arrives.
+const MAX_BLOCK_BYTES: usize = 2 * 2_000_000;
 const MAX_INPUT_BYTES: usize = 2 * MAX_BLOCK_BYTES + 140000;
+/// Blocks one batch may carry. Each batch is one synced commit, so few, large batches
+/// keep durable storage from bounding sync speed (#430); bytes and commitments still bound
+/// its memory. Recent mainnet blocks are a few hundred bytes each.
+const MAX_BATCH_BLOCKS: usize = 1000;
+// The input allowance past the blocks' hex covers the hex prior tree state (64 KiB of
+// bytes), three JSON bytes per block and the other fields.
+const _: () = assert!(2 * 65536 + 3 * MAX_BATCH_BLOCKS + 4096 <= 140000);
+/// Note commitments (Sapling outputs, Orchard and Ironwood actions) one batch may carry.
+const MAX_BATCH_COMMITMENTS: usize = 4096;
+/// A batch over a count, byte or commitment budget; reported as RESOURCE_LIMIT (#355).
+const BATCH_LIMIT: &str = "SCAN_BATCH_LIMIT";
 
 fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
     super::DOMAIN.with(|domain| {
@@ -58,13 +80,17 @@ fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
         let expected=string(v,"revision")?;
         if !active.scan_plan.as_ref().is_some_and(|(revision,point)|revision==expected && point==target) {return Err("STALE_REVISION".into());}
         let raw=v.get("blocks").and_then(Value::as_array).ok_or(Failure::from("INVALID_ARGUMENT"))?;
-        if raw.is_empty() || raw.len()>16 {return Err("RESOURCE_LIMIT".into());}
+        // Batch budgets reject before any write with their own tag, so the host can retry a
+        // smaller batch (#355). One block always fits: consensus caps a block at 2 MB, and every
+        // shielded output or action takes far over 488 bytes of it, so a block holds < 4096.
+        if raw.is_empty() {return Err("RESOURCE_LIMIT".into());}
+        if raw.len()>MAX_BATCH_BLOCKS {return Err(BATCH_LIMIT.into());}
         let mut bytes=0usize;
         let mut blocks=Vec::with_capacity(raw.len());
         for encoded in raw {
             let encoded=encoded.as_str().ok_or(Failure::from("INVALID_ARGUMENT"))?;
             bytes=bytes.checked_add(encoded.len()).ok_or(Failure::from("RESOURCE_LIMIT"))?;
-            if bytes>2*MAX_BLOCK_BYTES {return Err("RESOURCE_LIMIT".into());}
+            if bytes>2*MAX_BLOCK_BYTES {return Err(BATCH_LIMIT.into());}
             let raw=hex::decode(encoded).map_err(|_|Failure::from("INVALID_ARGUMENT"))?;
             let block=CompactBlock::decode(raw.as_slice()).map_err(|_|Failure::from("INVALID_ARGUMENT"))?;
             if hex::encode(raw)!=encoded || !block.header.is_empty()
@@ -73,7 +99,7 @@ fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
             blocks.push(block);
         }
         let commitments:usize=blocks.iter().flat_map(|b|&b.vtx).map(|t|t.outputs.len()+t.actions.len()+t.ironwood_actions.len()).sum();
-        if commitments>4096 {return Err("RESOURCE_LIMIT".into());}
+        if commitments>MAX_BATCH_COMMITMENTS {return Err(BATCH_LIMIT.into());}
         let first=blocks[0].height as u32;
         let last=blocks.last().unwrap();
         if first==0 || last.height>u64::from(target_height)

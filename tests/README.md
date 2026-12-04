@@ -59,6 +59,11 @@ requires a fresh validated pass. Both retain transaction identity and attempts;
 the latter is not a simulated consensus reorg. The temporary copy is removed on
 exit. These checks require the public testnet endpoint, not recovery material.
 
+`node --test --test-force-exit tests/wallet/testnet-scan-budget.check.js` syncs two fresh testnet wallets
+across heights 4683842 and 4688444, whose busy blocks overrun the native per-batch
+note-commitment budget (#355), and requires each to reach its target. It needs the
+public testnet endpoint (or `ZCASHJS_TESTNET_ENDPOINT`).
+
 `npm run test:package:node` runs only the clean installed Node portion, without
 building or launching the browser application. To compare the same installed
 engine loaded locally versus externally, run
@@ -81,6 +86,12 @@ the Rust toolchain (it builds the native host library, as `test:react-native` do
 cmake, make, g++, git, ICU (`libicu-dev`) and network access; the first run clones and
 builds Hermes under `build/hermes-check/` and reuses it later.
 
+Reload safety (#279, #280) is covered by `test:hermes` (`tests/react-native/hermes/reload.js`),
+which destroys and recreates the JS runtime itself. In an app it can only be exercised in
+a Debug build: in a Release build `DevSettings.reload()` does nothing, and the example
+app's Maestro flows in CI are Release builds, so they never reload. A device check of
+reloading mid-sync or mid-vote must run a Debug build (#432).
+
 ## Voting checks
 
 `npm run test:voting` (after `npm run build`) runs `@zcashlabs/zcash.js-voting` against
@@ -90,6 +101,14 @@ voting library (`tests/react-native/voting.check.js`), on Node with the WASI vot
 It builds the host and WASI voting engines from `bindings/` on first use, so it needs the
 Rust toolchain and a C compiler, plus Firefox and a compatible geckodriver on PATH (or
 `GECKODRIVER`). The unit tests in `tests/voting/*.test.js` run with `npm test`.
+
+`test:voting` also runs the guide's copyable React Native modules
+(`tests/react-native/guide-modules.check.js`): `MobileWallet` from
+`docs/api/react-native-wallet.md`, `VotingSession` from `docs/api/voting.md` and
+`ForegroundWallet` from `docs/api/platforms.md`, compiled from the markdown and run offline
+on the host voting library, with stand-ins for the Expo modules and `AppState`. With
+`ZCASHJS_GUIDE_LIVE=1` it also restores and creates a `MobileWallet` account on testnet
+through `testnet.zec.rocks` and syncs both to the tip; no funds are needed.
 
 Those checks stop where the round needs the wallet's notes (`needs_bundle_setup`): the rest
 of the pipeline needs notes at a snapshot, a PIR fleet over the chain's nullifiers and a vote

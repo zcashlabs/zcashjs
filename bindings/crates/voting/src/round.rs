@@ -188,7 +188,8 @@ pub fn trusted_round_json(
 const ACTIVE: u32 = 1;
 
 /// The rounds still open at `now_seconds` (Unix seconds) among the vote chain's
-/// round list (`GET {vote_server}/shielded-vote/v1/rounds`, `{ "rounds": [...] }`),
+/// round list (`GET {vote_server}/shielded-vote/v1/rounds`, `{ "rounds": [...] }`, or
+/// `/shielded-vote/v1/rounds/overview`, `{ "current_rounds": [...] }`),
 /// as `[{ roundId, round }]` with `round` as [`trusted_round_json`] gives it.
 ///
 /// Open is what the host would conclude from each round's own response: status
@@ -206,10 +207,14 @@ pub fn open_rounds_json(
     list_json: &[u8],
     now_seconds: u64,
 ) -> Result<String, String> {
+    // `rounds` from `/rounds`; `current_rounds` from `/rounds/overview`, which lists only the
+    // rounds not yet finalized or failed (#348). Either shape, entry for entry the same.
     #[derive(Deserialize)]
     struct List<'a> {
         #[serde(borrow, default)]
         rounds: Vec<&'a serde_json::value::RawValue>,
+        #[serde(borrow, default)]
+        current_rounds: Vec<&'a serde_json::value::RawValue>,
     }
     #[derive(Deserialize)]
     struct Summary {
@@ -222,7 +227,7 @@ pub fn open_rounds_json(
     let list: List =
         serde_json::from_slice(list_json).map_err(|e| format!("invalid round list: {e}"))?;
     let mut open = Vec::new();
-    for entry in list.rounds {
+    for entry in list.rounds.into_iter().chain(list.current_rounds) {
         // An entry this build cannot read is a round it could not take part in either.
         let Ok(summary) = serde_json::from_str::<Summary>(entry.get()) else {
             continue;
@@ -276,5 +281,5 @@ pub fn ensure(
         None,
     )
     .map(|_| ())
-    .map_err(|e| e.to_string())
+    .map_err(crate::session::coded)
 }

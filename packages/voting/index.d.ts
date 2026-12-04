@@ -26,6 +26,12 @@ export interface VotingOptions {
   path?: string;
   /** Scopes this wallet's voting state within the database. */
   walletId: string;
+  /**
+   * Performs every request in place of the global `fetch`. On React Native the engine performs every request
+   * itself (configs, rounds, the round list and the round driver's) unless this is given; given, they go through
+   * it, the driver's on the JavaScript thread. React Native's own `fetch` follows redirects and, on iOS, sends the
+   * app's cookies to the redirect target: pass one that follows no redirects and has no cookie store.
+   */
   fetch?: typeof fetch;
   /**
    * Cancels createVoting's own config fetches (`ABORTED`); later calls take their own signal.
@@ -86,7 +92,38 @@ export type QuiescenceKind =
   | 'round_closed' | 'no_work_left' | 'needs_bundle_setup' | 'persisted_chain_terminal' | 'needs_ballot'
   | 'needs_delegation_signatures' | 'background_share_work_only' | 'cancelled' | 'chain_terminal'
   | 'chain_recovery_stalled' | 'failures' | 'pass_budget_exhausted';
-export interface RoundReport { quiescence: { kind: QuiescenceKind; [key: string]: unknown }; [key: string]: unknown }
+/** The round's plan as the run last read it (zcash_voting's RoundPlanView); the fields apps act on, and the rest. */
+export interface RoundPlan {
+  round_id: string;
+  /** The round is bound to a hotkey: a delegation went past being prepared, or a vote or share exists. */
+  hotkey_bound: boolean;
+  /** A helper share is still unconfirmed: schedule `trackShares()`. */
+  has_unconfirmed_shares: boolean;
+  /** Delegation needs the wallet's signing material: pass `delegation` (a `signer()` token). */
+  needs_delegation_signing: boolean;
+  needs_bundle_setup: boolean;
+  completed_for_display: boolean;
+  [key: string]: unknown;
+}
+/** A step failure a run recorded (zcash_voting's RoundStepFailureRecordView). */
+export interface RoundStepFailure {
+  step: RoundStep | null;
+  bundle_index: number | null;
+  failure: { kind: string; step: RoundStep | null; message: string; [key: string]: unknown };
+}
+/**
+ * What `advance()` reports (zcash_voting's RoundRunReportView). `plan`, `tally` and `failures` are
+ * absent when the round was not driven (a finalized or failed round); `plan` also when the run
+ * stopped before it read one.
+ */
+export interface RoundReport {
+  quiescence: { kind: QuiescenceKind; [key: string]: unknown };
+  plan?: RoundPlan | null;
+  tally?: { completed_proposals: number; total_proposals: number; remaining_obligations: number };
+  /** Failures in the order they happened; a run can record some and still finish the rest. */
+  failures?: readonly RoundStepFailure[];
+  [key: string]: unknown;
+}
 /** A step of the round driver (zcash_voting's NextStepView). */
 export interface RoundStep {
   kind: 'delegate' | 'advance_delegation' | 'advance_imported_delegation' | 'cast_vote' | 'advance_vote'
@@ -162,20 +199,29 @@ export interface BundleLayout {
  */
 export interface Voting {
   rounds(): readonly { roundId: string; eaPk: string }[];
-  /** Rounds the config lists but leaves out: entries that do not decode (`malformed`) or that no trusted key signed (`unauthenticated`). */
+  /**
+   * Rounds the config lists but leaves out: entries that do not decode (`malformed`) or that no trusted key signed
+   * (`unauthenticated`). `detail` says why, as far as the entry shows (a legacy `auth_version`, untrusted keys, ...).
+   */
   skippedRounds(): readonly { roundId: string; reason: 'malformed' | 'unauthenticated'; detail?: string }[];
   /**
    * Fetches the vote chain's metadata for one round, binds it to the signed config, registers the
-   * round in the voting database and returns it. Refetched on every call.
+   * round in the voting database and returns it. Refetched on every call. Every configured vote
+   * server is asked: when more than one answers, they must agree on the proposals (ids, titles,
+   * options and their order), or it rejects with `SERVERS_DISAGREE`, as do `ballot()` and the calls
+   * that fetch the round for it. The config does not sign proposals.
    */
   round(roundId: string, options?: CallOptions): Promise<Round>;
   /**
    * The rounds open for ballots (status `ACTIVE` and `voteEndTime` still ahead of `nowSeconds`,
    * default now), from one request for the vote chain's round list. Each is bound to the signed
    * config as `round()` binds it; rounds the config does not authenticate are left out. Nothing is
-   * written to the voting database. Tries the vote servers in order, like `round()`.
+   * written to the voting database. Tries the vote servers in order: each server's
+   * overview (`/rounds/overview`, the rounds not yet finalized) first, its full list only when it
+   * has none. The list is reused for 60 seconds (the servers send no ETag or Last-Modified);
+   * `fresh: true` fetches it again, and `refresh()` drops it.
    */
-  openRounds(options?: CallOptions & { nowSeconds?: number }): Promise<readonly { roundId: string; round: Round }[]>;
+  openRounds(options?: CallOptions & { nowSeconds?: number; fresh?: boolean }): Promise<readonly { roundId: string; round: Round }[]>;
   /**
    * Fetches the dynamic config again (the first mirror that validates), so `rounds()`,
    * `skippedRounds()` and `openRounds()` see rounds published since `createVoting()`.
@@ -183,11 +229,22 @@ export interface Voting {
    */
   refresh(options?: CallOptions): Promise<void>;
   /**
-   * A new voting hotkey. The engine never stores it: store `secret` (like a mnemonic) per wallet and round
+   * A new random voting hotkey, which nothing can recover: prefer `deriveHotkey()`. The engine never
+   * stores it: store `secret` (like a mnemonic) per wallet and round
    * before its first use, and load it on every later run. A hotkey made again for a round already started
-   * cannot vote with the weight delegated to the first.
+   * cannot vote with the weight delegated to the first. `secret` is the only copy left on this side:
+   * clear it with `fill(0)` once stored.
    */
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
+  /**
+   * The account's recoverable hotkey for the round: derived in the engine from the account's
+   * spending key and the round id, so the same mnemonic, account and round give the same hotkey on
+   * any device, and a lost copy is derived again with `signer()`. Another round or account gives
+   * an unrelated hotkey. `signerToken` is `signer()`'s for `accountId`; it rejects with the
+   * wallet's `SIGNER_REQUIRED` for a token not bound to the account. As with `generateHotkey()`,
+   * `secret` is the only copy left on this side: clear it with `fill(0)` once cached.
+   */
+  deriveHotkey(roundId: string, input: { accountId: string; signerToken: number }): Promise<{ secret: Uint8Array; address: Uint8Array }>;
   /**
    * Rejects with `INVALID_ARGUMENT` for an empty `choices` (skip a proposal with `option: null`) or
    * a round that no longer takes ballots (status past `ACTIVE`, or `voteEndTime` reached).
@@ -201,14 +258,22 @@ export interface Voting {
   /** An account `setupBundles` would refuse with `NOT_ELIGIBLE` resolves `{ eligible: false }` with zero counts. */
   eligibility(roundId: string, input: PipelineInput): Promise<Eligibility>;
   /**
-   * The signer token for `accountId`. `mnemonic` and `passphrase` are strings or UTF-8 bytes (as the
-   * SDK's `accounts.import` takes them); any other type rejects with `INVALID_ARGUMENT` naming it.
+   * The signer token for `accountId`. Pass `mnemonic` and `passphrase` as UTF-8 bytes, as the SDK's
+   * `accounts.import` takes them, and clear them after the call. Strings are accepted too but cannot
+   * be cleared; any other type rejects with `INVALID_ARGUMENT` naming it.
    */
   signer(accountId: string, mnemonic: string | Uint8Array, passphrase?: string | Uint8Array): Promise<number>;
   /**
-   * Rejects with `ABORTED` when `signal` aborts (or `CLOSED` when close() is called),
-   * once the round driver has stopped. The driver stops at its next checkpoint: a proof
-   * already running completes first.
+   * Releases a token `signer()` returned: the engine forgets the account's spending key. Release it
+   * once the delegation's `advance()` has returned; `deriveHotkey()` and a later delegation need a
+   * new `signer()`. `close()` releases every token this instance still holds. Rejects with
+   * `INVALID_ARGUMENT` for a token this instance did not issue or already released.
+   */
+  releaseSigner(signerToken: number): Promise<void>;
+  /**
+   * Rejects with `ABORTED` when `signal` aborts (or `CLOSED` when close() is called), at
+   * once. The driver stops at its next checkpoint; a proof already running finishes on its
+   * own thread and is kept for the next run, which waits for it to be saved (#366).
    */
   advance(roundId: string, input?: {
     hotkeySecret?: Uint8Array; delegation?: Delegation; nowSeconds?: number; signal?: AbortSignal;
@@ -224,15 +289,53 @@ export interface Voting {
    */
   trackShares(roundId: string, options?: { signal?: AbortSignal; nowSeconds?: number }): Promise<ShareTrackingPass>;
   /**
-   * Stops any running advance(), waits for every call in flight to end, then closes the voting
-   * database. Calls waiting when close() runs, and later calls, reject with `CLOSED`.
-   * Every close() returns the first one's promise. Resolves also when the wallet or engine
-   * closed first (closing the wallet closes its voting database).
+   * Stops any running advance(), waits for every call in flight to end, releases the `signer()`
+   * tokens still held, then closes the voting database without waiting for a proof in progress
+   * (the engine closes it once the proof is saved: see `whenProofsSaved()`). Calls waiting when
+   * close() runs, and later calls, reject with `CLOSED`. Every close() returns the first one's
+   * promise. Resolves also when the wallet or engine closed first (closing the wallet closes its
+   * voting database).
    */
   close(): Promise<void>;
+  /**
+   * Resolves once every proof that a stopped `advance()` left running has been saved (or its
+   * driver has ended): await it after stopping runs or `close()`, before closing the wallet.
+   * Closing the wallet waits for a proof only 10 seconds, and on an encrypted wallet a proof
+   * still running then is discarded. Works before and after `close()`. `signal` stops the wait
+   * (`ABORTED`); the proof goes on.
+   */
+  whenProofsSaved(options?: { signal?: AbortSignal }): Promise<void>;
 }
 
 export function createVoting(wallet: WalletClient, options: VotingOptions): Promise<Voting>;
+
+/**
+ * The codes voting rejects with, the same on every platform (see the voting guide's Errors section),
+ * for an exhaustive `switch` on `error.code`.
+ */
+export type VotingErrorCode =
+  | 'INVALID_ARGUMENT' | 'TRANSPORT_ERROR' | 'CONFIG_INVALID' | 'PROTOCOL_MISMATCH' | 'NETWORK_MISMATCH'
+  | 'RUNTIME_UNAVAILABLE' | 'ASSET_UNAVAILABLE' | 'ABORTED' | 'CLOSED' | 'NOT_ELIGIBLE' | 'STORAGE_ERROR'
+  | 'STORAGE_BUSY' | 'RESOURCE_LIMIT' | 'WORKER_CRASHED' | 'RUNTIME_PANIC' | 'DOMAIN_INVALID' | 'VOTING_FAILED'
+  | 'SYNC_REQUIRED' | 'RETRY_LATER' | 'SERVERS_DISAGREE';
+
+/**
+ * Every error this package and its engines reject with. `message` is fixed package text, never a
+ * supplied URL, path, server or engine text, or a secret; such text, when there is any, is in `cause`,
+ * for diagnostics only. Branch on `code`.
+ */
+export interface VotingError extends Error {
+  readonly name: 'VotingError';
+  /** A `VotingErrorCode`; from `signer()`, also one of the wallet's own codes. */
+  readonly code: VotingErrorCode | (string & {});
+  /** The engine's own code, when `code` is the documented code it maps to. For diagnostics only. */
+  readonly engineCode?: string;
+  /** The HTTP status of a `TRANSPORT_ERROR` or `ASSET_UNAVAILABLE` that returned one. */
+  readonly status?: number;
+}
+
+/** Whether `value` is an error voting made (like the SDK's `isZcashError`); it reads no property of a foreign value. */
+export function isVotingError(value: unknown): value is VotingError;
 
 /** PIR tree geometry the dynamic voting config advertises. */
 export interface PirLayout { pir_depth: number; tier0_layers: number; tier1_layers: number; poly_len: number }

@@ -20,12 +20,16 @@ let warned = false;
  * compatibility versions), when the running Node lacks the fix.
  */
 export function checkNodeSecurityFloor(): void {
-  const process = (globalThis as {
+  const host = globalThis as {
+    navigator?: { product?: string };
     process?: {
       versions?: Record<string, string | undefined>;
       emitWarning?(message: string, options: object): void;
     };
-  }).process;
+  };
+  // A React Native `process` shim may set versions.node: that is not Node (#342).
+  if (host.navigator?.product === 'ReactNative') return;
+  const process = host.process;
   const versions = process?.versions;
   if (warned || !versions?.node || versions.bun || versions.deno || versions.electron) return;
   if (nodeHasSecurityFloor(versions.node)) return;

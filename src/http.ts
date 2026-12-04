@@ -1,12 +1,15 @@
-import { bridgeSignal, delay as sharedDelay, schedule as scheduleTimer, waitFor } from './abort.js';
-import type { BlockHash, HttpTransport, Op, TransportOptions, ZcashError } from './types.js';
+import {
+  bridgeSignal, delay as sharedDelay, schedule as scheduleTimer, waitFor, OwnAbortController, OwnAbortSignal,
+} from './abort.js';
+import type { BlockHash, FetchLikeResponse, HttpTransport, Op, TransportOptions, ZcashError } from './types.js';
 import { failure, invalidArgument, isZcashError } from './errors.js';
 import { JsonNumber, parseJson, protocolError } from './json.js';
 import type { Json } from './json.js';
 import { blockHash } from './primitives.js';
 import { copyRecord } from './clients/owned-plumbing.js';
 import { bodyReader, refuseRedirect, selectFetch } from './clients/body.js';
-import type { BodyReader } from './clients/body.js';
+import type { BodyReader, ReadResult } from './clients/body.js';
+import { requireReactNativeTransport } from './runtime/platform.js';
 
 interface State {
   readonly url: string;
@@ -45,6 +48,7 @@ function integer(value: unknown, minimum: number): asserts value is number {
 }
 
 export function httpTransport(url: string, options: Partial<TransportOptions> = {}): HttpTransport {
+  requireReactNativeTransport();
   let endpoint: URL;
   let message = 'HTTP endpoint must be an absolute HTTP(S) URL without credentials or a fragment.';
   try {
@@ -124,7 +128,7 @@ function requestHeaders(supplied: unknown): Headers {
   return headers;
 }
 
-function responseStatus(response: Response, maximum: number): ZcashError | undefined {
+function responseStatus(response: FetchLikeResponse, maximum: number): ZcashError | undefined {
   const httpError = response.ok
     ? undefined
     : transportError([408, 429, 500, 502, 503, 504].includes(response.status));
@@ -137,7 +141,7 @@ function responseStatus(response: Response, maximum: number): ZcashError | undef
 }
 
 /** Decode actual stream bytes; the request owner bounds reads and releases the reader. */
-async function readText(read: () => Promise<ReadableStreamReadResult<Uint8Array>>, maximum: number): Promise<string> {
+async function readText(read: () => Promise<ReadResult>, maximum: number): Promise<string> {
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const chunks: string[] = [];
   let bytes = 0;
@@ -183,7 +187,7 @@ async function attempt(
   dispatched?: () => void,
 ): Promise<Json> {
   if (caller?.aborted) throw aborted();
-  const controller = new AbortController();
+  const controller = new OwnAbortController();
   let stopped: ZcashError | undefined;
   const stop = (error: ZcashError) => {
     if (stopped) return;
@@ -195,7 +199,7 @@ async function attempt(
   const cancelTimer = schedule(state.options.timeoutMs, () => stop(timeout()));
   const started = performance.now();
   let reader: BodyReader | undefined;
-  let response: Response | undefined;
+  let response: FetchLikeResponse | undefined;
   const bounded = <T>(promise: Promise<T>) => waitFor(promise, controller.signal, () => stopped);
   try {
     let headers: Headers;
@@ -276,7 +280,7 @@ function parseEnvelope(text: string, id: string): Json {
 async function delay(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) throw aborted();
   if (ms === 0) return;
-  await sharedDelay(ms, signal ?? new AbortController().signal, aborted);
+  await sharedDelay(ms, signal ?? new OwnAbortController().signal, aborted);
 }
 
 type RpcParameter = string | number | boolean | { readonly addresses: readonly string[]; readonly chainInfo: true };
@@ -327,7 +331,7 @@ export async function readRpc(
 ): Promise<Json> {
   const state = transports.get(transport);
   if (!state || !readMethods.has(method) || !Array.isArray(params)
-    || (signal !== undefined && !(signal instanceof AbortSignal))) throw invalidArgument();
+    || (signal !== undefined && !(signal instanceof OwnAbortSignal))) throw invalidArgument();
   const parameters = ownParameters(method, params);
   for (let index = 0; index < state.options.readRetry.attempts; index++) {
     const id = (++state.nextId).toString();
@@ -353,7 +357,7 @@ export async function sendRawTransaction(
 
     || hex.length % 2 !== 0
     || !/^[0-9a-f]+$/.test(hex)
-    || (signal !== undefined && !(signal instanceof AbortSignal))) throw invalidArgument();
+    || (signal !== undefined && !(signal instanceof OwnAbortSignal))) throw invalidArgument();
   const id = (++state.nextId).toString();
   const body = JSON.stringify({ jsonrpc: '2.0', id, method: 'sendrawtransaction', params: [hex] });
   let dispatched = false;

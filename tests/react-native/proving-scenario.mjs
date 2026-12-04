@@ -14,7 +14,8 @@ const real = { 'sapling-spend.params': new Uint8Array(readFileSync(join(params, 
 const calls = [];
 const transport = globalThis.__zakuraNative;
 globalThis.__zakuraNative = Object.freeze({ ...transport,
-  call: (runtime, name, args) => { calls.push(name); return transport.call(runtime, name, args); } });
+  call: (runtime, name, args) => { calls.push(name); return transport.call(runtime, name, args); },
+  start: (runtime, name, args) => { calls.push(name); return transport.start(runtime, name, args); } });
 const sdk = await import('../../dist/react-native/index.js');
 const results = {};
 const directories = [];
@@ -95,11 +96,11 @@ try {
     results.http = { failure: await code(sdk.downloadProvingParameters({ directory, fetch: server({ status: 503 }).fetch })),
       files: readdirSync(directory).length };
   }
-  // Cancellation mid-download: abort after the first spend chunk. The verified prefix
-  // stays as a .part file to resume from (#285).
+  // Cancellation mid-download: abort after the fifth spend chunk. The prefix stays as a
+  // .part file to resume from (#285), from its last 4 MiB sync point (#376).
   const interrupt = async directory => {
     const controller = new AbortController();
-    const cancelled = server({ onChunk: (name, at) => { if (name === 'sapling-spend.params' && at >= 1 << 20) controller.abort(); } });
+    const cancelled = server({ onChunk: (name, at) => { if (name === 'sapling-spend.params' && at >= 5 << 20) controller.abort(); } });
     return code(sdk.downloadProvingParameters({ directory, fetch: cancelled.fetch, signal: controller.signal }));
   };
   const part = directory => join(directory, 'sapling-spend.params.part');
@@ -109,7 +110,8 @@ try {
     const failure = await interrupt(directory);
     results.cancelled = { failure, files: readdirSync(directory), part: statSync(part(directory)).size };
   }
-  // Interrupted, then resumed with a range request from the end of the .part file.
+  // Interrupted, then resumed with a range request from the .part's synced prefix: the
+  // native file_size cuts the tail written after the last 4 MiB sync (#376).
   {
     const directory = fresh();
     await interrupt(directory);
@@ -128,7 +130,7 @@ try {
   // A .part that is not a prefix of the file fails verification once resumed, and goes.
   {
     const directory = fresh();
-    writeFileSync(part(directory), real['sapling-spend.params'].subarray(0, 1 << 20).map(b => b ^ 1));
+    writeFileSync(part(directory), real['sapling-spend.params'].subarray(0, 5 << 20).map(b => b ^ 1));
     const failure = await code(sdk.downloadProvingParameters({ directory, fetch: server({ range: true }).fetch }));
     results.stalePart = { failure, files: readdirSync(directory).length };
   }

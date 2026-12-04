@@ -20,6 +20,9 @@
 //! mapping of the gRPC specification; connection failures are `STATUS_14`, UNAVAILABLE),
 //! `TIMEOUT`, `ABORTED`, `RESOURCE_LIMIT`, `PROTOCOL_MISMATCH`, `GRPC_WEB_ENDPOINT` (the
 //! server answered with gRPC-Web), `TRANSPORT_ERROR` (TLS failure) and `INVALID_ARGUMENT`.
+//! A failure of the connection or of the HTTP exchange, rather than a status the server
+//! sent, adds a fixed cause after a colon (#431): `DNS_FAILED`, `CONNECT_FAILED`,
+//! `TLS_FAILED`, `CONNECTION_LOST`, `HTTP_STATUS` or `NOT_GRPC` (`STATUS_14:DNS_FAILED`).
 //!
 //! TLS uses rustls with Mozilla's root certificates (webpki-roots) compiled in, the same
 //! set on every device, rather than the platform trust store: Android's platform verifier
@@ -27,16 +30,32 @@
 //! A server behind a private CA can be reached through gRPC-Web with a custom `fetch`.
 //!
 //! All calls run on one Tokio thread (`zakura-grpc`) and share one HTTP/2 connection per
-//! origin, closed after 30 s unused or on a connection failure.
+//! origin, closed after 30 s unused or on a connection failure. A new connection races the
+//! server's addresses, Happy Eyeballs style (`net.rs`, #428).
+//!
+//! Keepalive (#375): a phone that changes networks, or sleeps its radio, leaves a
+//! connection half-open, where nothing fails and nothing arrives. Each connection sends
+//! an HTTP/2 PING after 15 s without hearing from the server, idle or not, and closes if
+//! the PING is unanswered for 10 s: its calls (a silent mempool stream too) end with
+//! `STATUS_14`, which JavaScript reports as a retryable `TRANSPORT_ERROR`, and the next
+//! call opens a new connection. A call that reuses a connection quiet for 3 s sends a PING
+//! at once (within the budget below), so the first call after a network change fails in
+//! 10 s rather than waiting out its deadline. Servers built on grpc-go (lightwalletd) or grpc-java close a connection
+//! that sends more than three PINGs within 5 minutes without the server sending anything
+//! between them (`too_many_pings`): after three such PINGs, the next waits 5 minutes. An
+//! origin that closes a connection for too many PINGs anyway (GOAWAY ENHANCE_YOUR_CALM)
+//! is pinged every 5 minutes at most from then on.
 use crate::wire::{self, Args, Value};
 use bytes::Bytes;
 use h2::client::SendRequest;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::task::Poll;
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_rustls::rustls;
@@ -72,6 +91,39 @@ const BUFFERED: usize = 2 * 1024 * 1024;
 /// batches rather than one message per call.
 const BATCH: usize = 1024 * 1024;
 const IDLE: Duration = Duration::from_secs(30);
+/// PINGs a server allows without sending anything between them, within `KEEPALIVE.calm`
+/// (grpc-go and grpc-java: one, then two "strikes"; a third strike closes the connection).
+const SILENT_PINGS: u32 = 3;
+
+/// HTTP/2 keepalive (#375). Tests shorten it with [`set_keepalive`].
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct Keepalive {
+    /// A PING after this long without hearing from the server.
+    pub interval: Duration,
+    /// The connection closes if the PING is unanswered this long.
+    pub timeout: Duration,
+    /// The spacing of PINGs once `SILENT_PINGS` went unrewarded by any server data, and
+    /// for an origin that answered PINGs with ENHANCE_YOUR_CALM: past grpc-go's
+    /// `MinTime` (5 minutes).
+    pub calm: Duration,
+    /// A call reusing a connection quiet this long PINGs it at once.
+    pub probe: Duration,
+}
+static KEEPALIVE: Mutex<Keepalive> = Mutex::new(Keepalive {
+    interval: Duration::from_secs(15),
+    timeout: Duration::from_secs(10),
+    calm: Duration::from_secs(5 * 60 + 10),
+    probe: Duration::from_secs(3),
+});
+fn keepalive_settings() -> Keepalive {
+    *KEEPALIVE.lock().unwrap_or_else(|p| p.into_inner())
+}
+/// Replaces the keepalive timing of connections opened from now on (tests).
+#[doc(hidden)]
+pub fn set_keepalive(settings: Keepalive) {
+    *KEEPALIVE.lock().unwrap_or_else(|p| p.into_inner()) = settings;
+}
 
 const STATUS: [&str; 17] = [
     "STATUS_0",
@@ -95,6 +147,13 @@ const STATUS: [&str; 17] = [
 const UNAVAILABLE: &str = STATUS[14];
 const PROTOCOL: &str = "PROTOCOL_MISMATCH";
 const LIMIT: &str = "RESOURCE_LIMIT";
+// Failures with their cause (#431), so an app can tell a typo from an outage.
+const DNS_FAILED: &str = "STATUS_14:DNS_FAILED";
+const CONNECT_FAILED: &str = "STATUS_14:CONNECT_FAILED";
+const CONNECTION_LOST: &str = "STATUS_14:CONNECTION_LOST";
+const TLS_REFUSED: &str = "TRANSPORT_ERROR:TLS_FAILED";
+const TLS_BROKEN: &str = "STATUS_14:TLS_FAILED";
+const NOT_GRPC: &str = "PROTOCOL_MISMATCH:NOT_GRPC";
 type Outcome = Result<(), &'static str>;
 
 // ---- calls ------------------------------------------------------------------------
@@ -108,6 +167,8 @@ struct State {
 }
 
 struct Call {
+    /// The session that opened it (#350), whose close cancels it.
+    session: u64,
     kind: u32,
     timeout: Duration,
     state: Mutex<State>,
@@ -180,6 +241,22 @@ fn cancel(id: u32) {
     }
 }
 
+/// Cancels the calls `session` opened (#350). After a reload no JavaScript is left to
+/// read or cancel them: a unary call would keep its response, and a stream would fill
+/// its buffer and then hold its connection open forever.
+pub fn release_session(session: u64) {
+    let ids: Vec<u32> = calls()
+        .as_ref()
+        .map(|c| {
+            c.iter()
+                .filter(|(_, call)| call.session == session)
+                .map(|(id, _)| *id)
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.into_iter().for_each(cancel);
+}
+
 // ---- the runtime ------------------------------------------------------------------
 
 fn runtime() -> Option<&'static tokio::runtime::Handle> {
@@ -221,6 +298,9 @@ pub fn stateless(name: &str, args: &Args) -> Option<Vec<u8>> {
     })
 }
 
+/// The names [`deferred`] takes.
+pub const DEFERRED: &[&str] = &["grpc_next"];
+
 /// Asynchronous entries (`grpc_next`): run on the gRPC thread and `finish` the ticket
 /// there, so the calling (JavaScript) thread never blocks on the network. Returns
 /// `finish` back for other names.
@@ -234,7 +314,7 @@ pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
         Ok(()) => return Ok(()),
         Err(finish) => finish,
     };
-    if name != "grpc_next" {
+    if !DEFERRED.contains(&name) {
         return Err(finish);
     }
     let id = match args.check(1).and_then(|()| args.u32(0)) {
@@ -280,7 +360,8 @@ async fn next(id: u32, call: Arc<Call>) -> Vec<u8> {
                 }
                 drop(state);
                 call.room.notify_one();
-                return wire::ok(Value::Bytes(batch));
+                // Chain data, not a secret: skip `ok`'s wipe of up to a megabyte.
+                return wire::encode_result(wire::OK, &Value::Bytes(batch));
             }
             if let Some(end) = state.end {
                 drop(state);
@@ -357,7 +438,9 @@ fn open(args: &Args) -> Result<u32, String> {
         },
     };
     let runtime = runtime().ok_or("RUNTIME_UNAVAILABLE")?;
+    let session = crate::session::current();
     let call = Arc::new(Call {
+        session,
         kind,
         timeout: Duration::from_millis(timeout_ms.into()),
         state: Mutex::new(State {
@@ -373,6 +456,10 @@ fn open(args: &Args) -> Result<u32, String> {
     let id = {
         let mut table = calls();
         let table = table.get_or_insert_with(HashMap::new);
+        // Under the table's lock, so `release_session` finds every call it allowed.
+        if !crate::session::is_open(session) {
+            return Err("CLOSED".into());
+        }
         if table.len() >= MAX_CALLS {
             return Err(LIMIT.into());
         }
@@ -442,10 +529,13 @@ impl Drop for Ending {
 
 async fn run(call: Arc<Call>, target: Target) {
     let _ending = Ending(call.clone());
-    let origin = target.origin.clone();
+    let key = target.origin.key.clone();
+    // The connection the call leased, if it got one, even when a deadline drops `exchange`.
+    // (Generations start at 1: 0 is none.)
+    let generation = AtomicU64::new(0);
     let outcome = if call.kind == KIND_UNARY {
         let started = Instant::now();
-        match timeout(call.timeout, exchange(&call, target)).await {
+        match timeout(call.timeout, exchange(&call, target, &generation)).await {
             // The server enforces the same deadline (grpc-timeout) and may answer first:
             // DEADLINE_EXCEEDED, or CANCELLED from tonic-based servers such as Zaino. Once
             // our own deadline has passed, either is this call's timeout.
@@ -454,16 +544,23 @@ async fn run(call: Arc<Call>, target: Target) {
             Err(_) => Err("TIMEOUT"),
         }
     } else {
-        exchange(&call, target).await
+        exchange(&call, target, &generation).await
     };
-    // A failed connection, or one too slow to answer, is not reused (as on Node).
-    if matches!(outcome, Err(UNAVAILABLE | "TIMEOUT" | "TRANSPORT_ERROR")) {
-        retire(&origin.key, None);
+    // A failed connection, or one too slow to answer, is not reused (as on Node). Only
+    // this call's: a newer connection that other calls opened meanwhile stays pooled.
+    if let Err(error) = outcome
+        && matches!(
+            error.split(':').next(),
+            Some(UNAVAILABLE | "TIMEOUT" | "TRANSPORT_ERROR")
+        )
+        && let generation @ 1.. = generation.load(Ordering::Relaxed)
+    {
+        retire(&key, Some(generation));
     }
     call.finish(outcome);
 }
 
-async fn exchange(call: &Call, target: Target) -> Outcome {
+async fn exchange(call: &Call, target: Target, generation: &AtomicU64) -> Outcome {
     let Target {
         origin,
         path,
@@ -473,9 +570,10 @@ async fn exchange(call: &Call, target: Target) -> Outcome {
     } = target;
     let opening = async {
         let (sender, lease) = connection(&origin).await?;
-        let mut sender = sender.ready().await.map_err(|_| {
+        generation.store(lease.generation, Ordering::Relaxed);
+        let mut sender = sender.ready().await.map_err(|error| {
             retire(&origin.key, Some(lease.generation));
-            UNAVAILABLE
+            h2_failure(&error)
         })?;
         let mut builder = Request::builder()
             .method(Method::POST)
@@ -501,13 +599,14 @@ async fn exchange(call: &Call, target: Target) -> Outcome {
         let response = response.await.map_err(|error| h2_failure(&error))?;
         Ok::<_, &'static str>((response, lease))
     };
-    let (response, _lease) = if call.kind == KIND_UNTIL_OPEN {
+    let (response, lease) = if call.kind == KIND_UNTIL_OPEN {
         timeout(call.timeout, opening)
             .await
             .unwrap_or(Err("TIMEOUT"))?
     } else {
         opening.await?
     };
+    lease.health.heard(true);
     let (parts, mut body) = response.into_parts();
     if response_headers(parts.status.as_u16(), &parts.headers)? {
         return Ok(()); // Trailers-Only, OK
@@ -515,6 +614,7 @@ async fn exchange(call: &Call, target: Target) -> Outcome {
     let mut frames = Frames::new(limits);
     while let Some(chunk) = body.data().await {
         let chunk = chunk.map_err(|error| h2_failure(&error))?;
+        lease.health.heard(true);
         let _ = body.flow_control().release_capacity(chunk.len());
         for message in frames.push(&chunk)? {
             call.push(message).await?;
@@ -540,14 +640,30 @@ fn grpc_timeout(timeout: Duration) -> HeaderValue {
 }
 
 fn h2_failure(error: &h2::Error) -> &'static str {
+    // A peer that does not speak HTTP/2 (plain http:// to a TLS port, say) breaks the
+    // framing at once: this library ends the connection with a protocol error.
+    if error.is_go_away()
+        && error.is_library()
+        && matches!(
+            error.reason(),
+            Some(h2::Reason::PROTOCOL_ERROR | h2::Reason::FRAME_SIZE_ERROR)
+        )
+    {
+        return NOT_GRPC;
+    }
+    // A lost or closed connection (a GOAWAY of any reason, such as grpc-go's
+    // ENHANCE_YOUR_CALM for too many PINGs, or a failed keepalive) is UNAVAILABLE.
+    if error.is_go_away() || error.is_io() {
+        return CONNECTION_LOST;
+    }
     match error.reason() {
         // The gRPC HTTP/2 mapping of RST_STREAM codes.
         Some(h2::Reason::CANCEL) => STATUS[1],
         Some(h2::Reason::ENHANCE_YOUR_CALM) => STATUS[8],
         Some(h2::Reason::INADEQUATE_SECURITY) => STATUS[7],
         Some(h2::Reason::REFUSED_STREAM) => UNAVAILABLE,
-        Some(_) if !error.is_go_away() && !error.is_io() => STATUS[13],
-        _ => UNAVAILABLE,
+        Some(_) => STATUS[13],
+        None => CONNECTION_LOST,
     }
 }
 
@@ -564,22 +680,24 @@ fn response_headers(code: u16, headers: &HeaderMap) -> Result<bool, &'static str
     if code != 200 {
         // The gRPC specification's mapping of HTTP status codes.
         return Err(match code {
-            400 => STATUS[13],
-            401 => STATUS[16],
-            403 => STATUS[7],
-            404 => STATUS[12],
-            429 | 502..=504 => UNAVAILABLE,
-            _ => STATUS[2],
+            400 => "STATUS_13:HTTP_STATUS",
+            401 => "STATUS_16:HTTP_STATUS",
+            403 => "STATUS_7:HTTP_STATUS",
+            404 => "STATUS_12:HTTP_STATUS",
+            429 | 502..=504 => "STATUS_14:HTTP_STATUS",
+            _ => "STATUS_2:HTTP_STATUS",
         });
     }
     let grpc = media == "application/grpc"
         || media.starts_with("application/grpc+")
         || media.starts_with("application/grpc;");
     let trailers_only = headers.contains_key("grpc-status");
-    if !(grpc || media.is_empty() && trailers_only)
-        || headers
-            .get("grpc-encoding")
-            .is_some_and(|v| v.as_bytes() != b"identity")
+    if !(grpc || media.is_empty() && trailers_only) {
+        return Err(NOT_GRPC);
+    }
+    if headers
+        .get("grpc-encoding")
+        .is_some_and(|v| v.as_bytes() != b"identity")
     {
         return Err(PROTOCOL);
     }
@@ -707,12 +825,14 @@ struct Pooled {
     generation: u64,
     leases: Arc<AtomicUsize>,
     used: Instant,
+    health: Arc<Health>,
 }
 
 /// One in-flight call's hold on its connection; the idle timer ignores held connections.
 struct Lease {
     generation: u64,
     leases: Arc<AtomicUsize>,
+    health: Arc<Health>,
 }
 impl Drop for Lease {
     fn drop(&mut self) {
@@ -735,6 +855,7 @@ fn lease(entry: &mut Pooled) -> (SendRequest<Bytes>, Lease) {
         Lease {
             generation: entry.generation,
             leases: entry.leases.clone(),
+            health: entry.health.clone(),
         },
     )
 }
@@ -769,16 +890,23 @@ fn tls() -> Result<&'static tokio_rustls::TlsConnector, &'static str> {
             Some(tokio_rustls::TlsConnector::from(Arc::new(config)))
         })
         .as_ref()
-        .ok_or("TRANSPORT_ERROR")
+        .ok_or(TLS_REFUSED)
 }
 
 async fn connection(origin: &Origin) -> Result<(SendRequest<Bytes>, Lease), &'static str> {
     if let Some(entry) = pool().as_mut().and_then(|p| p.get_mut(&origin.key)) {
+        // A connection quiet for a while may have died with a network change: check it now.
+        entry.health.probe();
         return Ok(lease(entry));
     }
-    let tcp = tokio::net::TcpStream::connect((origin.host.as_str(), origin.port))
+    // A name that does not resolve is told apart from addresses that refuse (#431); the
+    // addresses race, Happy Eyeballs style (#428).
+    let tcp = crate::net::connect(&origin.host, origin.port)
         .await
-        .map_err(|_| UNAVAILABLE)?;
+        .map_err(|failure| match failure {
+            crate::net::Failure::Resolve(_) => DNS_FAILED,
+            crate::net::Failure::Connect(_) => CONNECT_FAILED,
+        })?;
     let _ = tcp.set_nodelay(true);
     let builder = {
         let mut builder = h2::client::Builder::new();
@@ -790,6 +918,7 @@ async fn connection(origin: &Origin) -> Result<(SendRequest<Bytes>, Lease), &'st
         builder
     };
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+    let health = Arc::new(Health::new());
     let sender = if origin.tls {
         let name = rustls::pki_types::ServerName::try_from(origin.host.clone())
             .map_err(|_| "INVALID_ARGUMENT")?;
@@ -799,9 +928,9 @@ async fn connection(origin: &Origin) -> Result<(SendRequest<Bytes>, Lease), &'st
             // Certificate and handshake failures are configuration, not a blip to retry.
             .map_err(|error| {
                 if error.kind() == std::io::ErrorKind::InvalidData {
-                    "TRANSPORT_ERROR"
+                    TLS_REFUSED
                 } else {
-                    UNAVAILABLE
+                    TLS_BROKEN
                 }
             })?;
         if stream
@@ -810,18 +939,29 @@ async fn connection(origin: &Origin) -> Result<(SendRequest<Bytes>, Lease), &'st
             .alpn_protocol()
             .is_some_and(|p| p != b"h2")
         {
-            return Err(PROTOCOL);
+            return Err(NOT_GRPC);
         }
-        drive(builder.handshake(stream).await, &origin.key, generation)?
+        drive(
+            builder.handshake(stream).await,
+            &origin.key,
+            generation,
+            &health,
+        )?
     } else {
         // Plain http:// is HTTP/2 with prior knowledge (h2c), as gRPC clients do.
-        drive(builder.handshake(tcp).await, &origin.key, generation)?
+        drive(
+            builder.handshake(tcp).await,
+            &origin.key,
+            generation,
+            &health,
+        )?
     };
     let mut entry = Pooled {
         sender,
         generation,
         leases: Arc::new(AtomicUsize::new(0)),
         used: Instant::now(),
+        health,
     };
     let leased = lease(&mut entry);
     pool()
@@ -831,21 +971,135 @@ async fn connection(origin: &Origin) -> Result<(SendRequest<Bytes>, Lease), &'st
     Ok(leased)
 }
 
-fn drive<C>(
-    handshake: Result<(SendRequest<Bytes>, C), h2::Error>,
+/// Runs the connection and its keepalive until either ends, then retires it.
+fn drive<T>(
+    handshake: Result<(SendRequest<Bytes>, h2::client::Connection<T, Bytes>), h2::Error>,
     key: &str,
     generation: u64,
+    health: &Arc<Health>,
 ) -> Result<SendRequest<Bytes>, &'static str>
 where
-    C: Future<Output = Result<(), h2::Error>> + Send + 'static,
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (sender, connection) = handshake.map_err(|_| UNAVAILABLE)?;
+    let (sender, mut connection) = handshake.map_err(|_| CONNECT_FAILED)?;
+    let pings = connection.ping_pong();
     let key = key.to_owned();
+    let settings = keepalive_settings();
+    let calm = calm_origins().as_ref().is_some_and(|c| c.contains(&key));
+    let health = health.clone();
     tokio::spawn(async move {
-        let _ = connection.await;
+        let mut connection = std::pin::pin!(connection);
+        let mut alive = std::pin::pin!(async move {
+            match pings {
+                Some(pings) => keepalive(pings, &health, settings, calm).await,
+                None => std::future::pending().await,
+            }
+        });
+        let ended = std::future::poll_fn(|cx| {
+            if let Poll::Ready(result) = connection.as_mut().poll(cx) {
+                return Poll::Ready(Some(result));
+            }
+            alive.as_mut().poll(cx).map(|()| None)
+        })
+        .await;
+        // The server closed the connection for too many PINGs: PING it less from now on.
+        if let Some(Err(error)) = &ended
+            && error.is_go_away()
+            && error.is_remote()
+            && error.reason() == Some(h2::Reason::ENHANCE_YOUR_CALM)
+        {
+            calm_origins()
+                .get_or_insert_with(HashSet::new)
+                .insert(key.clone());
+        }
         retire(&key, Some(generation));
+        // On a failed PING (`ended` is None), dropping the connection here closes its
+        // socket and ends its streams: their calls fail with UNAVAILABLE.
     });
     Ok(sender)
+}
+
+/// What a connection's keepalive knows of its server (#375).
+struct Health {
+    /// When the server last showed it was there: a PING answered, or a stream frame.
+    alive: Mutex<Instant>,
+    /// The server sent a stream frame since the last PING. Servers count the PINGs
+    /// that arrive between the frames they send.
+    sent: AtomicBool,
+    /// A call is about to use the connection: PING it now if it has been quiet.
+    probe: AtomicBool,
+    /// Wakes the keepalive: a probe, or the first frame after a PING.
+    wake: Notify,
+}
+
+impl Health {
+    fn new() -> Self {
+        Self {
+            alive: Mutex::new(Instant::now()),
+            sent: AtomicBool::new(false),
+            probe: AtomicBool::new(false),
+            wake: Notify::new(),
+        }
+    }
+    fn alive(&self) -> Instant {
+        *self.alive.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    /// The server answered: a stream `frame`, or a PING.
+    fn heard(&self, frame: bool) {
+        *self.alive.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+        if frame && !self.sent.swap(true, Ordering::AcqRel) {
+            self.wake.notify_one();
+        }
+    }
+    fn probe(&self) {
+        self.probe.store(true, Ordering::Release);
+        self.wake.notify_one();
+    }
+}
+
+static CALM: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Origins that closed a connection for too many PINGs.
+fn calm_origins() -> std::sync::MutexGuard<'static, Option<HashSet<String>>> {
+    CALM.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// PINGs the server, idle or not, whenever it has been quiet for `interval` (or `probe`,
+/// when a call asks); returns when a PING goes unanswered for `timeout`, or fails
+/// because the connection ended.
+async fn keepalive(mut pings: h2::PingPong, health: &Health, settings: Keepalive, calm: bool) {
+    // PINGs since the server last sent a frame; the first after a frame is free.
+    let budget = if calm { 0 } else { SILENT_PINGS };
+    let mut silent = 0;
+    let mut pinged: Option<Instant> = None;
+    loop {
+        let spent = silent >= budget;
+        let mut due = health.alive() + settings.interval;
+        if spent && let Some(pinged) = pinged {
+            due = due.max(pinged + settings.calm);
+        }
+        let _ = timeout_at(due, health.wake.notified()).await;
+        let probed = health.probe.swap(false, Ordering::AcqRel);
+        if health.sent.swap(false, Ordering::AcqRel) {
+            silent = 0;
+        }
+        let allowed =
+            silent < budget || pinged.is_none_or(|pinged| pinged.elapsed() >= settings.calm);
+        let wait = if probed {
+            settings.probe
+        } else {
+            settings.interval
+        };
+        if !allowed || health.alive().elapsed() < wait {
+            continue;
+        }
+        pinged = Some(Instant::now());
+        silent += 1;
+        match timeout(settings.timeout, pings.ping(h2::Ping::opaque())).await {
+            Ok(Ok(_)) => health.heard(false),
+            _ => return,
+        }
+    }
 }
 
 /// Closes a pooled connection unused for `IDLE`.
@@ -899,6 +1153,7 @@ mod tests {
     #[test]
     fn a_panic_in_the_call_task_ends_its_call() {
         let call = Arc::new(Call {
+            session: 0,
             kind: KIND_UNARY,
             timeout: Duration::from_secs(60),
             state: Mutex::new(State {
@@ -985,10 +1240,20 @@ mod tests {
         let web = headers(&[("content-type", "application/grpc-web-text+proto")]);
         assert_eq!(response_headers(200, &web), Err("GRPC_WEB_ENDPOINT"));
         assert_eq!(response_headers(404, &web), Err("GRPC_WEB_ENDPOINT"));
-        assert_eq!(response_headers(404, &headers(&[])), Err("STATUS_12"));
-        assert_eq!(response_headers(503, &headers(&[])), Err(UNAVAILABLE));
+        assert_eq!(
+            response_headers(404, &headers(&[])),
+            Err("STATUS_12:HTTP_STATUS")
+        );
+        assert_eq!(
+            response_headers(503, &headers(&[])),
+            Err("STATUS_14:HTTP_STATUS")
+        );
+        assert_eq!(
+            response_headers(405, &headers(&[])),
+            Err("STATUS_2:HTTP_STATUS")
+        );
         let html = headers(&[("content-type", "text/html")]);
-        assert_eq!(response_headers(200, &html), Err(PROTOCOL));
+        assert_eq!(response_headers(200, &html), Err(NOT_GRPC));
         let grpc = headers(&[("content-type", "application/grpc+proto")]);
         assert_eq!(response_headers(200, &grpc), Ok(false));
         let only = headers(&[("content-type", "application/grpc"), ("grpc-status", "5")]);

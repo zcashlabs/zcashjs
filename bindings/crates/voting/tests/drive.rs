@@ -218,6 +218,7 @@ async fn a_round_without_shares_has_nothing_to_track() {
         ROUND_ID,
         trusted.vote_end_time.saturating_sub(86_400),
         Some(trusted.vote_end_time),
+        &|| false,
     )
     .await
     .unwrap();

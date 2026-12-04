@@ -26,17 +26,23 @@ const inventoryBounds: CopyBounds = {
     },
   },
 };
+/** Blocks one scan batch may carry, as the native runtime bounds it (#430). */
+export const SCAN_BATCH_BLOCKS = 1000;
 const mnemonicBounds: CopyBounds = { fields: { mnemonic: { bytes: 4096 }, passphrase: { bytes: 65536 } } };
 
 function accountInput(command: WalletCommand, args: unknown) {
   const input = fields(args, command === 'account_import'
     ? ['viewingKey', 'birthday', 'name', 'viewOnly', 'enabledPools', 'signal']
     : command === 'account_create_mnemonic_signer'
-      ? ['mnemonic', 'passphrase', 'name', 'signal']
+      ? ['mnemonic', 'passphrase', 'name', 'birthday', 'signal']
       : ['mnemonic', 'passphrase', 'accountIndex', 'birthday', 'name', 'signal']);
   if (mnemonicCommand(command) && (!(input.mnemonic instanceof Uint8Array)
     || input.passphrase !== undefined && !(input.passphrase instanceof Uint8Array))) throw invalidArgument();
-  if (command === 'account_create_mnemonic_signer' || input.birthday === 'fullScan') return input;
+  if (command === 'account_create_mnemonic_signer') {
+    if (input.birthday === undefined) return input;
+    // A new account has no history to scan, so creation takes a checkpoint only (#356).
+    if (input.birthday === 'fullScan') throw invalidArgument();
+  } else if (input.birthday === 'fullScan') return input;
   const birthday = fields(
     input.birthday,
     ['network', 'firstScanHeight', 'priorTreeState', 'recoverUntilExclusive', 'source'],
@@ -60,6 +66,8 @@ export function prepareCommand(command: WalletCommand, args: object, pcztMaximum
   const maximum = Math.min(pcztMaximum, 4 * 1024 * 1024);
   const result = (args: object, bounds: CopyBounds = {}, maxDepth = 5) => ({ args, bounds, maxDepth });
   switch (command) {
+    case 'scan_ingest_batch':
+      return result(args as object, { fields: { blocks: { items: SCAN_BATCH_BLOCKS } } });
     // A PIR step answers every request it handed out (#88).
     case 'pir_task_step':
       return result(args as object, { fields: { answers: { items: 64 } } });

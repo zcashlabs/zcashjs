@@ -32,7 +32,9 @@ npm run build
 npm run preview
 ```
 
-Deploy **all** of `dist/`, including emitted WASM, worker and proving assets.
+Deploy **all** of `dist/`, including emitted WASM and worker assets. A browser
+wallet that sends from or to Sapling also needs the Sapling parameters: see
+[proving parameters](https://zcashlabs.github.io/zcashjs/api/platforms.html#proving-parameters).
 For a subpath, use `npm run build -- --base /my-app/` and serve it at that path.
 The provided Vite config keeps assets separate (`assetsInlineLimit: 0`). Apply
 your host's CSP and CORS settings to those files too; do not copy only the JS.

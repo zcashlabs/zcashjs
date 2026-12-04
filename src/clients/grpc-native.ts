@@ -3,12 +3,14 @@
 // messages; the native library (bindings/crates/native/src/grpc.rs) carries their bytes
 // and owns the deadlines, which follow the gRPC-Web transport's: one per unary call,
 // one per wait for the server's next stream message, and the mempool stream only until
-// it opens. An abort cancels the native call, which resets its HTTP/2 stream.
+// it opens. An abort cancels the native call, which resets its HTTP/2 stream. HTTP/2
+// keepalive PINGs find a connection a network change left dead (#375): its calls, an
+// open mempool stream too, fail with STATUS_14, a retryable TRANSPORT_ERROR here.
 import type { LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
 import type { NativeTransport } from '../runtime/platform.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
 import { grpcStatusError } from './grpc-status.js';
-import { currentAddListener, currentRemoveListener, signalAborted, waitFor } from '../abort.js';
+import { currentAddListener, currentRemoveListener, signalAborted, waitFor, OwnAbortController } from '../abort.js';
 
 export interface GrpcNativeOptions {
   readonly timeoutMs: number;
@@ -24,8 +26,10 @@ const streamMethods = new Set<string>(['GetSubtreeRoots', 'GetBlockRange', 'GetT
 const aborted = () => failure('ABORTED', 'transport', 'none', 'Request aborted.');
 const timeout = () => failure('TIMEOUT', 'transport', 'none', 'Request timed out.', true);
 const limit = () => failure('RESOURCE_LIMIT', 'transport', 'configure', 'gRPC byte or message limit exceeded.');
-const transportError = () => failure('TRANSPORT_ERROR', 'transport', 'configure', 'gRPC request failed.');
-const protocol = () => failure('PROTOCOL_MISMATCH', 'transport', 'configure', 'Invalid gRPC response.');
+const transportError = (detail?: string) => failure('TRANSPORT_ERROR', 'transport', 'configure',
+  'gRPC request failed.', false, undefined, undefined, undefined, detail);
+const protocol = (detail?: string) => failure('PROTOCOL_MISMATCH', 'transport', 'configure', 'Invalid gRPC response.',
+  false, undefined, undefined, undefined, detail);
 const webEndpoint = () => failure('PROTOCOL_MISMATCH', 'transport', 'configure',
   'The endpoint serves gRPC-Web only: pass a streaming fetch as transportOptions.fetch to use gRPC-Web.',
   false, undefined, undefined, undefined, 'GRPC_WEB_ENDPOINT');
@@ -79,25 +83,38 @@ function decode(bytes: Uint8Array): undefined | number | Uint8Array | string {
   else if (tag === 1 && bytes.length === 6) value = view.getUint32(2, true);
   else if ((tag === 2 || tag === 3) && bytes.length >= 6 && view.getUint32(2, true) === bytes.length - 6) {
     const body = bytes.subarray(6);
-    value = tag === 3 ? body : String.fromCharCode(...body);
+    if (tag === 3) value = body;
+    else {
+      // Spread in chunks: Hermes V1 throws RangeError past about 130k arguments (#381).
+      value = '';
+      for (let i = 0; i < body.length; i += 8192) value += String.fromCharCode(...body.subarray(i, i + 8192));
+    }
   } else throw protocol();
   if (bytes[0] === 0) return value;
   if (bytes[0] === 1 && typeof value === 'string') throw nativeError(value);
   throw transportError(); // a native fault
 }
 
-/** The native error code of a failed call, as the SDK error. */
-function nativeError(code: string): ZcashError {
+// What failed, when it was the connection or the HTTP exchange rather than a status the
+// server sent (#431): the native library's fixed vocabulary, never server text.
+const nativeDetails = new Set(['DNS_FAILED', 'CONNECT_FAILED', 'TLS_FAILED', 'CONNECTION_LOST', 'HTTP_STATUS',
+  'NOT_GRPC']);
+
+/** The native error code of a failed call (`CODE` or `CODE:DETAIL`), as the SDK error. */
+function nativeError(result: string): ZcashError {
+  const at = result.indexOf(':');
+  const code = at < 0 ? result : result.slice(0, at);
+  const detail = at >= 0 && nativeDetails.has(result.slice(at + 1)) ? result.slice(at + 1) : undefined;
   const status = /^STATUS_([1-9]|1[0-6])$/.exec(code);
-  if (status) return grpcStatusError(Number(status[1]));
+  if (status) return grpcStatusError(Number(status[1]), detail);
   switch (code) {
     case 'ABORTED': return aborted();
     case 'TIMEOUT': return timeout();
     case 'RESOURCE_LIMIT': return limit();
-    case 'PROTOCOL_MISMATCH': return protocol();
+    case 'PROTOCOL_MISMATCH': return protocol(detail);
     case 'GRPC_WEB_ENDPOINT': return webEndpoint();
     case 'INVALID_ARGUMENT': return invalidArgument();
-    default: return transportError();
+    default: return transportError(detail);
   }
 }
 
@@ -132,15 +149,17 @@ function metadata(supplied: unknown): string | undefined {
   return Object.keys(fields).length ? JSON.stringify(fields) : undefined;
 }
 
-/** Releases streams their callers dropped; absent on runtimes without the API. */
+/** Releases streams their callers dropped, sooner than the idle cap; absent on runtimes without the API. */
 const abandoned = typeof FinalizationRegistry === 'function'
   ? new FinalizationRegistry<() => void>(release => release())
   : undefined;
 /**
- * Without FinalizationRegistry (Hermes), a stream its caller stops pulling is cancelled once
- * it has gone unread this long. The native deadlines time only waits for the server (and
- * the mempool stream only until it opens), so a dropped iterator would otherwise keep its
- * call and HTTP/2 stream open until the server ends it (#303).
+ * A stream its caller stops pulling is cancelled once it has gone unread this long. The
+ * native deadlines time only waits for the server (and the mempool stream only until it
+ * opens), so a dropped iterator would otherwise keep its call and HTTP/2 stream open until
+ * the server ends it (#303). Applied with FinalizationRegistry too (Hermes V1, React Native
+ * 0.84+): a finalizer runs only once a collection finds the iterator, which on Hermes can
+ * take an old-generation collection, and never if something still references it (#343).
  */
 export const STREAM_IDLE_MS = 5 * 60 * 1000;
 const idle = () => failure('TIMEOUT', 'transport', 'none', 'Stream cancelled after 5 minutes unread.', true);
@@ -152,7 +171,7 @@ const KIND_UNTIL_OPEN = 2;
 function messages(transport: NativeTransport, url: string, args: Args<string>, kind: number,
   options: GrpcNativeOptions): AsyncIterableIterator<Uint8Array> {
   // Rejects pending waits (the headers callback, a native next) as soon as the call stops.
-  const controller = new AbortController();
+  const controller = new OwnAbortController();
   let call: number | undefined;
   let stopped: ZcashError | undefined;
   let started = false,
@@ -166,7 +185,7 @@ function messages(transport: NativeTransport, url: string, args: Args<string>, k
     idleTimer = undefined;
   }
   function arm() {
-    if (abandoned || kind === KIND_UNARY || finished || stopped) return;
+    if (kind === KIND_UNARY || finished || stopped) return;
     idleTimer = setTimeout(() => {
       idleTimer = undefined;
       stop(idle());

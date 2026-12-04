@@ -1,5 +1,7 @@
-// One native transparent-to-Sapling shielding proof through createWalletClient's omitted proving option.
-import { createWalletClient, createLightClient, defineNetwork, grpc, pczt } from '../../dist/src/index.js';
+// One native transparent-to-Sapling shielding proof with the Sapling parameters fetched on
+// first use (#275): downloadedProving, what an omitted proving option uses, from the app's
+// own copy (download.z.cash allows no cross-origin reads).
+import { createWalletClient, createLightClient, defineNetwork, downloadedProving, grpc, pczt } from '../../dist/src/index.js';
 import { saplingAssets } from '../../dist/src/wallet/proving-assets.js';
 
 const check = (ok, label) => { if (!ok) throw Error(label); };
@@ -22,6 +24,7 @@ export async function runBrowser() {
   await writer.close();
   const common = { network, confirmations, observation: { pollIntervalMs: 1000, maxBufferedUpdates: 16 }, recovery: { mode: 'offline' } };
   const options = { ...common, light,
+    proving: downloadedProving({ baseUrl: `${location.origin}/zcash-params/` }),
     storage: { kind: 'browser-opfs', name },
     transactionPolicy: { spendPools: ['transparent'], transparent: 'allow-owned', changePool: 'sapling',
       feeRule: 'zip317-standard', confirmations, expiry: { kind: 'offset', blocks: 40 }, lockExpiryBlocks: 20,
@@ -54,7 +57,7 @@ export async function runBrowser() {
     let abortAtFetch = false, started;
     globalThis.fetch = function (url, options) {
       if (String(url).endsWith('.params')) {
-        check(options.credentials === 'omit' && options.redirect === 'error', 'package fetch policy');
+        check(options.credentials === 'omit' && options.referrerPolicy === 'no-referrer', 'download fetch policy');
         if (abortAtFetch) cancelled.abort();
         else {
           requests.push(new URL(url).pathname.split('/').at(-1));

@@ -10,7 +10,10 @@
 //! (reported by `identity()`), and `native-build.json` records artifact hashes,
 //! toolchains and targets. `symbols/` keeps the unstripped Android libraries (with their
 //! GNU build-ids) and the iOS device library with its line tables, for symbolicating
-//! native crashes; the packages never ship them.
+//! native crashes; the native packages never ship them (the symbols packages do). The
+//! libraries name the checkout, crate and toolchain sources, NDK and cache by fixed
+//! names (`path_maps`), so a build from another path is byte-identical, and the build
+//! fails if a shipped file still names the builder's directories (#390).
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{
@@ -72,6 +75,13 @@ impl Variant {
     }
 }
 
+/// The bundled SQLite of every mobile library keeps temporary data in memory whatever
+/// a connection asks (#427): temporary files bypass the encryption VFS, so an encrypted
+/// wallet or voting database must never spill to them. The connections also set
+/// `temp_store=MEMORY`; this covers any that runs SQL before that (zcash_voting's
+/// migrations). Android's SQLite already defaults to it, as the WASM SDK's does.
+const SQLITE_FLAGS: &str = "-DSQLITE_TEMP_STORE=3";
+
 pub fn build(
     root: &Path,
     output: &Path,
@@ -98,6 +108,13 @@ pub fn build(
     run.set("RUSTUP_TOOLCHAIN", channel);
     run.set("CARGO_TARGET_DIR", cache.join(variant.target_dir()));
     run.set("ZAKURA_NATIVE_REVISION", &revision);
+    run.set("LIBSQLITE3_FLAGS", SQLITE_FLAGS);
+    // Cargo's default home, as the Runner drops CARGO_HOME.
+    let cargo_home = PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?).join(".cargo");
+    let mut extra = vec![(cache.as_path(), "/cache")];
+    let ndk_root = ndk.as_deref().and_then(Path::parent);
+    extra.extend(ndk_root.map(|ndk| (ndk, "/ndk")));
+    let maps = path_maps(&run, root, &cargo_home, &extra)?;
     // The graph digest covers exactly what the native library links.
     let mut tree = vec![
         "tree",
@@ -115,10 +132,7 @@ pub fn build(
     ];
     tree.extend_from_slice(variant.features());
     let graph = run.capture(root, "cargo", &tree)?;
-    let mut lines: Vec<&str> = graph.lines().map(|l| l.trim_end_matches(" (*)")).collect();
-    lines.sort_unstable();
-    lines.dedup();
-    let graph_sha = digest(lines.join("\n").as_bytes());
+    let graph_sha = graph_digest(&graph, root);
     run.set("ZAKURA_NATIVE_GRAPH_SHA256", &graph_sha);
     // Build next to the output and rename it into place only on success, so a failed
     // run leaves nothing behind to block the retry (#163).
@@ -145,7 +159,13 @@ pub fn build(
     // silently skips the profile's LTO for a library with `rlib` among its crate types, which
     // also leaves LLVM bitcode in every object of the static library (#290). The host
     // build, for tests only, keeps `cargo build` of the library and the bridge binary.
-    let cargo = |run: &Runner, target: Option<&str>, crate_type: Option<&str>| -> Result<()> {
+    // `link_args` go to the linker of this crate's library only (`cargo rustc -- -C
+    // link-arg`), not to the other cdylibs of the graph.
+    let cargo = |run: &Runner,
+                 target: Option<&str>,
+                 crate_type: Option<&str>,
+                 link_args: &[String]|
+     -> Result<()> {
         let mut args = vec![
             if crate_type.is_some() {
                 "rustc"
@@ -166,6 +186,16 @@ pub fn build(
         if let Some(target) = target {
             args.extend(["--target", target]);
         }
+        let link_args: Vec<String> = link_args
+            .iter()
+            .map(|arg| format!("link-arg={arg}"))
+            .collect();
+        if !link_args.is_empty() {
+            args.push("--");
+            for arg in &link_args {
+                args.extend(["-C", arg]);
+            }
+        }
         run.run(root, "cargo", &args)
     };
     let built = |target: Option<&str>, file: &str| {
@@ -178,7 +208,7 @@ pub fn build(
     for target in targets {
         match target.as_str() {
             "host" => {
-                cargo(&run, None, None)?;
+                cargo(&run, None, None, &[])?;
                 let dir = output.join("host");
                 fs::create_dir_all(&dir)?;
                 let library = format!(
@@ -193,6 +223,7 @@ pub fn build(
             }
             "android" => {
                 let bin = ndk.as_deref().expect("checked by prerequisites()");
+                let exports = android_version_script(&cache)?;
                 for (triple, abi, clang) in ANDROID {
                     run.run(
                         root,
@@ -204,10 +235,12 @@ pub fn build(
                     // The variant's own target directory, as built() reads it (#106).
                     android.set("CARGO_TARGET_DIR", cache.join(variant.target_dir()));
                     android.set("ZAKURA_NATIVE_REVISION", &revision);
+                    android.set("LIBSQLITE3_FLAGS", SQLITE_FLAGS);
                     android.set("ZAKURA_NATIVE_GRAPH_SHA256", &graph_sha);
                     let cc = bin.join(format!("{clang}{ANDROID_API}-clang"));
                     let env_triple = triple.replace('-', "_");
                     android.set(&format!("CC_{env_triple}"), &cc);
+                    android.set(&format!("CFLAGS_{env_triple}"), c_path_maps(&maps));
                     android.set(&format!("AR_{env_triple}"), bin.join("llvm-ar"));
                     android.set(
                         &format!("CARGO_TARGET_{}_LINKER", env_triple.to_uppercase()),
@@ -218,9 +251,30 @@ pub fn build(
                     // to the library's symbols (#291).
                     android.set(
                         &format!("CARGO_TARGET_{}_RUSTFLAGS", env_triple.to_uppercase()),
-                        "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--build-id=sha1",
+                        format!(
+                            "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--build-id=sha1 {}",
+                            rust_path_maps(&maps)
+                        ),
                     );
-                    cargo(&android, Some(triple), Some("cdylib"))?;
+                    // The version script keeps the dynamic symbol table to the C ABI (#345).
+                    // Only for this library: the other cdylibs of the graph (such as
+                    // zakura-lightwire's) do not define the names it hides, and rustc links
+                    // with --no-undefined-version.
+                    let version_script = format!("-Wl,--version-script={}", text(&exports));
+                    cargo(&android, Some(triple), Some("cdylib"), &[version_script])?;
+                    let linked = built(Some(triple), "libzcashjs_bindings_native.so");
+                    let dynamic = run.capture(
+                        root,
+                        text(&bin.join("llvm-nm")),
+                        &[
+                            "-D",
+                            "--defined-only",
+                            "--format=just-symbols",
+                            text(&linked),
+                        ],
+                    )?;
+                    check_android_exports(&dynamic)
+                        .map_err(|error| format!("{triple}: {error}"))?;
                     // The library as built, with its symbol table and line tables, goes to
                     // symbols/; jniLibs gets a copy without the debug sections (#291).
                     let name = "libzcashjs_bindings_native.so";
@@ -244,6 +298,14 @@ pub fn build(
                     if elf_build_id(&fs::read(output.join(&shipped))?).as_ref() != Some(&build_id) {
                         return Err(format!("{shipped} lost the build-id of {unstripped}").into());
                     }
+                    check_wiping_free(
+                        &run,
+                        root,
+                        &bin.join("llvm-objdump"),
+                        &output.join(&shipped),
+                        "zb_buffer_free",
+                    )
+                    .map_err(|error| format!("{shipped}: {error}"))?;
                     record(&mut artifacts, shipped.clone(), &output.join(&shipped))?;
                     symbols[&unstripped] = json!({
                         "sha256": sha(&output.join(&unstripped))?,
@@ -265,7 +327,15 @@ pub fn build(
                         "rustup",
                         &["target", "add", triple, "--toolchain", channel],
                     )?;
-                    cargo(&run, Some(triple), Some("staticlib"))?;
+                    // Path-independent, as the Android libraries.
+                    let mut ios = run.clone();
+                    let env_triple = triple.replace('-', "_");
+                    ios.set(&format!("CFLAGS_{env_triple}"), c_path_maps(&maps));
+                    ios.set(
+                        &format!("CARGO_TARGET_{}_RUSTFLAGS", env_triple.to_uppercase()),
+                        rust_path_maps(&maps),
+                    );
+                    cargo(&ios, Some(triple), Some("staticlib"), &[])?;
                 }
                 // Each target's library as one object that exports only the C ABI (#282).
                 let staging = output.join("ios-staging");
@@ -280,6 +350,14 @@ pub fn build(
                         &built(Some(triple), "libzcashjs_bindings_native.a"),
                         &library,
                     )?;
+                    check_wiping_free(
+                        &run,
+                        root,
+                        &llvm_tool(&run, root, "llvm-objdump", "LLVM_OBJDUMP")?,
+                        &library,
+                        "_zb_buffer_free",
+                    )
+                    .map_err(|error| format!("{}: {error}", library.display()))?;
                     libraries.push((triple, library));
                 }
                 // The device library as cargo built it, before the prelink: the objects
@@ -353,22 +431,22 @@ pub fn build(
                 wasi.set("RUSTC_BOOTSTRAP", "1");
                 wasi.set("CARGO_TARGET_DIR", cache.join(variant.target_dir()));
                 wasi.set("ZAKURA_NATIVE_REVISION", &revision);
+                wasi.set("LIBSQLITE3_FLAGS", SQLITE_FLAGS);
                 wasi.set("ZAKURA_NATIVE_GRAPH_SHA256", &graph_sha);
                 wasi.set("CC_wasm32_wasip1_threads", sdk.join("bin/clang"));
                 wasi.set("AR_wasm32_wasip1_threads", sdk.join("bin/llvm-ar"));
                 wasi.set(
                     "CFLAGS_wasm32_wasip1_threads",
                     format!(
-                        "--target={TRIPLE} --sysroot={}/share/wasi-sysroot -pthread",
-                        sdk.display()
+                        "--target={TRIPLE} --sysroot={}/share/wasi-sysroot -pthread {}",
+                        sdk.display(),
+                        c_path_maps(&maps)
                     ),
                 );
+                // Path-independent, as the Android and iOS libraries (#390).
                 wasi.set(
                     "CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS",
-                    format!(
-                        "--cfg tokio_unstable --remap-path-prefix={}=/source",
-                        root.display()
-                    ),
+                    format!("--cfg tokio_unstable {}", rust_path_maps(&maps)),
                 );
                 // The release profile (thin LTO): the same profile as the SDK's WASM builds.
                 let mut args = vec![
@@ -398,6 +476,25 @@ pub fn build(
             }
             _ => unreachable!("checked by prerequisites()"),
         }
+    }
+    // Nothing the packages ship names the builder's directories (#390). The host build
+    // is for tests only. The iOS archives are checked as packed, after --strip-debug:
+    // as built they keep a debug map naming their objects in the cache (see above).
+    let work = tempfile::tempdir()?;
+    for name in artifacts.as_object().expect("an object").keys() {
+        let mut file = output.join(name);
+        if name.starts_with("host/") {
+            continue;
+        } else if name.starts_with("ios/") && name.ends_with(".a") {
+            let packed = work.path().join("packed.a");
+            run.run(
+                root,
+                text(&llvm_objcopy(&run, root)?),
+                &["--strip-debug", text(&file), text(&packed)],
+            )?;
+            file = packed;
+        }
+        check_no_build_paths(&file, name, &maps)?;
     }
     fs::create_dir_all(output.join("include"))?;
     fs::copy(
@@ -439,6 +536,79 @@ pub fn build(
     fs::rename(temp.path(), &final_output)?; // On failure, dropping `temp` removes it.
     let _ = temp.keep();
     println!("Native mobile build complete: {}", final_output.display());
+    Ok(())
+}
+
+/// What the Android libraries export: the C ABI in include/zakura_native.h, as an ELF
+/// symbol pattern. The app's JSI module (packages/react-native/cpp) calls only these, and
+/// the library has no JNI entry points.
+pub const ANDROID_EXPORTS: &str = "zb_*";
+
+/// The `#[no_mangle]` functions of the library's dependencies. rustc's own version script
+/// for a cdylib exports every one of them by name, next to the crate's C ABI: the
+/// secp256k1-sys context and callback functions (#345). A `local: *` wildcard in a second
+/// version script cannot hide a name the first lists exactly; lld gives exact names
+/// precedence and applies exact `local:` names after exact `global:` ones (warning
+/// "attempt to reassign symbol ... to VER_NDX_GLOBAL"), so each is listed here.
+/// `check_android_exports` fails the build when a dependency adds one: list it here. A
+/// name no longer defined fails the link (rustc passes --no-undefined-version): remove it.
+pub const ANDROID_HIDDEN: &[&str] = &[
+    "rustsecp256k1_v0_14_context_create",
+    "rustsecp256k1_v0_14_context_destroy",
+    "rustsecp256k1_v0_14_default_error_callback_fn",
+    "rustsecp256k1_v0_14_default_illegal_callback_fn",
+];
+
+/// The linker version script of the Android libraries: the C ABI global, everything else
+/// local (see `ANDROID_HIDDEN`).
+pub fn android_version_script_text() -> String {
+    let mut script = format!("{{\n  global:\n    {ANDROID_EXPORTS};\n  local:\n");
+    for name in ANDROID_HIDDEN {
+        script.push_str(&format!("    {name};\n"));
+    }
+    script.push_str("    *;\n};\n");
+    script
+}
+
+/// Writes the version script into the build cache, named by its digest: Cargo does not
+/// track the contents of a file named in RUSTFLAGS, so a changed script gets a new path
+/// (and a relink), and an unchanged one keeps the path (and the cached build).
+fn android_version_script(cache: &Path) -> Result<PathBuf> {
+    let script = android_version_script_text();
+    let path = cache.join(format!(
+        "android-exports-{}.map",
+        &digest(script.as_bytes())[..16]
+    ));
+    fs::create_dir_all(cache)?;
+    fs::write(&path, script)?;
+    Ok(path)
+}
+
+/// Checks `llvm-nm -D --defined-only --format=just-symbols` output: the library's dynamic
+/// symbol table defines the C ABI and nothing else.
+pub fn check_android_exports(nm: &str) -> std::result::Result<(), String> {
+    let prefix = ANDROID_EXPORTS.trim_end_matches('*');
+    let symbols: Vec<&str> = nm
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let unexpected: Vec<&str> = symbols
+        .iter()
+        .copied()
+        .filter(|symbol| !symbol.starts_with(prefix))
+        .collect();
+    if !unexpected.is_empty() {
+        return Err(format!(
+            "exports {} symbols outside the C ABI ({ANDROID_EXPORTS}), such as {}; \
+             add them to ANDROID_HIDDEN in xtask/src/mobile.rs",
+            unexpected.len(),
+            unexpected[..unexpected.len().min(5)].join(", ")
+        ));
+    }
+    if !symbols.contains(&"zb_abi_version") {
+        return Err("does not export the C ABI (zb_abi_version)".into());
+    }
     Ok(())
 }
 
@@ -531,7 +701,12 @@ pub fn prelink_apple(
 /// The active toolchain's llvm-objcopy (`rustup component add llvm-tools`), on rustc's
 /// own LLVM, or `LLVM_OBJCOPY`.
 fn llvm_objcopy(run: &Runner, root: &Path) -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("LLVM_OBJCOPY") {
+    llvm_tool(run, root, "llvm-objcopy", "LLVM_OBJCOPY")
+}
+
+/// `tool` from the active toolchain's llvm-tools, or the path in `$variable`.
+fn llvm_tool(run: &Runner, root: &Path, tool: &str, variable: &str) -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os(variable) {
         return Ok(PathBuf::from(path));
     }
     let sysroot = run.capture(root, "rustc", &["--print", "sysroot"])?;
@@ -540,19 +715,93 @@ fn llvm_objcopy(run: &Runner, root: &Path) -> Result<PathBuf> {
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
         .ok_or("unexpected rustc -vV: no host line")?;
-    let tool = Path::new(sysroot.trim())
+    let path = Path::new(sysroot.trim())
         .join("lib/rustlib")
         .join(host.trim())
-        .join("bin/llvm-objcopy");
-    if tool.exists() {
-        Ok(tool)
+        .join("bin")
+        .join(tool);
+    if path.exists() {
+        Ok(path)
     } else {
         Err(format!(
-            "{} not found: run `rustup component add llvm-tools`, or set LLVM_OBJCOPY",
-            tool.display()
+            "{} not found: run `rustup component add llvm-tools`, or set {variable}",
+            path.display()
         )
         .into())
     }
+}
+
+/// Disassembles `symbol` (`zb_buffer_free`) in `library` and checks it still wipes the
+/// buffer before freeing it (#349): an optimizer that drops the wipe leaves a bare free.
+fn check_wiping_free(
+    run: &Runner,
+    root: &Path,
+    objdump: &Path,
+    library: &Path,
+    symbol: &str,
+) -> Result<()> {
+    let disassembly = run.capture(
+        root,
+        text(objdump),
+        &[
+            &format!("--disassemble-symbols={symbol}"),
+            "--no-show-raw-insn",
+            text(library),
+        ],
+    )?;
+    check_wipe(&disassembly).map_err(Into::into)
+}
+
+/// Checks `llvm-objdump --disassemble-symbols=zb_buffer_free` output (arm64 or x86_64):
+/// the function stores zero bytes, `zeroize`'s volatile writes, and is not only the
+/// null checks and a tail call to `free` it compiles to when they are optimized away.
+pub fn check_wipe(disassembly: &str) -> std::result::Result<(), String> {
+    let instructions: Vec<String> = disassembly
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(address, _)| {
+            let address = address.trim();
+            !address.is_empty() && address.chars().all(|c| c.is_ascii_hexdigit())
+        })
+        .map(|(_, instruction)| instruction.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|instruction| !instruction.is_empty())
+        .collect();
+    if instructions.is_empty() {
+        return Err("has no zb_buffer_free to disassemble".into());
+    }
+    // A universal (fat) Mach-O file makes llvm-objdump ignore --disassemble-symbols and
+    // print everything, where any zero store would pass: check one architecture's library.
+    if instructions.len() > 64 {
+        return Err(format!(
+            "disassembled {} instructions, not only zb_buffer_free",
+            instructions.len()
+        ));
+    }
+    let zeroing = |i: &String| {
+        // arm64: a store of the zero register; x86_64: a store of an immediate 0.
+        [
+            "strb wzr,",
+            "sturb wzr,",
+            "str wzr,",
+            "str xzr,",
+            "stp xzr, xzr,",
+        ]
+        .iter()
+        .any(|op| i.starts_with(op))
+            || ["movb $0x0, ", "movw $0x0, ", "movl $0x0, ", "movq $0x0, "]
+                .iter()
+                .any(|op| i.starts_with(op) && i.contains('('))
+            || i.contains("memset")
+            || i.contains("bzero")
+    };
+    if !instructions.iter().any(zeroing) {
+        return Err(format!(
+            "zb_buffer_free frees without wiping ({} instructions, no zero store): the \
+             optimizer removed the wipe of secret results (#349)",
+            instructions.len()
+        ));
+    }
+    Ok(())
 }
 
 /// The GNU build-id (NT_GNU_BUILD_ID) of a 64-bit little-endian ELF file, as lowercase
@@ -699,9 +948,110 @@ fn prerequisites(targets: &[String]) -> Result<Option<PathBuf>> {
     Ok(ndk_bin)
 }
 
+/// The digest `native-build.json` records as `dependencyGraphSha256`: the sorted, unique
+/// lines of `cargo tree --prefix none -f {p}`. Cargo prints a path crate (the workspace's
+/// own, lightwire) with its absolute directory; that becomes its path relative to
+/// `root` (bindings/), so a build verifies from any checkout of the same source (#363).
+/// `checkMobileNotices` in scripts/build-native-wallet.js computes the same digest.
+pub fn graph_digest(tree: &str, root: &Path) -> String {
+    let mut roots = vec![root.display().to_string()];
+    if let Ok(canonical) = root.canonicalize() {
+        roots.push(canonical.display().to_string());
+    }
+    let mut lines: Vec<String> = tree
+        .lines()
+        .map(|line| {
+            let mut line = line.trim_end_matches(" (*)").to_string();
+            for root in &roots {
+                line = line
+                    .replace(&format!("({root}/"), "(")
+                    .replace(&format!("({root})"), "(.)");
+            }
+            line
+        })
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    digest(lines.join("\n").as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_paths_get_fixed_names_the_most_specific_last() -> Result<()> {
+        let map = |path: &str, name: &str| (PathBuf::from(path), name.to_string());
+        let maps = order_path_maps(vec![
+            map("/home/builder", "~"),
+            map("/home/builder/.rustup", "/rustup"),
+            map("/home/builder/work/zcash.js/bindings", "/source"),
+            map("/home/builder/.cargo", "/cargo"),
+            map(
+                "/home/builder/.rustup/toolchains/1.93-x86_64-unknown-linux-gnu/lib/rustlib/src/rust",
+                "/rustc/abc",
+            ),
+            map("/home/builder/work/zcash.js/bindings/.cache/sdk", "/cache"),
+            map("/ndk/toolchains/llvm/prebuilt/linux-x86_64", "/ndk"),
+        ])?;
+        let names: Vec<&str> = maps.iter().map(|(_, name)| name.as_str()).collect();
+        // rustc and clang apply the last map that matches.
+        assert_eq!(
+            names,
+            [
+                "~",
+                "/rustup",
+                "/cargo",
+                "/source",
+                "/ndk",
+                "/cache",
+                "/rustc/abc"
+            ]
+        );
+        let rust = rust_path_maps(&maps);
+        assert!(rust.starts_with("--remap-path-prefix=/home/builder=~ "));
+        assert!(rust.contains(" --remap-path-prefix=/home/builder/.cargo=/cargo "));
+        let c = c_path_maps(&maps);
+        assert!(c.contains("-ffile-prefix-map=/ndk/toolchains/llvm/prebuilt/linux-x86_64=/ndk "));
+        assert!(c.contains(
+            " -ffile-prefix-map=/home/builder/work/zcash.js/bindings/.cache/sdk=/cache "
+        ));
+        let error = order_path_maps(vec![map("/my work/bindings", "/source")])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("paths without spaces: /my work/bindings"),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_shipped_file_naming_the_builders_directories_fails() {
+        let needles = |extra: &[&str]| -> Vec<String> {
+            BUILD_PATH_MARKERS
+                .iter()
+                .chain(extra)
+                .map(|needle| needle.to_string())
+                .collect()
+        };
+        // A panic location of the shipped arm64 library of #390.
+        let leaked = b"\0\0capacity overflow\0/home/jack/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.1/src/sync/mutex.rs\0/Users/a/.cargo/registry/src/x/lib.rs\0";
+        let error = build_paths_in(leaked, &needles(&[])).unwrap_err();
+        assert!(error.contains("1 × \"/home/\" (such as /home/jack/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.1/src/sync/mutex.rs)"), "{error}");
+        assert!(error.contains("1 × \"/Users/\""), "{error}");
+        assert!(error.contains("2 × \".cargo/\""), "{error}");
+        // The same strings with the build's fixed names.
+        let mapped = b"\0/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.1/src/sync/mutex.rs\0/rustc/abc/library/core/src/panicking.rs\0/source/crates/native/src/ffi.rs\0~/other/x.rs\0";
+        assert_eq!(build_paths_in(mapped, &needles(&[])), Ok(()));
+        // A build directory outside any home, by its own path.
+        let error = build_paths_in(
+            b"/opt/build/zcash.js/bindings/crates/x.rs",
+            &needles(&["/opt/build/"]),
+        )
+        .unwrap_err();
+        assert!(error.contains("\"/opt/build/\""), "{error}");
+    }
 
     #[test]
     fn apple_targets_map_to_ld_names() {
@@ -778,6 +1128,80 @@ mod tests {
     }
 
     #[test]
+    fn a_free_without_a_zero_store_fails_the_wipe_check() {
+        // The shipped arm64 library of #349: null checks and a tail call to free.
+        let bare = "\nlibzcashjs_bindings_native.so:\tfile format elf64-littleaarch64\n\n\
+            Disassembly of section .text:\n\n\
+            00000000004e6390 <zb_buffer_free>:\n  \
+            4e6390:      \tcbz\tx0, 0x4e639c <zb_buffer_free+0xc>\n  \
+            4e6394:      \tcbz\tx1, 0x4e639c <zb_buffer_free+0xc>\n  \
+            4e6398:      \tb\t0x11aa300 <free@plt>\n  \
+            4e639c:      \tret\n";
+        let error = check_wipe(bare).unwrap_err();
+        assert!(error.contains("4 instructions"), "{error}");
+        // The fixed library (iOS device, fat LTO): zeroize's volatile byte stores survive.
+        let arm64 = "\nlib.a(libzcashjs_bindings_native.o):\tfile format mach-o arm64\n\n\
+            Disassembly of section __TEXT,__text:\n\n\
+            0000000000064048 <_zb_buffer_free>:\n   \
+            64048:      \tcbz\tx0, 0x6406c <_zb_buffer_free+0x24>\n   \
+            6404c:      \tcbz\tx1, 0x6406c <_zb_buffer_free+0x24>\n   \
+            64050:      \tmov\tx9, x0\n   \
+            64054:      \tmov\tx8, x0\n   \
+            64058:      \tstrb\twzr, [x8], #0x1\n   \
+            6405c:      \tmov\tx9, x8\n   \
+            64060:      \tsubs\tx1, x1, #0x1\n   \
+            64064:      \tb.ne\t0x64058 <_zb_buffer_free+0x10>\n   \
+            64068:      \tb\t0x64068 <_zb_buffer_free+0x20>\n   \
+            6406c:      \tret\n";
+        assert_eq!(check_wipe(arm64), Ok(()));
+        // The same for the x86_64 simulator.
+        let x86_64 = "\n000000000007b770 <_zb_buffer_free>:\n   \
+            7b770:      \ttestq\t%rdi, %rdi\n   \
+            7b773:      \tje\t0x7b796 <_zb_buffer_free+0x26>\n   \
+            7b77e:      \txorl\t%eax, %eax\n   \
+            7b784:      \tmovb\t$0x0, (%rdi,%rax)\n   \
+            7b788:      \tincq\t%rax\n   \
+            7b791:      \tjmp\t0x7b796 <_zb_buffer_free+0x26>\n   \
+            7b796:      \tretq\n";
+        assert_eq!(check_wipe(x86_64), Ok(()));
+        // A zero register moved, not stored, is no wipe.
+        assert!(check_wipe("   0:\tmovl\t$0x0, %eax\n   5:\tjmp\t0x0 <free>\n").is_err());
+        let everything = "   0:\tstrb\twzr, [x8]\n".repeat(65);
+        assert!(check_wipe(&everything).unwrap_err().contains("not only"));
+        assert!(check_wipe("lib.a(x.o):\tfile format mach-o arm64\n")
+            .unwrap_err()
+            .contains("no zb_buffer_free"));
+    }
+
+    #[test]
+    fn android_libraries_export_only_the_c_abi() {
+        assert_eq!(
+            check_android_exports("zb_abi_version\nzb_call\nzb_buffer_free\n"),
+            Ok(())
+        );
+        let error =
+            check_android_exports("rustsecp256k1_v0_14_context_create\nzb_abi_version\nzb_call\n")
+                .unwrap_err();
+        assert!(error.contains("exports 1 symbols"), "{error}");
+        assert!(
+            error.contains("rustsecp256k1_v0_14_context_create"),
+            "{error}"
+        );
+        assert!(check_android_exports("")
+            .unwrap_err()
+            .contains("zb_abi_version"));
+        let script = android_version_script_text();
+        assert!(
+            script.starts_with("{\n  global:\n    zb_*;\n  local:\n"),
+            "{script}"
+        );
+        for name in ANDROID_HIDDEN {
+            assert!(script.contains(&format!("\n    {name};\n")), "{script}");
+        }
+        assert!(script.ends_with("    *;\n};\n"), "{script}");
+    }
+
+    #[test]
     fn apple_archives_export_only_the_c_abi() {
         let hidden = "\nlib.a(libzcashjs_bindings_native.o):\n_zb_abi_version\n_zb_call\n";
         assert_eq!(check_apple_exports(hidden), Ok(()));
@@ -791,5 +1215,57 @@ mod tests {
         assert!(check_apple_exports("lib.a(x.o):\n")
             .unwrap_err()
             .contains("_zb_abi_version"));
+    }
+
+    /// The same graph from two checkouts digests the same. The fixture and its digest
+    /// are shared with tests/react-native/dependency-graph.test.js, which checks that
+    /// `checkMobileNotices` agrees (#363).
+    #[test]
+    fn graph_digest_ignores_the_checkout_path() {
+        let tree = |root: &str| {
+            format!(
+                "zcashjs-bindings-native v0.1.0 ({root}/crates/native)\n\
+                 zcashjs-bindings-core v0.1.0 ({root}/crates/core)\n\
+                 serde v1.0.0\n\
+                 zakura-lightwire v0.1.0 ({root}/lightwire)\n\
+                 serde_derive v1.0.0 (proc-macro)\n\
+                 zcashjs-bindings-core v0.1.0 ({root}/crates/core) (*)\n\
+                 serde_derive v1.0.0 (proc-macro) (*)\n\
+                 zcash_voting v5.4.0 (https://github.com/example/zcash_voting?branch=main#5ef7bf5e)\n"
+            )
+        };
+        let one = graph_digest(
+            &tree("/home/a/zcash.js/bindings"),
+            Path::new("/home/a/zcash.js/bindings"),
+        );
+        let two = graph_digest(
+            &tree("/srv/ci/work/zcash.js-wt-2/bindings"),
+            Path::new("/srv/ci/work/zcash.js-wt-2/bindings"),
+        );
+        assert_eq!(one, two);
+        assert_eq!(
+            one,
+            digest(
+                "serde v1.0.0\n\
+                 serde_derive v1.0.0 (proc-macro)\n\
+                 zakura-lightwire v0.1.0 (lightwire)\n\
+                 zcash_voting v5.4.0 (https://github.com/example/zcash_voting?branch=main#5ef7bf5e)\n\
+                 zcashjs-bindings-core v0.1.0 (crates/core)\n\
+                 zcashjs-bindings-native v0.1.0 (crates/native)"
+                    .as_bytes()
+            )
+        );
+        assert_eq!(
+            one,
+            "a39b5f86336aa51d6844934bbfed92ffdc62a0f75a4582eb3bcda9fc58350adf"
+        );
+        // A crate outside the checkout keeps its path, and so changes the digest.
+        assert_ne!(
+            one,
+            graph_digest(
+                &tree("/home/a/zcash.js/bindings"),
+                Path::new("/home/b/zcash.js/bindings")
+            )
+        );
     }
 }

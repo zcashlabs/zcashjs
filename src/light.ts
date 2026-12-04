@@ -4,7 +4,8 @@ import type {
 } from './types.js';
 import { defineNetwork, networkBinding } from './network.js';
 import { grpc, grpcAdapter, grpcBinding } from './grpc.js';
-import { failure, invalidArgument } from './errors.js';
+import { failure, invalidArgument, passNativeFault } from './errors.js';
+import { signalAborted } from './abort.js';
 import { snapshot } from './clients/owned-plumbing.js';
 import { ownCustomLightTransport } from './clients/custom-light.js';
 import * as chain from './clients/light-chain-reads.js';
@@ -12,6 +13,10 @@ import * as transactions from './clients/light-transaction-reads.js';
 import * as transparent from './clients/light-transparent-reads.js';
 import { matchesLightNetwork, readLightdInfo } from './clients/light-server-observation.js';
 
+// Not AbortSignal.prototype.throwIfAborted: React Native 0.86 and older have none (#343).
+function stopIfAborted(signal: AbortSignal) {
+  if (signalAborted.call(signal)) throw failure('ABORTED', 'query', 'none', 'Light client request aborted.');
+}
 const clients = new WeakMap<LightClient, Readonly<{ network: Network; endpoint: string | null }>>();
 /** Unknown custom transports have no qualified durable route identity. */
 export const lightClientBinding = (client: LightClient) => clients.get(client);
@@ -57,7 +62,7 @@ export function createLightClient(
     } catch {
       throw failure('RUNTIME_UNAVAILABLE', 'runtime', 'configure', 'Light codecs unavailable.');
     }
-    signal.throwIfAborted();
+    stopIfAborted(signal);
     if (!verified) {
       const info = await readLightdInfo({ codec: value.wire, transport, sourceId: transport.sourceId }, { signal });
       const branch = codec.consensusContext(
@@ -96,7 +101,7 @@ export function createLightClient(
           );
         }
       }
-      signal.throwIfAborted();
+      stopIfAborted(signal);
       verified = true;
     }
     return value;
@@ -109,7 +114,8 @@ export function createLightClient(
       validateAddress(address) {
         try {
           return value.address.decode(address, family).canonical;
-        } catch {
+        } catch (error) {
+          passNativeFault(error); // A faulty native module is not a bad address (#343).
           throw invalidArgument();
         }
       },

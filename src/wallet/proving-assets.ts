@@ -1,9 +1,10 @@
 import type { AssetRequirement, LocalProvingOptions } from '../types.js';
 import { snapshot, ownBytes } from '../clients/owned-plumbing.js';
 import { errorMessage, failure, invalidArgument, isZcashError } from '../errors.js';
-import { operation } from '../clients/light-chain-reads.js';
-import { anySignal } from '../abort.js';
+import { composedOperation, operation } from '../clients/light-chain-reads.js';
 import { sha256Hex } from '../hash.js';
+import { webPlatforms } from '../runtime/build-flavor.js';
+import { OwnAbortController } from '../abort.js';
 const fail = (code: 'ASSET_UNAVAILABLE' | 'ASSET_INTEGRITY' | 'RESOURCE_LIMIT') => failure(
   code,
   'proving',
@@ -79,12 +80,17 @@ export function provingOptions(options: LocalProvingOptions): LocalProvingOption
       || cache.namespace.length > 256) throw invalidArgument();
   } else if (Object.hasOwn(cache, 'namespace')) throw invalidArgument();
   const load = input.loadAsset;
-  return Object.freeze<LocalProvingOptions>({
+  const result = Object.freeze<LocalProvingOptions>({
     ...input,
     assets: requirements,
     cache: Object.freeze(cache),
     loadAsset: args => Reflect.apply(load, options, [args]),
   });
+  // The copy keeps what the SDK registered for the original (createWalletClient copies it).
+  const directory = nativeDirectories.get(options);
+  if (directory !== undefined) nativeDirectories.set(result, directory);
+  if (ownedLoaders.has(options)) ownedLoaders.add(result);
+  return result;
 }
 
 /** React Native: parameter files read and verified by the native library, which
@@ -96,6 +102,8 @@ export interface NativeProvingResidency { acquire(): void; release(): void }
 let nativeLoader: NativeProvingLoader | undefined;
 let nativeResidency: NativeProvingResidency | undefined;
 const nativeDirectories = new WeakMap<object, string>();
+// The SDK's own loaders, which return fresh exact-size buffers nobody else holds.
+const ownedLoaders = new WeakSet<object>();
 export function installNativeProving(loader: NativeProvingLoader, residency?: NativeProvingResidency): void {
   nativeLoader = loader;
   nativeResidency = residency;
@@ -145,6 +153,12 @@ export function registerNativeProving(options: LocalProvingOptions, directory: s
   return options;
 }
 
+/** Mark proving options whose loader is the SDK's own (`downloadedProving`, `packagedProving`). */
+export function registerOwnedProving(options: LocalProvingOptions): LocalProvingOptions {
+  ownedLoaders.add(options);
+  return options;
+}
+
 /** Fixed canonical asset inventory; caches never receive wallet data or witnesses. */
 export class ProvingAssets {
   private readonly requirements: readonly AssetRequirement[];
@@ -152,12 +166,15 @@ export class ProvingAssets {
   private readonly cache: LocalProvingOptions['cache'];
   private readonly memory = new Map<string, Uint8Array>();
   private closed = false;
-  private readonly abort = new AbortController();
+  private readonly abort = new OwnAbortController();
   private running: Promise<{ spend: Uint8Array; output: Uint8Array }> | undefined;
   private readonly nativeDirectory: string | undefined;
   private nativeHeld = 0;
-  constructor(options: LocalProvingOptions, private readonly packageOwned = false) {
-    this.nativeDirectory = typeof options === 'object' && options !== null ? nativeDirectories.get(options) : undefined;
+  private readonly packageOwned: boolean;
+  constructor(options: LocalProvingOptions, packageOwned = false) {
+    const known = typeof options === 'object' && options !== null;
+    this.nativeDirectory = known ? nativeDirectories.get(options) : undefined;
+    this.packageOwned = packageOwned || (known && ownedLoaders.has(options));
     const input = provingOptions(options);
     this.requirements = input.assets;
     this.cache = input.cache;
@@ -202,7 +219,7 @@ export class ProvingAssets {
 
   private async loadSapling(signal?: AbortSignal): Promise<{ spend: Uint8Array; output: Uint8Array }> {
     const caller = operation(signal),
-      pending = operation(anySignal([caller.signal, this.abort.signal]));
+      pending = composedOperation([caller.signal, this.abort.signal]);
     try {
       this.check();
       pending.check();
@@ -314,6 +331,8 @@ export class ProvingAssets {
         await file.close();
       }
     }
+    // Cache Storage is a browser's; the React Native bundle carries none of this (#381).
+    if (!webPlatforms) throw fail('ASSET_UNAVAILABLE');
     const cache = await caches.open(name),
       response = await cache.match(new URL('/' + key, location.origin).href);
     if (!response) return;
@@ -355,6 +374,7 @@ export class ProvingAssets {
         await fs.unlink(temporary).catch(() => { });
       }
     } else {
+      if (!webPlatforms) throw fail('ASSET_UNAVAILABLE');
       const cache = await caches.open(name);
       this.check();
       await cache.put(

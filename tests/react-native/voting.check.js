@@ -21,5 +21,7 @@ test('voting runs in the wallet\'s native engine with JavaScript serving its net
   assert.equal(results.driverRequests, 0);
   assert.ok(results.proposals > 0);
   assert.equal(results.withoutEngine, 'RUNTIME_UNAVAILABLE');
+  // A background task's cold open, one trackShares pass and close: nothing cast, so nothing pending.
+  assert.deepEqual(results.backgroundPass, { cancelled: false, nextDelay: null, unconfirmed: 0 });
   assert.equal(results.votingHeader, 'ZJSWENC1\x03', 'voting.db encrypted with the wallet key');
 });

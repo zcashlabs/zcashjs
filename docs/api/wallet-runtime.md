@@ -30,7 +30,7 @@ attach a signer, scan the chain, or send a payment. See
 | --- | --- |
 | Network | Mainnet; use `network: 'testnet'` for testnet |
 | Connection | The supplied endpoint, used for scanning and explicit submission |
-| Runtime and proving | Bundled engine, workers, and on-demand proving files |
+| Runtime and proving | Bundled engine and workers; Sapling parameters downloaded on first use and checked against pinned SHA-256s ([details](platforms.md#proving-parameters)). React Native has no default: pass `proving: nativeProving(...)` (see [React Native](#react-native)) |
 | Confirmations | 3 trusted and 3 untrusted; no zero-confirmation shielding |
 | Observation | Poll every 5 seconds; buffer up to 16 updates |
 | Spending and change | Ironwood only; transparent inputs disallowed |
@@ -40,6 +40,7 @@ attach a signer, scan the chain, or send a payment. See
 | Shielding threshold | 10,000 zatoshis |
 | Freshness | Require a synced wallet, with no allowed block lag |
 | Startup recovery | Local/offline reconciliation; no automatic rebroadcast |
+| Work queue | 64 calls in flight per wallet; one more fails with `RESOURCE_LIMIT` |
 
 The network preset supplies genesis and activation rules. The endpoint must match
 that network; the SDK does not auto-detect or silently switch chains.
@@ -98,7 +99,8 @@ runs inside the wallet's WebAssembly, since SQLite's file calls are synchronous 
 WebCrypto is not.
 
 Your application derives and protects the key, for example from a password with
-a memory-hard KDF. The SDK makes one copy of the key, moves it to the wallet worker,
+a memory-hard KDF. On React Native, where Hermes has none, use a random key held in
+secure storage ([why](react-native-wallet.md#password-derived-keys-on-hermes)). The SDK makes one copy of the key, moves it to the wallet worker,
 and clears it once storage is open, or as soon as opening fails. Storage clears its
 derived master copy when the wallet closes. The SDK never touches your array: clear it
 yourself when you no longer need it. JavaScript cannot guarantee that no other copy of
@@ -124,6 +126,12 @@ absolute paths starting with `/`, in a directory the OS does not back up, such a
 directories (`Paths.cache.uri` in current `expo-file-system`) are `file://` URIs: strip
 the scheme first, or the path is refused with `INVALID_ARGUMENT`.
 
+Every React Native wallet needs `proving: nativeProving({ directory })`, because the app
+bundle carries no proving parameters. Without it, `createWalletClient` rejects with
+`INVALID_ARGUMENT` (`detail: 'PROVING_REQUIRED'`) before it opens storage, rather than
+the first send failing. A wallet that never proves, such as a view-only one, still passes
+it; the files are read only when a proof needs them.
+
 ```ts
 import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
 
@@ -140,14 +148,17 @@ The native library connects to a standard lightwalletd such as `testnet.zec.rock
 HTTP/2 gRPC, so no `fetch` is needed. To use a gRPC-Web endpoint instead, pass a streaming
 `fetch` as `transportOptions.fetch` (see [platforms](platforms.md#light-client-transports)).
 
-Fetch the parameters once, before the first proof, with `downloadProvingParameters`.
-It verifies each file natively and renames it into place. Files that are already
-present and valid are skipped:
+Fetch the parameters once, before the first proof, with `downloadProvingParameters`
+(about 51 MB from `https://download.z.cash/downloads/`, or from `baseUrl`). It verifies
+each file natively and renames it into place, and resumes an interrupted download. Files
+that are already present and valid are skipped (see
+[proving parameters](platforms.md#proving-parameters) for errors and first-run advice):
 
-```ts
+```ts react-native
 import { downloadProvingParameters } from '@zcashlabs/zcash.js';
+import type { FetchLike } from '@zcashlabs/zcash.js';
 
-export async function prepareProving(directory: string, streamingFetch: typeof fetch) {
+export async function prepareProving(directory: string, streamingFetch: FetchLike) {
   await downloadProvingParameters({ directory: `${directory}/zcash-params`, fetch: streamingFetch });
 }
 ```
@@ -182,8 +193,13 @@ An explicit `runtime.baseline` selects a compatible authenticated runtime.
 `runtime.engine` runs the wallet on a native engine instead, such as the voting
 engine on Node or in a browser, with `native-filesystem` storage in that engine's
 file system; see [Coin-holder voting](voting.md#runtime-engine-and-engine-host).
-Custom `proving` supplies reviewed asset requirements and a byte-loading callback;
-lengths and digests are checked. No remote proving service is supplied.
+Omitted `proving` downloads the Sapling parameters on first use (on Node into
+`~/.cache/zcash.js/sapling-params`). `downloadedProving({ directory, baseUrl, fetch })`
+changes where they are cached and downloaded from, and `packagedProving(saplingParams)`
+takes them from `@zcashlabs/zcash.js-sapling-params` with no download (see
+[proving parameters](platforms.md#proving-parameters)). Custom `proving` supplies reviewed
+asset requirements and a byte-loading callback; lengths and digests are checked. No remote
+proving service is supplied.
 
 ## Supply your own clients
 

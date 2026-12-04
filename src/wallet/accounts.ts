@@ -51,7 +51,7 @@ export function walletAccounts(wallet: Wallet, network: Network) {
       kind === 'restore'
         ? ['mnemonic', 'passphrase', 'accountId', 'signal']
         : kind === 'create'
-          ? ['mnemonic', 'passphrase', 'name', 'signal']
+          ? ['mnemonic', 'passphrase', 'name', 'birthday', 'signal']
           : ['mnemonic', 'passphrase', 'name', 'accountIndex', 'birthday', 'signal'],
     );
     const pending = operation(input.signal);
@@ -125,7 +125,7 @@ export function walletAccounts(wallet: Wallet, network: Network) {
       check();
       const input = snapshot(args, ['accountId', 'acknowledge', 'signal']),
         id = accountId(input.accountId);
-      if (attaching.has(id)) throw failure('STORAGE_BUSY', 'account', 'none', 'Signer attachment is pending.');
+      if (attaching.has(id)) throw failure('STORAGE_BUSY', 'account', 'none', 'Signer attachment is pending.', true);
       await wallet.session.accounts.remove(input);
       await bindings.get(id)?.binding.dispose();
     },
@@ -133,7 +133,7 @@ export function walletAccounts(wallet: Wallet, network: Network) {
       check();
       const input = snapshot(args, ['accountId', 'signer', 'signal']),
         id = accountId(input.accountId);
-      if (attaching.has(id)) throw failure('STORAGE_BUSY', 'account', 'none', 'Signer attachment is pending.');
+      if (attaching.has(id)) throw failure('STORAGE_BUSY', 'account', 'none', 'Signer attachment is pending.', true);
       const pending = operation(input.signal);
       let unbind: (() => Promise<void>) | undefined;
       let published = false;
@@ -211,7 +211,7 @@ export function walletAccounts(wallet: Wallet, network: Network) {
         pending.check();
         check();
         wallet.owner.check();
-        if (attaching.has(id)) throw failure('STORAGE_BUSY', 'account', 'none', 'Signer attachment is pending.');
+        if (attaching.has(id)) throw failure('STORAGE_BUSY', 'account', 'none', 'Signer attachment is pending.', true);
         await bindings.get(id)?.binding.dispose();
         pending.check();
       } finally {

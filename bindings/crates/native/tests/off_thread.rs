@@ -140,3 +140,55 @@ fn owner_calls_start_while_the_owner_is_busy() {
     zcashjs_bindings_native::runtime_destroy(runtime);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Destroying a runtime lets the call it is running finish, and fails the calls still
+/// queued behind it with CLOSED without running them, so its wallets close right after
+/// the current call (#376).
+#[test]
+fn destroy_fails_queued_calls_without_running_them() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (root, path) = fifo("destroy");
+    let runtime = zcashjs_bindings_native::runtime_create().unwrap();
+    let busy = zcashjs_bindings_native::start(
+        runtime,
+        "file_sha256",
+        &args(&[Value::Str(path.to_str().unwrap().into())]),
+    );
+    // The owner is running `busy` once the FIFO has a reader: until then a
+    // non-blocking open of its writing end fails.
+    let mut writer = loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+        {
+            Ok(writer) => break writer,
+            Err(_) => std::thread::sleep(Duration::from_millis(1)),
+        }
+    };
+    // Queued behind it: had they run, the wallet would be in `root/wallet`.
+    let wallet = root.join("wallet");
+    let open = zcashjs_bindings_native::start(
+        runtime,
+        "storage_initialize_native",
+        &args(&[
+            Value::Str(wallet.to_str().unwrap().into()),
+            Value::Str("zcash-js-network/1".into()),
+            Value::Bytes(PARAMS.as_bytes().to_vec()),
+            Value::Bytes(vec![3; 32]),
+            Value::None,
+        ]),
+    );
+    let identity = zcashjs_bindings_native::start(runtime, "identity", &[]);
+    zcashjs_bindings_native::runtime_destroy(runtime);
+    writer.write_all(b"abc").unwrap();
+    drop(writer);
+    assert_eq!(value(wait(busy)), Value::Str(ABC.into()));
+    assert_eq!(wait(open), wire::fatal("CLOSED"));
+    assert_eq!(wait(identity), wire::fatal("CLOSED"));
+    assert!(!wallet.exists(), "a queued call ran after destroy");
+    // Calls started after destroy are refused the same way.
+    let late = zcashjs_bindings_native::start(runtime, "identity", &[]);
+    assert_eq!(wait(late), wire::fatal("CLOSED"));
+    std::fs::remove_dir_all(root).unwrap();
+}

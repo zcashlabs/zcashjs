@@ -51,6 +51,9 @@ test('NU7 runtime migrates populated RC4 wallets without losing balances or hist
         }
         assert.equal(balance.amounts.transparent.regular.total, BigInt(query.expected.amounts.transparent.regular.total));
         assert.equal(balance.amounts.unsupportedLegacy.balance.total, BigInt(query.expected.amounts.unsupportedLegacy.balance.total));
+        // The SDK spends no legacy Orchard note, whatever the account's kind (#431).
+        assert.equal(balance.amounts.unsupportedLegacy.balance.spendable, 0n);
+        assert.equal(balance.amounts.unsupportedLegacy.balance.locked, 0n);
         const current = { accounts: await wallet.accounts.list(), addresses: await wallet.addresses.list(args),
           history: (await wallet.getHistory(args)).items, notes: (await wallet.listNotes(args)).items,
           utxos: (await wallet.listUtxos(args)).items, amounts: balance.amounts };

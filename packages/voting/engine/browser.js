@@ -8,38 +8,51 @@
 // Needs cross-origin isolation (COOP: same-origin, COEP: require-corp or credentialless)
 // for shared memory. Pass the engine as `runtime.engine` to createWalletClient (storage
 // `native-filesystem`, paths inside the engine's directory) and as `engine` to createVoting.
-import { engineError, failureLatch } from './failure.js';
+import { compile, engineError, failureLatch, startFailure } from './failure.js';
 import { declaredMemory, sharedMemory, validPages } from './abi.js';
+import { packagedEngine } from './packaged.js';
 
 const closedError = () => engineError('CLOSED', 'voting engine closed');
 
 // A worker whose script never loads reports a bare event with no message. Usually the
 // bundle kept a worker's `new URL(...)` without emitting its file, as plain rolldown and
 // Rollup do.
-const workerFailure = event => event?.message || 'its script did not load. Bundle the engine with a bundler that '
-  + 'emits each `new Worker(new URL(..., import.meta.url))` as its own chunk (webpack 5, Vite); '
-  + 'plain rolldown or Rollup need a worker plugin';
+// The browser's own text (which may name the script's URL) stays in `cause` (#332).
+const workerFailure = (label, event) => event?.message
+  ? engineError('RUNTIME_UNAVAILABLE', `${label} failed to start.`, new Error(String(event.message)))
+  : engineError('RUNTIME_UNAVAILABLE', `${label}: its script did not load. Bundle the engine with a bundler that `
+    + 'emits each `new Worker(new URL(..., import.meta.url))` as its own chunk (webpack 5, Vite); '
+    + 'plain rolldown or Rollup need a worker plugin');
 
 /** Resolves when `target` reports ready; other messages go to `onmessage`. */
 const once = (target, label, onmessage) => new Promise((resolve, reject) => {
   target.onmessage = event => {
     const { data } = event;
     if (data?.type === 'ready') resolve();
-    else if (data?.type === 'failed') reject(engineError(data.code ?? 'RUNTIME_UNAVAILABLE', `${label}: ${data.message}`));
+    else if (data?.type === 'failed') {
+      reject(engineError(data.code ?? 'RUNTIME_UNAVAILABLE', `${label} failed to start.`, new Error(String(data.message))));
+    }
     else onmessage?.(event);
   };
-  target.onerror = event => reject(engineError('RUNTIME_UNAVAILABLE', `${label}: ${workerFailure(event)}`));
+  target.onerror = event => reject(workerFailure(label, event));
 });
 
 /**
  * Starts the engine. `wasm`: the engine module (URL, Response or bytes), by default
- * the one this package ships; `directory`: the OPFS directory the engine sees as `/`.
+ * the one @zcashlabs/zcash.js-voting-engine installs; `directory`: the OPFS directory
+ * the engine sees as `/`.
  */
-export async function createEngine(options = {}) {
+export function createEngine(options) {
+  // Every rejection is a VotingError (#332).
+  return start(options).catch(error => { throw startFailure(error); });
+}
+
+async function start(options = {}) {
   const invalid = message => engineError('INVALID_ARGUMENT', `createEngine: ${message}`);
   if (typeof options !== 'object' || options === null) throw invalid('pass { directory } or nothing');
-  const { wasm = new URL('./engine.wasm', import.meta.url), directory = 'zcash-voting', maximumPages = 16384, initialPages } = options;
-  if (!(typeof wasm === 'string' || [URL, Response, Uint8Array, ArrayBuffer, WebAssembly.Module].some(type => wasm instanceof type))) {
+  const { wasm: given, directory = 'zcash-voting', maximumPages = 16384, initialPages } = options;
+  if (given !== undefined
+    && !(typeof given === 'string' || [URL, Response, Uint8Array, ArrayBuffer, WebAssembly.Module].some(type => given instanceof type))) {
     throw invalid('`wasm` must be a URL, Response, Uint8Array, ArrayBuffer or WebAssembly.Module');
   }
   if (typeof directory !== 'string' || directory === '') throw invalid('`directory` must be a non-empty string');
@@ -48,17 +61,19 @@ export async function createEngine(options = {}) {
   if (!globalThis.crossOriginIsolated) {
     throw engineError('RUNTIME_UNAVAILABLE', 'The voting engine needs cross-origin isolation (COOP and COEP headers) for shared memory.');
   }
+  const wasm = given ?? await packagedEngine();
   // Bytes, so the memory can meet the engine's own declared minimum (it grows as the engine
   // does). A precompiled module carries no bytes: pass `initialPages` with it, or the host
   // reserves a generous 1024 pages.
-  const unavailable = (reason, cause) => Object.assign(engineError('ASSET_UNAVAILABLE',
-    `createEngine: the engine module ${wasm instanceof Response ? wasm.url : wasm} did not load: ${reason}`), { cause });
+  // No URL in the message (#332): the HTTP status is `status`, a fetch failure the `cause`.
+  const unavailable = (cause, extra) => engineError('ASSET_UNAVAILABLE',
+    'createEngine: the engine module did not load.', cause, extra);
   const response = wasm instanceof Response ? wasm : typeof wasm === 'string' || wasm instanceof URL
-    ? await fetch(wasm).catch(error => { throw unavailable(error.message, error); }) : undefined;
-  if (response && !response.ok) throw unavailable(`HTTP ${response.status} ${response.statusText}`.trim());
+    ? await fetch(wasm).catch(error => { throw unavailable(error); }) : undefined;
+  if (response && !response.ok) throw unavailable(undefined, { status: response.status });
   const bytes = wasm instanceof WebAssembly.Module ? undefined
     : response ? new Uint8Array(await response.arrayBuffer()) : wasm;
-  const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(bytes);
+  const module = wasm instanceof WebAssembly.Module ? wasm : await compile(bytes);
   const declared = bytes ? declaredMemory(bytes) : undefined;
   const memory = sharedMemory(initialPages ?? declared?.initial ?? 1024, declared?.maximum, maximumPages);
   const threads = new SharedArrayBuffer(4);

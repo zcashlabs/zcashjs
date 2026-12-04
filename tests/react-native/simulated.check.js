@@ -14,6 +14,7 @@ import { verifiedPacket } from '../clients/public-transaction-reads-packet.js';
 const root = resolve(import.meta.dirname, '../..');
 const { buildMobileHost } = await import('../../scripts/build-native-wallet.js');
 const { rnAbortApi } = await import('./rn-abort-api.mjs');
+const { expectedStalledNative } = await import('./stalled-native-checks.mjs');
 
 test('the React Native build runs the shared checks and native wallets without WebAssembly', { timeout: 1800000 }, () => {
   assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
@@ -28,9 +29,12 @@ test('the React Native build runs the shared checks and native wallets without W
   assert.deepEqual(results.viewing, { operations: 7, independentAuthorities: 3, cancelled: 2, unknownReceivers: true });
   assert.ok(results.birthday && results.pczt && results.signer);
   assert.deepEqual(results.durable, { reopenedAccounts: 1 });
+  assert.deepEqual(results.provingRequired, { endpoint: true, options: true }, 'refused up front without proving (#330)');
   assert.deepEqual(results.unsafeDirectory, { code: 'STORAGE_ERROR', detail: 'STORAGE_DIRECTORY_UNSAFE' });
+  assert.deepEqual(results.missingParent, ['INVALID_ARGUMENT', 'INVALID_ARGUMENT'], 'a missing parent is the caller\'s path (#432)');
   assert.equal(results.restoreSigner, true, 'mnemonic signer restoration on the native engine (#110)');
   assert.equal(results.example, 4);
+  assert.deepEqual(results.queue, { admitted: 64, overflow: 'RESOURCE_LIMIT' }, 'default maxQueuedJobs (#343)');
 });
 
 test('storage, signer and proving-file calls never block the JavaScript thread (#281)', { timeout: 1800000 }, () => {
@@ -45,13 +49,70 @@ test('storage, signer and proving-file calls never block the JavaScript thread (
   assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), { owner: true, files: true });
 });
 
-test('without the native package the React Native build reports RUNTIME_UNAVAILABLE (#302)', () => {
+test('JavaScript from another native revision, and a newer wallet schema, are refused (#336, #424)', { timeout: 1800000 }, () => {
+  assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
+  const mobile = buildMobileHost();
+  const output = execFileSync(process.execPath, ['--no-warnings', '--import', './register.mjs', 'upgrade-scenario.mjs'], {
+    cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 120000,
+    env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zcashjs-native-bridge'),
+      ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs') },
+  });
+  const newer = { code: 'MIGRATION_REQUIRED', unchanged: true };
+  const mismatch = { code: 'PROTOCOL_MISMATCH', detail: 'NATIVE_REVISION_MISMATCH' };
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), {
+    stateless: [mismatch, mismatch],
+    otherRevision: mismatch,
+    fresh: 'opened',
+    newer: { migration: newer, table: newer },
+    reopened: 'opened',
+  });
+});
+
+// With React Native 0.79's own partial URL (the companion package installs the full one):
+// endpoint factories check for the native package before validating the URL (#343).
+test('without the native package the React Native build reports RUNTIME_UNAVAILABLE (#302, #343)', () => {
   assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
   const output = execFileSync(process.execPath, ['--import', './web-globals.mjs', 'missing-native-scenario.mjs'], {
     cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 120000,
   });
   const unavailable = 'RUNTIME_UNAVAILABLE (names the package)';
-  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), { defineNetwork: unavailable, createWalletClient: unavailable });
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), {
+    defineNetwork: unavailable, createWalletClient: unavailable, createLightClient: unavailable,
+    createPublicClient: unavailable, grpc: unavailable, httpTransport: unavailable, leaked: [],
+  });
+});
+
+test('a faulty native module is not reported as the caller\'s mistake (#343)', () => {
+  assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
+  const output = execFileSync(process.execPath, ['--import', './web-globals.mjs', 'faulty-native-scenario.mjs'], {
+    cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 120000,
+  });
+  const both = code => [code, code];
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), {
+    throw: both('RUNTIME_UNAVAILABLE'),
+    'throw-type-error': both('RUNTIME_UNAVAILABLE'),
+    garbage: both('PROTOCOL_MISMATCH'),
+    empty: both('PROTOCOL_MISMATCH'),
+    'unknown-status': both('PROTOCOL_MISMATCH'),
+    'unknown-value': both('PROTOCOL_MISMATCH'),
+    panic: both('RUNTIME_UNAVAILABLE'),
+    'missing-function': both('PROTOCOL_MISMATCH'),
+    verdict: both('INVALID_ARGUMENT'),
+    callerMistakes: ['INVALID_ARGUMENT', 'INVALID_ARGUMENT', 'INVALID_ARGUMENT'],
+  });
+});
+
+test('a stalled native call does not wedge the wallet; native faults are the engine\'s (#381)', { timeout: 300000 }, () => {
+  assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
+  const mobile = buildMobileHost();
+  const output = execFileSync(process.execPath, ['--import', './register.mjs', 'stalled-native-scenario.mjs'], {
+    cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 240000,
+    env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zcashjs-native-bridge'),
+      ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs') },
+  });
+  const { abortMs, closeMs, ...results } = JSON.parse(output.trim().split('\n').at(-1));
+  console.log(`stalled native: abort settled in ${abortMs} ms, close in ${closeMs} ms`);
+  assert.deepEqual(results, expectedStalledNative);
 });
 
 test('wallet calls stay bounded under React Native 0.88\'s own AbortSignal.any (#301)', { timeout: 1800000 }, () => {
@@ -64,7 +125,21 @@ test('wallet calls stay bounded under React Native 0.88\'s own AbortSignal.any (
   });
   const results = JSON.parse(output.trim().split('\n').at(-1));
   assert.equal(results.bounded, true, `retained bytes per call: ${JSON.stringify(results.retainedBytesPerCall)}`);
+  assert.equal(results.latency.flat, true, `ms per call as calls accumulate (#341): ${JSON.stringify(results.latency)}`);
   assert.equal(results.aborted, true);
+});
+
+test('a `process` shim with versions.node does not make React Native look like Node (#342)', { timeout: 1800000 }, () => {
+  assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
+  const mobile = buildMobileHost();
+  const output = execFileSync(process.execPath, ['--import', './register.mjs', 'process-shim-scenario.mjs'], {
+    cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 300000,
+    env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zcashjs-native-bridge'),
+      ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs') },
+  });
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), {
+    createWalletClient: 'resolved', bare: 'resolved', callerSignal: 'resolved', proxySignal: 'resolved', aborted: 'ABORTED',
+  });
 });
 
 test('the React Native light client reaches a standard gRPC server through the native library (#217)', { timeout: 1800000 }, async t => {

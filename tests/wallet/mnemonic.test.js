@@ -18,13 +18,15 @@ function fixture(t, options={}) {
     release(token){if(options.releaseFailure)throw Error('failure');if(!live.delete(token))throw 'STALE_HANDLE';released++;},
   });
   const authorityHost=attachWalletWorker(authorityChannel.port1,async()=>authorityChannel.port2.close(),limits,budget);
+  // As the wallet runtime installs it (src/runtime/wallet.ts, #381).
+  budget.orphan=token=>{authorityHost.signers.release({token}).catch(()=>{});};
   const owner={maxPcztBytes:limits.maxPcztBytes,check(){if(invalidations)throw Error('invalid owner');},identity:{},signers:authorityHost.signers,invalidate:async()=>{invalidations++;live.clear();authorityHost.crashed();for(const w of wallets)w.session.crashed();},retain(){leases++;let done=false;return async()=>{if(!done){done=true;leases--;}};}};
   const wallets=[];
   function wallet(){
     const channel=new MessageChannel();
     installWalletWorker({generation:wallets.length+1,instance:'test',close(){},bindSigner(){return 'ready';},unbindSigner(){},
       call(_g,_i,op,args,_seed,mnemonic,passphrase){
-        if(op.includes('mnemonic')){secrets.push(mnemonic,passphrase);const token=++issued;live.add(token);options.abort?.abort();return {account:{id:'account'},signerToken:token};}
+        if(op.includes('mnemonic')){secrets.push(mnemonic,passphrase);const token=++issued;live.add(token);options.abort?.abort();const created={account:{id:'account'},signerToken:token};return options.stall?options.stall.then(()=>created):created;}
         return options.read?.()??[];
       }},channel.port2);
     const session=attachWalletWorker(channel.port1,async()=>channel.port2.close(),limits,budget);
@@ -128,4 +130,22 @@ test('canceled signer restoration releases issued authority despite no database 
   await assert.rejects(createMnemonicAccount(wallet,'restore',{mnemonic:new Uint8Array([1]),accountId:'account',signal:abort.signal}),error=>{rejected=error;return error.code==='ABORTED';});
   assert.equal(wallet.session.completion(rejected).completion,'none');
   assert.deepEqual(f.counts(),{leases:0,released:1});
+});
+
+test('an abort past the grace rejects at once; the late account\'s signer is released (#381)',async t=>{
+  let answer;const stall=new Promise(resolve=>{answer=resolve;});
+  const abort=new AbortController(),f=fixture(t,{stall}),wallet=f.wallet();
+  const started=Date.now(),pending=createMnemonicAccount(wallet,'import',{...args(),signal:abort.signal});
+  setTimeout(()=>abort.abort(),20);
+  let rejected;
+  await assert.rejects(pending,error=>{rejected=error;return error.code==='ABORTED';});
+  assert.ok(Date.now()-started<1000,`settled after ${Date.now()-started} ms`);
+  assert.deepEqual(wallet.session.completion(rejected),{completion:'unknown'});
+  assert.equal(f.counts().leases,0);
+  // The native call finishes later: nobody holds its signer, so the host releases it.
+  answer();
+  for(let i=0;i<50&&f.counts().released===0;i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.deepEqual(f.counts(),{leases:0,released:1});
+  assert.equal(f.invalidations(),0);
+  assert.deepEqual(await wallet.session.accounts.list(),[]);
 });

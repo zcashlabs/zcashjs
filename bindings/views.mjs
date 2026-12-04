@@ -221,9 +221,10 @@ function lowerScan(args,operation,native=false) {
   if (operation==='scan_ingest_batch') {
     input.priorTreeState=scanHex(copyBytes(input.priorTreeState,65536,'INVALID_ARGUMENT'));
     const blocks=input.blocks;
-    if (!Array.isArray(blocks)||blocks.length<1||blocks.length>16) throw TypeError('RESOURCE_LIMIT');
+    if (!Array.isArray(blocks)||blocks.length<1||blocks.length>1000) throw TypeError('RESOURCE_LIMIT');
     if (Reflect.ownKeys(blocks).length!==blocks.length+1) throw TypeError('INVALID_ARGUMENT');
-    let remaining=2*1024*1024;
+    // Twice the 2,000,000-byte consensus block: the largest compact block (scan.rs, #429).
+    let remaining=4000000;
     input.blocks=[];
     for (let i=0;i<blocks.length;i++) {
       const property=Object.getOwnPropertyDescriptor(blocks,String(i));

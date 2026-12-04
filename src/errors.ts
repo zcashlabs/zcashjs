@@ -43,10 +43,48 @@ export function invalidArgument(detail?: string): ZcashError {
 /**
  * Rethrow the SDK's own RUNTIME_UNAVAILABLE: on React Native the native bindings report a
  * missing native package with it, and a catch-all that maps native failures to
- * INVALID_ARGUMENT must not blame the caller's input for it (#302).
+ * INVALID_ARGUMENT must not blame the caller's input for it (#302). The same holds for
+ * their native revision mismatch (#424).
  */
 export function passUnavailable(error: unknown): void {
-  if (isZcashError(error) && error.code === 'RUNTIME_UNAVAILABLE') throw error;
+  if (isZcashError(error) && (error.code === 'RUNTIME_UNAVAILABLE'
+    || error.detail === 'NATIVE_REVISION_MISMATCH')) throw error;
+}
+
+/** Native failure tags that say the library answered in a form this SDK does not read. */
+const mismatchTags = new Set(['PROTOCOL_MISMATCH', 'METHOD_NOT_SUPPORTED']);
+/**
+ * Native failure tags that say the engine itself failed: the React Native build's transport
+ * guard (RUNTIME_UNAVAILABLE), a native panic (always RUNTIME_PANIC), a closed or invalid
+ * runtime, and wasm-bindgen's null handle.
+ */
+const faultTags = new Set(['RUNTIME_UNAVAILABLE', 'RUNTIME_PANIC', 'CLOSED', 'DOMAIN_INVALID',
+  'null pointer passed to rust']);
+
+/**
+ * Rethrow a failure of a native call that is not the native side's verdict on its input
+ * (#343). The bindings reject input with a string tag (Rust `Err(String)`) or an Error
+ * carrying a description (`JsError`), and the JS glue's own argument checks throw TypeError
+ * or RangeError: those return, for the caller to map. A failure that means the engine
+ * itself failed is not the caller's mistake: a result this SDK cannot decode or a function
+ * the library lacks (JS and native package versions differ) is PROTOCOL_MISMATCH; a
+ * transport that throws, a native panic, a WebAssembly trap or a thrown non-Error is
+ * RUNTIME_UNAVAILABLE. The SDK's own RUNTIME_UNAVAILABLE (no native package, #302) passes
+ * through.
+ */
+export function passNativeFault(error: unknown): void {
+  passUnavailable(error);
+  if (typeof error === 'string' || isZcashError(error)) return;
+  const tag = errorTag(error);
+  if (tag !== undefined && mismatchTags.has(tag)) {
+    throw failure('PROTOCOL_MISMATCH', 'runtime', 'configure',
+      'The native library answered in a form this SDK does not read: use the native package version '
+      + 'that matches the SDK.');
+  }
+  const trap = typeof WebAssembly === 'object' && error instanceof WebAssembly.RuntimeError;
+  if (trap || !(error instanceof Error) || (tag !== undefined && faultTags.has(tag))) {
+    throw failure('RUNTIME_UNAVAILABLE', 'runtime', 'configure', 'The native library failed.');
+  }
 }
 
 /** Read a native tag without invoking accessors; contain foreign proxy failures. */

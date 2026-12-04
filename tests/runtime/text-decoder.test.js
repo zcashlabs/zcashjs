@@ -36,6 +36,15 @@ test('fallback UTF-8 decoding matches the platform decoder in every mode', () =>
   }
 });
 
+test('a BOM after an invalid byte is kept, as the platform decoder keeps it (#434)', () => {
+  const bytes = Uint8Array.from([0x9f, 0xe0, 0xc2, 0xff, 0xef, 0xbb, 0xbf, 0xf0, 0xe0]);
+  for (const chunks of [undefined, [bytes.subarray(0, 4), bytes.subarray(4, 6), bytes.subarray(6)]]) {
+    assert.equal(decode(FallbackTextDecoder, bytes, {}, chunks), '\ufffd\ufffd\ufffd\ufffd\ufeff\ufffd\ufffd');
+    assert.equal(decode(FallbackTextDecoder, bytes, {}, chunks), decode(TextDecoder, bytes, {}, chunks));
+  }
+  assert.equal(new FallbackTextDecoder().decode(Uint8Array.of(0x80, 0xef, 0xbb, 0xbf)), '\ufffd\ufeff');
+});
+
 test('fallback decoder handles large inputs, ASCII labels and invalid labels', () => {
   const text = 'é€𝄞a'.repeat(50000);
   assert.equal(new FallbackTextDecoder('utf-8', { fatal: true }).decode(new TextEncoder().encode(text)), text);

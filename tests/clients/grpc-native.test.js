@@ -112,11 +112,44 @@ test('native error codes become the SDK errors the other transports report', asy
   await expect('GRPC_WEB_ENDPOINT', e => e.code === 'PROTOCOL_MISMATCH' && e.detail === 'GRPC_WEB_ENDPOINT'
     && /transportOptions\.fetch/.test(e.message));
   await expect('TRANSPORT_ERROR', e => e.code === 'TRANSPORT_ERROR' && e.retryable === false);
+  // #431: the cause of a connection or HTTP failure is the error's detail; a status the
+  // server sent has none, and anything outside the fixed vocabulary is dropped.
+  await expect('STATUS_14', e => e.detail === undefined);
+  await expect('STATUS_14:DNS_FAILED', e => e.code === 'TRANSPORT_ERROR' && e.retryable === true
+    && e.detail === 'DNS_FAILED');
+  await expect('STATUS_14:CONNECT_FAILED', e => e.code === 'TRANSPORT_ERROR' && e.detail === 'CONNECT_FAILED');
+  await expect('STATUS_14:CONNECTION_LOST', e => e.code === 'TRANSPORT_ERROR' && e.detail === 'CONNECTION_LOST');
+  await expect('STATUS_14:TLS_FAILED', e => e.code === 'TRANSPORT_ERROR' && e.detail === 'TLS_FAILED');
+  await expect('TRANSPORT_ERROR:TLS_FAILED', e => e.code === 'TRANSPORT_ERROR' && e.retryable === false
+    && e.detail === 'TLS_FAILED');
+  await expect('STATUS_2:HTTP_STATUS', e => e.code === 'TRANSPORT_ERROR' && e.retryable === false
+    && e.detail === 'HTTP_STATUS');
+  await expect('STATUS_12:HTTP_STATUS', e => e.code === 'METHOD_NOT_SUPPORTED' && e.detail === 'HTTP_STATUS');
+  await expect('PROTOCOL_MISMATCH:NOT_GRPC', e => e.code === 'PROTOCOL_MISMATCH' && e.detail === 'NOT_GRPC');
+  await expect('STATUS_14:https://example.com', e => e.code === 'TRANSPORT_ERROR' && e.detail === undefined);
   // A unary call answers exactly one message.
   for (const replies of [[ok()], [batch([1], [2]), ok()]]) {
     const transport = createGrpcNativeTransport(library(replies), 'http://127.0.0.1:1', options());
     await assert.rejects(transport.unary({ method: 'GetLatestBlock', request: new Uint8Array() }), { code: 'PROTOCOL_MISMATCH' });
   }
+});
+
+test('a long string result decodes in chunks, not one spread call (#381)', async () => {
+  // Hermes V1 throws RangeError past about 130k spread arguments; V8 past its stack.
+  const transport = createGrpcNativeTransport(library([error('X'.repeat(1 << 20))]), 'http://127.0.0.1:1', options());
+  await assert.rejects(transport.unary({ method: 'GetLatestBlock', request: new Uint8Array() }),
+    e => typeof e.code === 'string' && !(e instanceof RangeError));
+});
+
+test('a mempool stream whose connection dies ends with a retryable error (#375)', async () => {
+  // The native keepalive closes a connection whose PING goes unanswered: an open stream's
+  // pending next resolves with STATUS_14 (UNAVAILABLE) instead of waiting forever.
+  const native = library([batch([1]), error('STATUS_14')]);
+  const stream = createGrpcNativeTransport(native, 'http://127.0.0.1:1', options())
+    .stream({ method: 'GetMempoolStream', request: new Uint8Array() });
+  assert.deepEqual([...(await stream.next()).value], [1]);
+  await assert.rejects(stream.next(), e => e.code === 'TRANSPORT_ERROR' && e.retryable === true);
+  assert.deepEqual(await stream.next(), { value: undefined, done: true });
 });
 
 test('abort and early return cancel the native call, including a pending next', async () => {
@@ -166,12 +199,13 @@ test('invalid metadata and methods are refused before anything opens', async () 
   await assert.rejects(transport.unary({ method: 'GetLatestBlock', request: new Uint8Array(2048) }), { code: 'RESOURCE_LIMIT' });
 });
 
-// Hermes has no FinalizationRegistry: a stream nobody pulls from is cancelled once it has
-// gone unread for STREAM_IDLE_MS, so its native call and HTTP/2 stream close (#303).
-test('without FinalizationRegistry an unread stream is cancelled after the idle cap', async () => {
+// A stream nobody pulls from is cancelled once it has gone unread for STREAM_IDLE_MS, so its
+// native call and HTTP/2 stream close: on legacy Hermes, which has no FinalizationRegistry
+// (#303), and where it has one (Hermes V1) but collects the dropped iterator late (#343).
+for (const registry of [false, true]) test(`an unread stream is cancelled after the idle cap ${registry ? 'with' : 'without'} FinalizationRegistry`, async () => {
   const { spawnSync } = await import('node:child_process');
   const script = `
-    delete globalThis.FinalizationRegistry;
+    ${registry ? '' : 'delete globalThis.FinalizationRegistry;'}
     const timers = new Map();
     let nextTimer = 1;
     globalThis.setTimeout = (callback, ms) => { const id = nextTimer++; timers.set(id, { callback, ms }); return id; };

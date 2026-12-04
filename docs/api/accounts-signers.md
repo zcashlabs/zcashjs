@@ -22,7 +22,9 @@ Pass UTF-8 mnemonic bytes from your application's BIP39 input flow. The returned
 
 `fullScan` is explicit and can be expensive. A known `Birthday` checkpoint limits recovery work. `resolveBirthday` can resolve a height against a light client; the checkpoint must match the account's network and history.
 
-For a new account, first sync the wallet and check `targetReached`, then call `wallet.accounts.create({ mnemonic })`. Creation uses coherent local chain state and may fail with `SYNC_REQUIRED`. The SDK does not generate or back up the mnemonic for you.
+A recovered account shows legacy Orchard funds, but this SDK cannot spend them: it has no legacy Orchard proving and no migration. After a scan they are in the balance's `amounts.total` and in `amounts.unsupportedLegacy`, never in what a send can use. Most shielded mainnet funds from before Ironwood are Orchard, so expect this for many restored mnemonics: show the spendable figure as the amount to send from, warn when `unsupportedLegacy` is not `null`, and tell the user to spend or move those funds with the wallet they came from. See [spendable balance and legacy funds](queries.md#spendable-balance-and-legacy-funds).
+
+For a new account, either sync the wallet first or pass a birthday. Without a birthday, `wallet.accounts.create({ mnemonic })` takes the account's birthday from the wallet's last completed sync, so before the first sync (or when the sync did not reach its target) it fails with `SYNC_REQUIRED`: sync and check `targetReached` first. With a birthday, `wallet.accounts.create({ mnemonic, birthday })` works on a wallet that has never synced, the same way `accounts.import` does; resolve the birthday from a recent height with `resolveBirthday` (see [recover from a known scan height](#recover-from-a-known-scan-height)). `create` takes a checkpoint only, never `'fullScan'`: a new phrase has no history. Either way, `create` picks the next unused account index for the mnemonic. The SDK does not generate or back up the mnemonic for you.
 
 ## Create a new mnemonic account
 
@@ -79,6 +81,11 @@ project. Declare it in a global declaration file, for example `text-encoder.d.ts
 declare class TextEncoder { encode(input?: string): Uint8Array }
 ```
 
+To create the account without syncing first, pass a birthday instead (see below):
+`resolveBirthday({ light, firstScanHeight: (await light.getTip()).height })` makes a
+checkpoint at the current tip, and `wallet.accounts.create({ mnemonic, birthday })` then
+needs no sync. The wallet's first sync scans from that height.
+
 `confirmBackup` is an application callback returning a boolean after the user's
 backup decision. Never log the phrase or put it in analytics. The SDK takes UTF-8
 phrase bytes, not the output of `mnemonicToSeed`. Clearing the byte array does not
@@ -112,6 +119,8 @@ export async function restoreSigning(wallet: WalletClient, accountId: AccountRec
 ```
 
 Supply the original `passphrase` bytes too if the account used a BIP39 passphrase. Restoration uses the stored derivation index and verifies the resulting viewing key before returning a caller-owned, unattached signer. A different mnemonic or passphrase rejects with `ACCOUNT_KEY_MISMATCH`. Wallet history, addresses and scan progress stay unchanged. Accounts imported only from viewing keys have no stored derivation index and reject with `SIGNER_CAPABILITY_MISMATCH`; use their external signer with `attachSigner` instead.
+
+On React Native, keep the mnemonic in secure storage behind biometrics and restore the signer when the user first signs after each launch; the [React Native wallet](react-native-wallet.md#restore-the-signer-on-each-launch) shows the whole module.
 
 The bundled baseline runtime supports restoration. Previously reviewed external baseline and threaded runtime artifacts reject with `METHOD_NOT_SUPPORTED`; use the bundled baseline runtime for this operation.
 

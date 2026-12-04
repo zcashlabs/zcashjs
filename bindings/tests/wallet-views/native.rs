@@ -391,6 +391,31 @@ fn durable_addresses_use_exact_88_bit_indices_and_survive_reopen() {
         next["intendedPools"],
         json!(["transparent", "sapling", "ironwood"])
     );
+    // Naming some receivers but not all three is refused with its own tag (#356).
+    let before_partial = call(g, "address_list", args.clone()).unwrap();
+    for partial in [
+        json!({"format":"unified","sapling":"require"}),
+        json!({"format":"unified","transparent":"omit","ironwood":"require"}),
+    ] {
+        let mut request = args.clone();
+        request["request"] = partial;
+        assert_eq!(
+            call(g, "address_next", request).unwrap_err(),
+            "ADDRESS_REQUEST_INCOMPLETE"
+        );
+    }
+    assert_eq!(
+        call(g, "address_list", args.clone()).unwrap(),
+        before_partial
+    );
+    let mut sapling = args.clone();
+    sapling["request"] =
+        json!({"format":"unified","transparent":"omit","sapling":"require","ironwood":"omit"});
+    assert_eq!(
+        call(g, "address_next", sapling).unwrap()["receiverTypes"],
+        json!(["sapling"]),
+        "a Sapling receiver is available under the defaults"
+    );
     let mut exact = args.clone();
     exact["request"] =
         json!({"format":"unified","transparent":"omit","sapling":"omit","ironwood":"require"});
@@ -640,15 +665,162 @@ fn projected_import_retains_original_key_and_nonempty_distinct_pool_trees() {
     );
     crate::wallet::storage_close(g).unwrap();
 }
+// #373: public test phrases, never funded, whose account-0 default address takes
+// diversifier index 10 and 11: the first indices valid for Sapling lie past the
+// transparent gap limit (10), which about 0.3% of seeds do.
+pub(super) const BEYOND_GAP: [(&str, u32); 2] = [
+    (
+        "witness seven husband unaware awake bargain track chat hire drift pelican powder weapon lift remember forum shed zoo female improve afraid bitter lonely fit",
+        10,
+    ),
+    (
+        "either wine castle fitness thought around clump organ sound clown medal various rack loop fold small amused lizard custom then enable any mosquito cattle",
+        11,
+    ),
+];
+/// The account-0 viewing key of a phrase, checked to have its default at `index`.
+pub(super) fn beyond_gap_key(phrase: &str, index: u32) -> UnifiedFullViewingKey {
+    let p = crate::Document::parse(PARAMS).unwrap();
+    let seed = bip39::Mnemonic::parse_in(bip39::Language::English, phrase)
+        .unwrap()
+        .to_seed("");
+    let key = UnifiedSpendingKey::from_seed(&p, &seed, zip32::AccountId::ZERO)
+        .unwrap()
+        .to_unified_full_viewing_key();
+    let (ua, j) = key
+        .default_address(UnifiedAddressRequest::AllAvailableKeys)
+        .unwrap();
+    assert_eq!(j, DiversifierIndex::from(index));
+    assert!(ua.has_transparent());
+    assert!(index >= GapLimits::default().external());
+    key
+}
+/// External transparent receivers 0..=through of `key`, encoded.
+pub(super) fn external_receivers(key: &UnifiedFullViewingKey, through: u32) -> Vec<String> {
+    use zcash_keys::encoding::AddressCodec;
+    let p = crate::Document::parse(PARAMS).unwrap();
+    let ivk = key.to_unified_incoming_viewing_key();
+    (0..=through)
+        .map(|i| {
+            let i = NonHardenedChildIndex::from_index(i).unwrap();
+            ivk.transparent()
+                .as_ref()
+                .unwrap()
+                .derive_address(i)
+                .unwrap()
+                .encode(&p)
+        })
+        .collect()
+}
+/// The receivers transparent discovery polls for an account (enhancement.rs reads the same set).
+fn polled_receivers(account: &Value) -> std::collections::BTreeSet<String> {
+    use zcash_keys::encoding::AddressCodec;
+    let p = crate::Document::parse(PARAMS).unwrap();
+    crate::wallet::DOMAIN.with(|domain| {
+        let domain = domain.borrow();
+        let db = &domain.active.first().unwrap().wallet;
+        db.get_transparent_receivers(
+            id(&json!({"accountId":account["id"]})).unwrap(),
+            true,
+            false,
+        )
+        .unwrap()
+        .into_keys()
+        .map(|a| a.encode(&p))
+        .collect()
+    })
+}
 #[test]
-fn native_default_address_cannot_exceed_recovery_gap_during_import() {
-    let (_path, g) = open();
-    assert_eq!(
-        call(g, "account_import", fixture(7)).unwrap_err(),
-        "ADDRESS_GAP_LIMIT"
-    );
-    assert_eq!(call(g, "account_list", json!({})).unwrap(), json!([]));
-    crate::wallet::storage_close(g).unwrap();
+fn default_address_beyond_recovery_gap_imports_with_discoverable_receivers() {
+    use zcash_keys::encoding::AddressCodec;
+    let p = crate::Document::parse(PARAMS).unwrap();
+    for (phrase, index) in BEYOND_GAP {
+        let key = beyond_gap_key(phrase, index);
+        let (ua, j) = key
+            .default_address(UnifiedAddressRequest::AllAvailableKeys)
+            .unwrap();
+        let expected =
+            json!([address_record(&p, &key.to_unified_incoming_viewing_key(), &ua, j).unwrap()]);
+        let receivers = external_receivers(&key, index);
+        assert_eq!(
+            receivers[index as usize],
+            ua.transparent().unwrap().encode(&p)
+        );
+        let mut ufvk = fixture(40);
+        ufvk["viewingKey"] = json!(key.encode(&p));
+        for source in ["mnemonic", "ufvk"] {
+            let (path, g) = open();
+            let account = if source == "mnemonic" {
+                mnemonic(g, hd_input(0), phrase.as_bytes(), b"").unwrap()
+            } else {
+                call(g, "account_import", ufvk.clone()).unwrap()
+            };
+            assert_eq!(
+                call(g, "address_list", json!({"accountId":account["id"]})).unwrap(),
+                expected,
+                "{source}"
+            );
+            // Native add_account pre-generates 0..j, so every index through the
+            // default's transparent receiver is polled for funds, and stays so on reopen.
+            let check = |stage: &str| {
+                let polled = polled_receivers(&account);
+                for (i, r) in receivers.iter().enumerate() {
+                    assert!(
+                        polled.contains(r),
+                        "{source} {stage}: index {i} is not polled"
+                    );
+                }
+            };
+            check("import");
+            crate::wallet::storage_close(g).unwrap();
+            let g = crate::wallet::initialize_path(&path, "zcash-js-network/1", PARAMS, &[3; 32])
+                .unwrap();
+            check("reopen");
+            crate::wallet::storage_close(g).unwrap();
+        }
+    }
+}
+#[test]
+fn default_address_beyond_recovery_gap_keeps_every_exposed_receiver_recoverable() {
+    for (phrase, index) in BEYOND_GAP {
+        let key = beyond_gap_key(phrase, index);
+        let gap = GapLimits::default().external();
+        let receivers = external_receivers(&key, index + gap);
+        // Wallet A hands out every transparent address it will before the gap closes.
+        let (_path, g) = open();
+        let account = mnemonic(g, hd_input(0), phrase.as_bytes(), b"").unwrap();
+        let args = json!({"accountId":account["id"],"request":{"format":"transparent"}});
+        let mut exposed = vec![receivers[index as usize].clone()];
+        let refusal = loop {
+            match call(g, "address_next", args.clone()) {
+                Ok(row) => exposed.push(row["address"].as_str().unwrap().to_owned()),
+                Err(e) => break e,
+            }
+            assert!(exposed.len() <= receivers.len());
+        };
+        assert_eq!(refusal, "ADDRESS_GAP_LIMIT");
+        // Allocation still stops at the gap: the only exposed index past it is the
+        // key-determined default, never one the SDK picked.
+        for address in &exposed[1..] {
+            let i = receivers.iter().position(|r| r == address).unwrap() as u32;
+            assert!(i < gap, "allocated index {i} past the gap");
+        }
+        assert_eq!(exposed.len() as u32, gap + 1);
+        for beyond in [index, index + 1] {
+            let mut at = args.clone();
+            at["index"] = json!(beyond.to_string());
+            assert_eq!(call(g, "address_at", at).unwrap_err(), "ADDRESS_GAP_LIMIT");
+        }
+        crate::wallet::storage_close(g).unwrap();
+        // Wallet B is restored from the phrase alone and polls every receiver A exposed.
+        let (_path, g) = open();
+        let restored = mnemonic(g, hd_input(0), phrase.as_bytes(), b"").unwrap();
+        let polled = polled_receivers(&restored);
+        for address in &exposed {
+            assert!(polled.contains(address), "restore misses {address}");
+        }
+        crate::wallet::storage_close(g).unwrap();
+    }
 }
 
 // Real encrypted compact outputs, decrypted by the pinned scanner and persisted by
@@ -1199,16 +1371,17 @@ fn policy_scan_matrix(legacy: bool) -> Vec<Value> {
                     std::num::NonZeroU32::new(trusted).unwrap(),std::num::NonZeroU32::new(untrusted).unwrap(),zero).unwrap();
                 let summary=db.get_wallet_summary(policy).unwrap().unwrap();
                 let b=&summary.account_balances()[&account_id];
-                let bucket=|b:&zcash_client_backend::data_api::Balance| {
+                let bucket_as=|b:&zcash_client_backend::data_api::Balance,view_only:bool| {
                     let (spendable,locked,pending)=(u64::from(b.spendable_value()),u64::from(b.locked_value()),u64::from(b.value_pending_spendability()));
                     let (spendable,locked,pending)=if view_only{(0,0,pending+spendable+locked)}else{(spendable,locked,pending)};
                     json!({"total":u64::from(b.total()).to_string(),"spendable":spendable.to_string(),
                     "locked":locked.to_string(),"changePendingConfirmation":u64::from(b.change_pending_confirmation()).to_string(),
                     "pendingSpendability":pending.to_string(),"uneconomic":u64::from(b.uneconomic_value()).to_string()})};
+                let bucket=|b:&zcash_client_backend::data_api::Balance|bucket_as(b,view_only);
                 json!({"accountId":account["id"],"amounts":{"total":"240000","uneconomic":"0","observedTotal":"240000",
                     "transparent":{"regular":bucket(b.unshielded_regular_balance()),"coinbase":bucket(b.unshielded_coinbase_balance())},
                     "sapling":bucket(b.sapling_balance()),"ironwood":bucket(b.ironwood_balance()),
-                    "unsupportedLegacy":{"kind":"legacyOrchard","balance":bucket(b.orchard_balance())}}})
+                    "unsupportedLegacy":{"kind":"legacyOrchard","balance":bucket_as(b.orchard_balance(),true)}}})
             });
                 let bytes = std::fs::read(&path).unwrap();
                 assert_eq!(balance_amount_fixture(g, args.clone()).unwrap(), native);
@@ -2070,9 +2243,15 @@ fn account_balance_policy_admission_and_native_bucket_extremes() {
     .enumerate()
     {
         let n = (i as u64 + 1) * 10_000;
+        // Legacy Orchard (i == 1) is never spendable, by any account (#431).
+        let (spendable, locked, pending) = if i == 1 {
+            (0, 0, 3 * n + 7)
+        } else {
+            (n + 1, n + 2, n + 4)
+        };
         assert_eq!(
             *b,
-            json!({"total":(4*n+10).to_string(),"spendable":(n+1).to_string(),"locked":(n+2).to_string(),"changePendingConfirmation":(n+3).to_string(),"pendingSpendability":(n+4).to_string(),"uneconomic":(n+5).to_string()})
+            json!({"total":(4*n+10).to_string(),"spendable":spendable.to_string(),"locked":locked.to_string(),"changePendingConfirmation":(n+3).to_string(),"pendingSpendability":pending.to_string(),"uneconomic":(n+5).to_string()})
         );
     }
     assert_eq!(amounts["total"], "600050");
@@ -2362,11 +2541,12 @@ fn balance_scanner_edge_cases() -> Vec<Value> {
                 }
                 let bucket=|b:&Balance|json!({"total":u64::from(b.total()).to_string(),"spendable":u64::from(b.spendable_value()).to_string(),"locked":u64::from(b.locked_value()).to_string(),"changePendingConfirmation":u64::from(b.change_pending_confirmation()).to_string(),"pendingSpendability":u64::from(b.value_pending_spendability()).to_string(),"uneconomic":u64::from(b.uneconomic_value()).to_string()});
                 let legacy=b.orchard_balance();
+                let legacy_bucket=|b:&Balance|json!({"total":u64::from(b.total()).to_string(),"spendable":"0","locked":"0","changePendingConfirmation":u64::from(b.change_pending_confirmation()).to_string(),"pendingSpendability":(u64::from(b.spendable_value())+u64::from(b.locked_value())+u64::from(b.value_pending_spendability())).to_string(),"uneconomic":u64::from(b.uneconomic_value()).to_string()});
                 json!({"accountId":account["id"],"amounts":{"total":u64::from(b.total()).to_string(),"uneconomic":u64::from(b.uneconomic_value()).to_string(),
                     "observedTotal":(u64::from(b.total())+u64::from(b.uneconomic_value())).to_string(),
                     "transparent":{"regular":bucket(b.unshielded_regular_balance()),"coinbase":bucket(b.unshielded_coinbase_balance())},
                     "sapling":bucket(b.sapling_balance()),"ironwood":bucket(b.ironwood_balance()),
-                    "unsupportedLegacy":if legacy.total()==zcash_protocol::value::Zatoshis::ZERO&&legacy.uneconomic_value()==zcash_protocol::value::Zatoshis::ZERO {Value::Null} else {json!({"kind":"legacyOrchard","balance":bucket(legacy)})}}})
+                    "unsupportedLegacy":if legacy.total()==zcash_protocol::value::Zatoshis::ZERO&&legacy.uneconomic_value()==zcash_protocol::value::Zatoshis::ZERO {Value::Null} else {json!({"kind":"legacyOrchard","balance":legacy_bucket(legacy)})}}})
             });
             let before = std::fs::read(&path).unwrap();
             assert_eq!(
@@ -2423,7 +2603,44 @@ fn persistent_scan_ingestion_plan_rollback_revision_and_reopen() {
     let block = policy_block(&key);
     let request = json!({"revision":plan["revision"],"target":target,"priorTreeState":input["birthday"]["priorTreeState"],"blocks":[hex::encode(block.encode_to_vec())]});
     let planned = call(g, "account_balance", args.clone()).unwrap();
-    for corrupt in 0..9 {
+    // The densest valid block's compact form (#429): one-input one-output transactions with
+    // transparent data, each at least 60 bytes of a 2,000,000-byte block, compact to about
+    // 1.85 times the block, past the old 2 MiB cap but within twice the block size.
+    let dense = |extra_script: usize| {
+        use zcash_client_backend::proto::compact_formats::{CompactTx, CompactTxIn, TxOut};
+        let mut b = block.clone();
+        b.prev_hash = vec![0; 32];
+        for index in 0..(2_000_000 - 140) / 60 {
+            b.vtx.push(CompactTx {
+                index: index as u64 + 1,
+                txid: vec![7; 32],
+                fee: u32::MAX,
+                vin: vec![CompactTxIn {
+                    prevout_txid: vec![9; 32],
+                    prevout_index: u32::MAX,
+                }],
+                vout: vec![TxOut {
+                    value: 2_100_000_000_000_000,
+                    script_pub_key: vec![],
+                }],
+                ..Default::default()
+            });
+        }
+        if extra_script > 0 {
+            let padding = 4_000_001 - b.encoded_len();
+            b.vtx.last_mut().unwrap().vout[0].script_pub_key = vec![0x51; padding];
+        }
+        b.encode_to_vec()
+    };
+    let largest = dense(0);
+    assert!(
+        largest.len() > 3_000_000 && largest.len() <= 4_000_000,
+        "{}",
+        largest.len()
+    );
+    let oversized = dense(1);
+    assert!(oversized.len() > 4_000_000);
+    for corrupt in 0..11 {
         let mut bad = request.clone();
         match corrupt {
             0 => bad["revision"] = before["scan"]["revision"].clone(),
@@ -2448,18 +2665,27 @@ fn persistent_scan_ingestion_plan_rollback_revision_and_reopen() {
                 b.hash = vec![0; 32];
                 bad["blocks"] = json!([hex::encode(b.encode_to_vec())]);
             }
-            6 => bad["blocks"] = json!(vec![hex::encode(block.encode_to_vec()); 17]),
+            6 => bad["blocks"] = json!(vec![hex::encode(block.encode_to_vec()); 1001]),
             7 => bad["priorTreeState"] = json!("00"),
-            _ => {
+            8 => {
                 let mut b = block.clone();
                 b.vtx[0].outputs = vec![b.vtx[0].outputs[0].clone(); 4097];
                 bad["blocks"] = json!([hex::encode(b.encode_to_vec())]);
             }
+            // Admitted by every budget; refused only for its (deliberately wrong) parent.
+            9 => bad["blocks"] = json!([hex::encode(&largest)]),
+            _ => bad["blocks"] = json!([hex::encode(&oversized)]),
         }
-        assert!(
-            scan(g, "scan_ingest_batch", bad).is_err(),
-            "corrupt case {corrupt}"
+        let error = scan(g, "scan_ingest_batch", bad).unwrap_err();
+        // Over-budget batches carry their own tag so the host retries them smaller (#355).
+        assert_eq!(
+            error == "SCAN_BATCH_LIMIT",
+            matches!(corrupt, 6 | 8 | 10),
+            "corrupt case {corrupt}: {error}"
         );
+        if corrupt == 9 {
+            assert_eq!(error, "CHAIN_MISMATCH");
+        }
         assert_eq!(call(g, "account_balance", args.clone()).unwrap(), planned);
     }
     // Force the final revision write to fail after real native scan/put_blocks.
@@ -2875,4 +3101,44 @@ fn native_restore_signer_preserves_existing_account_and_scan_revision() {
         "ACCOUNT_NOT_FOUND"
     );
     crate::wallet::storage_close(g).unwrap();
+}
+/// #373 known limit (upstream): a unified address with a transparent receiver must use an
+/// unexposed index inside the transparent gap, and for these accounts every index there is
+/// invalid for Sapling. A request that needs both fails rather than exposing a transparent
+/// receiver discovery would not poll; dropping either receiver succeeds.
+#[test]
+fn default_address_beyond_recovery_gap_unified_next_with_transparent_and_sapling_is_refused() {
+    for (phrase, _) in BEYOND_GAP {
+        let (_path, g) = open();
+        let account = mnemonic(g, hd_input(0), phrase.as_bytes(), b"").unwrap();
+        let next = |request: Option<Value>| {
+            let mut args = json!({"accountId":account["id"]});
+            if let Some(request) = request {
+                args["request"] = request;
+            }
+            call(g, "address_next", args)
+        };
+        for request in [
+            None,
+            Some(json!({"format":"unified"})),
+            Some(
+                json!({"format":"unified","transparent":"require","sapling":"require","ironwood":"require"}),
+            ),
+        ] {
+            assert_eq!(next(request).unwrap_err(), "ADDRESS_GAP_LIMIT");
+        }
+        for (request, receivers) in [
+            (
+                json!({"format":"unified","transparent":"allow","sapling":"require","ironwood":"require"}),
+                json!(["sapling", "orchard"]),
+            ),
+            (
+                json!({"format":"unified","transparent":"require","sapling":"omit","ironwood":"require"}),
+                json!(["p2pkh", "orchard"]),
+            ),
+        ] {
+            assert_eq!(next(Some(request)).unwrap()["receiverTypes"], receivers);
+        }
+        crate::wallet::storage_close(g).unwrap();
+    }
 }

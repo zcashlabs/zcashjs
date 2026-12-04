@@ -2,9 +2,9 @@
 // PIR client's own code and hands out each HTTP request; this performs them with the
 // app's fetch (all at once) and answers by id until the task finishes.
 import { failure, isZcashError } from '../errors.js';
-import type { ReceiverRecovery } from '../types.js';
+import type { FetchLike, FetchLikeResponse, ReceiverRecovery } from '../types.js';
 import { selectFetch, bodyReader } from '../clients/body.js';
-import { anySignal } from '../abort.js';
+import { anySignal, releaseSignal, OwnAbortController } from '../abort.js';
 import { hex } from '../hash.js';
 import type { EnhanceAccept, PirAnswer, PirRequest, PirStep, ReceiverBegin, ReceiverOutcome } from './commands.js';
 
@@ -27,27 +27,28 @@ function unhex(text: string): Uint8Array<ArrayBuffer> {
 
 /** One request, bounded to `maxBytes` while the body streams in. */
 async function perform(
-  fetchImpl: typeof fetch, request: PirRequest, caller: AbortSignal | undefined, step: AbortSignal, timeoutMs: number,
+  fetchImpl: FetchLike, request: PirRequest, caller: AbortSignal | undefined, step: AbortSignal, timeoutMs: number,
 ): Promise<PirAnswer> {
   // The caller's abort, a sibling's failure, or this request's own deadline ends it. The
   // deadline is an ordinary timer: AbortSignal.timeout's does not keep Node's event loop
   // alive, so a lone stalled request would end the process instead of timing out.
-  const deadline = new AbortController();
+  const deadline = new OwnAbortController();
   const timer = setTimeout(() => deadline.abort(), timeoutMs);
+  const signal = anySignal([step, deadline.signal, ...(caller ? [caller] : [])]);
   try {
-    return await performWithin(fetchImpl, request, caller,
-      anySignal([step, deadline.signal, ...(caller ? [caller] : [])]));
+    return await performWithin(fetchImpl, request, caller, signal);
   } finally {
     clearTimeout(timer);
+    releaseSignal(signal);
   }
 }
 
 async function performWithin(
-  fetchImpl: typeof fetch, request: PirRequest, caller: AbortSignal | undefined, signal: AbortSignal,
+  fetchImpl: FetchLike, request: PirRequest, caller: AbortSignal | undefined, signal: AbortSignal,
 ): Promise<PirAnswer> {
   if ((request.method !== 'GET' && request.method !== 'POST') || !/^https:\/\//.test(request.url)
     || !Number.isSafeInteger(request.maxBytes) || request.maxBytes < 0) throw protocol();
-  let response: Response;
+  let response: FetchLikeResponse;
   try {
     response = await fetchImpl(request.url, {
       method: request.method,
@@ -98,7 +99,7 @@ async function performWithin(
 }
 
 export interface PirRunOptions {
-  readonly fetch?: typeof fetch;
+  readonly fetch?: FetchLike;
   readonly signal?: AbortSignal;
   /** Bound on each request, headers through body (default 60 s). */
   readonly timeoutMs?: number;
@@ -115,7 +116,7 @@ export async function runPirTask(session: PirSession, first: PirStep, options: P
       const requests = step.requests ?? [];
       if (!requests.length || requests.length > MAX_REQUESTS) throw protocol();
       // The first failure stops the step's other downloads.
-      const siblings = new AbortController();
+      const siblings = new OwnAbortController();
       const answers = await Promise.all(requests.map(request =>
         perform(fetchImpl, request, options.signal, siblings.signal, timeoutMs).catch((error: unknown) => {
           siblings.abort();

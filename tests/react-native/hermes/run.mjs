@@ -15,6 +15,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { rolldown } from 'rolldown';
+import { expectedStalledNative } from '../stalled-native-checks.mjs';
 
 const here = import.meta.dirname, root = resolve(here, '../../..');
 const env = name => { const value = process.env[name]; assert.ok(value, `${name} is required`); return resolve(value); };
@@ -24,6 +25,24 @@ const hermesLib = process.env.HERMES_LIB ? resolve(process.env.HERMES_LIB) : joi
 const rnAbortApi = process.env.RN_ABORT_API ? resolve(process.env.RN_ABORT_API) : undefined;
 const out = join(root, 'build/hermes-run', process.env.RN_VERSION ?? 'default');
 mkdirSync(out, { recursive: true });
+
+// React Native's own URL and URLSearchParams (Libraries/Blob), which it installs as globals
+// (Libraries/Core/setUpXHR.js) and the companion package's url.js replaces: Flow types
+// stripped by this version's Babel preset, imports kept, the native blob module absent.
+const { createRequire } = await import('node:module');
+const babelRequire = createRequire(join(babelModules, 'noop.js'));
+const babel = babelRequire('@babel/core');
+const rnUrl = join(out, 'rn-url');
+mkdirSync(rnUrl, { recursive: true });
+for (const name of ['URL.js', 'URLSearchParams.js']) {
+  const { code } = babel.transformFileSync(join(rnRoot, 'Libraries/Blob', name), {
+    babelrc: false, configFile: false, sourceType: 'module', compact: false,
+    presets: [[babelRequire.resolve('@react-native/babel-preset'),
+      { unstable_transformProfile: 'hermes-stable', enableBabelRuntime: false, dev: false, disableImportExportTransform: true }]],
+  });
+  writeFileSync(join(rnUrl, name), code);
+}
+writeFileSync(join(rnUrl, 'NativeBlobModule.js'), 'export default null;\n');
 
 // 1. The bundle Hermes evaluates (one script, as Metro produces).
 let bigintLiterals = 0;
@@ -49,13 +68,15 @@ const bundle = await rolldown({
     name: 'companion',
     // The host installs the JSI transport exactly as the TurboModule's install() does.
     resolveId: id => /^@zcashlabs\/zcash\.js-native(-voting)?(-android|-ios)?$/.test(id) ? '\0companion'
-      : id === 'react-native' ? '\0react-native' : id === 'zakura-test:abort-api' ? '\0abort-api' : undefined,
+      : id === 'react-native' ? '\0react-native' : id === 'zakura-test:abort-api' ? '\0abort-api'
+        : id === 'zakura-test:rn-url' ? join(rnUrl, 'URL.js') : undefined,
     load: id => id === '\0companion' ? 'export {};'
       : id === '\0abort-api' ? (rnAbortApi
         ? `export { AbortController } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/abort-api/AbortController.js'))};
 export { AbortSignal_public as AbortSignal } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/abort-api/AbortSignal.js'))};
-export { default as Event } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/events/Event.js'))};`
-        : "export { AbortController, AbortSignal } from 'abort-controller/dist/abort-controller.mjs'; export const Event = undefined;")
+export { default as Event } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/events/Event.js'))};
+export const processShim = true;`
+        : "export { AbortController, AbortSignal } from 'abort-controller/dist/abort-controller.mjs'; export const Event = undefined; export const processShim = false;")
       // What react-native-url-polyfill reads from React Native (Android values).
       : id === '\0react-native' ? "export const Platform = { OS: 'android', Version: 34 }; export const NativeModules = {};"
         : undefined,
@@ -73,9 +94,6 @@ await bundle.write({ file: join(out, 'bundle.raw.js'), format: 'iife', inlineDyn
 await bundle.close();
 // Metro runs every module, node_modules included, through React Native's Babel preset
 // with the Hermes profile before Hermes compiles it.
-const { createRequire } = await import('node:module');
-const babelRequire = createRequire(join(babelModules, 'noop.js'));
-const babel = babelRequire('@babel/core');
 const transformed = babel.transformFileSync(join(out, 'bundle.raw.js'), {
   babelrc: false, configFile: false, sourceType: 'script', compact: false,
   presets: [[babelRequire.resolve('@react-native/babel-preset'),
@@ -103,9 +121,22 @@ try {
   assert.deepEqual(results.viewing, { operations: 7, independentAuthorities: 3, cancelled: 2, unknownReceivers: true });
   assert.ok(results.birthday && results.pczt && results.signer);
   assert.equal(results.example.length, 4);
-  assert.deepEqual(results.missingNative, ['RUNTIME_UNAVAILABLE', 'RUNTIME_UNAVAILABLE']);
+  assert.deepEqual(results.missingNative, Array(6).fill('RUNTIME_UNAVAILABLE'));
+  assert.deepEqual(results.leaked, [], 'the SDK installs no globals beyond TextDecoder/TextEncoder (#343)');
   assert.equal(results.abortApi, rnAbortApi ? 'react-native' : 'abort-controller');
   assert.equal(results.abortAnyCalls, 0);
+  assert.equal(results.processShim, rnAbortApi ? '18.0.0' : null);
+  for (const [label, latency] of Object.entries(results.latency)) {
+    assert.equal(latency.flat, true, `${label}: ms per call as calls accumulate (#341): ${JSON.stringify(latency)}`);
+  }
+  {
+    const { abortMs, closeMs, ...stalled } = results.stalledNative;
+    console.error(`stalled native: abort settled in ${abortMs} ms, close in ${closeMs} ms`);
+    assert.deepEqual(stalled, expectedStalledNative, '#381');
+  }
+  assert.deepEqual(results.lateAbortController, ['hash', 'hash', 'hash'], '#434');
+  // Only the last fake view (6 bytes at offset 2 of 8) is whole and in bounds.
+  assert.deepEqual(results.fakeViews, [...Array(8).fill('INVALID_ARGUMENT'), 'called']);
   writeFileSync(join(out, 'results.json'), JSON.stringify(results, null, 2));
   console.log(JSON.stringify(results));
   // 4. A JS reload with a wallet open and calls in flight (#279, #280): the old JS

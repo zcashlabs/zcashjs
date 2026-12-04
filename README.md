@@ -12,13 +12,18 @@ An experimental TypeScript SDK for Zcash chain queries and local wallets on Node
 - Exact bigint amounts, validated network/identifier values, viewing/address tools, and PCZT utilities.
 - Shielded coin-holder voting through the companion package `@zcashlabs/zcash.js-voting` (see [Coin-holder voting](https://zcashlabs.github.io/zcashjs/api/voting.html)).
 
-`@zcashlabs/zcash.js@1.0.0-rc.2` is an experimental release. It includes codec capsules, the baseline wallet engine, workers, and local Sapling proving assets. Wallet execution loads the bundled engine automatically; proving assets load only when needed. Mainnet/testnet presets include genesis hashes and activation schedules; applications supply endpoints and storage. Custom network definitions remain supported. See [wallet setup](https://zcashlabs.github.io/zcashjs/api/wallet-runtime.html) and [platform limits](https://zcashlabs.github.io/zcashjs/api/platforms.html).
+`@zcashlabs/zcash.js@1.0.0-rc.2` is an experimental release. It includes codec capsules, the baseline wallet engine and workers. Wallet execution loads the bundled engine automatically; the Sapling proving parameters (about 51 MB) download on first use, checked against pinned SHA-256s, or come from the opt-in `@zcashlabs/zcash.js-sapling-params` package for offline use. Mainnet/testnet presets include genesis hashes and activation schedules; applications supply endpoints and storage. Custom network definitions remain supported. See [wallet setup](https://zcashlabs.github.io/zcashjs/api/wallet-runtime.html) and [platform limits](https://zcashlabs.github.io/zcashjs/api/platforms.html).
 
 ```js
 import { createLightClient, createWalletClient } from '@zcashlabs/zcash.js';
 
-const light = await createLightClient('https://testnet.zec.rocks:443', { network: 'testnet' });
-// Use light.network and light when creating your wallet.
+async function main() {
+  const light = await createLightClient('https://testnet.zec.rocks:443', { network: 'testnet' });
+  // Use light.network and light when creating your wallet.
+}
+
+// An async function, not top-level await, which React Native's Metro and Hermes lack.
+main().catch(console.error);
 ```
 
 Install from the `next` tag; the companion packages share the SDK's version:
@@ -32,7 +37,7 @@ npm install @zcashlabs/zcash.js@next
 The same import works in Node, browser and React Native applications (React Native
 also installs `@zcashlabs/zcash.js-native`, which runs the core natively). No separate runtime
 package, Rust installation, or post-install asset download is required. Browser
-bundlers emit the lazy WASM/worker/proving files alongside the application; deploy
+bundlers emit the lazy WASM/worker files alongside the application; deploy
 those files too. Persistent Node wallets currently require Linux and `flock`.
 
 Historical wallet-database migration and the complete live-browser send/receive

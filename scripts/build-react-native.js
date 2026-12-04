@@ -45,12 +45,28 @@ imported.delete('initSync');
 const ownerBound = [...imported].filter(name => !statelessNames.includes(name)).sort();
 const virtual = {
   // Without the native package the SDK's RUNTIME_UNAVAILABLE error, naming the package to add,
-  // which catch-alls around native calls pass through (#302).
+  // which catch-alls around native calls pass through (#302). The native side reports a
+  // verdict on its input inside the result bytes; an exception from the transport itself
+  // (a JSI error, a crash) never is one, so it becomes RUNTIME_UNAVAILABLE whatever its
+  // type, and catch-alls do not blame the caller's input for it (#343).
   '\0native-bindings': `import { createStatelessBindings } from ${JSON.stringify(nativeShim)};
-import { nativeTransport } from ${JSON.stringify(join(dist, 'runtime/platform.js'))};
+import { guardNativeTransport, nativeTransport } from ${JSON.stringify(join(dist, 'runtime/platform.js'))};
+import { failure } from ${JSON.stringify(join(dist, 'errors.js'))};
 let bindings, selected;
-const transport = () => selected ?? nativeTransport();
-const get = () => bindings ??= createStatelessBindings(transport());
+const transport = () => guardNativeTransport(selected ?? nativeTransport());
+// The library must come from the bindings revision this JavaScript was built against, as a
+// wallet's initialize checks: an over-the-air update that changed the SDK without a native
+// rebuild fails every stateless call (defineNetwork, codecs, viewing keys, PCZT) too (#424).
+const get = () => {
+  if (bindings) return bindings;
+  const loaded = createStatelessBindings(transport());
+  if (loaded.identity().revision !== ${JSON.stringify(revision)}) {
+    throw failure('PROTOCOL_MISMATCH', 'runtime', 'configure', 'The native library is from another version '
+      + 'of the SDK: rebuild the app with the native package version that matches the SDK.',
+      false, undefined, undefined, undefined, 'NATIVE_REVISION_MISMATCH');
+  }
+  return bindings = loaded;
+};
 /** The engine for stateless calls when it is not the JSI module (runtime.engine). */
 export function useNativeTransport(native) {
   if (selected !== native) { selected = native; bindings = undefined; }
@@ -82,6 +98,9 @@ export { createRuntimeBindings, createStatelessBindings } from ${JSON.stringify(
 export { useNativeTransport } from '\0native-bindings';
 export const expectedNativeRevision = ${JSON.stringify(revision)};
 `,
+  // Only Node and browsers run WebAssembly engines in workers, download artifacts or use
+  // Cache Storage: the bundler drops those paths (#381).
+  '\0build-flavor': 'export const webPlatforms = false;\n',
   // React Native ships no WASM/worker/proving assets inside the JS bundle.
   '\0bundled-assets': `export const bundledArtifact = Object.freeze({
   manifestUrl: 'https://react-native.invalid/zakura/manifest.json',
@@ -97,6 +116,7 @@ const replaced = {
   'runtime/transparent-address-capsule.mjs': '\0transparent-address-capsule',
   'runtime/native-glue.mjs': '\0native-glue',
   'runtime/bundled-assets.mjs': '\0bundled-assets',
+  'runtime/build-flavor.js': '\0build-flavor',
 };
 
 // Check the stub covers every export the real asset index provides.
@@ -120,12 +140,21 @@ function importExpressions(id, code) {
   return found;
 }
 const inputs = {};
+const intrinsics = join(dist, 'runtime/react-native-intrinsics.js');
 const bundle = await rolldown({
   input: join(dist, 'react-native.js'),
   platform: 'neutral',
-  // Hermes has no async generators (or async iteration syntax); ship them lowered
-  // rather than relying on the app's Babel preset.
-  transform: { target: 'es2017' },
+  transform: {
+    // Hermes has no async generators (or async iteration syntax); ship them lowered
+    // rather than relying on the app's Babel preset.
+    target: 'es2017',
+    // What Hermes lacks comes from a module of the bundle, not from globals the SDK would
+    // install for the whole app (#343).
+    inject: {
+      'Symbol.asyncIterator': [intrinsics, 'asyncIterator'],
+      structuredClone: [intrinsics, 'structuredClone'],
+    },
+  },
   // package.json declares sideEffects:false; the environment setup is a side effect.
   treeshake: { moduleSideEffects: id => /[\\/]runtime[\\/]react-native-(globals|setup)\.js$/.test(id) },
   plugins: [{
@@ -192,6 +221,16 @@ try {
   assert.ok(code.includes('The encoded data was not valid for encoding utf-8'), 'react-native setup was tree-shaken');
   assert.ok(!/\bWebAssembly\.(instantiate|compile|Module)\b|\bnew WebAssembly\./.test(code)
     || !/atob\('AGFzbQ/.test(code), 'react-native bundle embeds WebAssembly');
+  // The SDK package's WebAssembly (wallet engine, codec capsules) installs with it on React
+  // Native too, but the bundle never embeds or loads it, nor any parameter file (#275).
+  assert.ok(!/AGFzbQ|\0asm/.test(code), 'react-native bundle embeds WebAssembly bytes');
+  assert.ok(!/assets\/(wallet|proving)\/|-capsule\.mjs|\.wasm['"]\s*,\s*import\.meta/.test(code),
+    'react-native bundle references the package\'s WebAssembly or parameter files');
+  // The browser and WebAssembly worker paths are not shipped to React Native (#381).
+  for (const [pattern, what] of [[/\bnew Worker\(/, 'a Worker'], [/\bWebAssembly\.(Module|Memory|instantiate|compile)\b/, 'WebAssembly'],
+    [/\bSharedArrayBuffer\b/, 'SharedArrayBuffer'], [/\bcaches\.open\b/, 'Cache Storage'], [/\bacquireArtifacts\b/, 'artifact downloads']]) {
+    assert.ok(!pattern.test(code), `react-native bundle carries ${what}`);
+  }
   // Top-level await is unsupported by Metro/Hermes.
   {
     const program = parseSync('index.js', code, { sourceType: 'module' }).program;

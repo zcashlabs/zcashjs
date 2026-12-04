@@ -97,6 +97,8 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
             return Err(format!("missing prerequisite: {tool}; see BUILDING.md").into());
         }
     }
+    // The checkout, crate sources, toolchain and cache by fixed names (#390).
+    let maps = path_maps(&run, root, &cargo, &[(cache.as_path(), "/cache")])?;
     let (sdk, bindgen) = tools::install(&run, root, &cache)?;
     run.run(root, "cargo", &["fetch", "--locked"])?;
     let final_output = output;
@@ -166,7 +168,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
     let native_only: std::collections::BTreeSet<String> =
         locked.difference(&wasm_closure).cloned().collect();
     let packages = inputs::verify(root, &cargo, &metadata, &native_only)?;
-    configure_wallet(&mut run, root, &cargo, &sdk, &metadata)?;
+    configure_wallet(&mut run, &maps, &sdk, &metadata)?;
     run.run(
         root,
         "cargo",
@@ -258,6 +260,14 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
         )?;
         codecs[name] = sha(&output.join(name).join("receipt.json"))?.into();
     }
+    // Nothing the SDK ships names the builder's directories (#390); the build logs,
+    // which stay in the cache, may.
+    for name in inventory(output)?
+        .keys()
+        .filter(|name| !name.ends_with(".log"))
+    {
+        check_no_build_paths(&output.join(name), name, &maps)?;
+    }
     if source(root)
         .map(|after| after.revision != revision)
         .unwrap_or(true)
@@ -298,8 +308,7 @@ pub fn build(root: &Path, output: &Path, cache: &Path) -> Result<()> {
 
 fn configure_wallet(
     run: &mut Runner,
-    root: &Path,
-    cargo: &Path,
+    maps: &[PathMap],
     sdk: &Path,
     metadata: &Value,
 ) -> Result<()> {
@@ -327,9 +336,10 @@ fn configure_wallet(
             concat!(
                 "--target=wasm32-wasi --sysroot={}/share/wasi-sysroot ",
                 "-DSQLITE_OS_OTHER=1 -USQLITE_THREADSAFE -DSQLITE_THREADSAFE=0 ",
-                "-DSQLITE_TEMP_STORE=3 -DSQLITE_OMIT_LOAD_EXTENSION=1"
+                "-DSQLITE_TEMP_STORE=3 -DSQLITE_OMIT_LOAD_EXTENSION=1 {}"
             ),
-            sdk.display()
+            sdk.display(),
+            c_path_maps(maps)
         ),
     );
     run.set(
@@ -339,12 +349,8 @@ fn configure_wallet(
     run.set(
         "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS",
         format!(
-            concat!(
-                "--remap-path-prefix={}=/source --remap-path-prefix={}=/cargo ",
-                "-C link-arg=--max-memory=268435456"
-            ),
-            root.display(),
-            cargo.display()
+            "{} -C link-arg=--max-memory=268435456",
+            rust_path_maps(maps)
         ),
     );
     Ok(())
@@ -370,7 +376,11 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(temp.path(), temp.path().join("alias"))?;
-            assert_eq!(absolute(&temp.path().join("alias/cache"))?, cache);
+            // The temp dir may itself sit behind a symlink (macOS: /var -> /private/var, #364).
+            assert_eq!(
+                absolute(&temp.path().join("alias/cache"))?,
+                temp.path().canonicalize()?.join("cache")
+            );
         }
         Ok(())
     }

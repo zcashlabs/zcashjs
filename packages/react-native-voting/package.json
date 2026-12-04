@@ -14,13 +14,13 @@
   },
   "license": "MIT AND Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND CDLA-Permissive-2.0 AND ISC AND Unicode-3.0 AND Zlib AND blessing AND Apache-2.0 WITH LLVM-exception",
   "engines": {
-    "node": ">=18"
+    "node": ">=22.3.0"
   },
   "main": "index.js",
   "types": "index.d.ts",
   "react-native": "index.js",
   "scripts": {
-    "prepack": "node -e \"const s='../../scripts/check-react-native-package.js';if(require('fs').existsSync(s))process.exitCode=require('child_process').spawnSync(process.execPath,[s,...process.argv.slice(1)],{stdio:'inherit'}).status??1;else console.error('Not checked: no '+s+' outside the zcash.js repository')\" -- --variant voting"
+    "prepack": "node -e \"const f=require('fs'),c='.zcashjs-checkout',s=f.existsSync(c)?require('path').join(f.readFileSync(c,'utf8').trim(),'scripts/check-react-native-package.js'):'../../scripts/check-react-native-package.js';if(f.existsSync(s))process.exitCode=require('child_process').spawnSync(process.execPath,[s,...process.argv.slice(1)],{stdio:'inherit'}).status??1;else if(f.existsSync('native-build.json')){console.error('Not packed: no '+s+' to check its native libraries with; assemble it again with scripts/build-react-native-package.js');process.exitCode=1}else console.error('Not checked: no '+s+' outside the zcash.js repository')\" -- --variant voting"
   },
   "files": [
     "index.js",

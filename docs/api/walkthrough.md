@@ -4,7 +4,7 @@ This example imports an existing mnemonic account, scans it, issues a receive ad
 
 Starting with a new wallet instead? Follow [create a new mnemonic account](accounts-signers.md#create-a-new-mnemonic-account) to generate and confirm a backup before receiving funds.
 
-Before running it, supply a matching network, a functioning light source and broadcaster, and a mnemonic account with sufficient eligible funds. The package supplies the baseline wallet runtime and local proving material by default. `sync()` discovers funds; it does not create them. The example assumes derivation index zero and uses a full scan for explicit recovery.
+Before running it, supply a matching network, a functioning light source and broadcaster, and a mnemonic account with sufficient eligible funds. The package supplies the baseline wallet runtime by default, and downloads the Sapling proving parameters on first use. `sync()` discovers funds; it does not create them. The example assumes derivation index zero and uses a full scan for explicit recovery.
 
 ```ts
 import { accountIndex, createWalletClient, formatZec, parseZec } from '@zcashlabs/zcash.js';
@@ -33,14 +33,23 @@ export async function walletWalkthrough(
     if (!synced.targetReached) throw new Error('Sync stopped before reaching its target');
     const received = await wallet.addresses.next({ accountId, request: { format: 'unified', transparent: 'omit', sapling: 'omit', ironwood: 'require' } });
     const balance = await wallet.getBalance({ accountId });
-    if (balance.amounts === null) throw new Error('Balance is not available yet');
+    const { amounts } = balance;
+    if (amounts === null) throw new Error('Balance is not available yet');
+    // What a send can use now: each policy spend pool's spendable funds (see queries.md).
+    let spendable = 0n;
+    for (const pool of options.transactionPolicy?.spendPools ?? []) {
+      if (pool !== 'transparent') spendable += amounts[pool].spendable;
+      else if (options.transactionPolicy?.transparent === 'allow-owned') spendable += amounts.transparent.regular.spendable;
+    }
+    const shown = { totalZec: formatZec(amounts.total), spendableZec: formatZec(spendable),
+      legacyOrchard: amounts.unsupportedLegacy !== null }; // legacy Orchard: in total, never spendable
 
     const proposal = await wallet.propose({
       accountId, to: recipient, amount: parseZec('0.00125'), idempotencyKey: requestId,
     });
     if (!await approve(proposal)) {
       await wallet.operations.abandon({ operationId: proposal.operationId });
-      return { receiveAddress: received.address, totalZec: formatZec(balance.amounts.total), sent: false };
+      return { receiveAddress: received.address, ...shown, sent: false };
     }
     const pending = await wallet.send({ proposal });
     const confirmation = await waitForConfirmation(wallet, pending);
@@ -73,6 +82,8 @@ async function waitForConfirmation(wallet: WalletClient, pending: PendingPayment
 ```
 
 The confirmation helper runs scanning and payment observation together, propagates failure from either, and cancels and drains both before the wallet closes. It uses the lifecycle tested in the [runnable testnet example](https://github.com/zcashlabs/zcashjs/blob/main/examples/testnet/confirmation.js). The fifteen-minute deadline belongs to `pending.wait()`, preserving its operation ID and payment state on timeout. A timeout stops waiting; it does not cancel the payment.
+
+Show `spendableZec` as the amount to send from. `totalZec` also counts funds the policy does not spend and legacy Orchard funds, which this SDK can never spend; when `legacyOrchard` is `true`, warn the user. See [spendable balance and legacy funds](queries.md#spendable-balance-and-legacy-funds).
 
 The application owns the mnemonic bytes and should clear them when its input flow no longer needs them. `approve` is your review UI: show every recipient, amount, fee, pool, expiry, and transaction step, and resolve only after the user's decision.
 

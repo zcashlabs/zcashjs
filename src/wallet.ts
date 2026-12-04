@@ -1,4 +1,4 @@
-import { admitSignal, anySignal } from './abort.js';
+import { admitSignal, OwnAbortController } from './abort.js';
 import { addressInput, broadcastInput } from './clients/request-inputs.js';
 import { confirmationsPolicy, observationOptions, pirOptions, recoveryPolicy } from './options.js';
 import { runEnhancePass, runPirTask, runReceiverRound } from './wallet/pir.js';
@@ -19,11 +19,11 @@ import type {
 } from './types.js';
 import { clearStorageKey, openWalletRuntime, runtimeOptions, walletStorage } from './runtime/wallet.js';
 import type { WalletStorage } from './types.js';
-import { reactNative } from './runtime/platform.js';
+import { nativeTransport, reactNative } from './runtime/platform.js';
 import { networkBinding } from './network.js';
 import { createLightClient, lightClientBinding } from './light.js';
 import { publicClientBinding } from './public.js';
-import { operation } from './clients/light-chain-reads.js';
+import { composedOperation, operation } from './clients/light-chain-reads.js';
 import { snapshot, dataField } from './clients/owned-plumbing.js';
 import { failure, invalidArgument, isZcashError } from './errors.js';
 import { walletAccounts } from './wallet/accounts.js';
@@ -35,6 +35,31 @@ import { walletSign } from './wallet/sign.js';
 import { walletExecute } from './wallet/execute.js';
 
 const closed = () => failure('CLOSED', 'runtime', 'none', 'Wallet is closed.');
+const startupAborted = () => failure('ABORTED', 'runtime', 'none', 'Wallet startup aborted.');
+/** How long close() waits for the wallet's runtime before stopping it as crashed (#381). */
+const closeDeadlineMs = 30000;
+
+/**
+ * `closing`, settled within closeDeadlineMs. Past it, a native call or worker that stopped
+ * answering would hold close forever (#381): the runtime is stopped as crashed, which fails
+ * every call still waiting on it and releases its owner, so a new wallet starts a fresh one;
+ * close rejects with TIMEOUT.
+ */
+function closeWithin(closing: Promise<void>, session: { crashed(): void }): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      session.crashed();
+      reject(failure('TIMEOUT', 'runtime', 'reopen', 'Wallet close timed out; its runtime was stopped.'));
+    }, closeDeadlineMs);
+    closing.then(() => {
+      clearTimeout(timer);
+      resolve();
+    }, (error: unknown) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
 const noPolicy = () => failure('INVALID_ARGUMENT', 'proposal', 'configure', 'A transaction policy is required.');
 function callInput<T extends Op>(args: T): T {
   try {
@@ -147,6 +172,17 @@ function capture<T extends LightClient | PublicClient>(client: T, network: Netwo
   }
   return Object.freeze(copy) as unknown as T;
 }
+/** React Native bundles no proving parameters, so the package default could never prove:
+ * a wallet there must name its parameter files with `nativeProving` (#330). A missing
+ * native package still reports RUNTIME_UNAVAILABLE first (#302). */
+function requireNativeProving(proving: unknown): void {
+  if (!reactNative || proving !== undefined) return;
+  nativeTransport();
+  throw failure('INVALID_ARGUMENT', 'validation', 'correct-input',
+    'React Native wallets need proving: nativeProving({ directory }), with the parameter files '
+    + 'from downloadProvingParameters.', false, undefined, undefined, undefined, 'PROVING_REQUIRED');
+}
+
 /** Own the configured components and their lifetime; native code owns wallet state. */
 export function createWalletClient(endpoint: string, options: WalletEndpointOptions): Promise<WalletClient>;
 export function createWalletClient(args: WalletOptions): Promise<WalletClient>;
@@ -172,7 +208,8 @@ export async function createWalletClient(
       'signal',
     ],
   );
-  const pending = operation(input.signal);
+  // An abort while opening is the wallet's startup, not a light-chain read (#381).
+  const pending = operation(input.signal, undefined, startupAborted);
   let ownedStorage: WalletStorage | undefined;
   let wallet: Awaited<ReturnType<typeof openWalletRuntime>> | undefined;
   let accounts: ReturnType<typeof walletAccounts> | undefined,
@@ -180,6 +217,7 @@ export async function createWalletClient(
     payments: WalletPayments | undefined;
   try {
     pending.check();
+    requireNativeProving(input.proving);
     const bound = networkBinding(input.network);
     const runtime = runtimeOptions(input.runtime);
     const storage = walletStorage(input.storage, reactNative || runtime.engine !== undefined);
@@ -257,7 +295,7 @@ export async function createWalletClient(
       accountOwner = accounts,
       syncOwner = sync,
       paymentOwner = payments;
-    const stopped = new AbortController(),
+    const stopped = new OwnAbortController(),
       active = new Set<Promise<unknown>>();
     let closing: Promise<void> | undefined;
     const check = () => {
@@ -275,8 +313,7 @@ export async function createWalletClient(
           const original = defaults && args === undefined ? {} : args;
           const owned = callInput(original as A);
           admitSignal(owned.signal);
-          work = operation(anySignal(owned.signal ? [owned.signal, stopped.signal] : [stopped.signal]),
-            undefined, callAborted);
+          work = composedOperation(owned.signal ? [owned.signal, stopped.signal] : [stopped.signal], callAborted);
           work.check();
           if (active.size >= runtime.maxQueuedJobs) {
             throw failure(
@@ -419,7 +456,7 @@ export async function createWalletClient(
             try {
               if (!iterator) {
                 admitSignal(owned.signal);
-                pending = operation(anySignal(owned.signal ? [owned.signal, stopped.signal] : [stopped.signal]));
+                pending = composedOperation(owned.signal ? [owned.signal, stopped.signal] : [stopped.signal]);
                 pending.check();
                 iterator = syncOwner.watchSync({ signal: pending.signal });
               }
@@ -441,7 +478,7 @@ export async function createWalletClient(
       },
       close() {
         if (closing) return closing;
-        closing = Promise.resolve().then(async () => {
+        closing = closeWithin(Promise.resolve().then(async () => {
           const results = await Promise.allSettled(draining);
           await Promise.allSettled([...active]);
           let closeError: unknown;
@@ -453,7 +490,7 @@ export async function createWalletClient(
           const failed = results.find(value => value.status === 'rejected');
           if (failed?.status === 'rejected') throw failed.reason;
           if (closeError) throw closeError;
-        });
+        }), runtimeOwner.session);
         stopped.abort();
         const draining = [syncOwner.stop(), paymentOwner.close()];
         return closing;
@@ -465,9 +502,13 @@ export async function createWalletClient(
     }
     return Object.freeze(api);
   } catch (error) {
-    await Promise.allSettled([sync?.stop(), payments?.close()]);
-    if (accounts) await accounts.close().catch(() => { });
-    else await wallet?.close().catch(() => { });
+    const cleanup = (async () => {
+      await Promise.allSettled([sync?.stop(), payments?.close()]);
+      if (accounts) await accounts.close().catch(() => { });
+      else await wallet?.close().catch(() => { });
+    })();
+    // A runtime that stopped answering does not hold the failed startup either (#381).
+    await (wallet ? closeWithin(cleanup, wallet.session) : cleanup).catch(() => { });
     throw error;
   } finally {
     pending.close();
@@ -482,11 +523,12 @@ async function walletFromEndpoint(endpoint: string, options: WalletEndpointOptio
     'transactionPolicy', 'proving', 'recovery', 'pir', 'signal',
   ]) as unknown as WalletEndpointOptions;
   admitSignal(input.signal);
-  if (input.signal?.aborted) throw failure('ABORTED', 'runtime', 'none', 'Wallet startup aborted.');
+  if (input.signal?.aborted) throw startupAborted();
   // Own nested configuration before awaiting network initialization.
   const runtime = runtimeOptions(input.runtime);
   const storage = walletStorage(input.storage, reactNative || runtime.engine !== undefined);
   try {
+    requireNativeProving(input.proving);
     return await walletFromEndpointWith(endpoint, input, runtime, storage);
   } finally {
     clearStorageKey(storage);

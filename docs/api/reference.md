@@ -18,11 +18,14 @@ Use the chapter links for examples. The [package entry point](https://github.com
 | `accountFromViewingKey`, `viewing`, `addresses` | Standalone viewing and address operations | [Receiving](receive-addresses.md) |
 | `createCustomSigner`, `pczt` | Signer integration and standalone PCZT tools | [Signing](signing.md) |
 | `isZcashError` | Narrow a structured SDK failure | [Errors](errors-lifecycle.md) |
-| `nativeProving`, `downloadProvingParameters` | React Native proving parameters in an app directory (elsewhere `downloadProvingParameters` fails with `RUNTIME_UNAVAILABLE`, and proofs with `nativeProving` options fail) | [Platforms](platforms.md#react-native) |
+| `nativeProving`, `downloadProvingParameters` | React Native proving parameters in an app directory; `downloadProvingParameters` also fills a directory on Node (in browsers it fails with `RUNTIME_UNAVAILABLE`, and proofs with `nativeProving` options fail off React Native) | [Platforms](platforms.md#react-native) |
+| `downloadedProving`, `packagedProving` | Sapling parameters downloaded on first use (the default), or from `@zcashlabs/zcash.js-sapling-params` | [Proving parameters](platforms.md#proving-parameters) |
 
 `@zcashlabs/zcash.js/grpc-node` additionally exports `createGrpcNodeTransport` for explicit Node byte-transport use.
 
 `@zcashlabs/zcash.js/engine-host` exports `serveNativeWallet`, which a native engine hosted in a browser worker uses to serve a wallet passed as `runtime.engine`. See [Coin-holder voting](voting.md#runtime-engine-and-engine-host).
+
+`@zcashlabs/zcash.js-sapling-params` exports `saplingParams`, for `packagedProving`. See [Proving parameters](platforms.md#proving-parameters).
 
 `@zcashlabs/zcash.js-voting` exports `createVoting` and `createRoundBuilder`, and `@zcashlabs/zcash.js-voting/engine` exports `createEngine`. See [Coin-holder voting](voting.md).
 

@@ -25,18 +25,23 @@ import type { ScanTarget, ScanBatch, ScanRewind, ScanCompletion, Completion } fr
 import type { EnhancementApply } from './session.js';
 import type { WalletCommand, WalletReply } from './worker.js';
 import { walletErrorCodes, mnemonicCommand, clearMnemonic } from './worker.js';
+import { commands } from './commands.js';
 import type { MnemonicAccountInput, NativeCreatedAccount, NativeSignerAuthorization } from './session.js';
 import { addListener, removeListener } from '../abort.js';
+import { platformName } from '../runtime/platform.js';
 
 const aborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted')!.get!;
 const add = addListener,
   remove = removeListener;
 const signalOf = Object.getOwnPropertyDescriptor(AbortController.prototype, 'signal')!.get!;
-const node = typeof (globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node === 'string';
+// Never React Native, whatever `process` shim the app installs (#342).
+const node = platformName === 'node';
 const abortError = () => failure('ABORTED', 'runtime', 'none', 'Wallet operation aborted.');
 const closedError = () => failure('CLOSED', 'runtime', 'none', 'Wallet is closed.');
 const crashedError = () => failure('WORKER_CRASHED', 'runtime', 'reopen', 'Wallet worker failed.');
 const limitError = () => failure('RESOURCE_LIMIT', 'runtime', 'configure', 'Wallet queue limit exceeded.');
+/** How long an aborted call that is already running natively waits for its reply (#381). */
+const abortGraceMs = 50;
 
 /** Follow native cancellation, including suppressed/synthetic caller events. */
 async function watch(signal: AbortSignal | undefined, cancel: () => void): Promise<() => void> {
@@ -163,6 +168,11 @@ export interface WalletQueueBudget {
   active: boolean;
   wake: Set<() => void>;
   crash?: () => void;
+  /**
+   * Release a signer token whose creating call was abandoned by its caller before the
+   * native reply arrived (#381): nothing else holds it.
+   */
+  orphan?: (token: number) => void;
   /** Native tokens never recycle; this owner issues at most 1024 over its lifetime. */
   signers?: Map<number, { release?: Promise<void> }>;
   proving?: { capacity: number; bytes: number; active: boolean };
@@ -170,7 +180,8 @@ export interface WalletQueueBudget {
 
 /** Packaging supplies an initialized private port, worker destruction, and calls crashed() on worker loss. */
 export function attachWalletWorker(port: MessagePort, destroy: () => Promise<void>,
-  limits: { maxQueuedJobs: number; maxQueuedBytes: number; maxPcztBytes?: number }, shared?: WalletQueueBudget) {
+  limits: { maxQueuedJobs: number; maxQueuedBytes: number; maxPcztBytes?: number }, shared?: WalletQueueBudget,
+  holdWhenIdle = true) {
   const { maxQueuedJobs, maxQueuedBytes, maxPcztBytes = 4 * 1024 * 1024 } = limits;
   if (![maxQueuedJobs, maxQueuedBytes, maxPcztBytes].every(
     n => Number.isSafeInteger(n) && n > 0,
@@ -185,6 +196,9 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
     transfer: ArrayBuffer[];
     ready: boolean;
     cancelled: boolean;
+    /** Rejected for its caller while the native call still runs; its reply is dropped. */
+    detached: boolean;
+    grace?: ReturnType<typeof setTimeout>;
     cleanup: () => void;
     resolve: (value: unknown) => void;
     reject: (error: unknown) => void;
@@ -207,11 +221,19 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
     port.onmessageerror = null;
     port.close();
   });
+  // Node only: a port that must not hold the process when idle is ref'd while it has work.
+  const hold = () => {
+    if (holdWhenIdle) return;
+    const node = port as unknown as { ref?(): void; unref?(): void };
+    if (queue.length || active) node.ref?.();
+    else node.unref?.();
+  };
   const reject = (job: Job, error: ZcashError, receipt: WalletCompletion) => {
     receipts.set(error, Object.freeze(receipt));
     job.reject(error);
   };
   const release = (job: Job) => {
+    clearTimeout(job.grace);
     bytes -= job.size;
     if (mnemonicCommand(job.command)) clearMnemonic(job.args);
     if (shared) {
@@ -224,6 +246,7 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
         for (const wake of shared.wake) wake();
       });
     }
+    queueMicrotask(hold);
     try {
       job.cleanup();
     } catch { /* Do not replace completion. */ }
@@ -295,11 +318,13 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
         transfer: admitted.transfer,
         ready: false,
         cancelled: false,
+        detached: false,
         cleanup: () => { },
         resolve: value => resolve(value as WalletResult<C>),
         reject: rejectPromise,
       };
       queue.push(job);
+      hold();
       bytes += job.size;
       if (shared && !close) {
         shared.jobs++;
@@ -313,6 +338,18 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
           release(job);
           reject(job, abortError(), { completion: 'none' });
           pump();
+        } else if (active === job && job.grace === undefined) {
+          // Dispatched: a reply within the grace still tells the caller what the call
+          // committed (payments and account creation reconcile with it). Past the grace
+          // the caller no longer waits for a native call that may never finish (a stalled
+          // owner thread or stream, #381): the job keeps the owner busy until its reply
+          // arrives, and that reply is dropped. Whether a write landed is then unknown.
+          job.grace = setTimeout(() => {
+            if (active !== job) return;
+            job.detached = true;
+            const definition = commands[job.command];
+            reject(job, abortError(), { completion: definition.write || definition.signer ? 'unknown' : 'none' });
+          }, abortGraceMs);
         }
       }).then((cleanup) => {
         job.cleanup = cleanup;
@@ -390,10 +427,14 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
         return;
       }
       shared.signers.set(token, {});
+      // Its caller is gone: nothing else will ever release this authority.
+      if (job.detached) shared.orphan?.(token);
     }
     release(job);
     active = undefined;
-    if (job.cancelled && data.outcome.ok) {
+    if (job.detached) {
+      // Already rejected for its caller.
+    } else if (job.cancelled && data.outcome.ok) {
       reject(job, abortError(), { completion: data.completion, value: data.outcome.value });
     } else if (data.outcome.ok) job.resolve(data.outcome.value);
     else {
@@ -411,6 +452,7 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
   port.onmessageerror = crashed;
   shared?.wake.add(pump);
   port.start();
+  hold();
   const submissions = new Set<string>();
   const reserveWorking = (bytes: number, cleanup: () => Promise<void>) => {
     if (stopped || closing) throw closedError();
@@ -453,6 +495,7 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
             'submission',
             'none',
             'Submission is already active.',
+            true,
           );
         }
         if (submissions.size >= maxQueuedJobs) throw limitError();

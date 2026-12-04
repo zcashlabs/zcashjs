@@ -29,7 +29,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ -z "$BASE" ] || git diff --name-only "$BASE" HEAD | grep -qE \
-            '^(bindings/crates/|bindings/xtask/|bindings/Cargo\.lock$|packages/react-native|src/runtime/|examples/react-native/|scripts/build-react-native|scripts/check-react-native-package\.js$|scripts/example-from-packs\.js$|licenses/|\.github/workflows/react-native\.yml$)'; then
+            '^(bindings/crates/|bindings/xtask/|bindings/Cargo\.lock$|packages/react-native|packages/voting/|src/runtime/|examples/react-native/|scripts/build-react-native|scripts/build-voting-package\.js$|scripts/check-react-native-package\.js$|scripts/example-from-packs\.js$|licenses/|\.github/workflows/react-native\.yml$)'; then
             echo device=true >> "$GITHUB_OUTPUT"
           else
             echo device=false >> "$GITHUB_OUTPUT"
@@ -140,7 +140,8 @@ jobs:
       - run: npm run test:hermes -- --rn 0.88.1
 
   # Native libraries built from bindings/: the wallet build (@zcashlabs/zcash.js-native)
-  # and the voting build (@zcashlabs/zcash.js-native-voting, `--variant voting`).
+  # and the voting build (@zcashlabs/zcash.js-native-voting, `--variant voting`), and the
+  # WASI voting engine @zcashlabs/zcash.js-voting carries for Node and browsers.
   mobile:
     name: Native ${{ matrix.target }}${{ matrix.variant == 'voting' && ' (voting)' || '' }}
     needs: [simulate, changes]
@@ -160,6 +161,9 @@ jobs:
             variant: voting
           - target: ios
             os: macos-15
+            variant: voting
+          - target: wasi
+            os: ubuntu-24.04
             variant: voting
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -201,9 +205,10 @@ jobs:
           retention-days: 3
 
   # The packages an app installs: the native packages assembled from both platforms'
-  # libraries and packed with their prepack checks (the two-platform package, and the
-  # -android and -ios builds as a dry run), and the SDK packed from the simulate job's
-  # build (its prepack would only build it again).
+  # libraries and packed with their prepack checks (the two-platform package and its
+  # -android and -ios builds), and the SDK packed from the simulate job's build (its
+  # prepack would only build it again). The symbols package, which no app installs, is
+  # packed as a dry run with its prepack check (#291).
   package:
     needs: [simulate, mobile]
     runs-on: ubuntu-24.04
@@ -233,8 +238,10 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/packs"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/packs"
-          (cd packages/react-native && npm pack --pack-destination "$RUNNER_TEMP/packs")
-          for platform in android ios; do (cd "packages/react-native-$platform" && npm pack --dry-run > /dev/null); done
+          for package in react-native react-native-android react-native-ios; do
+            (cd "packages/$package" && npm pack --pack-destination "$RUNNER_TEMP/packs")
+          done
+          (cd packages/react-native-symbols && npm pack --dry-run > /dev/null)
           ls -l "$RUNNER_TEMP/packs"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -244,7 +251,9 @@ jobs:
 
   # The voting build's packages, @zcashlabs/zcash.js-native-voting and its -android and
   # -ios packages, assembled from both voting builds (stripped, receipts merged) and
-  # checked by each package's prepack guard.
+  # packed with each package's prepack guard, its -symbols package packed as a dry run
+  # with its prepack guard (#291), and @zcashlabs/zcash.js-voting with the WASI engine
+  # the mobile job built.
   voting-package:
     name: Native voting packages
     needs: [simulate, mobile]
@@ -269,13 +278,29 @@ jobs:
         with:
           name: native-ios-voting
           path: native-ios
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-wasi-voting
+          path: native-wasi-voting
       # The runner image provides ANDROID_NDK_LATEST_HOME, whose llvm-strip strips both platforms.
       - run: node scripts/build-react-native-package.js --variant voting --require android,ios native-android native-ios
-      - name: Prepack guards
+      # What the voting package's prepack does, from the engine built above instead of a
+      # second build; it is then packed without its prepack.
+      - run: node scripts/build-voting-package.js native-wasi-voting
+      - name: Pack
         run: |
+          mkdir -p "$RUNNER_TEMP/packs"
           for package in react-native-voting react-native-voting-android react-native-voting-ios; do
-            (cd "packages/$package" && npm run prepack)
+            (cd "packages/$package" && npm pack --pack-destination "$RUNNER_TEMP/packs")
           done
+          (cd packages/react-native-voting-symbols && npm pack --dry-run > /dev/null)
+          (cd packages/voting && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/packs")
+          ls -l "$RUNNER_TEMP/packs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rn-voting-packs
+          path: ${{ runner.temp }}/packs
+          retention-days: 3
 
   # The example app on an emulator/simulator: offline checks, memory and encrypted
   # durable wallets with reopen. It installs the packed SDK and native package from their
@@ -310,6 +335,18 @@ jobs:
         with:
           name: rn-packs
           path: ${{ runner.temp }}/packs
+      # The podspec outside an app's Podfile, as `pod spec lint` and `pod repo push` read it
+      # (#379), in the packed package: --quick, since a build would need React Native's
+      # pods, which only an app's node_modules provides (trunk's React-Core is not them).
+      - if: matrix.target == 'ios' && matrix.expo == '53'
+        name: Lint the podspec
+        run: |
+          mkdir "$RUNNER_TEMP/pod"
+          tar -xzf "$RUNNER_TEMP"/packs/zcashlabs-zcash.js-native-[0-9]*.tgz -C "$RUNNER_TEMP/pod"
+          cd "$RUNNER_TEMP/pod/package"
+          pod ipc spec ZakuraNative.podspec > /dev/null
+          pod lib lint --quick ZakuraNative.podspec
+          pod spec lint --quick ZakuraNative.podspec
       - name: Install Maestro
         # A pinned release checked against its SHA-256, not a piped installer script (#119).
         env:
@@ -357,5 +394,209 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: maestro-${{ matrix.target }}-expo${{ matrix.expo }}
+          path: ~/.maestro/tests
+          retention-days: 7
+
+  # The other native packages in the example, installed from their .tgz files under their
+  # own names (scripts/example-from-packs.js --native), each with prebuild, a release build
+  # and the Maestro flow: the -android build on Android and the -ios build on iOS in place
+  # of the two-platform package, and the voting build with @zcashlabs/zcash.js-voting (its
+  # exact peer pins resolved by npm) on both, where the flow also waits for the voting
+  # screen.
+  e2e-packages:
+    name: Example app with ${{ matrix.native }} (${{ matrix.target }}, Expo ${{ matrix.expo }})
+    needs: [package, voting-package]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - native: android
+            target: android
+            expo: '58'
+            os: ubuntu-24.04
+            flow: offline
+          # React Native 0.88 builds with Xcode 26, the macos-26 image's default.
+          - native: ios
+            target: ios
+            expo: '58'
+            os: macos-26
+            flow: offline
+          - native: voting
+            target: android
+            expo: '53'
+            os: ubuntu-24.04
+            flow: voting
+          - native: voting
+            target: ios
+            expo: '53'
+            os: macos-15
+            flow: voting
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rn-packs
+          path: ${{ runner.temp }}/packs
+      - if: matrix.native == 'voting'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rn-voting-packs
+          path: ${{ runner.temp }}/packs
+      - name: Install Maestro
+        # A pinned release checked against its SHA-256, not a piped installer script (#119).
+        env:
+          MAESTRO_VERSION: cli-2.13.0
+          MAESTRO_SHA256: ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/maestro.zip" \
+            "https://github.com/mobile-dev-inc/maestro/releases/download/$MAESTRO_VERSION/maestro.zip"
+          echo "$MAESTRO_SHA256  $RUNNER_TEMP/maestro.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$HOME/.maestro-dist"
+          echo "$HOME/.maestro-dist/maestro/bin" >> "$GITHUB_PATH"
+      - name: Prepare example
+        working-directory: examples/react-native
+        env:
+          EXPO: ${{ matrix.expo }}
+          NATIVE: ${{ matrix.native }}
+          TARGET: ${{ matrix.target }}
+        # As the e2e job, with the native package swapped. The voting screen keeps its
+        # hotkey with expo-secure-store, in the version the Expo SDK pins. npm install
+        # fails on a peer pin it cannot meet; npm ls on one it met with the wrong version.
+        run: |
+          if [ "$EXPO" = 53 ]; then
+            node ../../scripts/example-from-packs.js "$RUNNER_TEMP/packs" --native "$NATIVE"
+          else
+            node ../../scripts/example-from-packs.js "$RUNNER_TEMP/packs" --native "$NATIVE" --expo "$EXPO"
+          fi
+          npm install --no-audit --no-fund
+          if [ "$NATIVE" = voting ]; then npx expo install expo-secure-store; fi
+          if [ "$EXPO" != 53 ]; then npx expo install --fix; fi
+          node -e "for (const name of Object.keys(require('./package.json').dependencies).filter(name => name.startsWith('@zcashlabs/'))) console.log(name)" \
+            | xargs npm ls
+          npx expo prebuild --clean --platform "$TARGET"
+      - if: matrix.target == 'android'
+        name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - if: matrix.target == 'android'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          working-directory: examples/react-native
+          script: (npx expo run:android --variant release --no-bundler && maestro test e2e/${{ matrix.flow }}.yaml) || (adb logcat -d -s ReactNativeJS ReactNative AndroidRuntime DEBUG | tail -200; exit 1)
+      - if: matrix.target == 'ios'
+        working-directory: examples/react-native
+        run: npx expo run:ios --configuration Release --no-bundler && maestro test e2e/${{ matrix.flow }}.yaml
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: maestro-${{ matrix.target }}-expo${{ matrix.expo }}-${{ matrix.native }}
+          path: ~/.maestro/tests
+          retention-days: 7
+
+  # A bare React Native app (community CLI autolinking, no Expo or config plugin) on the
+  # oldest React Native the native packages accept: generated by the community CLI's
+  # template, given the SDK and native .tgz files and the settings docs/api/platforms.md
+  # gives a bare app (scripts/example-from-packs.js --bare), then built for release with
+  # Gradle and xcodebuild, and run through the example's offline flow.
+  bare:
+    name: Bare React Native app (${{ matrix.target }}, React Native 0.79)
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: android
+            os: ubuntu-24.04
+          - target: ios
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      APP: ${{ github.workspace }}/../bare
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rn-packs
+          path: ${{ runner.temp }}/packs
+      - name: Install Maestro
+        # A pinned release checked against its SHA-256, not a piped installer script (#119).
+        env:
+          MAESTRO_VERSION: cli-2.13.0
+          MAESTRO_SHA256: ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/maestro.zip" \
+            "https://github.com/mobile-dev-inc/maestro/releases/download/$MAESTRO_VERSION/maestro.zip"
+          echo "$MAESTRO_SHA256  $RUNNER_TEMP/maestro.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$HOME/.maestro-dist"
+          echo "$HOME/.maestro-dist/maestro/bin" >> "$GITHUB_PATH"
+      - name: Create the app
+        # Outside the repository, so nothing resolves from its node_modules or package.json.
+        # The example's bundle id, which e2e/offline.yaml launches.
+        env:
+          CLI_VERSION: 18.0.1
+          RN_VERSION: 0.79.7
+        run: |
+          npx --yes "@react-native-community/cli@$CLI_VERSION" init ZcashBare --version "$RN_VERSION" \
+            --package-name com.zcashlabs.zcashjs.example --directory "$APP" \
+            --skip-install --skip-git-init --install-pods false --pm npm
+          node scripts/example-from-packs.js "$RUNNER_TEMP/packs" --bare "$APP"
+          cd "$APP"
+          npm install --no-audit --no-fund
+          npm ls @zcashlabs/zcash.js @zcashlabs/zcash.js-native
+          # The Metro setting the docs give is an option of the Metro the app installed (#433).
+          node "$GITHUB_WORKSPACE/scripts/example-from-packs.js" --check-metro "$APP"
+      - if: matrix.target == 'android'
+        name: Release build (Gradle)
+        working-directory: ${{ env.APP }}/android
+        run: ./gradlew assembleRelease --no-daemon
+      - if: matrix.target == 'android'
+        name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - if: matrix.target == 'android'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          script: (adb install "$APP/android/app/build/outputs/apk/release/app-release.apk" && maestro test examples/react-native/e2e/offline.yaml) || (adb logcat -d -s ReactNativeJS ReactNative AndroidRuntime DEBUG | tail -200; exit 1)
+      - if: matrix.target == 'ios'
+        name: Release build (xcodebuild)
+        working-directory: ${{ env.APP }}/ios
+        run: |
+          pod install
+          xcodebuild -workspace ZcashBare.xcworkspace -scheme ZcashBare -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build
+      - if: matrix.target == 'ios'
+        name: Run on a simulator
+        run: |
+          udid=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime in sorted(devices, reverse=True) if ".iOS-" in runtime
+                     for d in devices[runtime] if d["name"].startswith("iPhone")))')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid"
+          xcrun simctl install "$udid" "$APP/ios/build/Build/Products/Release-iphonesimulator/ZcashBare.app"
+          maestro --device "$udid" test examples/react-native/e2e/offline.yaml
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: maestro-bare-${{ matrix.target }}
           path: ~/.maestro/tests
           retention-days: 7

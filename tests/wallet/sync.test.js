@@ -301,7 +301,7 @@ test('finite sync follows native ranges in bounded batches and visits persistent
     },
     async getTransaction() { return null; },
   };
-  assert.equal((await syncWallet(session, light, target)).fullyScannedHeight, 20);
+  assert.equal((await syncWallet(session, light, target, undefined, 16)).fullyScannedHeight, 20);
   assert.deepEqual(batches, [16, 4]); assert.equal(applications, 1); assert.equal(pins, 2);
 });
 
@@ -404,15 +404,54 @@ test('watch never cancels independently started finite sync; a tip sync joins a 
   assert.equal(f.aborted(), 0);
   await f.owner.stop(); assert.equal((await finite).activity, 'stopped');
   const next = f.owner.watchSync(); await next.next(); await until(() => f.calls() === 2);
-  // An explicit target cannot share the running tip pass: busy, but retryable.
-  await assert.rejects(f.owner.sync({ target: { height: 1, hash: '00'.repeat(32) } }),
-    error => error.code === 'STORAGE_BUSY' && error.retryable === true);
+  // An explicit target cannot share the running tip pass: it waits for it, then runs its own (#369).
+  let settled = false;
+  const target = { height: 1, hash: '03'.repeat(32) };
+  const targeted = f.owner.sync({ target }).finally(() => { settled = true; });
   // A tip sync joins the watch pass and settles with it, without a second pass.
   const joined = f.owner.sync();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(settled, false);
   await next.return();
-  await f.owner.stop();
+  const status = await targeted;
+  assert.equal(status.targetReached, true);
+  assert.deepEqual(status.target, target);
   assert.ok(await joined);
+  // The targeted pass pins its own point and never reads the tip.
   assert.equal(f.calls(), 2);
+  await f.owner.stop();
+});
+
+test('an explicit target queued behind a running pass is cancelled by its signal or by stop (#369)', async () => {
+  const target = { height: 1, hash: '03'.repeat(32) };
+  for (const how of ['signal', 'stop']) {
+    const f = observing(), controller = new AbortController();
+    const tip = f.owner.sync(); await until(() => f.calls() === 1);
+    const targeted = f.owner.sync({ target, signal: controller.signal });
+    if (how === 'signal') {
+      controller.abort();
+      await assert.rejects(targeted, { code: 'ABORTED' });
+      // Only the waiter detached: the running pass is untouched.
+      assert.equal(f.aborted(), 0);
+      await f.owner.stop();
+    } else {
+      await f.owner.stop();
+      await assert.rejects(targeted, { code: 'ABORTED' });
+    }
+    assert.equal((await tip).activity, 'stopped');
+    assert.equal((await f.owner.getSyncStatus()).target, null);
+  }
+});
+
+test('explicit targets queued behind a running pass each run their own pass in turn (#369)', async () => {
+  const f = recoveryFixture();
+  const first = f.owner.sync();
+  const [a, b] = [f.owner.sync({ target: { height: 1, hash: f.target.hash } }), f.owner.sync({ target: f.target })];
+  assert.equal((await first).targetReached, true);
+  const [left, right] = await Promise.all([a, b]);
+  assert.equal(left.targetReached, true); assert.equal(left.target.height, 1);
+  assert.equal(right.targetReached, true); assert.equal(right.target.height, 2);
+  assert.equal(f.control.tips, 1);
 });
 
 test('submission refresh joins finite sync without taking cancellation ownership', async () => {
@@ -502,7 +541,7 @@ test('configured scan batches retain the aggregate native byte ceiling', async (
   const light = {
     async getTreeState({ height }) { return { point: { height, hash }, encoded: new Uint8Array() }; },
     async *streamCompactBlocks({ fromHeight, toHeight }) {
-      for (let height = fromHeight; height <= toHeight; height++) yield { point: { height, hash }, encoded: new Uint8Array(1024 * 1024 + 1) };
+      for (let height = fromHeight; height <= toHeight; height++) yield { point: { height, hash }, encoded: new Uint8Array(2_000_001) };
     },
   };
   await syncWallet(session, light, target, undefined, 8);
@@ -657,7 +696,206 @@ test('rewind refuses missing blocks, bad heights and a running sync (#29)', asyn
   await assert.rejects(owner.rewind({ height: 60 }), error => error.code === 'RECOVERY_REQUIRED');
   for (const height of [-1, 1.5, 2 ** 32, '10']) await assert.rejects(owner.rewind({ height }), error => error.code === 'INVALID_ARGUMENT');
   const first = owner.rewind({ height: 40 });
-  await assert.rejects(owner.rewind({ height: 30 }), error => error.code === 'STORAGE_BUSY' && error.retryable);
+  await assert.rejects(owner.rewind({ height: 30 }), error => error.code === 'STORAGE_BUSY' && error.retryable && error.recovery === 'none');
   await first;
   assert.deepEqual(state.rewinds, [40]);
+});
+
+// #355: busy testnet blocks (~300 actions each) overran the native 4096-commitment batch budget
+// at 16 blocks, and every later sync failed the same way, so the wallet never reached the tip.
+function budgetFixture({ weight = () => 300, tip = 60, completion } = {}) {
+  const hash = '03'.repeat(32), target = { height: tip, hash };
+  const control = { scanned: 0, revision: 0, batches: [], rejected: 0, heights: [] };
+  const limit = () => failure('RESOURCE_LIMIT', 'sync', 'configure', 'Over budget.', false,
+    undefined, undefined, undefined, 'SCAN_BATCH_LIMIT');
+  const session = { scan: {
+    async state() { return { revision: String(control.revision), maxScannedHeight: control.scanned || null, fullyScannedHeight: control.scanned || null }; },
+    async block({ height }) { return { revision: String(control.revision), point: height <= control.scanned ? { height, hash } : null }; },
+    async plan() { return { revision: String(control.revision), ranges: control.scanned === tip ? []
+      : [{ start: control.scanned + 1, endExclusive: tip + 1, priorState: { height: control.scanned, hash: null } }] }; },
+    async ingest({ revision, blocks }) {
+      assert.equal(revision, String(control.revision), 'a rejected batch leaves the plan current');
+      const heights = blocks.map(block => new DataView(block.buffer).getUint32(0));
+      assert.deepEqual(heights, heights.map((_, i) => control.scanned + 1 + i), 'contiguous from the scanned height');
+      if (heights.reduce((sum, height) => sum + weight(height), 0) > 4096) { control.rejected++; throw limit(); }
+      control.batches.push(blocks.length); control.heights.push(...heights);
+      control.scanned += blocks.length; control.revision++;
+    },
+    async complete() { return { revision: String(++control.revision) }; },
+  }, enhancement: { async requests() { return { revision: String(control.revision), requests: [] }; } } };
+  if (completion) session.completion = completion;
+  const light = {
+    async getTip() { return target; },
+    async getTreeState({ height }) { return { point: { height, hash }, encoded: new Uint8Array() }; },
+    async *streamCompactBlocks({ fromHeight, toHeight }) {
+      for (let height = fromHeight; height <= toHeight; height++) {
+        const encoded = new Uint8Array(4); new DataView(encoded.buffer).setUint32(0, height);
+        yield { point: { height, hash }, encoded };
+      }
+    },
+  };
+  return { control, session, light, target };
+}
+
+test('a batch over the native commitment budget is retried smaller and sync reaches the tip (#355)', async () => {
+  const f = budgetFixture();
+  assert.equal((await syncWallet(f.session, f.light, f.target)).fullyScannedHeight, 60);
+  assert.deepEqual(f.control.heights, Array.from({ length: 60 }, (_, i) => i + 1), 'every block scanned once, in order');
+  assert.ok(f.control.batches.every(size => size * 300 <= 4096));
+  assert.ok(f.control.rejected > 0 && f.control.rejected < f.control.batches.length, 'the batch size adapts instead of halving every time');
+  // A single block that alone fills the budget is scanned on its own.
+  const dense = budgetFixture({ weight: height => height === 30 ? 4096 : 300 });
+  assert.equal((await syncWallet(dense.session, dense.light, dense.target)).fullyScannedHeight, 60);
+  assert.ok(dense.control.batches.includes(1));
+});
+
+test('a block alone over the native budget fails with a detail and truthful recovery (#355)', async () => {
+  const f = budgetFixture({ weight: height => height === 5 ? 5000 : 1 });
+  const owner = new WalletSync(f.session, f.light, { pollIntervalMs: 5, maxBufferedUpdates: 8 });
+  await assert.rejects(owner.sync(), error => {
+    assert.deepEqual([error.code, error.detail, error.recovery, error.retryable],
+      ['RESOURCE_LIMIT', 'SCAN_BATCH_LIMIT', 'none', false]);
+    assert.equal(error.syncStatus.lastError.detail, 'SCAN_BATCH_LIMIT');
+    return true;
+  });
+  assert.equal(f.control.scanned, 4, 'blocks before it are committed');
+});
+
+test('a budget rejection with unknown completion is never replayed (#355)', async () => {
+  const f = budgetFixture({ completion: () => ({ completion: 'unknown' }) });
+  await assert.rejects(syncWallet(f.session, f.light, f.target), { code: 'RESOURCE_LIMIT' });
+  assert.equal(f.control.rejected, 1);
+});
+
+// #430: each batch is one synced commit, so 16-block batches bound durable sync speed.
+function batchFixture({ tip, size = () => 1, plan, ingest } = {}) {
+  const hash = '03'.repeat(32), target = { height: tip, hash };
+  const control = { scanned: 0, revision: 0, batches: [], streams: [], aborted: [], trees: [] };
+  const session = { scan: {
+    async state() { return { revision: String(control.revision), maxScannedHeight: control.scanned || null,
+      fullyScannedHeight: control.scanned || null }; },
+    async block({ height }) { return { revision: String(control.revision), point: height <= control.scanned ? { height, hash } : null }; },
+    async plan() {
+      const ranges = plan ? plan(control) : control.scanned === tip ? []
+        : [{ start: control.scanned + 1, endExclusive: tip + 1, priorState: { height: control.scanned, hash: null } }];
+      return { revision: String(control.revision), ranges };
+    },
+    async ingest(args) {
+      assert.equal(args.revision, String(control.revision));
+      const first = new DataView(args.blocks[0].buffer).getUint32(0);
+      await ingest?.(control, first, args.blocks.length);
+      control.batches.push([first, args.blocks.length]);
+      control.scanned = Math.max(control.scanned, first + args.blocks.length - 1); control.revision++;
+    },
+    async complete() { return { revision: String(++control.revision) }; },
+  }, enhancement: { async requests() { return { revision: String(control.revision), requests: [] }; } } };
+  const light = {
+    async getTip() { return target; },
+    async getTreeState({ height }) { control.trees.push(height); return { point: { height, hash }, encoded: new Uint8Array() }; },
+    async *streamCompactBlocks({ fromHeight, toHeight, signal }) {
+      control.streams.push([fromHeight, toHeight]);
+      try {
+        for (let height = fromHeight; height <= toHeight; height++) {
+          if (signal?.aborted) throw failure('ABORTED', 'sync', 'none', 'Aborted.');
+          const encoded = new Uint8Array(Math.max(4, size(height))); new DataView(encoded.buffer).setUint32(0, height);
+          yield { point: { height, hash }, encoded };
+          await new Promise(resolve => setImmediate(resolve));
+        }
+      } finally {
+        if (signal?.aborted) control.aborted.push(fromHeight);
+      }
+    },
+  };
+  return { control, session, light, target };
+}
+
+test('batches carry up to 1000 blocks by default and end before the commitment budget could (#430)', async () => {
+  const small = batchFixture({ tip: 2500 });
+  assert.equal((await syncWallet(small.session, small.light, small.target)).fullyScannedHeight, 2500);
+  assert.deepEqual(small.control.batches, [[1, 1000], [1001, 1000], [2001, 500]]);
+  // 4096 commitments take at least 4096 × 116 bytes, so 1000-byte blocks go 475 at a time.
+  const large = batchFixture({ tip: 1200, size: () => 1000 });
+  assert.equal((await syncWallet(large.session, large.light, large.target)).fullyScannedHeight, 1200);
+  assert.deepEqual(large.control.batches, [[1, 475], [476, 475], [951, 250]]);
+  // The runtime option still lowers the ceiling, and never raises it past native's.
+  const lowered = batchFixture({ tip: 40 });
+  await syncWallet(lowered.session, lowered.light, lowered.target, undefined, 16);
+  assert.deepEqual(lowered.control.batches.map(([, n]) => n), [16, 16, 8]);
+  const raised = batchFixture({ tip: 1500 });
+  await syncWallet(raised.session, raised.light, raised.target, undefined, 5000);
+  assert.deepEqual(raised.control.batches.map(([, n]) => n), [1000, 500]);
+});
+
+test('the next batch streams while native scans the current one (#430)', async () => {
+  const f = batchFixture({ tip: 48, ingest: async (control, first) => {
+    // Without pipelining the next stream starts only after this ingest returns: fail fast.
+    const next = first + 16;
+    if (next > 48) return;
+    for (let wait = 0; !control.streams.some(([from]) => from === next); wait++) {
+      if (wait > 200) throw new Error(`batch ${next} was not streamed during ingest`);
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+  } });
+  assert.equal((await syncWallet(f.session, f.light, f.target, undefined, 16)).fullyScannedHeight, 48);
+  assert.deepEqual(f.control.batches, [[1, 16], [17, 16], [33, 16]]);
+  assert.deepEqual(f.control.streams, [[1, 16], [17, 32], [33, 48]], 'each batch is streamed once');
+  assert.deepEqual(f.control.trees.filter(height => height < 48), [0, 16, 32], 'one predecessor read per batch');
+});
+
+test('a streamed-ahead batch is dropped when the plan moves elsewhere (#430)', async () => {
+  // A found note reprioritizes: after the first batch native plans 41..50 before 17..40.
+  const f = batchFixture({ tip: 50, plan: control => {
+    const done = new Set(control.batches.map(([first]) => first));
+    if (!done.size) return [{ start: 1, endExclusive: 51, priorState: { hash: null } }];
+    if (!done.has(41)) return [{ start: 41, endExclusive: 51, priorState: { hash: null } }];
+    return control.batches.length >= 4 ? [] : [{ start: 17 + 16 * (control.batches.length - 2), endExclusive: 41, priorState: { hash: null } }];
+  } });
+  await syncWallet(f.session, f.light, f.target, undefined, 16);
+  assert.deepEqual(f.control.batches, [[1, 16], [41, 10], [17, 16], [33, 8]]);
+  assert.ok(f.control.aborted.includes(17), 'the stream for 17.. was cancelled, not left running');
+});
+
+test('a failed stream ahead surfaces only when its batch is used (#430)', async () => {
+  const f = batchFixture({ tip: 32 });
+  const stream = f.light.streamCompactBlocks;
+  f.light.streamCompactBlocks = args => {
+    if (args.fromHeight !== 17) return stream(args);
+    return (async function* () { throw failure('TRANSPORT_ERROR', 'sync', 'none', 'Lost.', true); })();
+  };
+  await assert.rejects(syncWallet(f.session, f.light, f.target, undefined, 16), { code: 'TRANSPORT_ERROR' });
+  assert.deepEqual(f.control.batches, [[1, 16]], 'the batch before it is committed');
+});
+
+test('sync status reports the backend work estimate in note commitments (#430)', async () => {
+  const { session, light } = recoveryFixture();
+  const state = session.scan.state;
+  let progress;
+  session.scan.state = async () => ({ ...await state(), ...(progress === undefined ? {} : { progress }) });
+  const owner = new WalletSync(session, light, { pollIntervalMs: 5, maxBufferedUpdates: 8 });
+  assert.equal((await owner.getSyncStatus()).workEstimate, null);
+  progress = null;
+  assert.equal((await owner.getSyncStatus()).workEstimate, null, 'none before the wallet knows a tip');
+  progress = { completed: 1200, total: 4800 };
+  const status = await owner.getSyncStatus();
+  assert.deepEqual(status.workEstimate, { completed: 1200n, total: 4800n, scope: 'backend-sapling-orchard-only' });
+  assert.equal(Object.hasOwn(status.scan, 'progress'), false, 'scan keeps its public shape');
+});
+
+test('a tree-state read that fails while its blocks stream is reported once, never unhandled (#430)', async () => {
+  const f = batchFixture({ tip: 32 });
+  f.light.getTreeState = async ({ height }) => {
+    if (height === 16) throw failure('TRANSPORT_ERROR', 'sync', 'none', 'Lost.', true);
+    return { point: { height, hash: '03'.repeat(32) }, encoded: new Uint8Array() };
+  };
+  const unhandled = [];
+  const record = error => unhandled.push(error);
+  process.on('unhandledRejection', record);
+  try {
+    await assert.rejects(syncWallet(f.session, f.light, f.target, undefined, 16), { code: 'TRANSPORT_ERROR' });
+    await new Promise(resolve => setTimeout(resolve, 20));
+  } finally {
+    process.off('unhandledRejection', record);
+  }
+  assert.deepEqual(unhandled, []);
+  assert.deepEqual(f.control.batches, [[1, 16]]);
 });

@@ -1,4 +1,4 @@
-import { signalAborted, admitSignal, waitFor, anySignal } from '../abort.js';
+import { signalAborted, admitSignal, waitFor, anySignal, releaseSignal, OwnAbortController } from '../abort.js';
 import type {
   BlockSelector,
   Network,
@@ -68,15 +68,16 @@ const aborted = () => failure('ABORTED', 'query', 'none', 'Light-chain read abor
 export function operation(signal: AbortSignal | undefined, release: () => void = () => { },
   abortError: () => ZcashError = aborted) {
   admitSignal(signal);
-  const controller = new AbortController();
+  const controller = new OwnAbortController();
   const dependent = signal === undefined ? undefined : anySignal([signal]);
   let cancelled = false,
     closed = false;
-  const interruption = new AbortController();
+  const interruption = new OwnAbortController();
   function close() {
     if (closed) return;
     closed = true;
     dependent?.removeEventListener('abort', cancel);
+    releaseSignal(dependent);
     controller.abort();
     release();
   }
@@ -103,6 +104,16 @@ export function operation(signal: AbortSignal | undefined, release: () => void =
       return waitFor(value, interruption.signal, abortError);
     },
   };
+}
+
+/**
+ * {@link operation} over `anySignal(signals)`, which it releases when it closes: the
+ * composed signal stops following long-lived sources (a wallet's lifetime signal, a
+ * caller's) as soon as the work settles, not when it is garbage collected (#341).
+ */
+export function composedOperation(signals: readonly AbortSignal[], abortError: () => ZcashError = aborted) {
+  const composed = anySignal(signals);
+  return operation(composed, () => releaseSignal(composed), abortError);
 }
 
 /** Internal composition only. Caller supplies the accepted initialized lightwire instance. */
@@ -141,6 +152,8 @@ export async function getTip(codec: Lightwire, transport: CustomLightTransport, 
   }
 }
 const resourceLimit = () => failure('RESOURCE_LIMIT', 'query', 'configure', 'Light-chain byte limit exceeded.');
+/** The most blocks one streamCompactBlocks call covers, both endpoints included. */
+const MAX_COMPACT_BLOCK_RANGE = 1024;
 
 /** Internal finite range; successful exhaustion is required for complete coverage. */
 export function streamCompactBlocks(codec: Lightwire, transport: CustomLightTransport,
@@ -148,7 +161,9 @@ export function streamCompactBlocks(codec: Lightwire, transport: CustomLightTran
   const sourceId = admit(transport, args, ['fromHeight', 'toHeight', 'signal']);
   const { fromHeight, toHeight, signal } = args;
   if (!Number.isInteger(fromHeight) || !Number.isInteger(toHeight) || fromHeight < 0
-    || toHeight > 0xffff_ffff || toHeight < fromHeight || toHeight - fromHeight >= 1024) throw invalidArgument();
+    || toHeight > 0xffff_ffff || toHeight < fromHeight) throw invalidArgument();
+  // A well-formed range longer than one call takes: the caller splits it (#432).
+  if (toHeight - fromHeight >= MAX_COMPACT_BLOCK_RANGE) throw invalidArgument('RANGE_TOO_LARGE');
   let iterator: AsyncIterator<Uint8Array> | undefined;
   let iterable: (AsyncIterable<Uint8Array> & Partial<AsyncIterator<Uint8Array>>) | undefined;
   let pending: ReturnType<typeof operation> | undefined;

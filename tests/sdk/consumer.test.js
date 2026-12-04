@@ -31,7 +31,7 @@ async function exec(command, args, options = {}) {
     await rm(folder, { recursive: true, force: true });
   }
 }
-const implemented = ['accountFromViewingKey', 'accountIndex', 'addresses', 'blockHash', 'createCustomSigner', 'createLightClient', 'createPublicClient', 'createWalletClient', 'createZcashClient', 'defineNetwork', 'diversifierIndex', 'downloadProvingParameters', 'encodeNetworkParameters', 'formatZec', 'getConsensusContext', 'grpc', 'httpTransport', 'isZcashError', 'nativeProving', 'parseZec', 'pczt', 'readGenesisHash', 'resolveBirthday', 'txId', 'viewing'];
+const implemented = ['accountFromViewingKey', 'accountIndex', 'addresses', 'blockHash', 'createCustomSigner', 'createLightClient', 'createPublicClient', 'createWalletClient', 'createZcashClient', 'defineNetwork', 'diversifierIndex', 'downloadProvingParameters', 'downloadedProving', 'encodeNetworkParameters', 'formatZec', 'getConsensusContext', 'grpc', 'httpTransport', 'isZcashError', 'nativeProving', 'packagedProving', 'parseZec', 'pczt', 'readGenesisHash', 'resolveBirthday', 'txId', 'viewing'];
 
 test('packed release imports and typechecks in an isolated Node consumer', async (t) => {
   const folder = await mkdtemp(join(tmpdir(), 'zcash-sdk-consumer-'));
@@ -107,6 +107,14 @@ test('packed release imports and typechecks in an isolated Node consumer', async
     assert.equal(sdk.parseZec('9007199254740993.00000001'), 900719925474099300000001n);
     sdk.httpTransport('https://synthetic.invalid', { sourceId: 'fixture', timeoutMs: 10, readRetry: { attempts: 1, delayMs: 0 }, maxResponseBytes: 256 });
     await assert.rejects(import('@zcashlabs/zcash.js/dist/src/http.js'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+    // CommonJS callers load the ES modules through require(esm), and tools read the manifest (#435).
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    assert.equal(require('@zcashlabs/zcash.js').parseZec, sdk.parseZec);
+    assert.equal(require('@zcashlabs/zcash.js/grpc-node').createGrpcNodeTransport, native.createGrpcNodeTransport);
+    assert.equal(require('@zcashlabs/zcash.js/testing').withTestTHS, testing.withTestTHS);
+    assert.equal(require('@zcashlabs/zcash.js/package.json').name, '@zcashlabs/zcash.js');
+    assert.ok(require.resolve('@zcashlabs/zcash.js/package.json').endsWith('/node_modules/@zcashlabs/zcash.js/package.json'));
     Object.defineProperty(globalThis, 'WebAssembly', { configurable: true, value: originalWasm });
     const network = await sdk.defineNetwork({identity:'bundled-consumer',genesisHash:'03'.repeat(32),parametersFormat:'zcash-js-network/1',parameters:new TextEncoder().encode(JSON.stringify({encoding:'regtest',Overwinter:10,Sapling:20,Blossom:30,Heartwood:40,Canopy:50,Nu5:60,Nu6:70,Nu6_1:80,Nu6_2:90,Nu6_3:100}))});
     const wallet = await sdk.createWalletClient({network,storage:{kind:'memory'},confirmations:{trusted:1,untrusted:1,allowZeroConfirmationShielding:false},observation:{pollIntervalMs:1000,maxBufferedUpdates:16},recovery:{mode:'offline'}});
@@ -266,12 +274,8 @@ test('packed release imports and typechecks in an isolated Node consumer', async
     import { createGrpcNodeTransport as rootNative } from '@zcashlabs/zcash.js';
   `);
   await exec(process.execPath, [resolve('node_modules/typescript/bin/tsc'), '--ignoreConfig', '--noEmit', '--strict', '--target', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', join(consumer, 'native.ts')]);
-  await writeFile(join(consumer, 'native.ts'), `
-    // @ts-expect-error Node-only testing subpath is unavailable to browser bundlers.
-    import { createTestTHSClient } from '@zcashlabs/zcash.js/testing';
-    // @ts-expect-error Node-only subpath is unavailable to browser bundlers.
-    import { createGrpcNodeTransport } from '@zcashlabs/zcash.js/grpc-node';
-  `);
+  // Node apps type-checked with moduleResolution bundler (tsx, esbuild) find the same
+  // declarations without customConditions (#435); the runtime files stay Node-only.
   await exec(process.execPath, [resolve('node_modules/typescript/bin/tsc'), '--ignoreConfig', '--noEmit', '--strict', '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'Bundler', join(consumer, 'native.ts')]);
 });
 

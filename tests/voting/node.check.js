@@ -1,6 +1,7 @@
 // @zcashlabs/zcash.js-voting on Node: the wallet and voting on the voting engine
 // built for wasm32-wasip1-threads, hosted by @zcashlabs/zcash.js-voting/engine. The
-// scenario passes no `wasm`, so it runs the engine the package bundles at prepack.
+// scenario runs the engine scripts/build-voting-package.js assembles into
+// @zcashlabs/zcash.js-voting-engine, which packs it.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -12,10 +13,11 @@ const root = resolve(import.meta.dirname, '../..');
 test('voting runs on Node in the voting engine with JavaScript serving its network', { timeout: 3600000 }, () => {
   assert.ok(existsSync(join(root, 'dist/src/index.js')), 'run npm run build first');
   execFileSync(process.execPath, ['scripts/build-voting-package.js'], { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] });
-  const [{ files }] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'],
-    { cwd: join(root, 'packages/voting'), encoding: 'utf8' }));
+  // The engine package's own prepack (the check, not a build) passes on what was assembled.
+  const [{ files }] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json'],
+    { cwd: join(root, 'packages/voting-engine'), encoding: 'utf8' }));
   const packed = new Set(files.map(file => file.path));
-  for (const file of ['engine/engine.wasm', 'engine/build.json', 'licenses/NATIVE.txt']) assert.ok(packed.has(file), `the package ships ${file}`);
+  for (const file of ['engine.wasm', 'build.json', 'index.js', 'licenses/NATIVE.txt']) assert.ok(packed.has(file), `the engine package ships ${file}`);
   const output = execFileSync(process.execPath, ['node-scenario.mjs'], {
     cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 600000,
   });

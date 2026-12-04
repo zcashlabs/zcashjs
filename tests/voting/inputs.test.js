@@ -6,6 +6,8 @@ import { driverCalls } from './driver.js';
 import { createVoting } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+// The rounds the scripted config authenticates: round ids are checked against them before any fetch (#426).
+const AUTHENTICATED = ['aa', 'ab', 'bb'].map(b => ({ round_id: b.repeat(32), ea_pk: '' }));
 // The wallet's network: the SDK's testnet preset, known by its genesis block (#211).
 const TESTNET = { identity: 'zcash-testnet', genesisHash: '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38' };
 // A static config source pinned by its checksum (#189); the scripted engines never check it.
@@ -23,7 +25,7 @@ function scripted(overrides = {}) {
   const answers = {
     identity: () => ok({ voting: true }),
     voting_config_static: () => ok({ dynamic_config_urls: ['https://config.invalid/dynamic.json'] }),
-    voting_config_resolve: () => ok({ authenticated_rounds: [], vote_servers: [{ url: 'https://vote.invalid' }] }),
+    voting_config_resolve: () => ok({ authenticated_rounds: AUTHENTICATED, vote_servers: [{ url: 'https://vote.invalid' }] }),
     voting_open: () => Uint8Array.of(0, 1, 1, 0, 0, 0),
     voting_round_trusted: () => ok({ title: 'round', proposals: [] }),
     voting_round_ensure: () => ok(),
@@ -88,7 +90,7 @@ test('options.config must be pinned by its checksum unless allowUnpinnedConfig (
 test('createVoting failures carry codes (#150)', async () => {
   const failing = async () => { throw new TypeError('fetch failed'); };
   await assert.rejects(createVoting(wallet, { ...options(scripted()), fetch: failing }),
-    { code: 'TRANSPORT_ERROR', message: /static\.json: fetch failed/ });
+    error => error.code === 'TRANSPORT_ERROR' && !/static\.json/.test(error.message) && /fetch failed/.test(error.cause.message));
   await assert.rejects(createVoting(wallet, options(scripted({ voting_config_static: () => ok({}) }))),
     { code: 'PROTOCOL_MISMATCH', message: /dynamic config URLs/ });
   await assert.rejects(createVoting(wallet, options(scripted({ voting_config_static: () => ok({ dynamic_config_urls: [] }) }))),
@@ -143,8 +145,11 @@ test('malformed engine JSON, a refused path and a closed instance say what happe
   const refused = () => { const out = ok('INVALID_ARGUMENT: the path leaves the engine root'); out[0] = 1; return out; };
   await assert.rejects(createVoting(wallet, { ...options(scripted({ voting_open: refused })), path: '/tmp/v.db' }), error => {
     assert.equal(error.code, 'INVALID_ARGUMENT');
-    assert.match(error.message, /options\.path.*the path leaves the engine root/);
-    assert.equal(error.cause?.message, 'the path leaves the engine root');
+    assert.match(error.message, /options\.path/);
+    // The engine's reason is in the engine error's cause, not the message (#332).
+    assert.doesNotMatch(error.message, /engine root/);
+    assert.equal(error.cause?.code, 'INVALID_ARGUMENT');
+    assert.equal(error.cause?.cause?.message, 'INVALID_ARGUMENT: the path leaves the engine root');
     return true;
   });
   const voting = await createVoting(wallet, options(scripted()));
@@ -175,7 +180,7 @@ test('eligibility() reports an account without notes as not eligible; signer() t
   assert.deepEqual(await none.eligibility(roundId, { accountId: 'a', treeState: Uint8Array.of(1) }), { distinctNotes: 0,
     eligibleWeightZatoshi: 0, eligible: false, skippedSuffixBundles: 0, skippedSuffixNotes: 0, skippedSuffixValueZatoshi: 0 });
   const other = await createVoting(wallet, options(scripted({ voting_eligibility: failed('wallet is not synced to voting snapshot height 7') })));
-  await assert.rejects(other.eligibility(roundId, { accountId: 'a', treeState: Uint8Array.of(1) }), { code: 'VOTING_FAILED', message: /not synced/ });
+  await assert.rejects(other.eligibility(roundId, { accountId: 'a', treeState: Uint8Array.of(1) }), error => error.code === 'VOTING_FAILED' && /not synced/.test(error.cause.message));
 
   const engine = scripted({ signer_create_account: () => ok({ signerToken: 5 }), signer_bind: () => ok() });
   const voting = await createVoting(wallet, options(engine));
