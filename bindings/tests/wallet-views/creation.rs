@@ -464,3 +464,130 @@ fn creation_with_an_explicit_birthday_needs_no_sync() {
     );
     crate::wallet::storage_close(g).unwrap();
 }
+
+/// #373: a created account whose default address index is past the transparent gap limit
+/// polls every receiver through that index once a scanned tip can bind the reply, and a
+/// deposit to the default's transparent receiver is discovered.
+#[test]
+fn creation_beyond_the_gap_discovers_funds_at_the_default_transparent_receiver() {
+    use zcash_keys::encoding::AddressCodec;
+    let p = crate::Document::parse(PARAMS).unwrap();
+    for (phrase, index) in super::BEYOND_GAP {
+        let key = super::beyond_gap_key(phrase, index);
+        let receivers = super::external_receivers(&key, index);
+        let (path, g) = open();
+        let prior = complete(g, 99);
+        crate::wallet::sync::sync_call(g, "scan_complete", &prior.to_string()).unwrap();
+        let (created, _) = super::super::mnemonic_account(
+            g,
+            "account_create_hd",
+            "{}",
+            SecretVec::new(phrase.as_bytes().to_vec()),
+            SecretVec::new(vec![]),
+        )
+        .unwrap();
+        assert_eq!(created["accountIndex"], 0);
+        let same = complete(g, 99);
+        crate::wallet::sync::sync_call(g, "scan_complete", &same.to_string()).unwrap();
+        let target = json!({"height":100,"hash":"08".repeat(32)});
+        let plan: Value = serde_json::from_str(
+            &crate::wallet::scan::scan_call(g, "scan_plan", &json!({"target":target}).to_string())
+                .unwrap(),
+        )
+        .unwrap();
+        let block = zcash_client_backend::proto::compact_formats::CompactBlock {
+            height: 100,
+            hash: vec![8; 32],
+            prev_hash: vec![7; 32],
+            chain_metadata: Some(
+                zcash_client_backend::proto::compact_formats::ChainMetadata {
+                    sapling_commitment_tree_size: 0,
+                    orchard_commitment_tree_size: 0,
+                    ironwood_commitment_tree_size: 0,
+                },
+            ),
+            ..Default::default()
+        };
+        crate::wallet::scan::scan_call(
+            g,
+            "scan_ingest_batch",
+            &json!({"revision":plan["revision"],"target":target,
+            "priorTreeState":prior["treeState"],"blocks":[hex::encode(block.encode_to_vec())]})
+            .to_string(),
+        )
+        .unwrap();
+        let enhance = |op: &str, input: Value| -> std::result::Result<Value, String> {
+            crate::wallet::enhancement::enhancement_call(g, op, &input.to_string())
+                .map(|s| serde_json::from_str(&s).unwrap())
+        };
+        let pending = enhance("enhancement_requests", json!({})).unwrap();
+        let polled: Vec<&Value> = pending["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] == "address" && r["outputStatus"] == "unspent")
+            .collect();
+        for (i, r) in receivers.iter().enumerate() {
+            assert!(
+                polled.iter().any(|q| q["address"] == r.as_str()),
+                "index {i} is not polled"
+            );
+        }
+        // A deposit to the default's transparent receiver, mined at the scanned tip.
+        let address =
+            zcash_transparent::address::TransparentAddress::decode(&p, &receivers[index as usize])
+                .unwrap();
+        let coinbase = zcash_transparent::bundle::TxIn::coinbase(100.into(), None).unwrap();
+        let tx = zcash_primitives::transaction::TransactionData::<
+            zcash_primitives::transaction::Authorized,
+        >::from_parts(
+            zcash_primitives::transaction::TxVersion::V5,
+            zcash_protocol::consensus::BranchId::for_height(&p, 100.into()),
+            0,
+            0.into(),
+            Some(zcash_transparent::bundle::Bundle {
+                vin: vec![zcash_transparent::bundle::TxIn::from_parts(
+                    coinbase.prevout().clone(),
+                    zcash_transparent::address::Script::read(&[2u8, 1, 100][..]).unwrap(),
+                    coinbase.sequence(),
+                )],
+                vout: vec![zcash_transparent::bundle::TxOut::new(
+                    zcash_protocol::value::Zatoshis::const_from_u64(1000),
+                    address.script().into(),
+                )],
+                authorization: zcash_transparent::bundle::Authorized,
+            }),
+            None,
+            None,
+            None,
+        )
+        .freeze()
+        .unwrap();
+        let mut raw = vec![];
+        tx.write(&mut raw).unwrap();
+        let script = hex::encode(&tx.transparent_bundle().unwrap().vout[0].script_pubkey().0.0);
+        let request = polled
+            .iter()
+            .find(|q| q["address"] == receivers[index as usize].as_str())
+            .unwrap();
+        enhance(
+            "enhancement_apply",
+            json!({"revision":pending["revision"],"request":request,"result":{
+                "transactions":[{"txid":tx.txid().to_string(),"bytes":hex::encode(raw),"minedHeight":100,
+                    "unspentOutputs":[{"outputIndex":0,"script":script,"value":"1000"}]}],
+                "asOfHeight":100,"asOfHash":"08".repeat(32),"complete":true}}),
+        )
+        .unwrap();
+        crate::wallet::storage_close(g).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let found: (u32, i64) = conn
+            .query_row(
+                "SELECT a.transparent_child_index, o.value_zat FROM transparent_received_outputs o
+                 JOIN addresses a ON a.id = o.address_id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(found, (index, 1000));
+    }
+}

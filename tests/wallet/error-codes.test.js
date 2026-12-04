@@ -17,6 +17,8 @@ test('grouped codes keep the runtime tag as a sanitized detail (#125)', () => {
   assert.equal(scan.code, 'PROTOCOL_MISMATCH');
   assert.equal(chain.code, 'PROTOCOL_MISMATCH');
   assert.deepEqual([scan.detail, chain.detail], ['SCAN_FAILED', 'CHAIN_MISMATCH']);
+  const budget = errorInfo('SCAN_BATCH_LIMIT', 'scan_ingest_batch');
+  assert.deepEqual([budget.error.code, budget.error.detail, budget.invalid], ['RESOURCE_LIMIT', 'SCAN_BATCH_LIMIT', false]);
   assert.equal(errorInfo('INSUFFICIENT_FUNDS', 'fused_send').error.detail, undefined, 'no detail when the code is the tag');
   const unmapped = errorInfo('BACKEND_ERROR', 'payment_get');
   // An unmapped tag is not part of the vocabulary, so it is not exposed as detail.
