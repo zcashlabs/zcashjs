@@ -3,6 +3,7 @@
 //
 //   node scripts/example-from-packs.js PACKS [--expo 58] [--native android|ios|voting|voting-android|voting-ios]
 //   node scripts/example-from-packs.js PACKS --bare APP
+//   node scripts/example-from-packs.js --check-metro APP
 //
 // PACKS holds the .tgz files `npm pack` wrote (named <scope>-<name>-<version>.tgz).
 //
@@ -20,9 +21,13 @@
 // dependencies, the settings the docs give a bare app (Metro's allowOptionalDependencies,
 // the 64-bit Android ABIs; docs/api/platforms.md), and an App.tsx that runs the example's
 // offline checks (examples/react-native/checks, as e2e/offline.yaml expects them).
+//
+// --check-metro: after `npm install`, checks the Metro setting --bare wrote (and the docs give)
+// is an option of the Metro the app installed, in the section it sits in (#433).
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -34,6 +39,17 @@ const VOTING = '@zcashlabs/zcash.js-voting';
 /** The tarball `npm pack` names for a package: @scope/name@version -> scope-name-version.tgz. */
 export const tarball = (name, version) => `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
 
+/**
+ * The Metro setting the docs give a bare app (docs/api/installation.md, platforms.md,
+ * packages/react-native/README.md; scripts/check-guide.js holds them to it), which --bare
+ * writes into the app's metro.config.js. It belongs under `transformer`: Metro has no
+ * `resolver.allowOptionalDependencies`, and before Metro 0.87 (React Native 0.88)
+ * `transformer.allowOptionalDependencies` defaults to false (#433). @react-native/metro-config
+ * turns it on, so the template app bundles whatever the setting says: --check-metro is what
+ * checks it, against the installed Metro's own options.
+ */
+export const BARE_METRO_SETTING = 'transformer: { allowOptionalDependencies: true }';
+
 /** The packages each --native choice installs in place of @zcashlabs/zcash.js-native: the native package first. */
 export const NATIVE_SETS = Object.freeze({
   all: [NATIVE],
@@ -43,6 +59,26 @@ export const NATIVE_SETS = Object.freeze({
   'voting-android': [`${NATIVE}-voting-android`, VOTING],
   'voting-ios': [`${NATIVE}-voting-ios`, VOTING],
 });
+
+/**
+ * Fails unless every option `setting` sets is one Metro has, in the same section: a key in
+ * metro-config's defaults (getDefaultConfig.getDefaultValues), from the metro-config the app's
+ * @react-native/metro-config loads. CI runs it on the bare app after `npm install`.
+ */
+export function checkMetroSetting(app, setting = BARE_METRO_SETTING) {
+  const preset = createRequire(join(app, 'package.json')).resolve('@react-native/metro-config/package.json');
+  const metro = createRequire(preset);
+  const { version } = metro('metro-config/package.json');
+  const defaults = metro('metro-config').getDefaultConfig.getDefaultValues(app);
+  const options = new Function(`return { ${setting} };`)();
+  for (const [section, values] of Object.entries(options)) {
+    for (const name of Object.keys(values)) {
+      assert.ok(Object.hasOwn(defaults[section] ?? {}, name),
+        `${section}.${name} is not a Metro option (metro-config ${version}, ${dirname(preset)})`);
+    }
+  }
+  return `${setting}: Metro options (metro-config ${version})`;
+}
 
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
 const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
@@ -130,7 +166,7 @@ export function bareAppFromPacks({ packs, app, version } = {}) {
   const edits = [
     // The native packages are optional dependencies of the SDK (docs/api/platforms.md).
     rewritten(join(app, 'metro.config.js'), /^const config = \{\};$/m,
-      'const config = {\n  resolver: { allowOptionalDependencies: true },\n};', 'resolver.allowOptionalDependencies'),
+      `const config = {\n  ${BARE_METRO_SETTING},\n};`, 'transformer.allowOptionalDependencies'),
     // The native library ships arm64-v8a and x86_64 only.
     rewritten(join(app, 'android/gradle.properties'), /^reactNativeArchitectures=.*$/m,
       'reactNativeArchitectures=arm64-v8a,x86_64', 'reactNativeArchitectures'),
@@ -145,10 +181,13 @@ export function bareAppFromPacks({ packs, app, version } = {}) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { values, positionals: [packs, ...rest] } = parseArgs({
     allowPositionals: true,
-    options: { expo: { type: 'string' }, native: { type: 'string' }, bare: { type: 'string' } },
+    options: { expo: { type: 'string' }, native: { type: 'string' }, bare: { type: 'string' }, 'check-metro': { type: 'string' } },
   });
   assert.equal(rest.length, 0, `unexpected arguments: ${rest.join(' ')}`);
-  if (values.bare !== undefined) {
+  if (values['check-metro'] !== undefined) {
+    assert.ok(packs === undefined && Object.keys(values).length === 1, '--check-metro takes only the app');
+    console.log(checkMetroSetting(resolve(values['check-metro'])));
+  } else if (values.bare !== undefined) {
     assert.ok(values.expo === undefined && values.native === undefined, '--bare takes no --expo or --native');
     console.log(bareAppFromPacks({ packs, app: resolve(values.bare) }));
   } else {

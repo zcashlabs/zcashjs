@@ -239,7 +239,7 @@ dependencies of `@zcashlabs/zcash.js` (`peerDependenciesMeta` marks each one
 - Metro must keep `allowOptionalDependencies` on, because the SDK's React Native build
   `require`s all six packages and skips the ones that are missing. Expo's Metro config
   does; in a bare React Native app whose preset does not, set
-  `resolver.allowOptionalDependencies: true` in `metro.config.js`.
+  `transformer.allowOptionalDependencies: true` in `metro.config.js`.
 - Install the native package you use as a direct dependency of the app, as the commands
   above do. npm, pnpm and Yarn Plug'n'Play do not install an optional peer for you.
 
