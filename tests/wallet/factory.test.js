@@ -80,7 +80,7 @@ test('public wallet factory admission, ownership, recovery and close',async()=>{
     releaseScan();await cancelledWatch;await stopped;assert.equal(callbacks,priorCallbacks);assert.equal(closed,3);
     await watcher.return();
     scanGate=undefined;
-    for (const [size, expected] of [[1, Array(20).fill(1)], [8, [8,8,4]], [16, [16,4]], [1000, [16,4]]]) {
+    for (const [size, expected] of [[1, Array(20).fill(1)], [8, [8,8,4]], [16, [16,4]], [1000, [20]], [5000, [20]]]) {
       scanFixture={scanned:0,batches:[]};
       const hash='03'.repeat(32), ranges=[];
       const scanningLight={...light,

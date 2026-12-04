@@ -28,10 +28,12 @@ assert.deepEqual(received.input.blocks,['0102']);assert.equal(received.input.pri
 call('scan_ingest_batch',{...batch,blocks:[new Uint8Array(4000000).fill(0xaf)]});
 assert.equal(received.input.blocks[0].length,8000000);
 assert.equal(received.input.blocks[0],'af'.repeat(4000000));
+call('scan_ingest_batch',{...batch,blocks:Array.from({length:1000},(_,i)=>new Uint8Array([i&255]))});
+assert.equal(received.input.blocks.length,1000,'a batch carries up to 1000 blocks (#430)');
 const shared=new Uint8Array(new SharedArrayBuffer(1));
 const detached=new Uint8Array(1);structuredClone(detached.buffer,{transfer:[detached.buffer]});
 const accessor=[];Object.defineProperty(accessor,'0',{get(){throw Error('getter must not run');}});
-for(const blocks of [[],Array(17).fill(new Uint8Array(1)),Array(1),accessor,[shared],[detached],[new Uint8Array(4000001)],[new Uint8Array(2000001),new Uint8Array(2000000)]]) {
+for(const blocks of [[],Array(1001).fill(new Uint8Array(1)),Array(1),accessor,[shared],[detached],[new Uint8Array(4000001)],[new Uint8Array(2000001),new Uint8Array(2000000)]]) {
   const before=calls;assert.throws(()=>call('scan_ingest_batch',{...batch,blocks}),e=>/INVALID_ARGUMENT|RESOURCE_LIMIT/.test(e.message)&&e.commit==='none');assert.equal(calls,before);
 }
 for(const args of [{target:{...target,hash:new Uint8Array(31)}},{target:{...target,height:0xffffffff}},{target,blocks:[]},{get target(){throw Error('getter must not run');}}])assert.throws(()=>call('scan_plan',args),/INVALID_ARGUMENT/);

@@ -1,13 +1,14 @@
 import { delay, anySignal, releaseSignal } from '../abort.js';
 import { observationOptions } from '../options.js';
 import { ObserverBuffer } from '../observer-buffer.js';
-import type { ChainPoint, ErrorInfo, LightClient, ObservationOptions, Op, SyncStatus } from '../types.js';
+import type { ChainPoint, ErrorInfo, LightClient, ObservationOptions, Op, SyncStatus, TreeState } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
 import { operation } from '../clients/light-chain-reads.js';
 import { blockHash } from '../primitives.js';
 import type { attachWalletWorker } from './host.js';
 import { applyEnhancement, applyUnspentBatch } from './enhancement.js';
 import type { EnhancementRequest } from './session.js';
+import { SCAN_BATCH_BLOCKS } from './command-inputs.js';
 
 type Session = ReturnType<typeof attachWalletWorker>;
 const reverse = (hash: string) => hash.match(/../g)!.reverse().join('');
@@ -57,7 +58,7 @@ export class WalletSync {
     private readonly session: Session,
     private readonly light: LightClient | undefined,
     observation: ObservationOptions,
-    private readonly scanBatchSize = 16,
+    private readonly scanBatchSize = SCAN_BATCH_BLOCKS,
     private readonly privateEnhance?: PrivateEnhance,
   ) {
     if (!Number.isSafeInteger(scanBatchSize) || scanBatchSize < 1) throw invalidArgument();
@@ -222,7 +223,7 @@ export class WalletSync {
   async getSyncStatus(args: Op = {}): Promise<SyncStatus> {
     // Both reads are local. Equal revisions bind their projections to one database state.
     for (let attempt = 0; attempt < 3; attempt++) {
-      const scan = await this.session.scan.state(args);
+      const { progress, ...scan } = await this.session.scan.state(args);
       const pending = await this.session.enhancement.requests(args);
       if (scan.revision !== pending.revision) continue;
       const delayed = pending.requests.filter(
@@ -234,7 +235,12 @@ export class WalletSync {
         target: this.target,
         targetReached: this.reached,
         enhancement: { actionable: pending.requests.length - delayed, delayed },
-        workEstimate: null,
+        // The backend's own measure of scan work, in note commitments (#430).
+        workEstimate: progress ? Object.freeze({
+          completed: BigInt(progress.completed),
+          total: BigInt(progress.total),
+          scope: 'backend-sapling-orchard-only' as const,
+        }) : null,
         lastError: this.lastError,
       };
     }
@@ -417,7 +423,7 @@ export async function syncWallet(
   light: LightClient,
   target: ChainPoint,
   signal?: AbortSignal,
-  scanBatchSize = 16,
+  scanBatchSize = SCAN_BATCH_BLOCKS,
   polled?: PolledAddresses,
   privateEnhance?: PrivateEnhance,
 ) {
@@ -448,13 +454,41 @@ const blockLimit = () => failure('RESOURCE_LIMIT', 'sync', 'none',
   'A compact block exceeds the native scan budget for one block.', false, undefined, undefined, undefined,
   BATCH_LIMIT);
 
+/**
+ * The native runtime refuses a batch of more than 4096 note commitments, and a well-formed
+ * commitment takes at least 116 encoded bytes (a Sapling output's commitment, ephemeral key
+ * and ciphertext prefix; Orchard and Ironwood actions carry more). A batch within 4096 × 116
+ * bytes cannot overrun that budget, so batches end there instead of costing a rejected
+ * ingest (#430). A larger block still goes alone, up to {@link MAX_COMPACT_BLOCK}.
+ */
+const COMMITMENT_BYTES = 4096 * 116;
+
+interface Fetched { readonly prior: TreeState; readonly blocks: Uint8Array[] }
+
+/** Streams one batch from `start` to at most `last`, reading its predecessor's tree state alongside. */
+async function fetchBatch(light: LightClient, start: number, last: number, op: Op): Promise<Fetched> {
+  const prior = Promise.resolve(light.getTreeState({ height: start - 1, ...op }));
+  prior.catch(() => { }); // Awaited below, unless the stream fails first.
+  const blocks: Uint8Array[] = [];
+  let bytes = 0;
+  for await (const block of light.streamCompactBlocks({ fromHeight: start, toHeight: last, ...op })) {
+    if (block.point.height !== start + blocks.length) throw mismatch();
+    if (block.encoded.length > MAX_COMPACT_BLOCK) throw blockLimit();
+    if (blocks.length && bytes + block.encoded.length > COMMITMENT_BYTES) break;
+    blocks.push(block.encoded);
+    bytes += block.encoded.length;
+  }
+  if (!blocks.length) throw mismatch();
+  return { prior: await prior, blocks };
+}
+
 /** Private Enhance (#88): a PIR pass over the wallet's protected Ironwood work. */
 export type PrivateEnhance = (signal: AbortSignal | undefined) => Promise<unknown>;
 
 async function syncPass(session: Session, light: LightClient, target: ChainPoint,
   signal: AbortSignal | undefined, scanBatchSize: number, polled: PolledAddresses | undefined,
   privateEnhance?: PrivateEnhance) {
-  const batchSize = Math.min(scanBatchSize, 16); // Native/control-message ceiling remains authoritative.
+  const batchSize = Math.min(scanBatchSize, SCAN_BATCH_BLOCKS); // The native ceiling is authoritative.
   const op = signal === undefined ? {} : { signal };
   const pin = async () => {
     try {
@@ -492,66 +526,91 @@ async function syncPass(session: Session, light: LightClient, target: ChainPoint
   }
   if (fork && height === 0) throw recovery();
   const nativeTarget = { height: target.height, hash: reverse(target.hash) };
-  // Blocks per batch: halved when native rejects a batch over budget, regrown by one per batch.
+  // Blocks per batch: halved when native rejects a batch over budget, then regrown.
   let cap = batchSize;
-  for (; ;) {
-    const plan = await session.scan.plan({ target: nativeTarget, ...op });
-    const range = plan.ranges.find(range => range.start <= target.height);
-    if (!range) break;
-    const end = Math.min(range.endExclusive - 1, target.height, range.start + cap - 1);
-    const prior = await light.getTreeState({ height: range.start - 1, ...op });
-    if (range.priorState.hash !== null && prior.point.hash !== reverse(range.priorState.hash)) {
-      throw sourceChanged('batch predecessor');
-    }
-    const blocks: Uint8Array[] = [];
-    let bytes = 0;
-    for await (const block of light.streamCompactBlocks({ fromHeight: range.start, toHeight: end, ...op })) {
-      if (block.point.height !== range.start + blocks.length) throw mismatch();
-      if (block.encoded.length > MAX_COMPACT_BLOCK) throw blockLimit();
-      if (bytes + block.encoded.length > MAX_COMPACT_BLOCK) break;
-      blocks.push(block.encoded);
-      bytes += block.encoded.length;
-    }
-    if (!blocks.length) throw mismatch();
-    let batch = blocks;
-    try {
-      for (; ;) {
+  // The next batch, streamed while native scans the current one (#430).
+  let ahead: { start: number; controller: AbortController; signal: AbortSignal; batch: Promise<Fetched> } | undefined;
+  const settle = () => {
+    if (!ahead) return;
+    ahead.controller.abort();
+    releaseSignal(ahead.signal);
+    ahead = undefined;
+  };
+  try {
+    for (; ;) {
+      const plan = await session.scan.plan({ target: nativeTarget, ...op });
+      const range = plan.ranges.find(range => range.start <= target.height);
+      if (!range) break;
+      const last = Math.min(range.endExclusive - 1, target.height);
+      const end = Math.min(last, range.start + cap - 1);
+      let fetched: Fetched;
+      if (ahead?.start === range.start) {
+        const { batch, signal: prefetch } = ahead;
+        ahead = undefined;
         try {
-          await session.scan.ingest({
-            revision: plan.revision,
-            target: nativeTarget,
-            priorTreeState: prior.encoded,
-            blocks: batch,
-            ...op,
-          });
-          break;
-        } catch (error) {
-          // A budget rejection commits nothing: retry a smaller prefix, down to one block (#355).
-          // Busy blocks (testnet near 4683842 carries ~300 actions each) overrun the native
-          // per-batch commitment budget at 16 blocks, which once stopped sync for good.
-          if (!isZcashError(error) || error.code !== 'RESOURCE_LIMIT' || signal?.aborted
-            || session.completion?.(error)?.completion === 'unknown') throw error;
-          if (batch.length === 1) throw error.detail === BATCH_LIMIT ? blockLimit() : error;
-          batch = batch.slice(0, Math.ceil(batch.length / 2));
-          cap = batch.length;
+          fetched = await batch;
+        } finally {
+          releaseSignal(prefetch);
         }
+      } else {
+        settle(); // The plan moved elsewhere, or a rejected batch moved the start.
+        fetched = await fetchBatch(light, range.start, end, op);
       }
-      if (cap < batchSize) cap++;
-    } catch (error) {
-      if (isZcashError(error) && error.code === 'PROTOCOL_MISMATCH'
-        && session.completion?.(error)?.completion !== 'unknown' && !signal?.aborted) {
-        // Native continuity rejection alone is not proof of a reorg. Retry only
-        // when fresh source evidence demonstrates that a pinned point changed.
-        try {
-          await pin();
-          const currentPrior = await light.getTreeState({ height: range.start - 1, ...op });
-          if (currentPrior.point.hash !== prior.point.hash) throw sourceChanged('native batch predecessor');
-        } catch (checkError) {
-          if (checkError instanceof Error && changedSource.has(checkError)) throw checkError;
+      const prior = fetched.prior;
+      if (range.priorState.hash !== null && prior.point.hash !== reverse(range.priorState.hash)) {
+        throw sourceChanged('batch predecessor');
+      }
+      let batch = fetched.blocks.slice(0, end - range.start + 1);
+      const next = range.start + batch.length;
+      if (next <= last) {
+        const controller = new AbortController();
+        const prefetch = signal === undefined ? controller.signal : anySignal([signal, controller.signal]);
+        const pending = fetchBatch(light, next, Math.min(last, next + cap - 1), { signal: prefetch });
+        pending.catch(() => { }); // Surfaced if the batch is used; dropped with it otherwise.
+        ahead = { start: next, controller, signal: prefetch, batch: pending };
+      }
+      try {
+        for (; ;) {
+          try {
+            await session.scan.ingest({
+              revision: plan.revision,
+              target: nativeTarget,
+              priorTreeState: prior.encoded,
+              blocks: batch,
+              ...op,
+            });
+            break;
+          } catch (error) {
+            // A budget rejection commits nothing: retry a smaller prefix, down to one block (#355).
+            // Busy blocks (testnet near 4683842 carries ~300 actions each) overrun the native
+            // per-batch commitment budget at 16 blocks, which once stopped sync for good.
+            if (!isZcashError(error) || error.code !== 'RESOURCE_LIMIT' || signal?.aborted
+              || session.completion?.(error)?.completion === 'unknown') throw error;
+            if (batch.length === 1) throw error.detail === BATCH_LIMIT ? blockLimit() : error;
+            batch = batch.slice(0, Math.ceil(batch.length / 2));
+            cap = batch.length;
+          }
         }
+        // Regrow by an eighth: a few dozen batches from a handful of blocks back to the ceiling.
+        if (cap < batchSize) cap = Math.min(batchSize, cap + Math.max(1, cap >> 3));
+      } catch (error) {
+        if (isZcashError(error) && error.code === 'PROTOCOL_MISMATCH'
+          && session.completion?.(error)?.completion !== 'unknown' && !signal?.aborted) {
+          // Native continuity rejection alone is not proof of a reorg. Retry only
+          // when fresh source evidence demonstrates that a pinned point changed.
+          try {
+            await pin();
+            const currentPrior = await light.getTreeState({ height: range.start - 1, ...op });
+            if (currentPrior.point.hash !== prior.point.hash) throw sourceChanged('native batch predecessor');
+          } catch (checkError) {
+            if (checkError instanceof Error && changedSource.has(checkError)) throw checkError;
+          }
+        }
+        throw error;
       }
-      throw error;
     }
+  } finally {
+    settle();
   }
   // Protected Ironwood transactions are enhanced only over PIR; never through lightwalletd.
   // A PIR failure must not stop the rest of the sync: it is reported once the pass is done.

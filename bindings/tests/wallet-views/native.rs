@@ -2665,7 +2665,7 @@ fn persistent_scan_ingestion_plan_rollback_revision_and_reopen() {
                 b.hash = vec![0; 32];
                 bad["blocks"] = json!([hex::encode(b.encode_to_vec())]);
             }
-            6 => bad["blocks"] = json!(vec![hex::encode(block.encode_to_vec()); 17]),
+            6 => bad["blocks"] = json!(vec![hex::encode(block.encode_to_vec()); 1001]),
             7 => bad["priorTreeState"] = json!("00"),
             8 => {
                 let mut b = block.clone();

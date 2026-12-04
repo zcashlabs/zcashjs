@@ -301,7 +301,7 @@ test('finite sync follows native ranges in bounded batches and visits persistent
     },
     async getTransaction() { return null; },
   };
-  assert.equal((await syncWallet(session, light, target)).fullyScannedHeight, 20);
+  assert.equal((await syncWallet(session, light, target, undefined, 16)).fullyScannedHeight, 20);
   assert.deepEqual(batches, [16, 4]); assert.equal(applications, 1); assert.equal(pins, 2);
 });
 
@@ -765,4 +765,137 @@ test('a budget rejection with unknown completion is never replayed (#355)', asyn
   const f = budgetFixture({ completion: () => ({ completion: 'unknown' }) });
   await assert.rejects(syncWallet(f.session, f.light, f.target), { code: 'RESOURCE_LIMIT' });
   assert.equal(f.control.rejected, 1);
+});
+
+// #430: each batch is one synced commit, so 16-block batches bound durable sync speed.
+function batchFixture({ tip, size = () => 1, plan, ingest } = {}) {
+  const hash = '03'.repeat(32), target = { height: tip, hash };
+  const control = { scanned: 0, revision: 0, batches: [], streams: [], aborted: [], trees: [] };
+  const session = { scan: {
+    async state() { return { revision: String(control.revision), maxScannedHeight: control.scanned || null,
+      fullyScannedHeight: control.scanned || null }; },
+    async block({ height }) { return { revision: String(control.revision), point: height <= control.scanned ? { height, hash } : null }; },
+    async plan() {
+      const ranges = plan ? plan(control) : control.scanned === tip ? []
+        : [{ start: control.scanned + 1, endExclusive: tip + 1, priorState: { height: control.scanned, hash: null } }];
+      return { revision: String(control.revision), ranges };
+    },
+    async ingest(args) {
+      assert.equal(args.revision, String(control.revision));
+      const first = new DataView(args.blocks[0].buffer).getUint32(0);
+      await ingest?.(control, first, args.blocks.length);
+      control.batches.push([first, args.blocks.length]);
+      control.scanned = Math.max(control.scanned, first + args.blocks.length - 1); control.revision++;
+    },
+    async complete() { return { revision: String(++control.revision) }; },
+  }, enhancement: { async requests() { return { revision: String(control.revision), requests: [] }; } } };
+  const light = {
+    async getTip() { return target; },
+    async getTreeState({ height }) { control.trees.push(height); return { point: { height, hash }, encoded: new Uint8Array() }; },
+    async *streamCompactBlocks({ fromHeight, toHeight, signal }) {
+      control.streams.push([fromHeight, toHeight]);
+      try {
+        for (let height = fromHeight; height <= toHeight; height++) {
+          if (signal?.aborted) throw failure('ABORTED', 'sync', 'none', 'Aborted.');
+          const encoded = new Uint8Array(Math.max(4, size(height))); new DataView(encoded.buffer).setUint32(0, height);
+          yield { point: { height, hash }, encoded };
+          await new Promise(resolve => setImmediate(resolve));
+        }
+      } finally {
+        if (signal?.aborted) control.aborted.push(fromHeight);
+      }
+    },
+  };
+  return { control, session, light, target };
+}
+
+test('batches carry up to 1000 blocks by default and end before the commitment budget could (#430)', async () => {
+  const small = batchFixture({ tip: 2500 });
+  assert.equal((await syncWallet(small.session, small.light, small.target)).fullyScannedHeight, 2500);
+  assert.deepEqual(small.control.batches, [[1, 1000], [1001, 1000], [2001, 500]]);
+  // 4096 commitments take at least 4096 × 116 bytes, so 1000-byte blocks go 475 at a time.
+  const large = batchFixture({ tip: 1200, size: () => 1000 });
+  assert.equal((await syncWallet(large.session, large.light, large.target)).fullyScannedHeight, 1200);
+  assert.deepEqual(large.control.batches, [[1, 475], [476, 475], [951, 250]]);
+  // The runtime option still lowers the ceiling, and never raises it past native's.
+  const lowered = batchFixture({ tip: 40 });
+  await syncWallet(lowered.session, lowered.light, lowered.target, undefined, 16);
+  assert.deepEqual(lowered.control.batches.map(([, n]) => n), [16, 16, 8]);
+  const raised = batchFixture({ tip: 1500 });
+  await syncWallet(raised.session, raised.light, raised.target, undefined, 5000);
+  assert.deepEqual(raised.control.batches.map(([, n]) => n), [1000, 500]);
+});
+
+test('the next batch streams while native scans the current one (#430)', async () => {
+  const f = batchFixture({ tip: 48, ingest: async (control, first) => {
+    // Without pipelining the next stream starts only after this ingest returns: fail fast.
+    const next = first + 16;
+    if (next > 48) return;
+    for (let wait = 0; !control.streams.some(([from]) => from === next); wait++) {
+      if (wait > 200) throw new Error(`batch ${next} was not streamed during ingest`);
+      await new Promise(resolve => setTimeout(resolve, 1));
+    }
+  } });
+  assert.equal((await syncWallet(f.session, f.light, f.target, undefined, 16)).fullyScannedHeight, 48);
+  assert.deepEqual(f.control.batches, [[1, 16], [17, 16], [33, 16]]);
+  assert.deepEqual(f.control.streams, [[1, 16], [17, 32], [33, 48]], 'each batch is streamed once');
+  assert.deepEqual(f.control.trees.filter(height => height < 48), [0, 16, 32], 'one predecessor read per batch');
+});
+
+test('a streamed-ahead batch is dropped when the plan moves elsewhere (#430)', async () => {
+  // A found note reprioritizes: after the first batch native plans 41..50 before 17..40.
+  const f = batchFixture({ tip: 50, plan: control => {
+    const done = new Set(control.batches.map(([first]) => first));
+    if (!done.size) return [{ start: 1, endExclusive: 51, priorState: { hash: null } }];
+    if (!done.has(41)) return [{ start: 41, endExclusive: 51, priorState: { hash: null } }];
+    return control.batches.length >= 4 ? [] : [{ start: 17 + 16 * (control.batches.length - 2), endExclusive: 41, priorState: { hash: null } }];
+  } });
+  await syncWallet(f.session, f.light, f.target, undefined, 16);
+  assert.deepEqual(f.control.batches, [[1, 16], [41, 10], [17, 16], [33, 8]]);
+  assert.ok(f.control.aborted.includes(17), 'the stream for 17.. was cancelled, not left running');
+});
+
+test('a failed stream ahead surfaces only when its batch is used (#430)', async () => {
+  const f = batchFixture({ tip: 32 });
+  const stream = f.light.streamCompactBlocks;
+  f.light.streamCompactBlocks = args => {
+    if (args.fromHeight !== 17) return stream(args);
+    return (async function* () { throw failure('TRANSPORT_ERROR', 'sync', 'none', 'Lost.', true); })();
+  };
+  await assert.rejects(syncWallet(f.session, f.light, f.target, undefined, 16), { code: 'TRANSPORT_ERROR' });
+  assert.deepEqual(f.control.batches, [[1, 16]], 'the batch before it is committed');
+});
+
+test('sync status reports the backend work estimate in note commitments (#430)', async () => {
+  const { session, light } = recoveryFixture();
+  const state = session.scan.state;
+  let progress;
+  session.scan.state = async () => ({ ...await state(), ...(progress === undefined ? {} : { progress }) });
+  const owner = new WalletSync(session, light, { pollIntervalMs: 5, maxBufferedUpdates: 8 });
+  assert.equal((await owner.getSyncStatus()).workEstimate, null);
+  progress = null;
+  assert.equal((await owner.getSyncStatus()).workEstimate, null, 'none before the wallet knows a tip');
+  progress = { completed: 1200, total: 4800 };
+  const status = await owner.getSyncStatus();
+  assert.deepEqual(status.workEstimate, { completed: 1200n, total: 4800n, scope: 'backend-sapling-orchard-only' });
+  assert.equal(Object.hasOwn(status.scan, 'progress'), false, 'scan keeps its public shape');
+});
+
+test('a tree-state read that fails while its blocks stream is reported once, never unhandled (#430)', async () => {
+  const f = batchFixture({ tip: 32 });
+  f.light.getTreeState = async ({ height }) => {
+    if (height === 16) throw failure('TRANSPORT_ERROR', 'sync', 'none', 'Lost.', true);
+    return { point: { height, hash: '03'.repeat(32) }, encoded: new Uint8Array() };
+  };
+  const unhandled = [];
+  const record = error => unhandled.push(error);
+  process.on('unhandledRejection', record);
+  try {
+    await assert.rejects(syncWallet(f.session, f.light, f.target, undefined, 16), { code: 'TRANSPORT_ERROR' });
+    await new Promise(resolve => setTimeout(resolve, 20));
+  } finally {
+    process.off('unhandledRejection', record);
+  }
+  assert.deepEqual(unhandled, []);
+  assert.deepEqual(f.control.batches, [[1, 16]]);
 });
