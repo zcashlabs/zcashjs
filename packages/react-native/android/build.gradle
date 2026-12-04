@@ -7,9 +7,12 @@ buildscript {
 
 // The iOS-only builds (-native-ios, -native-voting-ios) ship no Android library and are
 // not autolinked on Android (react-native.config.js).
+// Named from package.json: every native package ships this file unchanged (#391).
 if (!file("src/main/jniLibs").exists()) {
-  throw new GradleException("${new groovy.json.JsonSlurper().parse(file("../package.json")).name} has no Android library: "
-    + "install @zcashlabs/zcash.js-native (or its -android build) for Android")
+  def packageName = new groovy.json.JsonSlurper().parse(file("../package.json")).name
+  def family = packageName.replaceFirst(/-(android|ios)$/, "")
+  throw new GradleException("${packageName} has no Android library: "
+    + "install ${family} with an Android build, or ${family}-android, for Android")
 }
 
 apply plugin: "com.android.library"

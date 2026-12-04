@@ -4,7 +4,7 @@ Shielded coin-holder voting for [`@zcashlabs/zcash.js`](https://github.com/zcash
 [`zcash_voting`](https://github.com/valargroup/zcash_voting) (draft ZIPs 1198, 1200 and 1244).
 
 **Platforms:** Node and browsers, with the voting engine compiled to WebAssembly
-(`@zcashlabs/zcash.js-voting/engine`, with `engine.wasm` shipped in this package), and React Native (iOS,
+(`@zcashlabs/zcash.js-voting/engine`, with `engine.wasm` in `@zcashlabs/zcash.js-voting-engine`), and React Native (iOS,
 Android) with `@zcashlabs/zcash.js-native-voting`, the voting build of the native core. Browsers need a bundler and cross-origin
 isolation. The developer guide's [voting chapter](https://zcashlabs.github.io/zcashjs/api/voting.html) covers
 setup on each platform.
@@ -15,12 +15,12 @@ this package with `fetch`.
 
 ## Install
 
-This package, the SDK and (on React Native) the native core share one version, install from the `next` tag,
-and pin each other's exact version:
+This package, the SDK, the engine (on Node and browsers) and the native core (on React Native) share one
+version, install from the `next` tag, and pin each other's exact version:
 
 ```sh
 # Node and browsers
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next
+npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next @zcashlabs/zcash.js-voting-engine@next
 # React Native
 npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native-voting@next @zcashlabs/zcash.js-voting@next
 ```
@@ -156,7 +156,7 @@ Errors carry a `code`:
 | `PROTOCOL_MISMATCH` | An unsupported config version, a malformed engine result, or (from `resolveAnchor`) a PIR fleet that is not Ironwood or serves a malformed or unsupported snapshot. |
 | `NETWORK_MISMATCH` | `options.network` is not the wallet's network; or, from `resolveAnchor`, the PIR fleet serves another network. |
 | `RUNTIME_UNAVAILABLE` | No voting engine: the wallet is not on one, it was built without voting, or `options.engine` is missing. From `createEngine`: no cross-origin isolation, an unbundled worker, a module that is not the voting engine, or an ABI mismatch. |
-| `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error (the message names the URL and status). |
+| `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error (the message names the URL and status). On both hosts: no `wasm` was given and `@zcashlabs/zcash.js-voting-engine` is not installed. |
 | `STORAGE_ERROR` | The voting database is encrypted with another key than the wallet's; from `createEngine` in a browser, the OPFS directory could not be opened. |
 | `STORAGE_BUSY` | The voting database is open in another owner. |
 | `RESOURCE_LIMIT` | Too many engine calls or runtimes open; retry later. |
@@ -191,12 +191,14 @@ export async function openOnNode(root: string, endpoint: string, config: string)
 }
 ```
 
-`createEngine` returns a promise on both hosts, and `close()` does too. The engine (`engine/engine.wasm`, about
-34 MB) ships in this package and is the default; `engine/build.json` records its SHA-256 and source revision. Pass
+`createEngine` returns a promise on both hosts, and `close()` does too. The engine (`engine.wasm`, about 34 MB)
+is in `@zcashlabs/zcash.js-voting-engine`, a package of its own so that React Native apps never install it, and
+is the default; without that package and without `wasm`, `createEngine` rejects with `ASSET_UNAVAILABLE`. Its
+`build.json` records the engine's SHA-256 and source revision. Pass
 `wasm` (a path, URL or bytes; in browsers also a `Response` or compiled `WebAssembly.Module`) to load it from
 elsewhere, for example a CDN; on Node, `wasm` must be a path, `file:` URL or bytes, and an `http(s)` URL fails
-with `INVALID_ARGUMENT`. The file is also exported as `@zcashlabs/zcash.js-voting/engine.wasm`, and
-`./package.json` is exported too. `./engine` has a `browser` condition, so `--conditions=browser` selects the
+with `INVALID_ARGUMENT`. The file is also exported as `@zcashlabs/zcash.js-voting-engine/engine.wasm`. This
+package exports `./package.json` too. `./engine` has a `browser` condition, so `--conditions=browser` selects the
 browser engine. `engine.start()` always returns a promise, rejecting with `CLOSED` or `WORKER_CRASHED` on a closed
 or failed engine. A `wasm` that is not WebAssembly at all rejects with the platform's `CompileError`.
 

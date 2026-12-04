@@ -1,54 +1,111 @@
-// Bundle the voting engine (wasm32-wasip1-threads) into packages/voting, so Node and
-// browser apps get it from npm instead of building bindings/. Runs as the voting
-// package's prepack, which fails rather than pack an engine that does not check out.
+// Assemble @zcashlabs/zcash.js-voting-engine (packages/voting-engine): the voting engine
+// (wasm32-wasip1-threads) that @zcashlabs/zcash.js-voting/engine loads on Node and in
+// browsers. It is a package of its own so that React Native apps, which install
+// @zcashlabs/zcash.js-voting but vote on the native core, never install the engine (#391).
 //
-//   node scripts/build-voting-package.js [VOTING_WASI_BUILD_OUTPUT]
+//   node scripts/build-voting-package.js            builds (or reuses from .cache/native) the engine
+//   node scripts/build-voting-package.js OUTPUT     takes an existing build-mobile output
+//   node scripts/build-voting-package.js --check    checks the assembled package: its prepack
 //
 // The engine is a `cargo xtask build-mobile --targets wasi --variant voting` output of the
-// committed bindings/, the same revision the SDK pins: the given output, or the one
-// buildVotingEngine() builds (or reuses from .cache/native). Its receipt is checked
-// (variant voting, that revision, engine.wasm's SHA-256) before engine/engine.wasm,
-// engine/build.json and the third-party notices are copied into the package.
+// committed bindings/, the same revision the SDK pins. Assembling checks its receipt
+// (variant voting, that revision, engine.wasm's SHA-256) and that every crate in its
+// dependency graph has license notices (checkMobileNotices), then writes engine.wasm,
+// build.json and the third-party notices into the package and checks the result. The
+// prepack only checks, so `npm pack` never runs cargo; outside the repository it checks
+// nothing, as the native packages' prepack does.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { buildVotingEngine, checkCompanionPackages, nativeSource, verifyMobileBuild } from './build-native-wallet.js';
+import { cpSync, existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildVotingEngine, checkCompanionPackages, checkMobileNotices, nativeSource, verifyMobileBuild } from './build-native-wallet.js';
 
 const root = resolve(import.meta.dirname, '..');
-const pkg = join(root, 'packages/voting');
+export const VOTING_ENGINE_PACKAGE = 'packages/voting-engine';
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const files = dir => readdirSync(dir, { recursive: true }).filter(name => statSync(join(dir, name)).isFile()).sort();
 
-function buildVotingPackage(given) {
-  checkCompanionPackages(root);
-  const { revision } = nativeSource({ requireClean: false });
-  const pin = join(root, 'dist/react-native/build.json');
+/** The committed bindings/ revision, which the SDK build (when there is one) must pin. */
+function revisionOf(base) {
+  checkCompanionPackages(base);
+  const { revision } = nativeSource({ root: base, requireClean: false });
+  const pin = join(base, 'dist/react-native/build.json');
   if (existsSync(pin)) {
     assert.equal(JSON.parse(readFileSync(pin, 'utf8')).nativeRevision, revision,
       'dist/react-native was built from a different bindings/ revision; rebuild the SDK');
   }
+  return revision;
+}
+
+/**
+ * Checks the assembled package: engine.wasm is the one build.json names (the voting build
+ * of the committed bindings/, by SHA-256 and length) and licenses/ is the repository's.
+ */
+export function checkVotingEnginePackage({ base = root } = {}) {
+  const revision = revisionOf(base);
+  const pkg = join(base, VOTING_ENGINE_PACKAGE);
+  const hint = 'assemble it with scripts/build-voting-package.js';
+  for (const name of ['engine.wasm', 'build.json']) assert.ok(existsSync(join(pkg, name)), `${VOTING_ENGINE_PACKAGE} has no ${name}; ${hint}`);
+  const build = JSON.parse(readFileSync(join(pkg, 'build.json'), 'utf8'));
+  assert.equal(build.nativeRevision, revision, `${VOTING_ENGINE_PACKAGE} holds an engine of another bindings/ revision; ${hint}`);
+  assert.equal(build.variant, 'voting', `${VOTING_ENGINE_PACKAGE}/build.json variant`);
+  const bytes = readFileSync(join(pkg, 'engine.wasm'));
+  assert.equal(build.engine?.file, 'engine.wasm', `${VOTING_ENGINE_PACKAGE}/build.json engine file`);
+  assert.equal(bytes.length, build.engine.bytes, `${VOTING_ENGINE_PACKAGE}/engine.wasm length`);
+  assert.equal(sha(bytes), build.engine.sha256, `${VOTING_ENGINE_PACKAGE}/engine.wasm checksum`);
+  assert.ok(existsSync(join(pkg, 'licenses')), `${VOTING_ENGINE_PACKAGE} has no licenses/; ${hint}`);
+  const notices = files(join(base, 'licenses'));
+  assert.deepEqual(files(join(pkg, 'licenses')), notices, `${VOTING_ENGINE_PACKAGE}/licenses must hold the repository's licenses/`);
+  for (const name of notices) {
+    assert.ok(readFileSync(join(pkg, 'licenses', name)).equals(readFileSync(join(base, 'licenses', name))),
+      `${VOTING_ENGINE_PACKAGE}/licenses/${name} differs from the repository's licenses/${name}`);
+  }
+  return { revision, ...build.engine };
+}
+
+/**
+ * Assembles the package from `output`, a build-mobile output (by default the one
+ * buildVotingEngine builds or reuses). `notices` checks the build's dependency graph
+ * against the license inventory (checkMobileNotices, which runs `cargo tree`).
+ */
+export function buildVotingPackage({ base = root, output: given, notices = checkMobileNotices } = {}) {
+  const revision = revisionOf(base);
   const output = given ? resolve(given) : dirname(dirname(buildVotingEngine()));
   const receipt = verifyMobileBuild(output, { revision, variant: 'voting' });
   assert.deepEqual(Object.keys(receipt.artifacts), ['wasi/engine.wasm'], 'expected a WASI-only voting engine build');
+  // buildVotingEngine checked its own build; a given output is checked here.
+  if (given) notices(nativeSource({ root: base, requireClean: false }), receipt, { voting: true, base });
 
   // Hash the bytes written, not the file verified a moment ago.
+  const pkg = join(base, VOTING_ENGINE_PACKAGE);
   const bytes = readFileSync(join(output, 'wasi/engine.wasm'));
-  const sha256 = createHash('sha256').update(bytes).digest('hex');
-  assert.equal(sha256, receipt.artifacts['wasi/engine.wasm'], `${output}: engine.wasm checksum`);
-  writeFileSync(join(pkg, 'engine/engine.wasm'), bytes);
-  writeFileSync(join(pkg, 'engine/build.json'), `${JSON.stringify({
+  assert.equal(sha(bytes), receipt.artifacts['wasi/engine.wasm'], `${output}: engine.wasm checksum`);
+  writeFileSync(join(pkg, 'engine.wasm'), bytes);
+  writeFileSync(join(pkg, 'build.json'), `${JSON.stringify({
     nativeRevision: revision,
     variant: 'voting',
-    engine: { file: 'engine.wasm', bytes: bytes.length, sha256 },
+    engine: { file: 'engine.wasm', bytes: bytes.length, sha256: sha(bytes) },
   }, null, 2)}\n`);
   rmSync(join(pkg, 'licenses'), { recursive: true, force: true });
-  cpSync(join(root, 'licenses'), join(pkg, 'licenses'), { recursive: true });
-  console.error(`voting engine ${revision.slice(0, 12)}: ${bytes.length} bytes`);
+  cpSync(join(base, 'licenses'), join(pkg, 'licenses'), { recursive: true });
+  const checked = checkVotingEnginePackage({ base });
+  console.error(`voting engine ${revision.slice(0, 12)}: ${bytes.length} bytes in ${relative(base, pkg)}`);
+  return checked;
 }
 
-try {
-  assert.ok(process.argv.length <= 3, 'usage: node scripts/build-voting-package.js [VOTING_WASI_BUILD_OUTPUT]');
-  buildVotingPackage(process.argv[2]);
-} catch (error) {
-  console.error(`@zcashlabs/zcash.js-voting cannot be packed: ${error.message}`);
-  process.exitCode = 1;
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const args = process.argv.slice(2);
+    assert.ok(args.length <= 1, 'usage: node scripts/build-voting-package.js [VOTING_WASI_BUILD_OUTPUT | --check]');
+    if (args[0] === '--check') {
+      const { revision, bytes } = checkVotingEnginePackage();
+      console.error(`@zcashlabs/zcash.js-voting-engine: packing the voting engine of bindings/ ${revision} (${bytes} bytes)`);
+    } else {
+      buildVotingPackage({ output: args[0] });
+    }
+  } catch (error) {
+    console.error(`@zcashlabs/zcash.js-voting-engine cannot be packed: ${String(error?.message ?? error).split('\n')[0]}`);
+    process.exitCode = 1;
+  }
 }

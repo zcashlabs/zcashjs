@@ -49,6 +49,29 @@ export function nativePackage(variant = 'wallet', platform = 'all') {
 /** Every native package; the first, packages/react-native, holds the sources. */
 export const NATIVE_PACKAGES = VARIANTS.flatMap(variant => Object.keys(PLATFORM_SETS).map(platform => nativePackage(variant, platform)));
 
+// What each package's README says about itself (#391): every other package's README is
+// packages/react-native's with these lines for its own name, build and platforms.
+const README_BUILDS = { wallet: 'the wallet build', voting: 'the voting build (wallets plus voting, for `@zcashlabs/zcash.js-voting`)' };
+const README_PLATFORMS = { all: 'Android and iOS', android: 'Android only', ios: 'iOS only' };
+const README_CORES = { all: 'an iOS XCFramework and Android libraries for `arm64-v8a` and `x86_64`',
+  android: 'Android libraries for `arm64-v8a` and `x86_64`', ios: 'an iOS XCFramework' };
+const readmeLines = ({ variant, platform, name }) => [
+  `This is \`${name}\`, ${README_BUILDS[variant]} for ${README_PLATFORMS[platform]}.`,
+  `It holds the prebuilt Rust core (${README_CORES[platform]})`,
+  `"plugins": ["${name}"]`,
+  `import { noBackupDirectory } from '${name}';`,
+];
+
+/** A native package's README.md: packages/react-native's (`text`), naming `target` instead. */
+export function nativeReadme(text, target) {
+  const lines = readmeLines(target);
+  for (const [index, line] of readmeLines(NATIVE_PACKAGES[0]).entries()) {
+    assert.equal(text.split(line).length, 2, `packages/react-native/README.md must hold \`${line}\` once, for the other packages' copies`);
+    text = text.replace(line, () => lines[index]);
+  }
+  return text;
+}
+
 const files = (dir, base = dir) => readdirSync(dir).flatMap(name => {
   const path = join(dir, name);
   return statSync(path).isDirectory() ? files(path, base) : [relative(base, path)];
@@ -421,13 +444,21 @@ export function checkNotices(base, pkg, label = pkg) {
  * Checks one native package (see the table above). `require` lists the platforms it must
  * ship (default: all of its own); `unstripped` accepts unstripped libraries, which only
  * scripts/build-react-native-package.js --no-strip asks for: the prepack guard never does.
+ * `package` is where the package is, when not in `base` (build-react-native-package.js
+ * --out); `base` is the checkout it is checked against.
  */
-export function checkReactNativePackage({ base = root, variant = 'wallet', platform = 'all', require, unstripped = false } = {}) {
+export function checkReactNativePackage({ base = root, variant = 'wallet', platform = 'all', require, unstripped = false,
+  package: at } = {}) {
   const target = nativePackage(variant, platform);
-  const { dir } = target;
-  const pkg = join(base, dir);
+  const pkg = at === undefined ? join(base, target.dir) : resolve(at);
+  // Messages name the package by its directory in the checkout, or by where it is.
+  const dir = pkg === join(base, target.dir) ? target.dir : pkg;
   const hint = `build it with scripts/build-react-native-package.js${variant === 'wallet' ? '' : ` --variant ${variant}`}`;
   checkCompanionPackages(base);
+  if (pkg !== join(base, target.dir)) {
+    assert.ok(readFileSync(join(pkg, 'package.json')).equals(readFileSync(join(base, target.dir, 'package.json'))),
+      `${dir}/package.json differs from ${target.dir}/package.json; ${hint}`);
+  }
   assert.ok(existsSync(join(pkg, 'native-build.json')), `${dir} has no native-build.json; ${hint}`);
   const receipt = JSON.parse(readFileSync(join(pkg, 'native-build.json'), 'utf8'));
   assert.equal(receipt.format, 'zakura-native-build/1', `${dir} receipt format`);
@@ -502,16 +533,20 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
   for (const path of unstripped ? [] : expected.keys()) {
     if (path.endsWith('.so')) assert.notEqual(elfUnstripped(join(pkg, path)), true, `${dir}/${path} is not stripped; ${hint}`);
   }
-  if (dir !== NATIVE_PACKAGES[0].dir) {
+  const source = join(base, NATIVE_PACKAGES[0].dir);
+  if (pkg !== source) {
     // Every other package is packages/react-native's code: every file as it has it now.
-    const source = join(base, NATIVE_PACKAGES[0].dir);
     // A package for one platform: only the files its `files` name (no other platform's glue).
     const sources = packageSources(source, JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).files);
     assert.deepEqual(packageSources(pkg), sources, `${dir} does not hold packages/react-native's files; ${hint}`);
     for (const path of sources) {
-      assert.ok(readFileSync(join(pkg, path)).equals(readFileSync(join(source, path))),
-        `${dir}/${path} differs from packages/react-native/${path}; ${hint}`);
+      // The README names the package it is in (#391); every other file is the same.
+      const expected = path === 'README.md' ? Buffer.from(nativeReadme(readFileSync(join(source, path), 'utf8'), target))
+        : readFileSync(join(source, path));
+      assert.ok(readFileSync(join(pkg, path)).equals(expected), `${dir}/${path} differs from packages/react-native/${path}; ${hint}`);
     }
+  } else {
+    nativeReadme(readFileSync(join(pkg, 'README.md'), 'utf8'), target);
   }
   return { ...receipt, variant, platform };
 }
@@ -527,7 +562,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const { values: { variant, platform } } = parseArgs({ options: { variant: { type: 'string', default: 'wallet' },
       platform: { type: 'string', default: 'all' } } });
     ({ name } = nativePackage(variant, platform));
-    const { revision, targets } = checkReactNativePackage({ variant, platform });
+    // npm runs the prepack in the package being packed: that package, even when
+    // build-react-native-package.js --out wrote it outside packages/ (#391).
+    const here = join(process.cwd(), 'package.json');
+    const own = existsSync(here) && JSON.parse(readFileSync(here, 'utf8')).name === name;
+    const { revision, targets } = checkReactNativePackage({ variant, platform, ...(own ? { package: process.cwd() } : {}) });
     console.error(`${name}: packing the ${variant} build of bindings/ ${revision} (${targets.join(' + ')})`);
   } catch (error) {
     console.error(`${name} cannot be packed: ${oneLine(error)}`);

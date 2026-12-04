@@ -19,7 +19,10 @@ export interface BrowserVotingEngine extends EngineHost {
 export type VotingEngine = NodeVotingEngine | BrowserVotingEngine;
 
 export interface NodeEngineOptions {
-  /** The engine module, as a path, `file:` URL or bytes. Defaults to the `engine/engine.wasm` this package ships. */
+  /**
+   * The engine module, as a path, `file:` URL or bytes. Defaults to the `engine.wasm` of the installed
+   * `@zcashlabs/zcash.js-voting-engine`.
+   */
   wasm?: string | URL | Uint8Array | ArrayBuffer;
   /** The directory the engine sees as `/`; wallet and voting paths are absolute paths inside it. */
   root: string;
@@ -28,8 +31,8 @@ export interface NodeEngineOptions {
 
 export interface BrowserEngineOptions {
   /**
-   * The engine module. Defaults to the `engine/engine.wasm` this package ships, which bundlers that
-   * resolve `new URL(…, import.meta.url)` emit as an asset; pass a URL to serve it yourself.
+   * The engine module. Defaults to the `engine.wasm` of the installed `@zcashlabs/zcash.js-voting-engine`,
+   * which bundlers that resolve `new URL(…, import.meta.url)` emit as an asset; pass a URL to serve it yourself.
    */
   wasm?: string | URL | Response | Uint8Array | ArrayBuffer | WebAssembly.Module;
   /** The OPFS directory the engine sees as `/` (default `zcash-voting`). */

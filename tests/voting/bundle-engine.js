@@ -39,15 +39,18 @@ const bundlers = {
   },
 };
 
-/** A temporary app with the voting package and the SDK installed. Remove it when done. */
+/** A temporary app with the voting package, its engine package and the SDK installed. Remove it when done. */
 export function engineConsumer() {
   const consumer = mkdtempSync(join(tmpdir(), 'voting-engine-consumer-'));
   const scope = join(consumer, 'node_modules/@zcashlabs');
   mkdirSync(scope, { recursive: true });
   const voting = join(scope, 'zcash.js-voting');
   cpSync(join(repository, 'packages/voting'), voting, { recursive: true });
-  // A packed package always has its engine; a checkout gets it at prepack. A stand-in module will do.
-  if (!existsSync(join(voting, 'engine/engine.wasm'))) writeFileSync(join(voting, 'engine/engine.wasm'), Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
+  const engine = join(scope, 'zcash.js-voting-engine');
+  cpSync(join(repository, 'packages/voting-engine'), engine, { recursive: true });
+  // A packed engine package always has its engine; a checkout gets it from
+  // scripts/build-voting-package.js. A stand-in module will do.
+  if (!existsSync(join(engine, 'engine.wasm'))) writeFileSync(join(engine, 'engine.wasm'), Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
   symlinkSync(repository, join(scope, 'zcash.js'), 'dir');
   writeFileSync(join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   return consumer;

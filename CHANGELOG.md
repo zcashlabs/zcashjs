@@ -26,6 +26,15 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
   now refuses one that embeds or references it.
 
 ### Voting (`@zcashlabs/zcash.js-voting`)
+- The engine (`engine.wasm`, about 34 MB) moves to a new package,
+  `@zcashlabs/zcash.js-voting-engine`, so React Native apps, which vote on the native core,
+  no longer install it (#391). On Node and in browsers, install it beside
+  `@zcashlabs/zcash.js-voting`: `createEngine` loads it by default, and without it (and
+  without `wasm`) rejects with `ASSET_UNAVAILABLE`. The file is now exported as
+  `@zcashlabs/zcash.js-voting-engine/engine.wasm`, its URL as `wasm`, replacing
+  `@zcashlabs/zcash.js-voting/engine.wasm`. The engine package's `license` field names every
+  license its third-party code carries; `@zcashlabs/zcash.js-voting` is MIT only, and both
+  declare the SDK's `engines`.
 - The bundled engine (`engine/engine.wasm`) is also exported as
   `@zcashlabs/zcash.js-voting/engine.wasm`, and the package carries the third-party license
   notices. `npm pack` checks the engine build's receipt (voting variant, committed

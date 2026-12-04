@@ -9,7 +9,8 @@ const book = join(root, 'docs/api');
 const summary = await readFile(join(book, 'SUMMARY.md'), 'utf8');
 const pages = [...summary.matchAll(/^- \[.+?\]\(([^)]+\.md)\)$/gm)].map(match => join(book, match[1]));
 // Package READMEs outside the guide whose examples are checked too.
-pages.push(join(root, 'packages/voting/README.md'), join(root, 'packages/sapling-params/README.md'));
+pages.push(join(root, 'packages/voting/README.md'), join(root, 'packages/voting-engine/README.md'),
+  join(root, 'packages/sapling-params/README.md'));
 const temporary = await mkdtemp(join(tmpdir(), 'zcash-guide-'));
 try {
   const files = [];
@@ -32,6 +33,7 @@ try {
       '@zcashlabs/zcash.js/testing': [resolve(root, 'src/testing.ts')],
       '@zcashlabs/zcash.js-voting': [resolve(root, 'packages/voting/index.d.ts')],
       '@zcashlabs/zcash.js-voting/engine': [resolve(root, 'packages/voting/engine/index.d.ts')],
+      '@zcashlabs/zcash.js-voting-engine': [resolve(root, 'packages/voting-engine/index.d.ts')],
       '@zcashlabs/zcash.js-sapling-params': [resolve(root, 'packages/sapling-params/index.d.ts')],
       '@zcashlabs/zcash.js-native': [resolve(root, 'packages/react-native/index.d.ts')] },
   });

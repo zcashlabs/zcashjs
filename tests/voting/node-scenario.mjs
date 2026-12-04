@@ -36,9 +36,11 @@ const fetchStub = async url => {
 const sdk = await import('../../dist/src/index.js');
 const { createVoting } = await import('../../packages/voting/index.js');
 const { createEngine } = await import('../../packages/voting/engine/node.js');
+// The engine @zcashlabs/zcash.js-voting-engine ships, as its index.js locates it (#391).
+const { wasm } = await import('../../packages/voting-engine/index.js');
 const root = mkdtempSync(join(tmpdir(), 'zcash-node-voting-'));
 const outside = mkdtempSync(join(tmpdir(), 'zcash-node-voting-outside-'));
-const engine = await createEngine({ root });
+const engine = await createEngine({ wasm, root });
 const results = {};
 try {
   const wallet = await sdk.createWalletClient('http://127.0.0.1:1', {
@@ -84,7 +86,7 @@ try {
   } finally { await wallet.close(); }
   // A second engine is a second owner: its wallet opens in its own root (#103).
   const root2 = mkdtempSync(join(tmpdir(), 'zcash-node-voting-2-'));
-  const engine2 = await createEngine({ root: root2 });
+  const engine2 = await createEngine({ wasm, root: root2 });
   try {
     const other = await sdk.createWalletClient('http://127.0.0.1:1', {
       network: 'testnet', runtime: { engine: engine2 }, storage: { kind: 'native-filesystem', path: '/second' },

@@ -6,13 +6,16 @@
     "tag": "next",
     "registry": "https://registry.npmjs.org/"
   },
-  "description": "Shielded coin-holder voting for @zcashlabs/zcash.js, over Valar Group's zcash_voting (React Native, Node and browsers).",
+  "description": "Shielded coin-holder voting for @zcashlabs/zcash.js, over Valar Group's zcash_voting (React Native, Node and browsers). On Node and in browsers its engine is @zcashlabs/zcash.js-voting-engine.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/zcashlabs/zcashjs.git",
     "directory": "packages/voting"
   },
   "license": "MIT",
+  "engines": {
+    "node": ">=22.3.0"
+  },
   "type": "module",
   "main": "index.js",
   "types": "index.d.ts",
@@ -23,6 +26,7 @@
     "README.md",
     "engine/abi.js",
     "engine/failure.js",
+    "engine/packaged.js",
     "engine/wasi.js",
     "engine/node.js",
     "engine/thread.js",
@@ -32,19 +36,14 @@
     "engine/browser-wasi.js",
     "engine/browser-fs.js",
     "engine/browser-host.js",
-    "engine/browser-thread.js",
-    "engine/engine.wasm",
-    "engine/build.json",
-    "licenses"
+    "engine/browser-thread.js"
   ],
-  "scripts": {
-    "prepack": "node ../../scripts/build-voting-package.js"
-  },
   "peerDependencies": {
     "@zcashlabs/zcash.js": "1.0.0-rc.2",
     "@zcashlabs/zcash.js-native-voting": "1.0.0-rc.2",
     "@zcashlabs/zcash.js-native-voting-android": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-native-voting-ios": "1.0.0-rc.2"
+    "@zcashlabs/zcash.js-native-voting-ios": "1.0.0-rc.2",
+    "@zcashlabs/zcash.js-voting-engine": "1.0.0-rc.2"
   },
   "exports": {
     ".": {
@@ -58,7 +57,6 @@
       "node": "./engine/node.js",
       "default": "./engine/browser.js"
     },
-    "./engine.wasm": "./engine/engine.wasm",
     "./package.json": "./package.json"
   },
   "peerDependenciesMeta": {
@@ -69,6 +67,9 @@
       "optional": true
     },
     "@zcashlabs/zcash.js-native-voting-ios": {
+      "optional": true
+    },
+    "@zcashlabs/zcash.js-voting-engine": {
       "optional": true
     }
   }

@@ -18,8 +18,8 @@ The packages share one version, install from the `next` tag, and pin each other'
 exact version. Install them together:
 
 ```sh
-# Node and browsers
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next
+# Node and browsers: the voting engine is a package of its own
+npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next @zcashlabs/zcash.js-voting-engine@next
 # React Native also needs a voting build of the native core
 npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native-voting@next @zcashlabs/zcash.js-voting@next
 ```
@@ -32,7 +32,7 @@ one native package per platform, never two.
 
 | Platform | Engine | Notes |
 | --- | --- | --- |
-| Node | `engine.wasm` (the voting engine for `wasm32-wasip1-threads`) in worker threads | Shipped in the package |
+| Node | `engine.wasm` (the voting engine for `wasm32-wasip1-threads`) in worker threads | In `@zcashlabs/zcash.js-voting-engine` |
 | Browsers | The same `engine.wasm` in dedicated workers, files in OPFS | Needs a bundler and cross-origin isolation |
 | React Native | `@zcashlabs/zcash.js-native-voting` (or `-native-voting-android`, `-native-voting-ios`), the voting build of the native library | See [React Native](#react-native) |
 
@@ -42,9 +42,11 @@ whose paths are inside the engine's own file system.
 
 ## Start the engine on Node
 
-`engine.wasm` (about 34 MB) ships in `@zcashlabs/zcash.js-voting` as `engine/engine.wasm`,
-and `createEngine` loads it by default. The package's `engine/build.json` records its
-SHA-256 and the `bindings/` revision it was built from.
+`engine.wasm` (about 34 MB) ships in `@zcashlabs/zcash.js-voting-engine`, and
+`createEngine` loads it from there by default. It is a package of its own so that React
+Native apps, which install `@zcashlabs/zcash.js-voting` but vote on the native core, never
+install it. Its `build.json` records the engine's SHA-256 and the `bindings/` revision it
+was built from.
 
 ```ts
 import { createWalletClient } from '@zcashlabs/zcash.js';
@@ -67,9 +69,10 @@ export async function openOnNode(endpoint: string, key: Uint8Array, config: stri
 
 `createEngine` returns a promise on Node and in browsers; await it. `root` must be an
 existing directory. The optional `wasm` loads the engine from elsewhere: a path, a `file:`
-URL, a `Uint8Array` or an `ArrayBuffer`. The bundled file is also exported as
-`@zcashlabs/zcash.js-voting/engine.wasm`, for example
-`fileURLToPath(import.meta.resolve('@zcashlabs/zcash.js-voting/engine.wasm'))`.
+URL, a `Uint8Array` or an `ArrayBuffer`. The engine package exports the file's URL as
+`wasm` (`import { wasm } from '@zcashlabs/zcash.js-voting-engine'`) and the file itself as
+`@zcashlabs/zcash.js-voting-engine/engine.wasm`. Without that package and without `wasm`,
+`createEngine` rejects with `ASSET_UNAVAILABLE`.
 Bad options reject with `INVALID_ARGUMENT`, including an `http(s)` URL as `wasm` (Node
 loads the engine from a path, a `file:` URL or bytes). `maximumPages` (and in browsers
 `initialPages`) are checked before the module is compiled; `maximumPages` is capped at
@@ -101,11 +104,13 @@ The browser engine needs:
   the bundler requirement. Without a bundler, the bare `engine-host` import does not
   resolve. The package's `./engine` export has a `browser` condition, so a tool run with
   `--conditions=browser` gets the browser engine.
-- **The engine module as an asset.** By default the engine loads the `engine.wasm` it
-  ships through `new URL('./engine.wasm', import.meta.url)`, which webpack 5 and Vite emit
+- **The engine module as an asset.** By default the engine imports
+  `@zcashlabs/zcash.js-voting-engine`, which locates its `engine.wasm` with
+  `new URL('./engine.wasm', import.meta.url)`, which webpack 5 and Vite emit
   as an asset. To serve it yourself, pass `wasm`: a URL, a `Response`, bytes or a compiled
-  `WebAssembly.Module`. The file is exported as `@zcashlabs/zcash.js-voting/engine.wasm`;
-  with Vite you can `import wasm from '@zcashlabs/zcash.js-voting/engine.wasm?url'`.
+  `WebAssembly.Module`. The file is exported as `@zcashlabs/zcash.js-voting-engine/engine.wasm`;
+  with Vite you can `import wasm from '@zcashlabs/zcash.js-voting-engine/engine.wasm?url'`. The bundler
+  still resolves the engine package's import, so install it either way.
 - **Cross-origin isolation.** Engine threads share WebAssembly memory, which needs
   `SharedArrayBuffer`. Serve the page with `Cross-Origin-Opener-Policy: same-origin` and
   `Cross-Origin-Embedder-Policy: require-corp` (or `credentialless`). Without it,
@@ -138,8 +143,9 @@ one; wallet and voting databases are intact and reopen.
 - `RUNTIME_UNAVAILABLE`: no cross-origin isolation in a browser, a worker script that did
   not load (an unbundled engine), a `wasm` that is a WebAssembly module but not the
   voting engine, or an engine with another ABI version.
-- `ASSET_UNAVAILABLE` (browsers): fetching `wasm` failed or returned an HTTP error; the message
-  names the URL and status.
+- `ASSET_UNAVAILABLE`: in browsers, fetching `wasm` failed or returned an HTTP error (the
+  message names the URL and status); on both hosts, no `wasm` was given and
+  `@zcashlabs/zcash.js-voting-engine` is not installed.
 - `STORAGE_ERROR`: the OPFS directory could not be opened.
 - `WORKER_CRASHED`: an engine thread crashed during startup.
 
@@ -803,7 +809,7 @@ Failures are `Error`s with a `code`:
 | `PROTOCOL_MISMATCH` | A config version this build does not support, or a malformed engine result. From `resolveAnchor`: a PIR fleet that does not serve Ironwood, serves a malformed snapshot, an unsupported dataset version or no valid layout, or a tree state for another height. |
 | `NETWORK_MISMATCH` | `options.network` is not the wallet's network; or, from `resolveAnchor`, the PIR fleet serves another network. |
 | `RUNTIME_UNAVAILABLE` | The wallet does not run on a voting engine, the engine was built without voting, or `options.engine` is missing on Node or in a browser. From `createEngine`: no cross-origin isolation, an unbundled worker, a module that is not the voting engine, or an ABI mismatch. |
-| `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error; the message names the URL and status. |
+| `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error; the message names the URL and status. On both hosts: no `wasm` was given and `@zcashlabs/zcash.js-voting-engine` is not installed. |
 | `ABORTED` | A `signal` aborted the call. |
 | `CLOSED` | Voting, the wallet or the engine was closed, including a call that reached the voting database after its wallet closed it. |
 | `NOT_ELIGIBLE` | From `setupBundles`: the account has no spendable notes at the snapshot, or not enough to reach the minimum voting weight. (`eligibility` resolves `{ eligible: false }` instead.) |
