@@ -73,8 +73,9 @@ const bundle = await rolldown({
       : id === '\0abort-api' ? (rnAbortApi
         ? `export { AbortController } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/abort-api/AbortController.js'))};
 export { AbortSignal_public as AbortSignal } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/abort-api/AbortSignal.js'))};
-export { default as Event } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/events/Event.js'))};`
-        : "export { AbortController, AbortSignal } from 'abort-controller/dist/abort-controller.mjs'; export const Event = undefined;")
+export { default as Event } from ${JSON.stringify(join(rnAbortApi, 'webapis/dom/events/Event.js'))};
+export const processShim = true;`
+        : "export { AbortController, AbortSignal } from 'abort-controller/dist/abort-controller.mjs'; export const Event = undefined; export const processShim = false;")
       // What react-native-url-polyfill reads from React Native (Android values).
       : id === '\0react-native' ? "export const Platform = { OS: 'android', Version: 34 }; export const NativeModules = {};"
         : undefined,
@@ -123,6 +124,10 @@ try {
   assert.deepEqual(results.leaked, [], 'the SDK installs no globals beyond TextDecoder/TextEncoder (#343)');
   assert.equal(results.abortApi, rnAbortApi ? 'react-native' : 'abort-controller');
   assert.equal(results.abortAnyCalls, 0);
+  assert.equal(results.processShim, rnAbortApi ? '18.0.0' : null);
+  for (const [label, latency] of Object.entries(results.latency)) {
+    assert.equal(latency.flat, true, `${label}: ms per call as calls accumulate (#341): ${JSON.stringify(latency)}`);
+  }
   // Only the last fake view (6 bytes at offset 2 of 8) is whole and in bounds.
   assert.deepEqual(results.fakeViews, [...Array(8).fill('INVALID_ARGUMENT'), 'called']);
   writeFileSync(join(out, 'results.json'), JSON.stringify(results, null, 2));

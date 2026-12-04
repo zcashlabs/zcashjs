@@ -1,4 +1,4 @@
-import { admitSignal, delay, schedule as timeout, anySignal } from '../abort.js';
+import { admitSignal, delay, schedule as timeout } from '../abort.js';
 import { observationOptions, recoveryPolicy } from '../options.js';
 import { ObserverBuffer } from '../observer-buffer.js';
 import type { PaymentState, AccountId } from '../types.js';
@@ -29,7 +29,7 @@ import type {
 import type { openWalletRuntime } from '../runtime/wallet.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
 import { snapshot } from '../clients/owned-plumbing.js';
-import { operation } from '../clients/light-chain-reads.js';
+import { composedOperation, operation } from '../clients/light-chain-reads.js';
 import { networkBinding } from '../network.js';
 import { PaymentSource, isPendingObservation } from './payment-source.js';
 import { WalletProposals } from './proposals.js';
@@ -145,10 +145,11 @@ export class WalletPayments {
     signal: AbortSignal | undefined,
     work: (signal: AbortSignal) => Promise<T>,
     recovery = false,
+    also: readonly AbortSignal[] = [],
   ): Promise<T> {
     admitSignal(signal);
     this.check(recovery);
-    const pending = operation(anySignal(signal ? [signal, this.stopped.signal] : [this.stopped.signal]));
+    const pending = composedOperation([...(signal ? [signal] : []), ...also, this.stopped.signal]);
     let release: () => void;
     try {
       pending.check();
@@ -635,7 +636,7 @@ export class WalletPayments {
     const controller = new AbortController();
     let running: Promise<void> | undefined;
     const run = () => this.run(
-      anySignal([input.signal ?? new AbortController().signal, controller.signal]),
+      input.signal,
       async (signal) => {
         let revision: string | undefined;
         try {
@@ -667,6 +668,8 @@ export class WalletPayments {
           buffer.end();
         }
       },
+      false,
+      [controller.signal],
     );
     return {
       [Symbol.asyncIterator]() {
@@ -699,7 +702,7 @@ export class WalletPayments {
     if (input.timeoutMs !== undefined) positive(input.timeoutMs);
     const caller = operation(input.signal),
       timer = new AbortController(),
-      dependent = operation(anySignal([caller.signal, timer.signal, this.stopped.signal]));
+      dependent = composedOperation([caller.signal, timer.signal, this.stopped.signal]);
     const stop = input.timeoutMs === undefined ? () => { } : timeout(() => timer.abort(), input.timeoutMs);
     let iterator: AsyncIterableIterator<PaymentState> | undefined,
       last: PaymentState | undefined;
@@ -843,7 +846,7 @@ export class WalletPayments {
       lastError: ErrorInfo | null = null;
     if (this.policy.mode !== 'online') return { observed, lastError };
     const timer = new AbortController();
-    const pending = operation(anySignal([signal, timer.signal]));
+    const pending = composedOperation([signal, timer.signal]);
     const stop = timeout(() => timer.abort(), this.policy.timeoutMs);
     try {
       for await (const row of this.recoveryRows(captured, signal, pending.signal)) {

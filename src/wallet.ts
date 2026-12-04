@@ -1,4 +1,4 @@
-import { admitSignal, anySignal } from './abort.js';
+import { admitSignal } from './abort.js';
 import { addressInput, broadcastInput } from './clients/request-inputs.js';
 import { confirmationsPolicy, observationOptions, pirOptions, recoveryPolicy } from './options.js';
 import { runEnhancePass, runPirTask, runReceiverRound } from './wallet/pir.js';
@@ -23,7 +23,7 @@ import { nativeTransport, reactNative } from './runtime/platform.js';
 import { networkBinding } from './network.js';
 import { createLightClient, lightClientBinding } from './light.js';
 import { publicClientBinding } from './public.js';
-import { operation } from './clients/light-chain-reads.js';
+import { composedOperation, operation } from './clients/light-chain-reads.js';
 import { snapshot, dataField } from './clients/owned-plumbing.js';
 import { failure, invalidArgument, isZcashError } from './errors.js';
 import { walletAccounts } from './wallet/accounts.js';
@@ -287,8 +287,7 @@ export async function createWalletClient(
           const original = defaults && args === undefined ? {} : args;
           const owned = callInput(original as A);
           admitSignal(owned.signal);
-          work = operation(anySignal(owned.signal ? [owned.signal, stopped.signal] : [stopped.signal]),
-            undefined, callAborted);
+          work = composedOperation(owned.signal ? [owned.signal, stopped.signal] : [stopped.signal], callAborted);
           work.check();
           if (active.size >= runtime.maxQueuedJobs) {
             throw failure(
@@ -431,7 +430,7 @@ export async function createWalletClient(
             try {
               if (!iterator) {
                 admitSignal(owned.signal);
-                pending = operation(anySignal(owned.signal ? [owned.signal, stopped.signal] : [stopped.signal]));
+                pending = composedOperation(owned.signal ? [owned.signal, stopped.signal] : [stopped.signal]);
                 pending.check();
                 iterator = syncOwner.watchSync({ signal: pending.signal });
               }

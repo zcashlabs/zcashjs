@@ -16,7 +16,7 @@ export interface NativeTransport {
 
 const host = globalThis as {
   navigator?: { product?: string };
-  process?: { versions?: { node?: string } };
+  process?: { versions?: { node?: string }; getBuiltinModule?: unknown };
   __zakuraNative?: NativeTransport;
 };
 
@@ -24,6 +24,12 @@ export const platformName: PlatformName = host.navigator?.product === 'ReactNati
   ? 'react-native'
   : typeof host.process?.versions?.node === 'string' ? 'node' : 'browser';
 export const reactNative = platformName === 'react-native';
+/**
+ * Node, with its builtin modules reachable synchronously. React Native apps often install a
+ * `process` shim that sets `versions.node` (the `process` package, node-libs-react-native), so
+ * `versions.node` alone does not mean Node: React Native is ruled out first (#342).
+ */
+export const nodeBuiltins = platformName === 'node' && typeof host.process?.getBuiltinModule === 'function';
 
 export function nativeTransport(): NativeTransport {
   const transport = host.__zakuraNative;

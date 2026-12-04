@@ -1,4 +1,4 @@
-import { signalAborted, admitSignal, waitFor, anySignal } from '../abort.js';
+import { signalAborted, admitSignal, waitFor, anySignal, releaseSignal } from '../abort.js';
 import type {
   BlockSelector,
   Network,
@@ -77,6 +77,7 @@ export function operation(signal: AbortSignal | undefined, release: () => void =
     if (closed) return;
     closed = true;
     dependent?.removeEventListener('abort', cancel);
+    releaseSignal(dependent);
     controller.abort();
     release();
   }
@@ -103,6 +104,16 @@ export function operation(signal: AbortSignal | undefined, release: () => void =
       return waitFor(value, interruption.signal, abortError);
     },
   };
+}
+
+/**
+ * {@link operation} over `anySignal(signals)`, which it releases when it closes: the
+ * composed signal stops following long-lived sources (a wallet's lifetime signal, a
+ * caller's) as soon as the work settles, not when it is garbage collected (#341).
+ */
+export function composedOperation(signals: readonly AbortSignal[], abortError: () => ZcashError = aborted) {
+  const composed = anySignal(signals);
+  return operation(composed, () => releaseSignal(composed), abortError);
 }
 
 /** Internal composition only. Caller supplies the accepted initialized lightwire instance. */

@@ -4,6 +4,7 @@
 // wallet's lifetime signal, so the SDK must not use it (#301).
 import './hermes-environment.mjs';
 import { installRnAbortApi } from './rn-abort-api.mjs';
+import { latencyCheck } from './latency-check.mjs';
 
 installRnAbortApi(process.env.ZAKURA_RN_ABORT_API);
 const check = (ok, label) => { if (!ok) throw Error(label); };
@@ -26,6 +27,9 @@ try {
     // symbol) wrapped in a Proxy, are admitted (#216).
     const caller = new AbortController();
     check((await wallet.accounts.list({ signal: new Proxy(caller.signal, {}) })).length === 0, 'Proxy signal admitted');
+    // Latency per call stays flat as calls accumulate on the wallet's and a long-lived
+    // caller's signal, with no forced GC (#341).
+    results.latency = await latencyCheck(() => wallet.accounts.list({ signal: caller.signal }));
     const calls = 3000;
     const perCall = {};
     for (const [label, args] of [['bare', undefined], ['callerSignal', { signal: caller.signal }]]) {

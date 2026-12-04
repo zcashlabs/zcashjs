@@ -1,4 +1,4 @@
-import { admitSignal, signalAborted as nativeAborted, anySignal } from '../abort.js';
+import { admitSignal, signalAborted as nativeAborted, anySignal, releaseSignal } from '../abort.js';
 import type { CustomLightTransport, LightClient, Op, NonEmpty } from '../types.js';
 import { txId } from '../primitives.js';
 import { ownBytes, copyRecord } from './owned-plumbing.js';
@@ -174,6 +174,7 @@ async function read<T>(
         );
   } finally {
     dependent?.removeEventListener('abort', cancel);
+    releaseSignal(dependent);
     controller.abort();
     check();
   }

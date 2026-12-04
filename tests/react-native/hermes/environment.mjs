@@ -4,7 +4,7 @@
 // up to 0.86 the abort-controller polyfill,
 //   polyfillGlobal('AbortController', () => require('abort-controller/dist/abort-controller').AbortController);
 // from 0.87 its own src/private/webapis/dom/abort-api.
-import { AbortController, AbortSignal, Event } from 'zakura-test:abort-api';
+import { AbortController, AbortSignal, Event, processShim } from 'zakura-test:abort-api';
 import { URL, URLSearchParams } from 'zakura-test:rn-url';
 
 const print = (...args) => globalThis.__hostPrint(args.map(String).join(' '));
@@ -13,6 +13,10 @@ globalThis.console = {
   assert: (condition, ...args) => { if (!condition) print('Assertion failed:', ...args); },
 };
 globalThis.navigator = { product: 'ReactNative' };
+// Many apps install a `process` shim that sets versions.node (the `process` package,
+// node-libs-react-native). The React Native 0.87+ lane runs everything with one, the
+// earlier lane without: neither may make the SDK treat React Native as Node (#342).
+if (processShim) globalThis.process = { versions: { node: '18.0.0' }, env: {} };
 // Metro's prelude defines `global` (React Native's own modules, such as the abort-api, use it).
 if (typeof globalThis.global === 'undefined') globalThis.global = globalThis;
 if (typeof globalThis.queueMicrotask !== 'function') globalThis.queueMicrotask = callback => Promise.resolve().then(callback);

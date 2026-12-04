@@ -27,12 +27,14 @@ import type { WalletCommand, WalletReply } from './worker.js';
 import { walletErrorCodes, mnemonicCommand, clearMnemonic } from './worker.js';
 import type { MnemonicAccountInput, NativeCreatedAccount, NativeSignerAuthorization } from './session.js';
 import { addListener, removeListener } from '../abort.js';
+import { platformName } from '../runtime/platform.js';
 
 const aborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted')!.get!;
 const add = addListener,
   remove = removeListener;
 const signalOf = Object.getOwnPropertyDescriptor(AbortController.prototype, 'signal')!.get!;
-const node = typeof (globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node === 'string';
+// Never React Native, whatever `process` shim the app installs (#342).
+const node = platformName === 'node';
 const abortError = () => failure('ABORTED', 'runtime', 'none', 'Wallet operation aborted.');
 const closedError = () => failure('CLOSED', 'runtime', 'none', 'Wallet is closed.');
 const crashedError = () => failure('WORKER_CRASHED', 'runtime', 'reopen', 'Wallet worker failed.');

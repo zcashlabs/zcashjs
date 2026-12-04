@@ -4,7 +4,7 @@
 import { failure, isZcashError } from '../errors.js';
 import type { FetchLike, FetchLikeResponse, ReceiverRecovery } from '../types.js';
 import { selectFetch, bodyReader } from '../clients/body.js';
-import { anySignal } from '../abort.js';
+import { anySignal, releaseSignal } from '../abort.js';
 import { hex } from '../hash.js';
 import type { EnhanceAccept, PirAnswer, PirRequest, PirStep, ReceiverBegin, ReceiverOutcome } from './commands.js';
 
@@ -34,11 +34,12 @@ async function perform(
   // alive, so a lone stalled request would end the process instead of timing out.
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), timeoutMs);
+  const signal = anySignal([step, deadline.signal, ...(caller ? [caller] : [])]);
   try {
-    return await performWithin(fetchImpl, request, caller,
-      anySignal([step, deadline.signal, ...(caller ? [caller] : [])]));
+    return await performWithin(fetchImpl, request, caller, signal);
   } finally {
     clearTimeout(timer);
+    releaseSignal(signal);
   }
 }
 

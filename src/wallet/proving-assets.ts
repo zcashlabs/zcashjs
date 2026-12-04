@@ -1,8 +1,7 @@
 import type { AssetRequirement, LocalProvingOptions } from '../types.js';
 import { snapshot, ownBytes } from '../clients/owned-plumbing.js';
 import { errorMessage, failure, invalidArgument, isZcashError } from '../errors.js';
-import { operation } from '../clients/light-chain-reads.js';
-import { anySignal } from '../abort.js';
+import { composedOperation, operation } from '../clients/light-chain-reads.js';
 import { sha256Hex } from '../hash.js';
 const fail = (code: 'ASSET_UNAVAILABLE' | 'ASSET_INTEGRITY' | 'RESOURCE_LIMIT') => failure(
   code,
@@ -218,7 +217,7 @@ export class ProvingAssets {
 
   private async loadSapling(signal?: AbortSignal): Promise<{ spend: Uint8Array; output: Uint8Array }> {
     const caller = operation(signal),
-      pending = operation(anySignal([caller.signal, this.abort.signal]));
+      pending = composedOperation([caller.signal, this.abort.signal]);
     try {
       this.check();
       pending.check();
