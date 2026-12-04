@@ -429,13 +429,15 @@ try {
         const closedWithWallet = session.open === null && mobileWallet.current === null;
         statuses.length = 0;
         AppState.emit('active');
-        await until(() => statuses.length > 0, 'resume');
+        // Progress statuses ('… proposals cast', 'Proving…') can come first: wait for the run's own outcome.
+        const settled = () => statuses.filter(text => !text.endsWith(' proposals cast') && !text.startsWith('Proving'));
+        await until(() => settled().length > 0, 'resume');
         // The resume derived the round's hotkey (deriveHotkey) and cached it, keyed by wallet, account and round.
         const joined = rounds.find(r => r.roundId === ROUND_ID);
         const hotkey = SecureStore.items.get(`voting-hotkey.main.${joined?.accountId}.${ROUND_ID}`);
         results.voting = { openOffline, voteOffline, sharedWallet, hotkeyClass: keyClass(hotkey?.options),
           hotkeyBytes: hotkey ? hotkey.value.length / 2 : 0, mnemonicPrompts: SecureStore.prompts - prompts,
-          remembered: !!joined && joined.voteEndTime === round.vote_end_time, ballotStatus, closedWithWallet, resumed: statuses.at(-1),
+          remembered: !!joined && joined.voteEndTime === round.vote_end_time, ballotStatus, closedWithWallet, resumed: settled().at(-1),
           reopenedShared: session.open?.wallet === mobileWallet.current,
           storageBusy: states.filter(state => state.code === 'STORAGE_BUSY').length };
       } finally {
