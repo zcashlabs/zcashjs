@@ -1,7 +1,12 @@
 //! Allocation-free framing checks run before prost. Limits are codec policy, not consensus,
 //! except the decode budget, which is derived from consensus so every valid block fits.
 pub const MAX_MESSAGE: usize = 4 * 1024 * 1024;
-pub const MAX_FIELD: usize = 1024 * 1024;
+/// A string field (addresses, tree states, server text).
+pub const MAX_STRING: usize = 1024 * 1024;
+/// A byte field. The largest is a whole transaction (`RawTransaction.data`), which consensus
+/// caps at the block size since Sapling (`MAX_TX_SIZE_AFTER_SAPLING`), so every valid
+/// transaction can be fetched and sent (#429). The 4 MiB message limit still bounds the total.
+pub const MAX_BYTES: usize = MAX_BLOCK_BYTES;
 /// Request DTOs only: no block ever passes through the JSON entry points.
 pub const MAX_DTO_ITEMS: usize = 8192;
 pub const MAX_DEPTH: usize = 16;
@@ -149,10 +154,13 @@ fn walk(
             2 => {
                 let n = usize::try_from(varint(b, p)?).map_err(|_| "length overflow")?;
                 // A nested message is bounded by the message limit and the decode budget: one
-                // transaction may fill a 2 MB block, so its compact form can exceed MAX_FIELD.
-                let nested =
-                    f.is_some_and(|f| !is_scalar(f.kind) && !matches!(f.kind, "bytes" | "string"));
-                if n > MAX_FIELD && !nested {
+                // transaction may fill a 2 MB block, so its compact form can exceed MAX_BYTES.
+                let limit = match f.map(|f| f.kind) {
+                    Some("string") => MAX_STRING,
+                    Some(k) if !is_scalar(k) && k != "bytes" => MAX_MESSAGE,
+                    _ => MAX_BYTES,
+                };
+                if n > limit {
                     return err();
                 }
                 let part = take(b, p, n)?;
@@ -217,7 +225,7 @@ pub fn json(text: &str, name: &str) -> Result<(), String> {
     for c in text.bytes() {
         if quoted {
             len += 1;
-            if len > MAX_FIELD * 2 + 1 {
+            if len > MAX_BYTES * 2 + 1 {
                 return Err("DTO string limit".into());
             }
             if escaped {
@@ -275,7 +283,13 @@ fn record(value: &serde_json::Value, name: &str) -> Result<(), String> {
 fn field(v: &serde_json::Value, k: &str) -> Result<(), String> {
     if k == "bytes" || k == "string" {
         let s = v.as_str().ok_or("expected DTO string")?;
-        if s.len() > MAX_FIELD * if k == "bytes" { 2 } else { 1 } {
+        if s.len()
+            > if k == "bytes" {
+                MAX_BYTES * 2
+            } else {
+                MAX_STRING
+            }
+        {
             return Err("DTO field limit".into());
         }
         Ok(())
