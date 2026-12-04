@@ -19,6 +19,10 @@ use zcash_client_backend::{
 // Hex JSON is private transport, not an additional compact-block encoding.
 const MAX_BLOCK_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INPUT_BYTES: usize = 2 * MAX_BLOCK_BYTES + 140000;
+/// Note commitments (Sapling outputs, Orchard and Ironwood actions) one batch may carry.
+const MAX_BATCH_COMMITMENTS: usize = 4096;
+/// A batch over a count, byte or commitment budget; reported as RESOURCE_LIMIT (#355).
+const BATCH_LIMIT: &str = "SCAN_BATCH_LIMIT";
 
 fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
     super::DOMAIN.with(|domain| {
@@ -58,13 +62,17 @@ fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
         let expected=string(v,"revision")?;
         if !active.scan_plan.as_ref().is_some_and(|(revision,point)|revision==expected && point==target) {return Err("STALE_REVISION".into());}
         let raw=v.get("blocks").and_then(Value::as_array).ok_or(Failure::from("INVALID_ARGUMENT"))?;
-        if raw.is_empty() || raw.len()>16 {return Err("RESOURCE_LIMIT".into());}
+        // Batch budgets reject before any write with their own tag, so the host can retry a
+        // smaller batch (#355). One block always fits: consensus caps a block at 2 MB, and every
+        // shielded output or action takes far over 488 bytes of it, so a block holds < 4096.
+        if raw.is_empty() {return Err("RESOURCE_LIMIT".into());}
+        if raw.len()>16 {return Err(BATCH_LIMIT.into());}
         let mut bytes=0usize;
         let mut blocks=Vec::with_capacity(raw.len());
         for encoded in raw {
             let encoded=encoded.as_str().ok_or(Failure::from("INVALID_ARGUMENT"))?;
             bytes=bytes.checked_add(encoded.len()).ok_or(Failure::from("RESOURCE_LIMIT"))?;
-            if bytes>2*MAX_BLOCK_BYTES {return Err("RESOURCE_LIMIT".into());}
+            if bytes>2*MAX_BLOCK_BYTES {return Err(BATCH_LIMIT.into());}
             let raw=hex::decode(encoded).map_err(|_|Failure::from("INVALID_ARGUMENT"))?;
             let block=CompactBlock::decode(raw.as_slice()).map_err(|_|Failure::from("INVALID_ARGUMENT"))?;
             if hex::encode(raw)!=encoded || !block.header.is_empty()
@@ -73,7 +81,7 @@ fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
             blocks.push(block);
         }
         let commitments:usize=blocks.iter().flat_map(|b|&b.vtx).map(|t|t.outputs.len()+t.actions.len()+t.ironwood_actions.len()).sum();
-        if commitments>4096 {return Err("RESOURCE_LIMIT".into());}
+        if commitments>MAX_BATCH_COMMITMENTS {return Err(BATCH_LIMIT.into());}
         let first=blocks[0].height as u32;
         let last=blocks.last().unwrap();
         if first==0 || last.height>u64::from(target_height)

@@ -1,0 +1,12 @@
+# The voting build (npm run setup:voting, or CI's -native-voting tarball): the offline checks,
+# then the voting screen, which appears once @zcashlabs/zcash.js-voting has loaded. The
+# rounds it lists need the network and are not checked here.
+appId: com.zcashlabs.zcashjs.example
+---
+- runFlow: offline.yaml
+- scrollUntilVisible:
+    element:
+      id: "voting"
+    direction: DOWN
+    timeout: 30000
+- assertVisible: "Voting"

@@ -6,8 +6,10 @@ and 1244): eligibility at a snapshot, delegation, ballots and the round driver. 
 runs inside the wallet's own engine and uses the wallet database that engine already owns.
 Delegation is signed by the wallet's key authority, so no spending key leaves the engine.
 
-The engine opens no connections. The package makes every request the engine needs (vote
-chain, helpers, vote-tree sync, PIR) with `fetch`, on the JavaScript thread.
+On React Native the engine performs the requests the round driver needs (vote chain,
+helpers, vote-tree sync, PIR) itself, off the JavaScript thread. On Node and in browsers,
+and on React Native when you pass your own `fetch`, the package performs them with
+`fetch`, passing request and response bodies as bytes.
 
 The package is an experimental prerelease. The full package README is in the
 [repository](https://github.com/zcashlabs/zcashjs/blob/main/packages/voting/README.md).
@@ -207,8 +209,10 @@ export async function openVoting(wallet: WalletClient) {
 - `network` must be the wallet's network: a wallet on another network (a custom wallet
   network is never `mainnet`) rejects with `NETWORK_MISMATCH`.
 - `walletId` scopes this wallet's voting state within the database.
-- `fetch` replaces the global `fetch` for every request. `signal` cancels only
-  `createVoting`'s own config fetches; later calls take their own signal.
+- `fetch` replaces the global `fetch` for every request. On React Native, passing it also
+  sends the round driver's requests through it, on the JavaScript thread, instead of the
+  engine's own HTTP client. `signal` cancels only `createVoting`'s own config fetches;
+  later calls take their own signal.
 - `maxConcurrentRequests` (1 to 256, default 16) is how many of the round driver's
   requests `advance` performs at once. See [The round driver](#the-round-driver).
 
@@ -299,9 +303,21 @@ hotkey made on a rerun (after an app restart, say) loses the round's vote.
   the operating system's credential store on desktops.
   Delete it once the round has ended and `advance` reports `no_work_left` or
   `round_closed`.
+- **Never take a missing hotkey for a new round.** A read that finds nothing is not proof
+  that nothing was stored. On Android, expo-secure-store resolves `null` for an item it
+  can no longer decrypt (`readJSONEncodedItem` in `SecureStoreModule.kt`, versions 14.2
+  and 58.0): its Keystore key is gone or was replaced (the item is deleted then), or it
+  was permanently invalidated. Every item of one keychain service shares that key, so
+  they are all lost at once. Before making a hotkey for a round, ask the engine whether
+  the round is already bound to one: `advance(roundId)` without `hotkeySecret` drives only
+  the work that needs no hotkey, and its report's `plan.hotkey_bound` is `true` once a
+  delegation has gone past being prepared, or a vote or share exists. A bound round's
+  hotkey is lost: report that to the voter, and never make another for the round, since
+  the weight stays delegated to the lost one. Keep the round's other state; a share pass
+  (`trackShares`) needs no hotkey.
 
 ```ts
-import type { Voting } from '@zcashlabs/zcash.js-voting';
+import type { RoundReport, Voting } from '@zcashlabs/zcash.js-voting';
 
 /** The app's secure storage (expo-secure-store on React Native, the OS keychain on Node). */
 export interface SecretStore {
@@ -313,7 +329,19 @@ const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padSt
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16));
 const loading = new Map<string, Promise<Uint8Array>>();
 
-/** The wallet's hotkey for the round: the stored one, or a new one, stored before it is returned. */
+/**
+ * Whether the round already holds delegation, vote or share state for a hotkey. A run without
+ * one drives only what needs none; a finalized round is not driven (no plan) and takes nothing more.
+ */
+export async function hotkeyBound(voting: Voting, roundId: string) {
+  const { quiescence, plan } = await voting.advance(roundId) as RoundReport & { plan?: { hotkey_bound: boolean } };
+  return plan ? plan.hotkey_bound : quiescence.kind !== 'round_closed';
+}
+
+/**
+ * The wallet's hotkey for the round: the stored one, or a new one, stored before it is returned.
+ * Rejects with code `HOTKEY_LOST` when nothing is stored but the round is bound to a hotkey.
+ */
 export function hotkeyFor(voting: Voting, store: SecretStore, walletId: string, roundId: string) {
   const key = `voting-hotkey.${walletId}.${roundId}`;
   let hotkey = loading.get(key);           // two callers at once must not make two hotkeys
@@ -321,6 +349,10 @@ export function hotkeyFor(voting: Voting, store: SecretStore, walletId: string, 
     hotkey = (async () => {
       const stored = await store.get(key);
       if (stored) return fromHex(stored);
+      // null: never stored, or (Android) stored but no longer readable. Only the engine can tell.
+      if (await hotkeyBound(voting, roundId)) {
+        throw Object.assign(Error('The hotkey for this round is lost: its vote cannot be completed'), { code: 'HOTKEY_LOST' });
+      }
       const { secret } = await voting.generateHotkey();
       await store.set(key, toHex(secret)); // persisted before any call can use it
       return secret;
@@ -411,11 +443,18 @@ with the round's `status` and, in `unmet`, what the driver would otherwise have 
 for. A finalized or failed round is not driven at all.
 
 The driver runs on a thread of its own, not on the wallet's: `sync`, balances and sends
-go on while it proves. It reads the wallet through read-only connections. Its network
-requests go through your `fetch`, up to `maxConcurrentRequests` at once (default 16).
-Each request is answered as soon as it settles, before its own deadline. Lower the limit
-only if the network can't take that many parallel requests: the driver sends a vote's
-helper shares in parallel, and a share answered after its deadline is retried.
+go on while it proves. It reads the wallet through read-only connections. It makes up to
+`maxConcurrentRequests` network requests at once (default 16). Each request is answered
+as soon as it settles, before its own deadline. Lower the limit only if the network
+can't take that many parallel requests: the driver sends a vote's helper shares in
+parallel, and a share answered after its deadline is retried.
+
+On React Native the engine performs these requests itself, over HTTP/1.1 or HTTP/2 with
+Mozilla's root certificates, the same set the native gRPC transport uses. Their bodies
+(a PIR query is about 1.6 MB, a response up to 8 MiB) never reach the JavaScript thread,
+and `advance` wakes only when the driver reports progress or ends. With your own `fetch`,
+or on Node and in browsers, the package performs each request with `fetch`, and the
+bodies cross between the engine and JavaScript as bytes.
 
 The driver judges the round's phase by the system clock. `nowSeconds` (Unix seconds)
 replaces that clock for one run, for tests that drive a round through its phases; omit
@@ -429,28 +468,36 @@ import type { Voting } from '@zcashlabs/zcash.js-voting';
 export function advanceUntilStopped(voting: Voting, roundId: string, hotkeySecret: Uint8Array) {
   const controller = new AbortController();
   const run = voting.advance(roundId, { hotkeySecret, signal: controller.signal });
-  return { run, stop: () => controller.abort() }; // run rejects with ABORTED once the driver has stopped
+  return { run, stop: () => controller.abort() }; // run rejects with ABORTED at once
 }
 ```
 
-Stopping cancels the driver in the engine:
+Stopping cancels the driver in the engine, and `advance` rejects with `ABORTED` at once,
+even in the middle of a proof:
 
-- Requests in flight are aborted through their `fetch` signal, and the driver never
-  sends another.
+- Requests in flight are aborted (through their `fetch` signal, or by the engine on
+  React Native), and the driver never sends another.
 - The driver stops at its next checkpoint: between proofs, between steps, and in any
-  wait. A proof already running is not interrupted. It completes first, and its result
-  is kept for the next run.
-- So `advance` rejects within moments when the driver is between proofs or waiting on
-  the network. During a proof, it rejects when that proof ends. zcash_voting's own
-  timings on a desktop are up to about 8 s for a delegation proof and about 6.5 s for a
-  vote proof. A phone is likely several times slower.
+  wait. A proof already running can't be interrupted (`zcash_voting` has no way to stop
+  the prover). The engine lets it finish on its own thread and saves it, and the driver
+  stops after that. `advance` doesn't wait for this.
+- The next `advance()` on the same voting instance continues from that proof instead of
+  proving it again. If the proof is still running when that call starts, the call waits
+  for it to be saved first.
+- A proof the driver starts after the stop is discarded, not saved. (In a combined
+  delegation-and-vote step, a vote proof can start right after the delegation proof,
+  before the driver sees the stop.)
+- If the process ends before a proof is saved (the OS suspends or kills the app), that
+  proof is lost and the next run proves it again. Everything saved before it is safe.
 
-Closing the wallet while a run is in progress cancels the driver the same way, and
-`wallet.close()` waits for the driver to stop.
+Closing the wallet while a run is in progress cancels the driver the same way.
+`wallet.close()` waits for the driver to stop, including any proof in progress: the
+engine writes the encrypted voting database only while the wallet's keys are loaded.
 
 `voting.close()` stops every running `advance()`; those calls reject with `CLOSED`. It
-waits for every call in flight to end, so for a run that is proving, until the proof
-ends. Then it closes the voting database. Calls still
+waits for every call in flight to end (a stopped `advance()` ends at once), then closes
+the voting database. It doesn't wait for a proof in progress. The engine keeps the
+database open until that proof is saved, then closes it. Calls still
 waiting (on a round fetch, say) when it runs, and later calls, reject with `CLOSED`.
 Calling `close()` again returns the first call's promise. Closing the wallet closes its
 voting database too; `voting.close()` after that (or after the engine closed) still
@@ -608,17 +655,32 @@ resent. Make sure one runs in the last hours before the end.
 On React Native:
 
 - **Foreground.** Listen to `AppState`. On `active`, run the resume loop and start the
-  share timer for each round that needs it. On `background`, abort both: `advance()`
-  rejects with `ABORTED` once the driver has stopped, and the next resume continues
-  from the last saved step.
-- **Leaving the foreground mid-proof.** The OS suspends the app within seconds (iOS) or
-  may stop it later (Android). On iOS, `UIApplication.beginBackgroundTask` buys about 30
-  seconds to abort. That is not enough to finish a run, and maybe not enough for the
-  driver to stop: it stops once the proof in progress ends, which can take longer than
-  that on a slow phone (see [The round driver](#the-round-driver)). Durable state is safe
-  either way. On Android, a foreground service with a visible notification keeps the
-  process running while a long vote is proved, if the app wants voting to continue in
-  the background. Otherwise ask the voter to keep the app open until the vote is cast.
+  share timer for each round that needs it. On any other state, abort both, `inactive`
+  included: iOS reports `inactive` just before it moves the app to the background.
+  `advance()` rejects with `ABORTED` at once, and the next resume continues from the last
+  saved step.
+- **Don't start a proof on the way out.** The driver checks for a stop before each
+  proof, so aborting on `inactive` keeps it from starting a proof that the OS would cut
+  off. Don't call `advance()` (or `resume()`) unless `AppState.currentState` is
+  `active`, and not from a background task (see below).
+- **Leaving the foreground mid-proof.** Aborting doesn't wait for the proof in progress:
+  it finishes on the engine's own thread and is saved if the process keeps running long
+  enough. The OS suspends the app within seconds (iOS) or may stop it later (Android).
+  On iOS, `UIApplication.beginBackgroundTask` buys about 30 seconds, and
+  `UIApplication.backgroundTimeRemaining` says how much is left. Both need a small native
+  module; React Native doesn't expose them. If the app has one, start a background task
+  when it aborts, so the proof has time to finish. A stopped run reports no more
+  progress, so end the task after the time a proof takes on that device, or from the
+  task's expiration handler. If the proof doesn't finish, it is proved again on the next
+  resume. Durable state is safe either way.
+- **Gate long runs on time.** Before starting `advance()` where the app may not stay in
+  the foreground (a reminder notification that opens it, say), check that the time left
+  covers a proof on the device: a delegation proof per bundle, then a vote proof per
+  bundle and proposal ([Proof cost](#proof-cost); measure on the phones you support, since
+  phone timings aren't published here). Otherwise ask the voter to keep the app open
+  until the vote is cast. On Android, a foreground service with a visible notification
+  keeps the process running while a long vote is proved, if the app wants voting to
+  continue in the background.
 - **Shares while backgrounded.** Schedule a background task: `BGTaskScheduler`
   (`BGAppRefreshTask`) on iOS and `WorkManager` periodic work on Android, for example
   through Expo's `expo-background-task`. The system picks when it runs (on Android at
@@ -637,7 +699,7 @@ resuming rounds on start and foreground, progress, share passes, cancellation an
 errors. The UI calls `vote` from a ballot screen and shows `status`.
 
 ```ts
-import { createLightClient, createWalletClient, isZcashError } from '@zcashlabs/zcash.js';
+import { createLightClient, createWalletClient, isZcashError, nativeProving } from '@zcashlabs/zcash.js';
 import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
 import { createVoting, isVotingError } from '@zcashlabs/zcash.js-voting';
 import type { Choice, RoundEvent, RoundReport, Voting } from '@zcashlabs/zcash.js-voting';
@@ -657,6 +719,8 @@ const WALLET_ID = 'main';
 const secure = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16));
+/** A run's report with the plan it read (absent for a finalized round, which is not driven). */
+type Planned = RoundReport & { plan?: { hotkey_bound: boolean } };
 
 export class VotingSession {
   private foreground = new AbortController();
@@ -668,13 +732,14 @@ export class VotingSession {
   static async open(endpoint: string, directory: string, storageKey: Uint8Array, status: (text: string) => void) {
     const wallet = await createWalletClient(endpoint, {
       network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: storageKey },
+      proving: nativeProving({ directory: `${directory}/zcash-params` }),
     });
     const light = await createLightClient(endpoint, { network: 'testnet' });
     const voting = await createVoting(wallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID });
     const session = new VotingSession(wallet, light, voting, status);
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') void session.resume();
-      else session.foreground.abort(); // runs stop; the next resume continues from the last saved step
+      else session.foreground.abort(); // runs stop at once; the next resume continues from the last saved step
     });
     session.close = async () => { subscription.remove(); session.foreground.abort(); await voting.close(); await wallet.close(); };
     void session.resume();
@@ -690,6 +755,12 @@ export class VotingSession {
       hotkey = (async () => {
         const stored = await SecureStore.getItemAsync(key);
         if (stored) return fromHex(stored);
+        // null: never stored, or (Android) stored but no longer readable. A round already bound to a hotkey
+        // cannot use a new one: its weight stays delegated to the lost one.
+        const { quiescence, plan } = await this.voting.advance(roundId) as Planned; // no hotkey: drives only what needs none
+        if (plan ? plan.hotkey_bound : quiescence.kind !== 'round_closed') {
+          throw Object.assign(Error('The hotkey for this round is lost'), { code: 'HOTKEY_LOST' });
+        }
         const { secret } = await this.voting.generateHotkey();
         await SecureStore.setItemAsync(key, toHex(secret), secure);
         return secret;
@@ -702,7 +773,16 @@ export class VotingSession {
 
   /** Rounds this wallet takes part in, kept so a restart can resume them. */
   private async rounds(): Promise<string[]> {
-    return JSON.parse(await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`) ?? '[]') as string[];
+    const stored = await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`);
+    if (stored !== null) return JSON.parse(stored) as string[];
+    // Never stored, or (Android) stored but no longer readable: rebuilt from the voting database, never
+    // started from [], which remember() would then store over the rounds still in progress.
+    const rounds: string[] = [];
+    for (const { roundId } of await this.voting.openRounds()) {
+      const { quiescence, plan } = await this.voting.advance(roundId) as Planned; // a ballot, bundles or more
+      if (plan?.hotkey_bound || quiescence.kind !== 'needs_ballot') rounds.push(roundId);
+    }
+    return rounds;
   }
   private async remember(roundId: string, keep: boolean) {
     const rounds = (await this.rounds()).filter(id => id !== roundId).concat(keep ? [roundId] : []);
@@ -780,6 +860,9 @@ export class VotingSession {
 
   private failed(error: unknown) {
     if (isZcashError(error)) return this.status(`Wallet error (${error.code})`);   // sync, tree state
+    if ((error as { code?: unknown }).code === 'HOTKEY_LOST') {   // the session's own, from hotkey()
+      return this.status('This round\'s voting key is lost from secure storage: the vote cannot be completed');
+    }
     if (!isVotingError(error)) throw error;                       // the app's own error, for its caller
     const { code } = error;
     if (code === 'ABORTED' || code === 'CLOSED') return;          // left the foreground, or closing
@@ -797,6 +880,15 @@ export async function loadMnemonic(): Promise<Uint8Array> {
   return new TextEncoder().encode(words);
 }
 ```
+
+`SecureStore.getItemAsync` resolving `null` is not proof that an item was never written
+(see [The hotkey](#the-hotkey)), so the session treats it as unknown for both of its items.
+A missing hotkey for a round the engine has already bound to one fails with the session's own
+`HOTKEY_LOST`, never a new hotkey; `failed` checks for it before `isVotingError`, since it is
+not a `VotingError`. A missing rounds list is rebuilt from the voting
+database: every open round holding a ballot or more. Rounds past `voteEndTime` are left
+out, since `openRounds()` lists only rounds still taking ballots; the app can no longer act
+on those anyway. Each rebuild runs `advance` once per open round, without a hotkey.
 
 `loadMnemonic` stands for the app's own: it reads the mnemonic from secure storage as
 UTF-8 bytes, after asking the voter to unlock it, and refuses a missing one rather than
@@ -903,6 +995,8 @@ Voting protects what a ballot says, not who sends it:
   no cookies or HTTP authentication are sent or stored, so a cookie jar cannot link a
   device's helper posts to each other or to its other traffic. A `fetch` you pass must
   not add them back (on React Native, a client sharing the app's cookie store would).
+  The React Native engine's own client has no cookie store at all, sends no `Cookie`,
+  `Referer` or `Origin` header, and never follows a redirect.
 - The engine spreads helper shares over time on purpose; they are easier to link by
   timing when sent all at once or right after the vote is cast.
 - To hide the address, pass a `fetch` that goes through Tor or a proxy you trust, and do

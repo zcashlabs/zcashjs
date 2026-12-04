@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createVoting } from '../../packages/voting/index.js';
-import { driverCalls } from './driver.js';
+import { driverCalls, hostRequest } from './driver.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
 // The wallet's network: the SDK's testnet preset, known by its genesis block (#211).
@@ -19,7 +19,7 @@ const frame = (status, text) => {
 };
 const ok = value => frame(0, value === undefined ? undefined : typeof value === 'string' ? value : JSON.stringify(value));
 
-function scriptedEngine({ advance }) {
+function scriptedEngine({ advance, detach = false }) {
   const answers = {
     identity: () => ok({ voting: true }),
     voting_config_static: () => ok({ dynamic_config_urls: ['https://config.invalid/dynamic.json'] }),
@@ -28,7 +28,8 @@ function scriptedEngine({ advance }) {
     voting_round_trusted: () => ok({ title: 'round', proposals: [] }),
     voting_round_ensure: () => ok(),
     voting_host_next: () => ok(),
-    ...driverCalls(advance),
+    voting_close: () => ok(),
+    ...driverCalls(advance, advance, { detach }),
   };
   return { start: async (_runtime, name, args) => answers[name](args) };
 }
@@ -118,7 +119,7 @@ function requestingEngine(events) {
   const start = engine.start;
   engine.start = async (runtime, name, args) => {
     if (name === 'voting_host_next') {
-      return ok({ id: ++id, method: 'GET', url: 'https://helper.invalid/', headers: [], body: '', timeoutMs: 60_000,
+      return hostRequest({ id: ++id, method: 'GET', url: 'https://helper.invalid/', headers: [], timeoutMs: 60_000,
         maxResponseBytes: 1024 });
     }
     if (name === 'voting_host_reply') {
@@ -206,7 +207,7 @@ function timerDriver({ requests }) {
     if (name === 'voting_host_next') {
       if (stopped && ++polls.after > 1000) return Promise.reject(Object.assign(new Error('busy-polled'), { code: 'BUSY' }));
       if (!stopped) polls.before++;
-      return Promise.resolve(requests ? ok({ id: 1, method: 'GET', url: 'https://helper.invalid/', headers: [], body: '',
+      return Promise.resolve(requests ? hostRequest({ id: 1, method: 'GET', url: 'https://helper.invalid/', headers: [],
         timeoutMs: 60_000, maxResponseBytes: 1024 }) : ok());
     }
     if (name === 'voting_host_reply') return Promise.resolve(Uint8Array.of(0, 4, 1));
@@ -244,7 +245,7 @@ function burstEngine({ count = 16, deadlineMs = 2000 } = {}) {
     const started = Date.now();
     for (let id = 1; id <= count; id++) {
       queued.push({ id, at: Date.now(), request: { id, method: 'POST', url: `https://helper.invalid/share/${id}`, headers: [],
-        body: '7b7d', timeoutMs: deadlineMs, maxResponseBytes: 1024 } });
+        timeoutMs: deadlineMs, maxResponseBytes: 1024 }, body: encoder.encode('{}') });
     }
     await Promise.race([done, cancelled]);
     return ok({ quiescence: { kind: 'idle' }, elapsedMs: Date.now() - started });
@@ -257,7 +258,7 @@ function burstEngine({ count = 16, deadlineMs = 2000 } = {}) {
       const next = queued.shift();
       if (!next) return ok();
       sent.set(next.id, next.at);
-      return ok(next.request);
+      return hostRequest(next.request, next.body);
     }
     if (name === 'voting_host_reply') {
       const [, id] = decodeArgs(args);
@@ -326,4 +327,41 @@ test('a stopped advance() cancels the driver, aborts what is in flight and perfo
   assert.equal(stats.aborted, 16, 'every request in flight was aborted');
   assert.equal(stats.started, 16, 'nothing was performed after the stop');
   assert.equal(calls.filter(name => name === 'voting_cancel').length, 1, 'the driver was cancelled once');
+});
+
+test('advance() rejects at once when stopped, and close() does not wait, while a proof finishes (#366)', async () => {
+  // The native engine detaches from a cancelled run: the proof in progress (which
+  // zcash_voting cannot interrupt) finishes on its worker and is kept for the next run.
+  const persisted = [];
+  const proofs = [];
+  const engine = scriptedEngine({ detach: true, advance: () => {
+    const proof = new Promise(resolve => setTimeout(() => {
+      persisted.push('proof');
+      resolve(ok({ quiescence: { kind: 'cancelled' } }));
+    }, 1500));
+    proofs.push(proof);
+    return proof;
+  } });
+  const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
+  const voting = await createVoting({ [ENGINE]: { runtime: 1, generation: 1 }, network: TESTNET }, { engine,
+    config: CONFIG, network: 'testnet', walletId: 'w', fetch });
+
+  const controller = new AbortController();
+  const running = voting.advance('aa'.repeat(32), { signal: controller.signal });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  let asked = Date.now();
+  controller.abort();
+  await assert.rejects(running, { code: 'ABORTED' });
+  assert.ok(Date.now() - asked < 500, `advance() rejected ${Date.now() - asked} ms after the abort`);
+
+  const closing = voting.advance('aa'.repeat(32));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  asked = Date.now();
+  await voting.close();
+  await assert.rejects(closing, { code: 'CLOSED' });
+  assert.ok(Date.now() - asked < 500, `close() took ${Date.now() - asked} ms`);
+  assert.deepEqual(persisted, [], 'both proofs were still running');
+
+  await Promise.all(proofs);
+  assert.deepEqual(persisted, ['proof', 'proof'], 'and both finished');
 });

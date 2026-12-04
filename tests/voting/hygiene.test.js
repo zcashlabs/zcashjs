@@ -1,7 +1,7 @@
 // Error codes, request options and secret handling against a scripted engine (#300).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { driverCalls } from './driver.js';
+import { driverCalls, hostRequest } from './driver.js';
 import { createVoting, isVotingError } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
@@ -135,7 +135,8 @@ test('requests send no cookies or referrer', async () => {
     voting_host_next: () => {
       if (served) return ok();
       served = true;
-      return ok({ id: 1, method: 'POST', url: 'https://helper.invalid/x', headers: [], body: '00', timeoutMs: 1000, maxResponseBytes: 64 });
+      return hostRequest({ id: 1, method: 'POST', url: 'https://helper.invalid/x', headers: [], timeoutMs: 1000, maxResponseBytes: 64 },
+        Uint8Array.of(0));
     },
     voting_host_reply: () => Uint8Array.of(0, 4, 1),
     voting_advance: () => new Promise(resolve => setTimeout(() => resolve(ok({ quiescence: { kind: 'no_work_left' } })), 50)),
