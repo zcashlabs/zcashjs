@@ -7,12 +7,15 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { checkCompanionPackages, verifyMobileBuild } from '../../scripts/build-native-wallet.js';
 import { buildReactNativePackage as build, stripCommands, systemStrip } from '../../scripts/build-react-native-package.js';
-import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, checkPrivacyManifest, checkReactNativePackage, elfBuildId, elfUnstripped, machoArchiveBitcode, machoArchiveExports, parsePlist }
+import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, SYMBOLS_PACKAGES, checkPrivacyManifest, checkReactNativePackage, checkSymbolsPackage,
+  elfBuildId, elfDynamicExports, elfLoadAlignments, elfUnstripped, glueRequiredReasonCategories, machoArchiveBitcode, machoArchiveExports, machoArchiveImports,
+  parsePlist, requiredReasonCategories, symbolsReadme }
   from '../../scripts/check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const manifest = path => JSON.parse(readFileSync(join(root, path, 'package.json'), 'utf8'));
-const companions = ['.', ...NATIVE_PACKAGES.map(({ dir }) => dir), 'packages/voting', 'packages/sapling-params'];
+const companions = ['.', ...NATIVE_PACKAGES.map(({ dir }) => dir), ...SYMBOLS_PACKAGES.map(({ dir }) => dir), 'packages/voting',
+  'packages/sapling-params'];
 const sha = data => createHash('sha256').update(data).digest('hex');
 // A stand-in strip command: the synthetic libraries' text is "stripped" to upper case
 // (in an iOS archive, its text member's).
@@ -21,32 +24,43 @@ const fakeStrip = (platform, path) => {
   return platform === 'ios' ? 'llvm-strip --strip-debug' : `fake-strip ${platform}`;
 };
 // A static archive of one arm64 Mach-O object that defines the global `symbols` and the
-// `local` ones, with one segment of `sections` ([segment, section] names), and a text
-// member: a stand-in for an iOS library.
+// `local` ones, references the undefined `imports`, with one segment of `sections`
+// ([segment, section] names, and the section's data), and a text member: a stand-in for
+// an iOS library. By default it imports what the real library's bundled SQLite calls
+// among the required-reason APIs (stat, fstat, lstat: FileTimestamp; statfs, fstatfs:
+// DiskSpace), as the committed privacy manifest declares.
 const SYMBOLS = ['_zb_abi_version', '_zb_call'];
-function iosArchive(text, symbols = SYMBOLS, local = [], sections = [['__TEXT', '__text']]) {
-  const all = [...symbols, ...local];
+const IMPORTS = ['_fstat', '_fstatfs', '_lstat', '_malloc', '_stat', '_statfs'];
+function iosArchive(text, symbols = SYMBOLS, local = [], sections = [['__TEXT', '__text']], imports = IMPORTS) {
+  const all = [...symbols, ...local, ...imports];
   const strings = Buffer.from(`\0${all.join('\0')}\0`, 'latin1');
   const segment = 72 + sections.length * 80, table = 32 + 24 + segment;
-  const object = Buffer.alloc(table + all.length * 16 + strings.length);
+  const contents = Buffer.concat(sections.map(([, , data = '']) => Buffer.from(data, 'latin1')));
+  const object = Buffer.alloc(table + all.length * 16 + strings.length + contents.length);
   [0xfeedfacf, 0x0100000c, 0, 1, 2, 24 + segment, 0, 0].forEach((value, index) => object.writeUInt32LE(value, index * 4));
   [0x2, 24, table, all.length, table + all.length * 16, strings.length].forEach((value, index) => object.writeUInt32LE(value, 32 + index * 4));
   // LC_SEGMENT_64: one unnamed segment, as in a relocatable object.
   object.writeUInt32LE(0x19, 56);
   object.writeUInt32LE(segment, 60);
   object.writeUInt32LE(sections.length, 56 + 64);
-  sections.forEach(([segname, sectname], index) => {
+  let data = table + all.length * 16 + strings.length;
+  sections.forEach(([segname, sectname, content = ''], index) => {
     object.write(sectname, 56 + 72 + index * 80, 'latin1');
     object.write(segname, 56 + 72 + index * 80 + 16, 'latin1');
+    object.writeBigUInt64LE(BigInt(content.length), 56 + 72 + index * 80 + 40);
+    object.writeUInt32LE(data, 56 + 72 + index * 80 + 48);
+    data += content.length;
   });
   let name = 1;
   all.forEach((symbol, index) => {
     object.writeUInt32LE(name, table + index * 16);
-    object[table + index * 16 + 4] = index < symbols.length ? 0x0f : 0x0e; // N_SECT, with N_EXT if global
-    object[table + index * 16 + 5] = 1;
+    // N_SECT, with N_EXT if global; N_UNDF | N_EXT for an import.
+    object[table + index * 16 + 4] = index < symbols.length ? 0x0f : index < symbols.length + local.length ? 0x0e : 0x01;
+    object[table + index * 16 + 5] = index < symbols.length + local.length ? 1 : 0;
     name += symbol.length + 1;
   });
   strings.copy(object, table + all.length * 16);
+  contents.copy(object, table + all.length * 16 + strings.length);
   return Buffer.concat([Buffer.from('!<arch>\n'), archiveMember('native.o', object), archiveMember('note.txt', Buffer.from(`${text}\n\n`))]);
 }
 function archiveMember(label, data) {
@@ -109,6 +123,17 @@ test('a companion peer pin on another SDK version is refused', () => {
       /the SDK's peer pin on @zcashlabs\/zcash.js-native-voting-ios/);
     refused('packages/voting', voting => { delete voting.peerDependenciesMeta['@zcashlabs/zcash.js-native-voting-android']; },
       /packages\/voting's peer on @zcashlabs\/zcash.js-native-voting-android must be optional/);
+    // The symbols packages (#291): in lockstep, one manifest but for the name, and never a dependency.
+    refused('packages/react-native-voting-symbols', symbols => { symbols.version = '0.0.0'; }, /react-native-voting-symbols version/);
+    refused('packages/react-native-symbols', symbols => { symbols.files.pop(); }, /react-native-voting-symbols\/package.json must match packages\/react-native-symbols/);
+    refused('packages/react-native-voting-symbols', symbols => { symbols.scripts.prepack += ' --platform ios'; }, /react-native-voting-symbols prepack/);
+    refused('packages/react-native-symbols', symbols => { symbols.peerDependencies = { '@zcashlabs/zcash.js': manifest('.').version }; },
+      /react-native-symbols must not have peerDependencies/);
+    refused('packages/react-native-voting-symbols', symbols => { symbols.license = 'MIT'; }, /react-native-voting-symbols license/);
+    refused('packages/voting', voting => { voting.dependencies = { '@zcashlabs/zcash.js-native-symbols': manifest('.').version }; },
+      /packages\/voting must not depend on @zcashlabs\/zcash.js-native-symbols/);
+    refused('.', sdk => { sdk.optionalDependencies['@zcashlabs/zcash.js-native-voting-symbols'] = manifest('.').version; },
+      /\. must not depend on @zcashlabs\/zcash.js-native-voting-symbols/);
   } finally {
     rmSync(copy, { recursive: true, force: true });
   }
@@ -184,7 +209,7 @@ function packagingFixture() {
   write('dist/react-native/build.json', JSON.stringify({ nativeRevision: revision }));
   const header = readFileSync(join(root, 'packages/react-native/include/zakura_native.h'));
   // `symbols`: the symbol files build-mobile keeps beside the libraries, by path, as their
-  // data and receipt entry.
+  // data and receipt entry (by default, synthetic ones for each library).
   const output = (name, variant, files, symbols = {}) => {
     const artifacts = {};
     for (const [path, data] of Object.entries(files)) {
@@ -200,9 +225,12 @@ function packagingFixture() {
       ...(variant ? { variant } : {}) }));
     return join(base, name);
   };
-  const android = (name, variant, library = abi => `${variant} ${abi}`, symbols = {}) => output(name, variant,
+  const symbol = (data, extra = {}) => ({ data, entry: { sha256: sha(data), ...extra } });
+  const android = (name, variant, library = abi => `${variant} ${abi}`, symbols = Object.fromEntries(['arm64-v8a', 'x86_64'].map(abi =>
+    [`symbols/android/${abi}/libzcashjs_bindings_native.so`, symbol(`unstripped ${name} ${abi}`, { buildId: `${abi}-id` })]))) => output(name, variant,
     Object.fromEntries(['arm64-v8a', 'x86_64'].map(abi => [`android/jniLibs/${abi}/libzcashjs_bindings_native.so`, library(abi)])), symbols);
-  const ios = (name, variant, archive = iosArchive(`${variant} archive`), symbols = {}) => output(name, variant, {
+  const ios = (name, variant, archive = iosArchive(`${variant} archive`),
+    symbols = { 'symbols/ios/aarch64-apple-ios/libzcashjs_bindings_native.a': symbol(`unstripped ${name} archive`) }) => output(name, variant, {
     'ios/ZakuraNative.xcframework/Info.plist': `${variant} plist`, 'ios/ZakuraNative.xcframework/ios-arm64/libzcashjs_bindings_native.a': archive }, symbols);
   const wallet = join(base, 'packages/react-native');
   const voting = join(base, 'packages/react-native-voting');
@@ -331,12 +359,13 @@ test('each prepack guard takes only its own variant, unmixed', () => {
   }
 });
 
-test('one run assembles the package for both platforms and one per platform, from one source', () => {
+test('one run assembles the package for both platforms, one per platform and the symbols package, from one source', () => {
   const { base, android, ios, wallet, dir, receipt, cleanup } = packagingFixture();
   try {
     const written = buildReactNativePackage({ base, outputs: [android('android-wallet', 'wallet'), ios('ios-wallet', 'wallet')] });
     assert.deepEqual(written.map(({ name }) => name),
-      ['@zcashlabs/zcash.js-native', '@zcashlabs/zcash.js-native-android', '@zcashlabs/zcash.js-native-ios']);
+      ['@zcashlabs/zcash.js-native', '@zcashlabs/zcash.js-native-android', '@zcashlabs/zcash.js-native-ios',
+        '@zcashlabs/zcash.js-native-symbols']);
     const [androidOnly, iosOnly] = [dir('react-native-android'), dir('react-native-ios')];
     assert.deepEqual(receipt(androidOnly).targets, ['android']);
     assert.deepEqual(receipt(iosOnly).targets, ['ios']);
@@ -517,14 +546,104 @@ test('the symbol files stay in the outputs, recorded in the receipts (#291)', ()
   }
 });
 
+test('each variant\'s symbols package holds its outputs\' symbol files, and is never a dependency (#291)', () => {
+  const { base, android, ios, wallet, voting, dir, receipt, cleanup } = packagingFixture();
+  try {
+    for (const [variant, native] of [['wallet', wallet], ['voting', voting]]) {
+      const outputs = [android(`android-${variant}`, variant), ios(`ios-${variant}`, variant)];
+      buildReactNativePackage({ base, outputs, variant, require: ['android', 'ios'] });
+      const { dir: path, name } = SYMBOLS_PACKAGES.find(pkg => pkg.variant === variant);
+      const pkg = join(base, path);
+      const symbols = receipt(pkg);
+      assert.equal(symbols.variant, variant);
+      assert.deepEqual(symbols.targets, ['android', 'ios']);
+      // The native packages' symbol entries, and the libraries they ship.
+      assert.deepEqual(symbols.symbols, receipt(native).symbols);
+      assert.deepEqual(symbols.libraries, receipt(native).artifacts);
+      assert.equal(symbols.builds.length, 2);
+      for (const [name, { sha256 }] of Object.entries(symbols.symbols)) {
+        assert.equal(sha(readFileSync(join(pkg, name))), sha256, name);
+        assert.ok(readFileSync(join(pkg, name)).equals(readFileSync(join(base, `${name.includes('/ios/') ? 'ios' : 'android'}-${variant}`, name))));
+      }
+      assert.deepEqual(packed(pkg), ['LICENSE', 'README.md', ...[...NATIVE_NOTICES, 'README.md'].map(file => `licenses/${file}`),
+        'native-build.json', 'package.json', ...Object.keys(symbols.symbols)].sort());
+      assert.equal(readFileSync(join(pkg, 'README.md'), 'utf8'), symbolsReadme(variant));
+      assert.match(symbolsReadme(variant), new RegExp(`^# ${name.replace(/[.]/g, '\\.')}\n`));
+      assert.equal(checkSymbolsPackage({ base, variant }).variant, variant);
+    }
+    // Rebuilt from scratch: nothing left from an earlier run.
+    writeFileSync(join(dir('react-native-symbols'), 'stale.so'), 'left behind');
+    buildReactNativePackage({ base, outputs: [android('android-again', 'wallet'), ios('ios-again', 'wallet')] });
+    assert.ok(!existsSync(join(dir('react-native-symbols'), 'stale.so')));
+    // No app, SDK or native package depends on a symbols package.
+    for (const path of companions.filter(path => !path.endsWith('-symbols'))) {
+      for (const key of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
+        for (const { name } of SYMBOLS_PACKAGES) assert.ok(!manifest(path)[key]?.[name], `${path} ${key}`);
+      }
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('the symbols package guard refuses files, platforms or symbols the native packages do not have (#291)', () => {
+  const { base, android, ios, dir, receipt, cleanup } = packagingFixture();
+  try {
+    const symbols = dir('react-native-symbols');
+    const build = (...outputs) => buildReactNativePackage({ base, outputs });
+    build(android('android-a', 'wallet'), ios('ios-a', 'wallet'));
+    const check = (pattern, options = {}) => assert.throws(() => checkSymbolsPackage({ base, ...options }), pattern);
+    // A symbol file that differs, is missing or is not listed.
+    const so = join(symbols, 'symbols/android/x86_64/libzcashjs_bindings_native.so');
+    const original = readFileSync(so);
+    writeFileSync(so, 'another build');
+    check(/react-native-symbols\/symbols\/android\/x86_64\/libzcashjs_bindings_native\.so checksum/);
+    rmSync(so);
+    check(/symbols\/android\/x86_64\/libzcashjs_bindings_native\.so is missing/);
+    writeFileSync(so, original);
+    writeFileSync(join(symbols, 'symbols/android/x86_64/extra.so'), 'extra');
+    check(/symbols\/android\/x86_64\/extra\.so is not in native-build\.json/);
+    rmSync(join(symbols, 'symbols/android/x86_64/extra.so'));
+    assert.doesNotThrow(() => checkSymbolsPackage({ base }));
+    // Symbols of another build than the native packages ship.
+    const own = receipt(symbols);
+    writeFileSync(join(symbols, 'native-build.json'), JSON.stringify({ ...own,
+      libraries: { ...own.libraries, 'android/jniLibs/x86_64/libzcashjs_bindings_native.so': '0'.repeat(64) } }));
+    check(/lists other android libraries than packages\/react-native ships/);
+    writeFileSync(join(symbols, 'native-build.json'), JSON.stringify({ ...own, variant: 'voting' }));
+    check(/holds the symbols of a voting build, not wallet/);
+    writeFileSync(join(symbols, 'native-build.json'), JSON.stringify(own));
+    // A later Android-only run: its symbols package lacks iOS, so it is refused for
+    // packing (both platforms), and -native-ios, left from the first run, ships iOS
+    // libraries whose symbols it no longer holds.
+    build(android('android-b', 'wallet'));
+    check(/packages\/react-native-symbols has no ios symbols/);
+    check(/packages\/react-native-ios ships ios libraries whose symbols are not in packages\/react-native-symbols/, { require: ['android'] });
+    rmSync(join(dir('react-native-ios'), 'native-build.json'));
+    assert.equal(checkSymbolsPackage({ base, require: ['android'] }).targets.join(), 'android');
+    // The Android symbols of a different build than the native packages': refused.
+    const other = android('android-d', 'wallet');
+    buildReactNativePackage({ base, outputs: [other] });
+    const stale = receipt(symbols);
+    build(android('android-e', 'wallet'));
+    writeFileSync(join(symbols, 'native-build.json'), JSON.stringify(stale));
+    for (const [name] of Object.entries(stale.symbols)) cpSync(join(other, name), join(symbols, name));
+    check(/does not hold the android symbol files of packages\/react-native's libraries/, { require: ['android'] });
+  } finally {
+    cleanup();
+  }
+});
+
 test('Android libraries need a GNU build-id, the one of their symbol files (#291)', { skip: !hasTools('cc') }, () => {
   const { base, android, receipt, wallet, cleanup } = packagingFixture();
   try {
     const work = join(base, 'elf');
     mkdirSync(work);
-    writeFileSync(join(work, 'a.c'), 'int zakura_answer(void) { return 42; }\n');
+    writeFileSync(join(work, 'a.c'), 'int zb_abi_version(void) { return 1; }\n');
+    writeFileSync(join(work, 'exports.map'), '{ global: zb_*; local: *; };\n');
     const library = (name, ...flags) => {
-      execFileSync('cc', ['-shared', '-fPIC', ...flags, '-o', join(work, name), join(work, 'a.c')]);
+      execFileSync('cc', ['-shared', '-fPIC', '-Wl,-z,max-page-size=16384', `-Wl,--version-script=${join(work, 'exports.map')}`,
+        ...flags, '-o', join(work, name), join(work, 'a.c')]);
       return readFileSync(join(work, name));
     };
     const [withId, other, without] = [library('id.so', '-Wl,--build-id=sha1'), library('other.so', '-Wl,--build-id=sha1', '-DOTHER=1', '-O1'),
@@ -540,9 +659,133 @@ test('Android libraries need a GNU build-id, the one of their symbol files (#291
       outputs: [android(name, 'wallet', () => data, symbols(buildId))] });
     pack('android-id', withId);
     assert.equal(receipt(wallet).symbols['symbols/android/x86_64/libzcashjs_bindings_native.so'].buildId, id);
+    // The symbols package's files have that build-id, and the shipped libraries too.
+    assert.equal(elfBuildId(join(base, 'packages/react-native-symbols/symbols/android/x86_64/libzcashjs_bindings_native.so')), id);
+    assert.equal(checkSymbolsPackage({ base, require: ['android'] }).symbols['symbols/android/x86_64/libzcashjs_bindings_native.so'].buildId, id);
+    // A symbols package whose receipt and files name another build-id than the libraries'.
+    const symbolsReceipt = join(base, 'packages/react-native-symbols/native-build.json');
+    const good = readFileSync(symbolsReceipt, 'utf8');
+    const otherId = elfBuildId(join(work, 'other.so'));
+    const swapped = JSON.parse(good);
+    for (const abi of ['arm64-v8a', 'x86_64']) {
+      const name = `symbols/android/${abi}/libzcashjs_bindings_native.so`;
+      cpSync(join(work, 'other.so'), join(base, 'packages/react-native-symbols', name));
+      swapped.symbols[name] = { sha256: sha(other), buildId: otherId };
+    }
+    writeFileSync(symbolsReceipt, JSON.stringify(swapped));
+    assert.throws(() => checkSymbolsPackage({ base, require: ['android'] }),
+      /does not hold the android symbol files of packages\/react-native's libraries/);
+    // Its own receipt naming a build-id its file does not have.
+    swapped.symbols['symbols/android/x86_64/libzcashjs_bindings_native.so'].buildId = id;
+    writeFileSync(symbolsReceipt, JSON.stringify(swapped));
+    assert.throws(() => checkSymbolsPackage({ base, require: ['android'] }),
+      /x86_64\/libzcashjs_bindings_native\.so does not have the build-id its receipt names/);
     assert.throws(() => pack('android-none', without), /arm64-v8a\/libzcashjs_bindings_native\.so has no GNU build-id/);
     assert.throws(() => pack('android-other', other), /is not the library of the symbol file its receipt names/);
     assert.throws(() => pack('android-wrong', withId, 'f'.repeat(40)), /is not the library of the symbol file its receipt names/);
+  } finally {
+    cleanup();
+  }
+});
+
+// A stripped 64-bit ELF shared library: LOAD segments with the `alignments` given, a
+// .dynsym that defines `exports` (global functions), `local` ones and references the
+// `imports`, and a GNU build-id note.
+function androidLibrary({ exports = ['zb_abi_version', 'zb_call'], local = ['zakura_internal'], imports = ['malloc'],
+  alignments = [0x4000, 0x4000], buildId = 'ab'.repeat(20) } = {}) {
+  const names = [...exports, ...local, ...imports];
+  const dynstr = Buffer.from(`\0${names.join('\0')}\0`, 'latin1');
+  const dynsym = Buffer.alloc(24 * (names.length + 1));
+  let name = 1;
+  names.forEach((symbol, index) => {
+    const at = 24 * (index + 1);
+    dynsym.writeUInt32LE(name, at);
+    dynsym[at + 4] = index < exports.length ? 0x12 : index < exports.length + local.length ? 0x02 : 0x10; // GLOBAL/LOCAL FUNC, GLOBAL NOTYPE
+    dynsym.writeUInt16LE(index < exports.length + local.length ? 7 : 0, at + 6); // a section, or SHN_UNDEF
+    name += symbol.length + 1;
+  });
+  const id = Buffer.from(buildId, 'hex');
+  const note = Buffer.concat([Buffer.from(new Uint32Array([4, id.length, 3]).buffer), Buffer.from('GNU\0'), id]);
+  const shstrtab = Buffer.from('\0.dynsym\0.dynstr\0.note.gnu.build-id\0.shstrtab\0', 'latin1');
+  const phoff = 64, data = phoff + alignments.length * 56;
+  const parts = [dynsym, dynstr, note, shstrtab], offsets = [];
+  let end = data;
+  for (const part of parts) { offsets.push(end); end += part.length; }
+  const shoff = Math.ceil(end / 8) * 8;
+  const file = Buffer.alloc(shoff + 5 * 64);
+  file.writeUInt32BE(0x7f454c46, 0);
+  file[4] = 2; file[5] = 1; file[6] = 1;
+  file.writeUInt16LE(3, 0x10); // ET_DYN
+  file.writeBigUInt64LE(BigInt(phoff), 0x20);
+  file.writeBigUInt64LE(BigInt(shoff), 0x28);
+  [[0x34, 64], [0x36, 56], [0x38, alignments.length], [0x3a, 64], [0x3c, 5], [0x3e, 4]].forEach(([at, value]) => file.writeUInt16LE(value, at));
+  alignments.forEach((align, index) => {
+    file.writeUInt32LE(1, phoff + index * 56); // PT_LOAD
+    file.writeBigUInt64LE(BigInt(align), phoff + index * 56 + 0x30);
+  });
+  parts.forEach((part, index) => part.copy(file, offsets[index]));
+  // Section headers: null, .dynsym (linked to .dynstr), .dynstr, the note, .shstrtab.
+  [[1, 11, 0, 2, 24], [9, 3, 1], [17, 7, 2], [36, 3, 3]].forEach(([label, type, part, link = 0, entsize = 0], index) => {
+    const at = shoff + (index + 1) * 64;
+    file.writeUInt32LE(label, at);
+    file.writeUInt32LE(type, at + 4);
+    file.writeBigUInt64LE(BigInt(offsets[part]), at + 0x18);
+    file.writeBigUInt64LE(BigInt(parts[part].length), at + 0x20);
+    file.writeUInt32LE(link, at + 0x28);
+    file.writeBigUInt64LE(BigInt(entsize), at + 0x38);
+  });
+  return file;
+}
+
+test('ELF dynamic exports and LOAD alignments are what llvm-nm -D --defined-only and readelf -l list (#345)', () => {
+  const work = mkdtempSync(join(tmpdir(), 'zcash-elf-'));
+  try {
+    const at = (name, data) => { writeFileSync(join(work, name), data); return join(work, name); };
+    const library = at('a.so', androidLibrary({ exports: ['zb_call', 'zb_abi_version', 'rustsecp256k1_v0_14_context_create'],
+      alignments: [0x4000, 0x1000, 0x10000] }));
+    // Defined global symbols only: not the local one, not the undefined import.
+    assert.deepEqual(elfDynamicExports(library), ['rustsecp256k1_v0_14_context_create', 'zb_abi_version', 'zb_call']);
+    assert.deepEqual(elfLoadAlignments(library), [0x4000, 0x1000, 0x10000]);
+    assert.equal(elfBuildId(library), 'ab'.repeat(20));
+    assert.equal(elfUnstripped(library), false);
+    assert.equal(elfDynamicExports(at('text.so', 'not an ELF file')), undefined);
+    assert.equal(elfLoadAlignments(join(work, 'text.so')), undefined);
+    // Cut short: refused rather than misread.
+    const whole = readFileSync(library);
+    assert.equal(elfLoadAlignments(at('short.so', whole.subarray(0, 64 + 56))), undefined);
+    assert.equal(elfDynamicExports(at('cut.so', whole.subarray(0, 300))), undefined);
+    // Cross-checked against the real tools where they are installed.
+    for (const tool of ['llvm-nm', 'nm']) {
+      if (spawnSync('which', [tool]).status !== 0) continue;
+      const listed = spawnSync(tool, ['-D', '--defined-only', library], { encoding: 'utf8' });
+      // Global, weak and unique symbols: an upper-case type, or u (nm lists local ones too).
+      const global = listed.stdout.trim().split('\n').map(line => line.split(' ')).filter(([, type]) => /^[A-Zu]$/.test(type));
+      if (listed.status === 0) assert.deepEqual(global.map(fields => fields.at(-1)).sort(), elfDynamicExports(library), tool);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('Android libraries that export more than the C ABI or are not 16 KB-aligned are refused (#345)', () => {
+  const { base, android, cleanup } = packagingFixture();
+  try {
+    const id = 'cd'.repeat(20);
+    const symbols = Object.fromEntries(['arm64-v8a', 'x86_64'].map(abi => [`symbols/android/${abi}/libzcashjs_bindings_native.so`,
+      { data: 'unstripped', entry: { sha256: sha('unstripped'), buildId: id } }]));
+    const pack = (name, options) => buildReactNativePackage({ base, strip: false,
+      outputs: [android(name, 'wallet', () => androidLibrary({ buildId: id, ...options }), symbols)] });
+    assert.doesNotThrow(() => pack('android-good'));
+    assert.doesNotThrow(() => pack('android-64k', { alignments: [0x10000, 0x10000] }));
+    // What the libraries exported before the version script (#345).
+    assert.throws(() => pack('android-secp', { exports: ['zb_abi_version', 'zb_call', 'rustsecp256k1_v0_14_context_create',
+      'rustsecp256k1_v0_14_context_destroy'] }),
+    /arm64-v8a\/libzcashjs_bindings_native\.so exports 2 symbols outside the C ABI \(zb_\*\), such as rustsecp256k1_v0_14_context_create, rustsecp256k1_v0_14_context_destroy/);
+    assert.throws(() => pack('android-sqlite', { exports: ['zb_abi_version', 'sqlite3_open'] }), /exports 1 symbols outside the C ABI/);
+    assert.throws(() => pack('android-none', { exports: ['zb_call'] }), /does not export the C ABI \(zb_abi_version\)/);
+    assert.throws(() => pack('android-4k', { alignments: [0x4000, 0x1000] }),
+      /libzcashjs_bindings_native\.so has LOAD segments aligned to 0x1000, below 16 KB pages/);
+    assert.throws(() => pack('android-noload', { alignments: [] }), /has no LOAD segments/);
   } finally {
     cleanup();
   }
@@ -617,6 +860,9 @@ test('the prepack guard runs the check in the repository and skips outside it (#
     let run = prepack(join(root, 'packages/react-native-voting-ios'), 'packages/react-native-voting-ios');
     assert.equal(run.status, 1, run.stderr);
     assert.match(run.stderr, /^@zcashlabs\/zcash\.js-native-voting-ios cannot be packed: packages\/react-native-voting-ios has no native-build\.json/m);
+    run = prepack(join(root, 'packages/react-native-voting-symbols'), 'packages/react-native-voting-symbols');
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /^@zcashlabs\/zcash\.js-native-voting-symbols cannot be packed: packages\/react-native-voting-symbols has no native-build\.json/m);
     // A git-URL or copied install, without the repository's scripts/: not checked, not broken.
     mkdirSync(join(work, 'a/b'), { recursive: true });
     run = prepack(join(work, 'a/b'), 'packages/react-native');
@@ -627,16 +873,37 @@ test('the prepack guard runs the check in the repository and skips outside it (#
   }
 });
 
-test('the native packages declare the Node their build tooling needs and a podspec source CocoaPods can fetch (#292)', () => {
+test('the native packages declare the Node their build tooling needs and a podspec source CocoaPods can fetch (#292, #345)', () => {
   for (const { dir, name } of NATIVE_PACKAGES) {
-    // React Native 0.79's own minimum: app.plugin.js and react-native.config.js run in the app's tooling.
-    assert.deepEqual(manifest(dir).engines, { node: '>=18' }, dir);
+    // The SDK's own requirement: app.plugin.js and react-native.config.js run in the app's
+    // tooling, which installs the SDK beside the native package (its peer), so the SDK's
+    // engines are the app's floor; a lower one here would only promise what the install refuses.
+    assert.deepEqual(manifest(dir).engines, manifest('.').engines, dir);
+    assert.deepEqual(manifest(dir).engines, { node: '>=22.3.0' }, dir);
     assert.equal(manifest(dir).peerDependencies['react-native'], '>=0.79.0', dir);
     assert.equal(manifest(dir).name, name);
   }
   // Not a Git tag that may not exist: the npm tarball of the package the podspec is in.
   assert.match(readFileSync(join(root, 'packages/react-native/ZakuraNative.podspec'), 'utf8'),
     /s\.source\s*=\s*\{ :http => "https:\/\/registry\.npmjs\.org\/#\{package\["name"\]\}\/-\/#\{package\["name"\]\.split\("\/"\)\.last\}-#\{package\["version"\]\}\.tgz",\s*:flatten => true \}/);
+});
+
+test('the podspec passes `pod spec lint` outside an app\'s Podfile (#379)', () => {
+  const podspec = readFileSync(join(root, 'packages/react-native/ZakuraNative.podspec'), 'utf8');
+  // install_modules_dependencies is React Native's react_native_pods.rb, which only an
+  // app's Podfile loads: outside one the pod depends on React-Core instead.
+  assert.match(podspec, /^ {2}if respond_to\?\(:install_modules_dependencies, true\)\n {4}install_modules_dependencies\(s\)\n {2}else\n {4}s\.dependency "React-Core"\n {2}end\n/m);
+  assert.equal(podspec.match(/install_modules_dependencies\(/g).length, 1, 'install_modules_dependencies is called only when defined');
+  // CocoaPods warns of a summary over 140 characters, which fails the lint; the package's
+  // description, longer, is the pod's description.
+  const summary = podspec.match(/^\s*s\.summary\s*=\s*"(.*)"$/m)?.[1];
+  assert.ok(summary, 'no literal s.summary');
+  assert.match(podspec, /^\s*s\.description\s*=\s*package\["description"\]$/m);
+  for (const { name } of NATIVE_PACKAGES) {
+    const rendered = summary.replaceAll('#{package["name"]}', name);
+    assert.doesNotMatch(rendered, /#\{/, 'the summary interpolates only the package name');
+    assert.ok(rendered.length <= 140, `${name}: summary of ${rendered.length} characters`);
+  }
 });
 
 test('the iOS packages carry a privacy manifest for the required-reason APIs the library calls (#289)', () => {
@@ -684,6 +951,103 @@ test('the iOS packages carry a privacy manifest for the required-reason APIs the
   }
 });
 
+// The required-reason APIs among the undefined symbols of the iOS device library CI built
+// from main at 55becc4 (`llvm-nm -u` on ios-arm64/libzcashjs_bindings_native.a, the same
+// for the voting build), with a few of its other imports.
+const DEVICE_IMPORTS = ['_CCRandomGenerateBytes', '_clock_gettime', '_fstat', '_fstatfs', '_lstat', '_malloc', '_pthread_create',
+  '_realpath$DARWIN_EXTSN', '_stat', '_statfs', '_sysctlbyname', '_utimes'];
+
+test('the required-reason API categories come from a binary\'s undefined symbols and selectors (#345)', () => {
+  const categories = found => Object.fromEntries(requiredReasonCategories(found));
+  assert.deepEqual(categories({ imports: DEVICE_IMPORTS }), {
+    NSPrivacyAccessedAPICategoryFileTimestamp: ['stat()', 'fstat()', 'lstat()'],
+    NSPrivacyAccessedAPICategoryDiskSpace: ['statfs()', 'fstatfs()'],
+  });
+  // Rust's Instant on iOS reads clock_gettime(CLOCK_UPTIME_RAW): not a listed API. Code that
+  // calls mach_absolute_time needs SystemBootTime (#350).
+  assert.deepEqual(categories({ imports: ['_clock_gettime', '_mach_absolute_time'] }),
+    { NSPrivacyAccessedAPICategorySystemBootTime: ['mach_absolute_time()'] });
+  // getattrlist reads timestamps and volume capacity: both categories.
+  assert.deepEqual(Object.keys(categories({ imports: ['_getattrlist'] })),
+    ['NSPrivacyAccessedAPICategoryFileTimestamp', 'NSPrivacyAccessedAPICategoryDiskSpace']);
+  // Suffixed variants (x86_64's $INODE64) are the same function.
+  assert.deepEqual(categories({ imports: ['_stat$INODE64', '_fstatvfs'] }), {
+    NSPrivacyAccessedAPICategoryFileTimestamp: ['stat()'], NSPrivacyAccessedAPICategoryDiskSpace: ['fstatvfs()'] });
+  assert.deepEqual(categories({ imports: ['_OBJC_CLASS_$_NSUserDefaults'] }),
+    { NSPrivacyAccessedAPICategoryUserDefaults: ['OBJC_CLASS_$_NSUserDefaults'] });
+  assert.deepEqual(categories({ imports: ['_$s10Foundation12UserDefaultsC8standardACvgZ'] }),
+    { NSPrivacyAccessedAPICategoryUserDefaults: ['$s10Foundation12UserDefaultsC*'] });
+  assert.deepEqual(categories({ imports: ['_NSURLVolumeAvailableCapacityKey', '_NSFileModificationDate'] }), {
+    NSPrivacyAccessedAPICategoryFileTimestamp: ['NSFileModificationDate'], NSPrivacyAccessedAPICategoryDiskSpace: ['NSURLVolumeAvailableCapacityKey'] });
+  assert.deepEqual(categories({ selectors: ['activeInputModes', 'systemUptime', 'init'] }), {
+    NSPrivacyAccessedAPICategorySystemBootTime: ['-systemUptime'], NSPrivacyAccessedAPICategoryActiveKeyboards: ['-activeInputModes'] });
+  // Names that only look alike are not the APIs.
+  assert.deepEqual(categories({ imports: ['_statx', '_stats', '_fstatat64x', '_mach_absolute_time_ns'], selectors: ['uptime'] }), {});
+});
+
+test('Mach-O archive imports are what nm -u lists, with the Objective-C selectors', () => {
+  const work = mkdtempSync(join(tmpdir(), 'zcash-macho-imports-'));
+  try {
+    const archive = join(work, 'lib.a');
+    writeFileSync(archive, iosArchive('x', SYMBOLS, ['_local'], [['__TEXT', '__text'], ['__TEXT', '__objc_methname', 'systemUptime\0init\0']],
+      ['_stat', '_mach_absolute_time']));
+    assert.deepEqual(machoArchiveImports(archive), { imports: ['_mach_absolute_time', '_stat'], selectors: ['init', 'systemUptime'] });
+    writeFileSync(join(work, 'text.a'), 'not an archive');
+    assert.equal(machoArchiveImports(join(work, 'text.a')), undefined);
+    // The real device library, when one is given: the same list as llvm-nm -u, and the
+    // categories the committed manifest declares.
+    const real = process.env.ZAKURA_IOS_DEVICE_ARCHIVE, nm = llvmNm();
+    if (real && nm) {
+      const listed = execFileSync(nm, ['-u', '-j', real], { encoding: 'utf8' }).split('\n').filter(line => line && !line.endsWith(':'));
+      assert.deepEqual(machoArchiveImports(real).imports, [...new Set(listed)].sort());
+      const committed = checkPrivacyManifest(join(root, 'packages/react-native')).NSPrivacyAccessedAPITypes.map(entry => entry.NSPrivacyAccessedAPIType);
+      assert.deepEqual([...requiredReasonCategories(machoArchiveImports(real)).keys()].sort(), committed.sort());
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('the privacy manifest declares exactly the categories the device library and its glue use (#345)', () => {
+  const { base, ios, wallet, cleanup } = packagingFixture();
+  try {
+    const pack = (name, imports, selectors) => buildReactNativePackage({ base, require: ['ios'],
+      outputs: [ios(name, 'wallet', iosArchive('wallet archive', SYMBOLS, [],
+        [['__TEXT', '__text'], ...selectors ? [['__TEXT', '__objc_methname', `${selectors.join('\0')}\0`]] : []], imports))] });
+    assert.doesNotThrow(() => pack('ios-sqlite', IMPORTS));
+    // A library that also reads mach_absolute_time needs SystemBootTime.
+    assert.throws(() => pack('ios-boot', [...IMPORTS, '_mach_absolute_time']),
+      /PrivacyInfo\.xcprivacy does not declare NSPrivacyAccessedAPICategorySystemBootTime, which the library uses \(mach_absolute_time\(\)\)/);
+    assert.throws(() => pack('ios-keyboards', IMPORTS, ['activeInputModes']), /does not declare NSPrivacyAccessedAPICategoryActiveKeyboards/);
+    // One that no longer calls statfs or fstatfs must not declare DiskSpace.
+    assert.throws(() => pack('ios-nodisk', ['_stat', '_malloc']),
+      /declares NSPrivacyAccessedAPICategoryDiskSpace, which neither the library nor its glue uses/);
+    // The glue the podspec compiles into the app counts too.
+    pack('ios-glue', IMPORTS);
+    const glue = join(wallet, 'ios/ZakuraStorage.mm'), source = readFileSync(glue, 'utf8');
+    assert.deepEqual(glueRequiredReasonCategories(wallet), new Map());
+    writeFileSync(glue, `${source}\nstatic BOOL flag(void) { return [NSUserDefaults.standardUserDefaults boolForKey:@"x"]; }\n`);
+    assert.deepEqual(Object.fromEntries(glueRequiredReasonCategories(wallet)),
+      { NSPrivacyAccessedAPICategoryUserDefaults: ['NSUserDefaults in ios/ZakuraStorage.mm'] });
+    assert.throws(() => checkReactNativePackage({ base, require: ['ios'] }),
+      /does not declare NSPrivacyAccessedAPICategoryUserDefaults, which the library uses \(NSUserDefaults in ios\/ZakuraStorage\.mm\)/);
+    writeFileSync(glue, source);
+  } finally {
+    cleanup();
+  }
+});
+
+// llvm-nm: LLVM_NM, the NDK's, rustup's llvm-tools, or on PATH.
+function llvmNm() {
+  const ndk = process.env.ANDROID_NDK_HOME;
+  const candidates = [process.env.LLVM_NM, ndk && join(ndk, 'toolchains/llvm/prebuilt', `${process.platform === 'darwin' ? 'darwin' : 'linux'}-x86_64`, 'bin/llvm-nm')];
+  const sysroot = spawnSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8' }), host = spawnSync('rustc', ['-vV'], { encoding: 'utf8' });
+  if (sysroot.status === 0 && host.status === 0) {
+    candidates.push(join(sysroot.stdout.trim(), 'lib/rustlib', host.stdout.match(/^host: (\S+)/m)?.[1] ?? '', 'bin/llvm-nm'));
+  }
+  return candidates.find(path => path && existsSync(path)) ?? (spawnSync('which', ['llvm-nm']).status === 0 ? 'llvm-nm' : undefined);
+}
+
 test('property lists are parsed strictly', () => {
   const plist = body => `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">${body}</plist>\n`;
   assert.deepEqual(parsePlist(plist('<dict><key>a &amp; b</key><array><string>x</string><integer>-2</integer><true/><string/></array><key>c</key><dict/></dict>')),
@@ -697,24 +1061,128 @@ test('property lists are parsed strictly', () => {
   assert.throws(() => parsePlist('{"NSPrivacyTracking": false}'), /not an XML property list/);
 });
 
-test('CI points the example at packed tarballs, as an app installs them (#292)', async () => {
-  const { exampleFromPacks, tarball } = await import('../../scripts/example-from-packs.js');
+test('CI points the example at packed tarballs, as an app installs them (#292, #344)', async () => {
+  const { NATIVE_SETS, exampleFromPacks, tarball } = await import('../../scripts/example-from-packs.js');
   const work = mkdtempSync(join(tmpdir(), 'zcash-example-packs-'));
   try {
     const example = join(work, 'example'), packs = join(work, 'packs');
     mkdirSync(example);
     mkdirSync(packs);
-    writeFileSync(join(example, 'package.json'), readFileSync(join(root, 'examples/react-native/package.json')));
+    const reset = () => {
+      for (const file of ['package.json', 'app.json']) writeFileSync(join(example, file), readFileSync(join(root, 'examples/react-native', file)));
+    };
+    const read = file => JSON.parse(readFileSync(join(example, file), 'utf8'));
+    const pluginNames = () => read('app.json').expo.plugins.map(entry => (Array.isArray(entry) ? entry[0] : entry));
+    reset();
     const version = manifest('.').version;
     assert.equal(tarball('@zcashlabs/zcash.js-native', '1.0.0-rc.2'), 'zcashlabs-zcash.js-native-1.0.0-rc.2.tgz');
     assert.throws(() => exampleFromPacks({ packs, example }), /no .*zcashlabs-zcash\.js-.*\.tgz: run npm pack/);
+    // Every package CI packs for an app, each named as npm pack names it.
+    const names = ['@zcashlabs/zcash.js', ...new Set(Object.values(NATIVE_SETS).flat())];
+    assert.deepEqual(names.slice(1).sort(), [...['', '-android', '-ios', '-voting', '-voting-android', '-voting-ios']
+      .map(suffix => `@zcashlabs/zcash.js-native${suffix}`), '@zcashlabs/zcash.js-voting'].sort());
+    for (const name of names) {
+      const dir = name === '@zcashlabs/zcash.js' ? '.' : name === '@zcashlabs/zcash.js-voting' ? 'packages/voting'
+        : `packages/react-native${name.slice('@zcashlabs/zcash.js-native'.length)}`;
+      assert.equal(manifest(dir).name, name);
+      assert.equal(manifest(dir).version, version, `${name} is packed at the SDK's version`);
+    }
     for (const name of ['@zcashlabs/zcash.js', '@zcashlabs/zcash.js-native']) writeFileSync(join(packs, tarball(name, version)), '');
     const dependencies = exampleFromPacks({ packs, example, expo: '58' });
     assert.equal(dependencies['@zcashlabs/zcash.js'], `file:${join(packs, tarball('@zcashlabs/zcash.js', version))}`);
     assert.equal(dependencies['@zcashlabs/zcash.js-native'], `file:${join(packs, tarball('@zcashlabs/zcash.js-native', version))}`);
     assert.equal(dependencies.expo, '~58.0.0');
-    assert.deepEqual(JSON.parse(readFileSync(join(example, 'package.json'), 'utf8')).dependencies, dependencies);
+    assert.deepEqual(read('package.json').dependencies, dependencies);
+    assert.ok(pluginNames().includes('@zcashlabs/zcash.js-native'));
     assert.throws(() => exampleFromPacks({ packs, example, expo: 'latest' }), /--expo takes an Expo SDK major version/);
+    for (const native of ['both', 'toString', '']) {
+      assert.throws(() => exampleFromPacks({ packs, example, native }), /--native takes one of all, android, ios, voting, voting-android, voting-ios/);
+    }
+
+    // --native: the other packages under their own names, in place of the two-platform
+    // package in package.json and as app.json's config plugin.
+    reset();
+    assert.throws(() => exampleFromPacks({ packs, example, native: 'voting' }), /no .*zcashlabs-zcash\.js-native-voting-.*\.tgz/);
+    for (const name of names) writeFileSync(join(packs, tarball(name, version)), '');
+    for (const [native, installed] of Object.entries(NATIVE_SETS)) {
+      reset();
+      const pinned = read('package.json').dependencies;
+      const swapped = exampleFromPacks({ packs, example, native });
+      const zcashlabs = Object.keys(swapped).filter(name => name.startsWith('@zcashlabs/'));
+      assert.deepEqual(zcashlabs.sort(), ['@zcashlabs/zcash.js', ...installed].sort(), native);
+      for (const name of zcashlabs) assert.equal(swapped[name], `file:${join(packs, tarball(name, version))}`);
+      // Everything else stays as the example pins it.
+      for (const [name, range] of Object.entries(pinned)) if (!name.startsWith('@zcashlabs/')) assert.equal(swapped[name], range);
+      const plugins = pluginNames();
+      assert.equal(plugins.filter(name => name.startsWith('@zcashlabs/')).join(), installed[0], native);
+      assert.ok(plugins.includes('expo-build-properties'));
+    }
+    // The native package's plugin with options keeps them.
+    reset();
+    const app = read('app.json');
+    app.expo.plugins[app.expo.plugins.indexOf('@zcashlabs/zcash.js-native')] = ['@zcashlabs/zcash.js-native', { x: 1 }];
+    writeFileSync(join(example, 'app.json'), JSON.stringify(app));
+    exampleFromPacks({ packs, example, native: 'ios' });
+    assert.deepEqual(read('app.json').expo.plugins.find(entry => Array.isArray(entry) && entry[0].startsWith('@zcashlabs/')),
+      ['@zcashlabs/zcash.js-native-ios', { x: 1 }]);
+    // An app.json without the plugin is refused, not left pointing at another package.
+    reset();
+    writeFileSync(join(example, 'app.json'), JSON.stringify({ expo: { plugins: ['expo-build-properties'] } }));
+    assert.throws(() => exampleFromPacks({ packs, example, native: 'android' }), /app\.json has no @zcashlabs\/zcash\.js-native plugin/);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('CI makes a bare React Native app from the community CLI template and the packed tarballs (#344)', async () => {
+  const { bareAppFromPacks, tarball } = await import('../../scripts/example-from-packs.js');
+  const work = mkdtempSync(join(tmpdir(), 'zcash-bare-packs-'));
+  try {
+    const app = join(work, 'app'), packs = join(work, 'packs');
+    mkdirSync(join(app, 'android'), { recursive: true });
+    mkdirSync(packs);
+    // The parts of the React Native 0.79 template the script changes, as it writes them.
+    const template = () => {
+      writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'ZcashBare', dependencies: { react: '19.0.0', 'react-native': '0.79.7' } }));
+      writeFileSync(join(app, 'metro.config.js'), "const {getDefaultConfig, mergeConfig} = require('@react-native/metro-config');\n\n"
+        + '/**\n * Metro configuration\n */\nconst config = {};\n\nmodule.exports = mergeConfig(getDefaultConfig(__dirname), config);\n');
+      writeFileSync(join(app, 'android/gradle.properties'), 'org.gradle.jvmargs=-Xmx2048m\n'
+        + '# ./gradlew <task> -PreactNativeArchitectures=x86_64\nreactNativeArchitectures=armeabi-v7a,arm64-v8a,x86,x86_64\nnewArchEnabled=true\n');
+      writeFileSync(join(app, 'App.tsx'), 'export default function App() { return null; }\n');
+    };
+    template();
+    const version = manifest('.').version;
+    assert.throws(() => bareAppFromPacks({ packs, app }), /no .*zcashlabs-zcash\.js-.*\.tgz: run npm pack/);
+    for (const name of ['@zcashlabs/zcash.js', '@zcashlabs/zcash.js-native']) writeFileSync(join(packs, tarball(name, version)), '');
+    const dependencies = bareAppFromPacks({ packs, app });
+    assert.deepEqual(dependencies, { react: '19.0.0', 'react-native': '0.79.7',
+      '@zcashlabs/zcash.js': `file:${join(packs, tarball('@zcashlabs/zcash.js', version))}`,
+      '@zcashlabs/zcash.js-native': `file:${join(packs, tarball('@zcashlabs/zcash.js-native', version))}` });
+    const metro = readFileSync(join(app, 'metro.config.js'), 'utf8');
+    assert.match(metro, /const config = \{\n {2}resolver: \{ allowOptionalDependencies: true \},\n\};/);
+    const { allowOptionalDependencies } = new Function('require', 'module', '__dirname', `${metro}; return module.exports;`)(
+      () => ({ getDefaultConfig: () => ({}), mergeConfig: (base, config) => config.resolver }), {}, app);
+    assert.equal(allowOptionalDependencies, true);
+    const gradle = readFileSync(join(app, 'android/gradle.properties'), 'utf8');
+    assert.match(gradle, /^reactNativeArchitectures=arm64-v8a,x86_64$/m);
+    assert.match(gradle, /^# \.\/gradlew <task> -PreactNativeArchitectures=x86_64$/m);
+    const source = readFileSync(join(app, 'App.tsx'), 'utf8');
+    assert.match(source, /from '@zcashlabs\/zcash\.js-native'/);
+    assert.match(source, /<Text testID="result">/);
+    assert.match(source, /'All checks passed'/);
+    assert.deepEqual(readFileSync(join(app, 'checks/index.js')), readFileSync(join(root, 'examples/react-native/checks/index.js')));
+
+    // A template that changed shape fails rather than builds without the setting; an Expo
+    // app is refused.
+    template();
+    writeFileSync(join(app, 'metro.config.js'), 'module.exports = {};\n');
+    assert.throws(() => bareAppFromPacks({ packs, app }), /cannot set resolver\.allowOptionalDependencies/);
+    assert.equal(JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).dependencies['@zcashlabs/zcash.js'], undefined, 'nothing written');
+    template();
+    writeFileSync(join(app, 'android/gradle.properties'), 'newArchEnabled=true\n');
+    assert.throws(() => bareAppFromPacks({ packs, app }), /cannot set reactNativeArchitectures/);
+    writeFileSync(join(app, 'package.json'), JSON.stringify({ dependencies: { expo: '~53.0.0', 'react-native': '0.79.2' } }));
+    assert.throws(() => bareAppFromPacks({ packs, app }), /is an Expo app/);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

@@ -54,6 +54,15 @@ function invoke(transport, runtime, name, args) {
   try { return transport.call(runtime, name, encoded); } finally { encoded.fill(0); }
 }
 
+// Start a call. Encoded synchronously, as the caller may zero secret buffers right after
+// the call; and zeroed as soon as start() returns, not when the call settles: every
+// transport has copied the arguments by then (the JSI transport into native memory),
+// and a call whose session closes (a reload) never settles (#350).
+function started(transport, runtime, name, args) {
+  const encoded = encodeArgs(args);
+  try { return transport.start(runtime, name, encoded); } finally { encoded.fill(0); }
+}
+
 function readValue(bytes, at) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tag = bytes[at];
@@ -89,11 +98,7 @@ export function createStatelessBindings(transport) {
   const call = (name, ...args) => decodeResult(invoke(transport, 0, name, args));
   const later = (name, ...args) => {
     if (!transport.start) return new Promise(resolve => resolve(call(name, ...args)));
-    const encoded = encodeArgs(args);
-    let pending;
-    try { pending = transport.start(0, name, encoded); }
-    catch (error) { encoded.fill(0); throw error; }
-    return Promise.resolve(pending).finally(() => encoded.fill(0)).then(decodeResult);
+    return Promise.resolve(started(transport, 0, name, args)).then(decodeResult);
   };
   const release = token => { try { transport.call(0, 'free', encodeArgs([token])); } catch { /* best effort */ } };
   const registry = typeof FinalizationRegistry === 'function' ? new FinalizationRegistry(release) : undefined;
@@ -152,7 +157,8 @@ export function createStatelessBindings(transport) {
     // File and proving-parameter calls read or write disk (proving_load hashes ~50 MB):
     // the native library runs them on its file thread and they answer with a Promise.
     proving_load: (path, sha256, length) => later('proving_load', path, sha256, length),
-    proving_unload: () => call('proving_unload'),
+    // Frees ~51 MB on the file thread, after the loads queued before it (#350).
+    proving_unload: () => later('proving_unload'),
     file_sha256: path => later('file_sha256', path),
     file_append: (path, bytes) => later('file_append', path, bytes),
     file_size: path => later('file_size', path),
@@ -175,12 +181,7 @@ export function createRuntimeBindings(transport, runtime) {
   for (const name of asynchronous) {
     exports[name] = (...args) => {
       if (!transport.start) return decodeResult(invoke(transport, runtime, name, args));
-      // Encode synchronously: the caller may zero secret buffers right after the call.
-      const encoded = encodeArgs(args);
-      let pending;
-      try { pending = transport.start(runtime, name, encoded); }
-      catch (error) { encoded.fill(0); throw error; }
-      return Promise.resolve(pending).finally(() => encoded.fill(0)).then(decodeResult);
+      return Promise.resolve(started(transport, runtime, name, args)).then(decodeResult);
     };
   }
   return Object.freeze(exports);

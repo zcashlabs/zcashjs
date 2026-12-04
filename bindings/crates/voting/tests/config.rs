@@ -130,6 +130,53 @@ fn a_noncanonical_round_key_skips_only_that_round() {
     );
 }
 
+/// What the live staging config does (#348): an unauthenticated and a malformed
+/// round in one document leave every other round authenticated, and are
+/// reported, not fatal.
+#[test]
+fn an_unauthenticated_and_a_malformed_round_are_skipped_without_failing_the_others() {
+    let baseline = resolved(DYNAMIC);
+    let mut authenticated_before = round_ids(&baseline, "authenticated_rounds");
+    assert!(authenticated_before.len() >= 2);
+    let forged = authenticated_before[0].clone();
+    let mut document: Value = serde_json::from_slice(DYNAMIC).unwrap();
+    let noncanonical: Value = serde_json::from_slice(NONCANONICAL).unwrap();
+    let rounds = document["rounds"].as_object_mut().unwrap();
+    rounds.get_mut(&forged).unwrap()["ea_pk"] = rounds[&authenticated_before[1]]["ea_pk"].clone();
+    rounds.insert(
+        NONCANONICAL_ID.into(),
+        noncanonical["rounds"][NONCANONICAL_ID].clone(),
+    );
+    let resolved = resolved(&serde_json::to_vec(&document).unwrap());
+    // Every other round still authenticates.
+    let mut authenticated = round_ids(&resolved, "authenticated_rounds");
+    authenticated.sort();
+    authenticated_before.retain(|id| *id != forged);
+    authenticated_before.sort();
+    assert_eq!(authenticated, authenticated_before);
+    // Both are reported, with their reasons, beside what the fixture already skips.
+    let reasons = |resolved: &Value| -> Vec<(String, String)> {
+        let mut list: Vec<_> = resolved["skipped_rounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["round_id"].as_str().unwrap().to_owned(),
+                    s["reason"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        list.sort();
+        list
+    };
+    let mut want = reasons(&baseline);
+    want.push((forged, "unauthenticated".to_owned()));
+    want.push((NONCANONICAL_ID.to_owned(), "malformed".to_owned()));
+    want.sort();
+    assert_eq!(reasons(&resolved), want);
+}
+
 #[test]
 fn skipping_a_malformed_round_authenticates_nothing_new() {
     let mut document: Value = serde_json::from_slice(NONCANONICAL).unwrap();
@@ -155,6 +202,38 @@ fn skipping_a_malformed_round_authenticates_nothing_new() {
     assert_eq!(reason(forged).as_deref(), Some("unauthenticated"));
     assert_eq!(reason(bad_base64).as_deref(), Some("malformed"));
     assert_eq!(reason(NONCANONICAL_ID).as_deref(), Some("malformed"));
+}
+
+/// Each unauthenticated round says why, as far as its entry shows (#348): Valar's
+/// staging config leaves out hundreds of legacy auth_version 1 entries.
+#[test]
+fn an_unauthenticated_round_says_why() {
+    let mut document: Value = serde_json::from_slice(DYNAMIC).unwrap();
+    let rounds = document["rounds"].as_object_mut().unwrap();
+    let ids: Vec<String> = rounds.keys().take(4).cloned().collect();
+    rounds.get_mut(&ids[0]).unwrap()["auth_version"] = 1.into();
+    rounds.get_mut(&ids[1]).unwrap()["signatures"][0]["key_id"] = "nobody".into();
+    rounds.get_mut(&ids[2]).unwrap()["signatures"] = serde_json::json!([]);
+    let other_key = rounds[&ids[0]]["ea_pk"].clone();
+    rounds.get_mut(&ids[3]).unwrap()["ea_pk"] = other_key;
+    let resolved = resolved(&serde_json::to_vec(&document).unwrap());
+    let skipped = resolved["skipped_rounds"].as_array().unwrap();
+    let detail = |id: &str| {
+        let round = skipped.iter().find(|s| s["round_id"] == id).unwrap();
+        assert_eq!(round["reason"], "unauthenticated");
+        round["detail"].as_str().unwrap().to_owned()
+    };
+    assert!(
+        detail(&ids[0]).starts_with("auth_version 1: "),
+        "{}",
+        detail(&ids[0])
+    );
+    assert_eq!(
+        detail(&ids[1]),
+        "signed only by keys the static config does not trust: nobody"
+    );
+    assert_eq!(detail(&ids[2]), "no signatures");
+    assert!(detail(&ids[3]).starts_with("no trusted key's signature verifies"));
 }
 
 #[test]
@@ -192,6 +271,17 @@ fn live_staging_config_resolves() {
         "{authenticated} rounds authenticated, {} skipped",
         skipped.len()
     );
+    // Why, counted (#348): the reason and its detail, without the round-specific part.
+    let mut why = std::collections::BTreeMap::<String, usize>::new();
+    for round in skipped {
+        let detail = round["detail"].as_str().unwrap_or("");
+        let detail = detail.split(':').next().unwrap_or("");
+        *why.entry(format!("{} ({detail})", round["reason"].as_str().unwrap()))
+            .or_default() += 1;
+    }
+    for (reason, count) in &why {
+        println!("{count} skipped: {reason}");
+    }
     for round in skipped {
         println!("skipped {round}");
     }

@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createEngine } from '../../packages/voting/engine/browser.js';
+// From the main entry: engine errors are VotingErrors too (#332).
+import { isVotingError } from '../../packages/voting/index.js';
 
 // A module importing shared memory of 1..2 pages: enough to compile; the stand-in host never runs it.
 const name = text => [text.length, ...new TextEncoder().encode(text)];
@@ -39,12 +41,16 @@ test('the browser engine refuses unusable options and environments with codes (#
   for (const options of [{ wasm, maximumPages: 0 }, { wasm: Uint8Array.of(1, 2, 3), maximumPages: 1.5 }, { wasm, initialPages: -1 }]) {
     await assert.rejects(createEngine(options), { code: 'INVALID_ARGUMENT', message: /^createEngine: / }, JSON.stringify(options));
   }
-  await assert.rejects(createEngine({ wasm: new Response('missing', { status: 404 }) }), { code: 'ASSET_UNAVAILABLE', message: /404/ });
+  await assert.rejects(createEngine({ wasm: new Response('missing', { status: 404 }) }), { code: 'ASSET_UNAVAILABLE', status: 404 });
   const { fetch } = globalThis;
   globalThis.fetch = async () => new Response('missing', { status: 404, statusText: 'Not Found' });
   t.after(() => { globalThis.fetch = fetch; });
-  await assert.rejects(createEngine({ wasm: 'https://app.test/engine.wasm' }),
-    { code: 'ASSET_UNAVAILABLE', message: /https:\/\/app\.test\/engine\.wasm.*404 Not Found/ });
+  // No URL in the message (#332); the status is `status`.
+  await assert.rejects(createEngine({ wasm: 'https://app.test/engine.wasm' }), error => isVotingError(error)
+    && error.code === 'ASSET_UNAVAILABLE' && error.status === 404 && !/app\.test/.test(error.message));
+  globalThis.fetch = async url => { throw new TypeError(`fetch failed: ${url}`); };
+  await assert.rejects(createEngine({ wasm: 'https://app.test/engine.wasm' }), error => error.code === 'ASSET_UNAVAILABLE'
+    && !/app\.test/.test(error.message) && /app\.test/.test(error.cause.message));
   globalThis.crossOriginIsolated = false;
   await assert.rejects(createEngine({ wasm }), { code: 'RUNTIME_UNAVAILABLE', message: /cross-origin isolation/ });
 });
@@ -68,7 +74,8 @@ test('a thread that crashes while the engine initializes fails startup (#199)', 
     'browser-host.js': (host, { type }) => { if (type === 'init') host.send({ type: 'spawn', tid: 1, arg: 0 }); },
     'browser-thread.js': thread => thread.fail({ message: 'RuntimeError: unreachable' }),
   });
-  await assert.rejects(createEngine({ wasm }), { code: 'WORKER_CRASHED', message: /unreachable/ });
+  await assert.rejects(createEngine({ wasm }), error => isVotingError(error) && error.code === 'WORKER_CRASHED'
+    && !/unreachable/.test(error.message) && /unreachable/.test(String(error.cause)));
   assert.ok(made.every(w => w.terminated));
 });
 

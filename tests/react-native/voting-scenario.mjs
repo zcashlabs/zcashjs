@@ -44,6 +44,7 @@ const results = {};
 try {
   const wallet = await sdk.createWalletClient('http://127.0.0.1:1', {
     network: 'testnet', storage: { kind: 'native-filesystem', path: join(directory, 'wallet'), encryptionKey: new Uint8Array(32).fill(7) },
+    proving: sdk.nativeProving({ directory: join(directory, 'zcash-params') }),
   });
   try {
     const voting = await createVoting(wallet, { config: SOURCE, network: 'testnet', walletId: 'wallet-1', fetch: fetchStub });
@@ -56,7 +57,10 @@ try {
         'openRounds() lists the open signed round');
       check((await voting.generateHotkey()).secret.length === 64, 'hotkey secret');
       let refused = false;
-      try { await voting.ballot(ROUND_ID, [{ proposalId: 99, option: 0 }]); } catch (error) { refused = /99/.test(error.message); }
+      try { await voting.ballot(ROUND_ID, [{ proposalId: 99, option: 0 }]); } catch (error) {
+        // The engine's text, naming the proposal, is the cause; the message is fixed (#332).
+        refused = !/99/.test(error.message) && /99/.test(error.cause?.message);
+      }
       check(refused, 'unknown proposal refused');
       await voting.ballot(ROUND_ID, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
       const before = requests.length;

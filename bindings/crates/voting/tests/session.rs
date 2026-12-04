@@ -50,6 +50,77 @@ fn the_hotkey_is_an_app_owned_secret_that_restores_the_same_key() {
     );
 }
 
+/// The engine failures a host can act on carry a code of their own (#213, #300, #348);
+/// any other keeps the engine's text.
+#[test]
+fn engine_failures_a_host_can_act_on_have_codes() {
+    use zcash_voting::VotingError;
+    let message = |m: &str| m.to_string();
+    for (error, code) in [
+        (
+            VotingError::NoSpendableNotes { snapshot_height: 7 },
+            Some("NOT_ELIGIBLE"),
+        ),
+        (
+            VotingError::InvalidInput {
+                message: message(
+                    "wallet is not synced to voting snapshot height 7. Fully scanned height is 0.",
+                ),
+            },
+            Some("SYNC_REQUIRED"),
+        ),
+        (
+            VotingError::DbBusy {
+                message: message("locked"),
+            },
+            Some("RETRY_LATER"),
+        ),
+        (
+            VotingError::Busy {
+                message: message("in use"),
+            },
+            Some("RETRY_LATER"),
+        ),
+        (
+            VotingError::PirUnavailable {
+                endpoint: None,
+                http_status: Some(503),
+                retryable: true,
+                message: message("unavailable"),
+            },
+            Some("RETRY_LATER"),
+        ),
+        (
+            VotingError::PirUnavailable {
+                endpoint: None,
+                http_status: None,
+                retryable: false,
+                message: message("bad layout"),
+            },
+            None,
+        ),
+        (
+            VotingError::InvalidInput {
+                message: message("bad"),
+            },
+            None,
+        ),
+        (
+            VotingError::Storage {
+                message: message("io"),
+            },
+            None,
+        ),
+    ] {
+        let text = error.to_string();
+        let coded = session::coded(error);
+        match code {
+            Some(code) => assert_eq!(coded, format!("{code}: {text}")),
+            None => assert_eq!(coded, text),
+        }
+    }
+}
+
 #[test]
 fn voting_databases_open_and_close_by_handle() {
     let root = scratch("db");
@@ -93,7 +164,8 @@ fn delegation_preparation_runs_on_the_open_wallet() {
     // wallet is not scanned to the snapshot yet.
     let error = session::prepare_delegation(generation, database, &request).unwrap_err();
     assert!(
-        error.contains("not synced to voting snapshot height 100"),
+        error.starts_with("SYNC_REQUIRED: ")
+            && error.contains("not synced to voting snapshot height 100"),
         "{error}"
     );
     session::close(database).unwrap();
@@ -226,9 +298,11 @@ fn eligibility_and_bundle_setup_read_the_accounts_wallet_state() {
         session::eligibility(generation, database, &request),
         session::setup_bundles(generation, database, &request),
     ] {
+        // A code of its own, so the host can sync and retry without matching text (#348).
         let error = result.unwrap_err();
         assert!(
-            error.contains("not synced to voting snapshot height 100"),
+            error.starts_with("SYNC_REQUIRED: ")
+                && error.contains("not synced to voting snapshot height 100"),
             "{error}"
         );
     }

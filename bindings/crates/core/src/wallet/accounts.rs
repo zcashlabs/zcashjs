@@ -218,6 +218,13 @@ fn request(v: &Value) -> Result<UnifiedAddressRequest> {
     if r.as_object().unwrap().len() == 1 {
         return Ok(UnifiedAddressRequest::AllAvailableKeys);
     }
+    // Naming any receiver means naming all three: an omitted one has no default (#356).
+    if ["transparent", "sapling", "ironwood"]
+        .iter()
+        .any(|name| r.get(name).is_none())
+    {
+        return Err("ADDRESS_REQUEST_INCOMPLETE".into());
+    }
     let requirement = |name| -> Result<ReceiverRequirement> {
         match string(r, name)? {
             "require" => Ok(ReceiverRequirement::Require),
@@ -534,7 +541,10 @@ fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
                     if db.get_account_for_ufvk(&key)?.is_some() { return Err("ACCOUNT_COLLISION".into()); }
                     if db.get_block_hash(birthday.prior_chain_state().block_height())?.is_some_and(|h| h != birthday.prior_chain_state().block_hash()) { return Err("INCOHERENT_BIRTHDAY".into()); }
                     let (default_address,default_index)=key.default_address(UnifiedAddressRequest::AllAvailableKeys).map_err(|_|Failure::from("ADDRESS_UNAVAILABLE"))?;
-                    if default_address.has_transparent() && NonHardenedChildIndex::try_from(default_index).map_or(true,|i|i.index()>=GapLimits::default().external()) {return Err("ADDRESS_GAP_LIMIT".into());}
+                    // Native add_account stores the default address and pre-generates the
+                    // transparent receivers below it, so discovery covers an index past the gap
+                    // limit (#373). Only an index with no non-hardened child is out of reach.
+                    if default_address.has_transparent() && NonHardenedChildIndex::try_from(default_index).is_err() {return Err("ADDRESS_GAP_LIMIT".into());}
                     let account = db.import_account_ufvk(name,&key,&birthday,if view_only { AccountPurpose::ViewOnly } else { AccountPurpose::Spending { derivation:None } },None)?;
                     ext.execute("INSERT INTO ext_viewing_accounts(account_uuid,metadata) VALUES(?1,?2)",rusqlite::params![account.id().expose_uuid(),v.to_string()])?;
                     super::revision::advance(ext)?;
@@ -661,7 +671,13 @@ fn execute_seed(
             )
         }
         "account_create_hd" => {
-            fields(&v, &["name", "enabledPools"])?;
+            fields(&v, &["birthday", "name", "enabledPools"])?;
+            // A new account has no history: creation takes a checkpoint, never a full scan.
+            if v.get("birthday")
+                .is_some_and(|b| b.as_str() == Some("fullScan"))
+            {
+                return Err("INVALID_ARGUMENT".into());
+            }
             None
         }
         _ => return Err("UNSUPPORTED".into()),
@@ -713,7 +729,10 @@ fn execute_seed(
                     [],
                     |r| r.get(0),
                 )?;
-                let birthday_value = if account_index.is_some() {
+                // Creation takes an explicit birthday like import (#356); without one it
+                // derives the birthday from the wallet's last completed sync.
+                let explicit = v.get("birthday").is_some();
+                let birthday_value = if account_index.is_some() || explicit {
                     v.get("birthday")
                         .ok_or(Failure::from("INVALID_BIRTHDAY"))?
                         .clone()
@@ -735,7 +754,7 @@ fn execute_seed(
                     value
                 };
                 let birthday = birthday(&birthday_value, &active.bytes, &genesis, &p)?;
-                if account_index.is_none() {
+                if account_index.is_none() && !explicit {
                     let hash: Vec<u8> = ext.query_row(
                         "SELECT hash FROM ext_wallet_creation_snapshot WHERE id=1",
                         [],
@@ -783,10 +802,10 @@ fn execute_seed(
                     .uivk()
                     .default_address(UnifiedAddressRequest::AllAvailableKeys)
                     .map_err(|_| Failure::from("ADDRESS_UNAVAILABLE"))?;
-                if ua.has_transparent()
-                    && NonHardenedChildIndex::try_from(j)
-                        .map_or(true, |i| i.index() >= GapLimits::default().external())
-                {
+                // Native add_account stored the default address and pre-generated the
+                // transparent receivers 0..j, so discovery polls every index through the
+                // default even past the gap limit (#373), as every librustzcash wallet does.
+                if ua.has_transparent() && NonHardenedChildIndex::try_from(j).is_err() {
                     return Err("ADDRESS_GAP_LIMIT".into());
                 }
                 let metadata =

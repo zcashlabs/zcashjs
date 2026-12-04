@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { createEngine } from '../../packages/voting/engine/node.js';
+import { isVotingError } from '../../packages/voting/index.js';
 
 // A minimal module importing shared memory of 1..2 pages: not an engine, so it fails
 // in startup after it is instantiated. With `spawns`, its _initialize starts one thread;
@@ -47,6 +48,14 @@ test('createEngine refuses bad options with INVALID_ARGUMENT (#153)', async t =>
   // maximumPages is checked before the module is compiled (#199).
   await assert.rejects(createEngine({ wasm: Uint8Array.of(1, 2, 3), root, maximumPages: 65537 }),
     { code: 'INVALID_ARGUMENT', message: /^createEngine: `maximumPages`/ });
+  // Bytes that are not WebAssembly, and a path that does not exist: VotingErrors with no path in the message (#332).
+  const missing = join(root, 'missing.wasm');
+  await assert.rejects(createEngine({ wasm: Uint8Array.of(1, 2, 3), root }), error => isVotingError(error)
+    && error.code === 'RUNTIME_UNAVAILABLE' && error.cause instanceof WebAssembly.CompileError);
+  await assert.rejects(createEngine({ wasm: missing, root }), error => isVotingError(error)
+    && error.code === 'ASSET_UNAVAILABLE' && !error.message.includes(root) && error.cause.path === missing);
+  await assert.rejects(createEngine({ wasm, root: join(root, 'secret-dir') }), error => isVotingError(error)
+    && error.code === 'INVALID_ARGUMENT' && !error.message.includes('secret-dir'));
 });
 
 test('wasm defaults to the engine/engine.wasm the package ships (#144)', async t => {
@@ -55,7 +64,10 @@ test('wasm defaults to the engine/engine.wasm the package ships (#144)', async t
   const bundled = fileURLToPath(new URL('../../packages/voting/engine/engine.wasm', import.meta.url));
   // Without a packed engine the default fails to read that file; with one, the engine starts.
   const failure = await createEngine({ root }).then(engine => engine.close(), error => error);
-  if (failure) assert.equal(failure.path, bundled, failure.message);
+  if (failure) {
+    assert.equal(failure.code, 'ASSET_UNAVAILABLE');
+    assert.equal(failure.cause.path, bundled, failure.cause.message);
+  }
 });
 
 test('createEngine takes ArrayBuffer bytes and keeps memory within the declared maximum (#153)', async t => {
