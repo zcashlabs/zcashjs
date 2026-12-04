@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { checkCompanionPackages, verifyMobileBuild } from '../../scripts/build-native-wallet.js';
 import { buildReactNativePackage as build, stripCommands, systemStrip } from '../../scripts/build-react-native-package.js';
-import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, checkPrivacyManifest, checkReactNativePackage, elfBuildId, elfUnstripped, machoArchiveBitcode, machoArchiveExports, parsePlist }
+import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, checkPrivacyManifest, checkReactNativePackage, elfBuildId, elfDynamicExports, elfLoadAlignments, elfUnstripped,
+  glueRequiredReasonCategories, machoArchiveBitcode, machoArchiveExports, machoArchiveImports, parsePlist, requiredReasonCategories }
   from '../../scripts/check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -21,32 +22,43 @@ const fakeStrip = (platform, path) => {
   return platform === 'ios' ? 'llvm-strip --strip-debug' : `fake-strip ${platform}`;
 };
 // A static archive of one arm64 Mach-O object that defines the global `symbols` and the
-// `local` ones, with one segment of `sections` ([segment, section] names), and a text
-// member: a stand-in for an iOS library.
+// `local` ones, references the undefined `imports`, with one segment of `sections`
+// ([segment, section] names, and the section's data), and a text member: a stand-in for
+// an iOS library. By default it imports what the real library's bundled SQLite calls
+// among the required-reason APIs (stat, fstat, lstat: FileTimestamp; statfs, fstatfs:
+// DiskSpace), as the committed privacy manifest declares.
 const SYMBOLS = ['_zb_abi_version', '_zb_call'];
-function iosArchive(text, symbols = SYMBOLS, local = [], sections = [['__TEXT', '__text']]) {
-  const all = [...symbols, ...local];
+const IMPORTS = ['_fstat', '_fstatfs', '_lstat', '_malloc', '_stat', '_statfs'];
+function iosArchive(text, symbols = SYMBOLS, local = [], sections = [['__TEXT', '__text']], imports = IMPORTS) {
+  const all = [...symbols, ...local, ...imports];
   const strings = Buffer.from(`\0${all.join('\0')}\0`, 'latin1');
   const segment = 72 + sections.length * 80, table = 32 + 24 + segment;
-  const object = Buffer.alloc(table + all.length * 16 + strings.length);
+  const contents = Buffer.concat(sections.map(([, , data = '']) => Buffer.from(data, 'latin1')));
+  const object = Buffer.alloc(table + all.length * 16 + strings.length + contents.length);
   [0xfeedfacf, 0x0100000c, 0, 1, 2, 24 + segment, 0, 0].forEach((value, index) => object.writeUInt32LE(value, index * 4));
   [0x2, 24, table, all.length, table + all.length * 16, strings.length].forEach((value, index) => object.writeUInt32LE(value, 32 + index * 4));
   // LC_SEGMENT_64: one unnamed segment, as in a relocatable object.
   object.writeUInt32LE(0x19, 56);
   object.writeUInt32LE(segment, 60);
   object.writeUInt32LE(sections.length, 56 + 64);
-  sections.forEach(([segname, sectname], index) => {
+  let data = table + all.length * 16 + strings.length;
+  sections.forEach(([segname, sectname, content = ''], index) => {
     object.write(sectname, 56 + 72 + index * 80, 'latin1');
     object.write(segname, 56 + 72 + index * 80 + 16, 'latin1');
+    object.writeBigUInt64LE(BigInt(content.length), 56 + 72 + index * 80 + 40);
+    object.writeUInt32LE(data, 56 + 72 + index * 80 + 48);
+    data += content.length;
   });
   let name = 1;
   all.forEach((symbol, index) => {
     object.writeUInt32LE(name, table + index * 16);
-    object[table + index * 16 + 4] = index < symbols.length ? 0x0f : 0x0e; // N_SECT, with N_EXT if global
-    object[table + index * 16 + 5] = 1;
+    // N_SECT, with N_EXT if global; N_UNDF | N_EXT for an import.
+    object[table + index * 16 + 4] = index < symbols.length ? 0x0f : index < symbols.length + local.length ? 0x0e : 0x01;
+    object[table + index * 16 + 5] = index < symbols.length + local.length ? 1 : 0;
     name += symbol.length + 1;
   });
   strings.copy(object, table + all.length * 16);
+  contents.copy(object, table + all.length * 16 + strings.length);
   return Buffer.concat([Buffer.from('!<arch>\n'), archiveMember('native.o', object), archiveMember('note.txt', Buffer.from(`${text}\n\n`))]);
 }
 function archiveMember(label, data) {
@@ -522,9 +534,11 @@ test('Android libraries need a GNU build-id, the one of their symbol files (#291
   try {
     const work = join(base, 'elf');
     mkdirSync(work);
-    writeFileSync(join(work, 'a.c'), 'int zakura_answer(void) { return 42; }\n');
+    writeFileSync(join(work, 'a.c'), 'int zb_abi_version(void) { return 1; }\n');
+    writeFileSync(join(work, 'exports.map'), '{ global: zb_*; local: *; };\n');
     const library = (name, ...flags) => {
-      execFileSync('cc', ['-shared', '-fPIC', ...flags, '-o', join(work, name), join(work, 'a.c')]);
+      execFileSync('cc', ['-shared', '-fPIC', '-Wl,-z,max-page-size=16384', `-Wl,--version-script=${join(work, 'exports.map')}`,
+        ...flags, '-o', join(work, name), join(work, 'a.c')]);
       return readFileSync(join(work, name));
     };
     const [withId, other, without] = [library('id.so', '-Wl,--build-id=sha1'), library('other.so', '-Wl,--build-id=sha1', '-DOTHER=1', '-O1'),
@@ -543,6 +557,109 @@ test('Android libraries need a GNU build-id, the one of their symbol files (#291
     assert.throws(() => pack('android-none', without), /arm64-v8a\/libzcashjs_bindings_native\.so has no GNU build-id/);
     assert.throws(() => pack('android-other', other), /is not the library of the symbol file its receipt names/);
     assert.throws(() => pack('android-wrong', withId, 'f'.repeat(40)), /is not the library of the symbol file its receipt names/);
+  } finally {
+    cleanup();
+  }
+});
+
+// A stripped 64-bit ELF shared library: LOAD segments with the `alignments` given, a
+// .dynsym that defines `exports` (global functions), `local` ones and references the
+// `imports`, and a GNU build-id note.
+function androidLibrary({ exports = ['zb_abi_version', 'zb_call'], local = ['zakura_internal'], imports = ['malloc'],
+  alignments = [0x4000, 0x4000], buildId = 'ab'.repeat(20) } = {}) {
+  const names = [...exports, ...local, ...imports];
+  const dynstr = Buffer.from(`\0${names.join('\0')}\0`, 'latin1');
+  const dynsym = Buffer.alloc(24 * (names.length + 1));
+  let name = 1;
+  names.forEach((symbol, index) => {
+    const at = 24 * (index + 1);
+    dynsym.writeUInt32LE(name, at);
+    dynsym[at + 4] = index < exports.length ? 0x12 : index < exports.length + local.length ? 0x02 : 0x10; // GLOBAL/LOCAL FUNC, GLOBAL NOTYPE
+    dynsym.writeUInt16LE(index < exports.length + local.length ? 7 : 0, at + 6); // a section, or SHN_UNDEF
+    name += symbol.length + 1;
+  });
+  const id = Buffer.from(buildId, 'hex');
+  const note = Buffer.concat([Buffer.from(new Uint32Array([4, id.length, 3]).buffer), Buffer.from('GNU\0'), id]);
+  const shstrtab = Buffer.from('\0.dynsym\0.dynstr\0.note.gnu.build-id\0.shstrtab\0', 'latin1');
+  const phoff = 64, data = phoff + alignments.length * 56;
+  const parts = [dynsym, dynstr, note, shstrtab], offsets = [];
+  let end = data;
+  for (const part of parts) { offsets.push(end); end += part.length; }
+  const shoff = Math.ceil(end / 8) * 8;
+  const file = Buffer.alloc(shoff + 5 * 64);
+  file.writeUInt32BE(0x7f454c46, 0);
+  file[4] = 2; file[5] = 1; file[6] = 1;
+  file.writeUInt16LE(3, 0x10); // ET_DYN
+  file.writeBigUInt64LE(BigInt(phoff), 0x20);
+  file.writeBigUInt64LE(BigInt(shoff), 0x28);
+  [[0x34, 64], [0x36, 56], [0x38, alignments.length], [0x3a, 64], [0x3c, 5], [0x3e, 4]].forEach(([at, value]) => file.writeUInt16LE(value, at));
+  alignments.forEach((align, index) => {
+    file.writeUInt32LE(1, phoff + index * 56); // PT_LOAD
+    file.writeBigUInt64LE(BigInt(align), phoff + index * 56 + 0x30);
+  });
+  parts.forEach((part, index) => part.copy(file, offsets[index]));
+  // Section headers: null, .dynsym (linked to .dynstr), .dynstr, the note, .shstrtab.
+  [[1, 11, 0, 2, 24], [9, 3, 1], [17, 7, 2], [36, 3, 3]].forEach(([label, type, part, link = 0, entsize = 0], index) => {
+    const at = shoff + (index + 1) * 64;
+    file.writeUInt32LE(label, at);
+    file.writeUInt32LE(type, at + 4);
+    file.writeBigUInt64LE(BigInt(offsets[part]), at + 0x18);
+    file.writeBigUInt64LE(BigInt(parts[part].length), at + 0x20);
+    file.writeUInt32LE(link, at + 0x28);
+    file.writeBigUInt64LE(BigInt(entsize), at + 0x38);
+  });
+  return file;
+}
+
+test('ELF dynamic exports and LOAD alignments are what llvm-nm -D --defined-only and readelf -l list (#345)', () => {
+  const work = mkdtempSync(join(tmpdir(), 'zcash-elf-'));
+  try {
+    const at = (name, data) => { writeFileSync(join(work, name), data); return join(work, name); };
+    const library = at('a.so', androidLibrary({ exports: ['zb_call', 'zb_abi_version', 'rustsecp256k1_v0_14_context_create'],
+      alignments: [0x4000, 0x1000, 0x10000] }));
+    // Defined global symbols only: not the local one, not the undefined import.
+    assert.deepEqual(elfDynamicExports(library), ['rustsecp256k1_v0_14_context_create', 'zb_abi_version', 'zb_call']);
+    assert.deepEqual(elfLoadAlignments(library), [0x4000, 0x1000, 0x10000]);
+    assert.equal(elfBuildId(library), 'ab'.repeat(20));
+    assert.equal(elfUnstripped(library), false);
+    assert.equal(elfDynamicExports(at('text.so', 'not an ELF file')), undefined);
+    assert.equal(elfLoadAlignments(join(work, 'text.so')), undefined);
+    // Cut short: refused rather than misread.
+    const whole = readFileSync(library);
+    assert.equal(elfLoadAlignments(at('short.so', whole.subarray(0, 64 + 56))), undefined);
+    assert.equal(elfDynamicExports(at('cut.so', whole.subarray(0, 300))), undefined);
+    // Cross-checked against the real tools where they are installed.
+    for (const tool of ['llvm-nm', 'nm']) {
+      if (spawnSync('which', [tool]).status !== 0) continue;
+      const listed = spawnSync(tool, ['-D', '--defined-only', library], { encoding: 'utf8' });
+      // Global, weak and unique symbols: an upper-case type, or u (nm lists local ones too).
+      const global = listed.stdout.trim().split('\n').map(line => line.split(' ')).filter(([, type]) => /^[A-Zu]$/.test(type));
+      if (listed.status === 0) assert.deepEqual(global.map(fields => fields.at(-1)).sort(), elfDynamicExports(library), tool);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('Android libraries that export more than the C ABI or are not 16 KB-aligned are refused (#345)', () => {
+  const { base, android, cleanup } = packagingFixture();
+  try {
+    const id = 'cd'.repeat(20);
+    const symbols = Object.fromEntries(['arm64-v8a', 'x86_64'].map(abi => [`symbols/android/${abi}/libzcashjs_bindings_native.so`,
+      { data: 'unstripped', entry: { sha256: sha('unstripped'), buildId: id } }]));
+    const pack = (name, options) => buildReactNativePackage({ base, strip: false,
+      outputs: [android(name, 'wallet', () => androidLibrary({ buildId: id, ...options }), symbols)] });
+    assert.doesNotThrow(() => pack('android-good'));
+    assert.doesNotThrow(() => pack('android-64k', { alignments: [0x10000, 0x10000] }));
+    // What the libraries exported before the version script (#345).
+    assert.throws(() => pack('android-secp', { exports: ['zb_abi_version', 'zb_call', 'rustsecp256k1_v0_14_context_create',
+      'rustsecp256k1_v0_14_context_destroy'] }),
+    /arm64-v8a\/libzcashjs_bindings_native\.so exports 2 symbols outside the C ABI \(zb_\*\), such as rustsecp256k1_v0_14_context_create, rustsecp256k1_v0_14_context_destroy/);
+    assert.throws(() => pack('android-sqlite', { exports: ['zb_abi_version', 'sqlite3_open'] }), /exports 1 symbols outside the C ABI/);
+    assert.throws(() => pack('android-none', { exports: ['zb_call'] }), /does not export the C ABI \(zb_abi_version\)/);
+    assert.throws(() => pack('android-4k', { alignments: [0x4000, 0x1000] }),
+      /libzcashjs_bindings_native\.so has LOAD segments aligned to 0x1000, below 16 KB pages/);
+    assert.throws(() => pack('android-noload', { alignments: [] }), /has no LOAD segments/);
   } finally {
     cleanup();
   }
@@ -683,6 +800,103 @@ test('the iOS packages carry a privacy manifest for the required-reason APIs the
     cleanup();
   }
 });
+
+// The required-reason APIs among the undefined symbols of the iOS device library CI built
+// from main at 55becc4 (`llvm-nm -u` on ios-arm64/libzcashjs_bindings_native.a, the same
+// for the voting build), with a few of its other imports.
+const DEVICE_IMPORTS = ['_CCRandomGenerateBytes', '_clock_gettime', '_fstat', '_fstatfs', '_lstat', '_malloc', '_pthread_create',
+  '_realpath$DARWIN_EXTSN', '_stat', '_statfs', '_sysctlbyname', '_utimes'];
+
+test('the required-reason API categories come from a binary\'s undefined symbols and selectors (#345)', () => {
+  const categories = found => Object.fromEntries(requiredReasonCategories(found));
+  assert.deepEqual(categories({ imports: DEVICE_IMPORTS }), {
+    NSPrivacyAccessedAPICategoryFileTimestamp: ['stat()', 'fstat()', 'lstat()'],
+    NSPrivacyAccessedAPICategoryDiskSpace: ['statfs()', 'fstatfs()'],
+  });
+  // Rust's Instant on iOS reads clock_gettime(CLOCK_UPTIME_RAW): not a listed API. Code that
+  // calls mach_absolute_time needs SystemBootTime (#350).
+  assert.deepEqual(categories({ imports: ['_clock_gettime', '_mach_absolute_time'] }),
+    { NSPrivacyAccessedAPICategorySystemBootTime: ['mach_absolute_time()'] });
+  // getattrlist reads timestamps and volume capacity: both categories.
+  assert.deepEqual(Object.keys(categories({ imports: ['_getattrlist'] })),
+    ['NSPrivacyAccessedAPICategoryFileTimestamp', 'NSPrivacyAccessedAPICategoryDiskSpace']);
+  // Suffixed variants (x86_64's $INODE64) are the same function.
+  assert.deepEqual(categories({ imports: ['_stat$INODE64', '_fstatvfs'] }), {
+    NSPrivacyAccessedAPICategoryFileTimestamp: ['stat()'], NSPrivacyAccessedAPICategoryDiskSpace: ['fstatvfs()'] });
+  assert.deepEqual(categories({ imports: ['_OBJC_CLASS_$_NSUserDefaults'] }),
+    { NSPrivacyAccessedAPICategoryUserDefaults: ['OBJC_CLASS_$_NSUserDefaults'] });
+  assert.deepEqual(categories({ imports: ['_$s10Foundation12UserDefaultsC8standardACvgZ'] }),
+    { NSPrivacyAccessedAPICategoryUserDefaults: ['$s10Foundation12UserDefaultsC*'] });
+  assert.deepEqual(categories({ imports: ['_NSURLVolumeAvailableCapacityKey', '_NSFileModificationDate'] }), {
+    NSPrivacyAccessedAPICategoryFileTimestamp: ['NSFileModificationDate'], NSPrivacyAccessedAPICategoryDiskSpace: ['NSURLVolumeAvailableCapacityKey'] });
+  assert.deepEqual(categories({ selectors: ['activeInputModes', 'systemUptime', 'init'] }), {
+    NSPrivacyAccessedAPICategorySystemBootTime: ['-systemUptime'], NSPrivacyAccessedAPICategoryActiveKeyboards: ['-activeInputModes'] });
+  // Names that only look alike are not the APIs.
+  assert.deepEqual(categories({ imports: ['_statx', '_stats', '_fstatat64x', '_mach_absolute_time_ns'], selectors: ['uptime'] }), {});
+});
+
+test('Mach-O archive imports are what nm -u lists, with the Objective-C selectors', () => {
+  const work = mkdtempSync(join(tmpdir(), 'zcash-macho-imports-'));
+  try {
+    const archive = join(work, 'lib.a');
+    writeFileSync(archive, iosArchive('x', SYMBOLS, ['_local'], [['__TEXT', '__text'], ['__TEXT', '__objc_methname', 'systemUptime\0init\0']],
+      ['_stat', '_mach_absolute_time']));
+    assert.deepEqual(machoArchiveImports(archive), { imports: ['_mach_absolute_time', '_stat'], selectors: ['init', 'systemUptime'] });
+    writeFileSync(join(work, 'text.a'), 'not an archive');
+    assert.equal(machoArchiveImports(join(work, 'text.a')), undefined);
+    // The real device library, when one is given: the same list as llvm-nm -u, and the
+    // categories the committed manifest declares.
+    const real = process.env.ZAKURA_IOS_DEVICE_ARCHIVE, nm = llvmNm();
+    if (real && nm) {
+      const listed = execFileSync(nm, ['-u', '-j', real], { encoding: 'utf8' }).split('\n').filter(line => line && !line.endsWith(':'));
+      assert.deepEqual(machoArchiveImports(real).imports, [...new Set(listed)].sort());
+      const committed = checkPrivacyManifest(join(root, 'packages/react-native')).NSPrivacyAccessedAPITypes.map(entry => entry.NSPrivacyAccessedAPIType);
+      assert.deepEqual([...requiredReasonCategories(machoArchiveImports(real)).keys()].sort(), committed.sort());
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('the privacy manifest declares exactly the categories the device library and its glue use (#345)', () => {
+  const { base, ios, wallet, cleanup } = packagingFixture();
+  try {
+    const pack = (name, imports, selectors) => buildReactNativePackage({ base, require: ['ios'],
+      outputs: [ios(name, 'wallet', iosArchive('wallet archive', SYMBOLS, [],
+        [['__TEXT', '__text'], ...selectors ? [['__TEXT', '__objc_methname', `${selectors.join('\0')}\0`]] : []], imports))] });
+    assert.doesNotThrow(() => pack('ios-sqlite', IMPORTS));
+    // A library that also reads mach_absolute_time needs SystemBootTime.
+    assert.throws(() => pack('ios-boot', [...IMPORTS, '_mach_absolute_time']),
+      /PrivacyInfo\.xcprivacy does not declare NSPrivacyAccessedAPICategorySystemBootTime, which the library uses \(mach_absolute_time\(\)\)/);
+    assert.throws(() => pack('ios-keyboards', IMPORTS, ['activeInputModes']), /does not declare NSPrivacyAccessedAPICategoryActiveKeyboards/);
+    // One that no longer calls statfs or fstatfs must not declare DiskSpace.
+    assert.throws(() => pack('ios-nodisk', ['_stat', '_malloc']),
+      /declares NSPrivacyAccessedAPICategoryDiskSpace, which neither the library nor its glue uses/);
+    // The glue the podspec compiles into the app counts too.
+    pack('ios-glue', IMPORTS);
+    const glue = join(wallet, 'ios/ZakuraStorage.mm'), source = readFileSync(glue, 'utf8');
+    assert.deepEqual(glueRequiredReasonCategories(wallet), new Map());
+    writeFileSync(glue, `${source}\nstatic BOOL flag(void) { return [NSUserDefaults.standardUserDefaults boolForKey:@"x"]; }\n`);
+    assert.deepEqual(Object.fromEntries(glueRequiredReasonCategories(wallet)),
+      { NSPrivacyAccessedAPICategoryUserDefaults: ['NSUserDefaults in ios/ZakuraStorage.mm'] });
+    assert.throws(() => checkReactNativePackage({ base, require: ['ios'] }),
+      /does not declare NSPrivacyAccessedAPICategoryUserDefaults, which the library uses \(NSUserDefaults in ios\/ZakuraStorage\.mm\)/);
+    writeFileSync(glue, source);
+  } finally {
+    cleanup();
+  }
+});
+
+// llvm-nm: LLVM_NM, the NDK's, rustup's llvm-tools, or on PATH.
+function llvmNm() {
+  const ndk = process.env.ANDROID_NDK_HOME;
+  const candidates = [process.env.LLVM_NM, ndk && join(ndk, 'toolchains/llvm/prebuilt', `${process.platform === 'darwin' ? 'darwin' : 'linux'}-x86_64`, 'bin/llvm-nm')];
+  const sysroot = spawnSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8' }), host = spawnSync('rustc', ['-vV'], { encoding: 'utf8' });
+  if (sysroot.status === 0 && host.status === 0) {
+    candidates.push(join(sysroot.stdout.trim(), 'lib/rustlib', host.stdout.match(/^host: (\S+)/m)?.[1] ?? '', 'bin/llvm-nm'));
+  }
+  return candidates.find(path => path && existsSync(path)) ?? (spawnSync('which', ['llvm-nm']).status === 0 ? 'llvm-nm' : undefined);
+}
 
 test('property lists are parsed strictly', () => {
   const plist = body => `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">${body}</plist>\n`;

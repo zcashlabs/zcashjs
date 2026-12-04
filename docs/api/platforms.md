@@ -241,7 +241,8 @@ chooses. It declares the two categories of required-reason APIs the library's bu
 SQLite calls on the wallet database: file timestamps (`stat`, `fstat`, `lstat`; reason
 `C617.1`, files inside the app's containers) and disk space (`statfs`, `fstatfs`, which
 SQLite calls to read the file system type and read-only flag of the volume it writes
-to; reason `E174.1`). An app that keeps the wallet outside its containers, for example
+to; reason `E174.1`). The packaging check derives these categories from the library's
+undefined symbols, so the manifest follows the library. An app that keeps the wallet outside its containers, for example
 in a folder the user picked, adds reason `3B52.1` for file timestamps to its own
 manifest.
 
