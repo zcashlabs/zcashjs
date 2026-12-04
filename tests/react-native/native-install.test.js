@@ -96,6 +96,9 @@ test('the SDK entry skips native packages that are not installed', () => {
   const loaded = [];
   // Metro (development, release), Node and Jest report a missing package their own way.
   for (const notFound of [name => missing(`Cannot find module '${name}'`), () => missing('Cannot find module'),
+    // Metro 0.82 (Expo 53) in a release bundle and in development.
+    () => missing('Requiring unknown module "582".'),
+    () => missing('Requiring unknown module "582". If you are sure the module exists, try restarting Metro. You may also want to run `yarn` or `npm install`.'),
     name => missing(`Cannot find module '${name}'\nRequire stack:\n- /app/node_modules/@zcashlabs/zcash.js/dist/react-native/index.js`, 'MODULE_NOT_FOUND'),
     name => missing(`Cannot find module '${name}' from 'node_modules/@zcashlabs/zcash.js/dist/react-native/index.js'`, 'MODULE_NOT_FOUND')]) {
     loadEntry(name => {
@@ -103,7 +106,7 @@ test('the SDK entry skips native packages that are not installed', () => {
       throw notFound(name);
     });
   }
-  assert.deepEqual(loaded, Array(4).fill('@zcashlabs/zcash.js-native-voting'));
+  assert.deepEqual(loaded, Array(6).fill('@zcashlabs/zcash.js-native-voting'));
   // ES modules on Node have no require(): the simulated runs install the transport themselves.
   assert.doesNotThrow(() => loadEntry(undefined));
   // The entry loads every native package (each an optional dependency to Metro).

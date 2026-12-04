@@ -10,7 +10,10 @@
 //
 // Only "not installed" is swallowed: the module-not-found error for that exact
 // specifier. Metro throws `Cannot find module '<name>'` for a missing optional
-// dependency in development and a bare `Cannot find module` in release bundles; Node
+// dependency in development and a bare `Cannot find module` in release bundles; Metro
+// 0.82 and earlier (Expo 53, React Native 0.79) instead give it a module id the bundle
+// does not define, and requiring it throws `Requiring unknown module "<id>".` (with a hint
+// after it in development). Node
 // and Jest name the specifier the same way. Any other error (a package's own
 // ZakuraNativeError, or a failure inside an installed package such as a missing file or
 // a module that is not transformed) is rethrown as it is, instead of turning into a
@@ -28,6 +31,7 @@ export function nativeRequireBanner(names = NATIVE_PACKAGES.map(({ name }) => na
     // Not instanceof Error: Jest's resolver throws from another realm.
     "  const message = error?.name !== 'ZakuraNativeError' && typeof error?.message === 'string' ? error.message : '';",
     "  if (message === 'Cannot find module' || message.startsWith(`Cannot find module '${name}'`)) return;",
+    '  if (/^Requiring unknown module "\\d+"\\./.test(message)) return;',
     '  throw error;',
     '}',
     ...names.map(name => `try { require(${JSON.stringify(name)}); } catch (error) { __zcashNativeMissing(error, ${JSON.stringify(name)}); }`),
