@@ -900,6 +900,10 @@ export interface WalletBalance {
     readonly transparent: { readonly regular: BalanceBuckets; readonly coinbase: BalanceBuckets };
     readonly sapling: BalanceBuckets;
     readonly ironwood: BalanceBuckets;
+    /**
+     * Legacy Orchard funds, which the SDK cannot spend. For every account, spending or
+     * view-only, their `spendable` and `locked` are 0 and the value is in `pendingSpendability`.
+     */
     readonly unsupportedLegacy: null | { readonly kind: 'legacyOrchard'; readonly balance: BalanceBuckets };
   };
 }

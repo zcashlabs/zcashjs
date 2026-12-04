@@ -43,7 +43,10 @@ export function spendableUnder(
 }
 ```
 
-`amounts.unsupportedLegacy` is `null` unless the account holds legacy Orchard funds, as a restored pre-Ironwood mnemonic usually does. Then it is `{ kind: 'legacyOrchard', balance }`, and those funds are part of `total`. This SDK can never spend them: no `spendPools` value names them, it has no legacy Orchard proving, and it has no migration. Their `balance.spendable` only means confirmed; they are never in a send's spendable figure. Show the spendable figure as the amount to send from and, when `unsupportedLegacy` is not `null`, warn that part of the total cannot be sent from this wallet. History marks transactions that touched legacy Orchard with `HistoryEntry.unsupportedLegacy: 'legacyOrchard'`.
+`amounts.unsupportedLegacy` is `null` unless the account holds legacy Orchard funds, as a restored pre-Ironwood mnemonic usually does. Then it is `{ kind: 'legacyOrchard', balance }`, and those funds are part of `total`. This SDK can never spend them: no `spendPools` value names them, it has no legacy Orchard proving, and it has no migration. For every account, spending or view-only, their `balance.spendable` and `balance.locked` are 0 and the value is in `balance.pendingSpendability`; they are never in a send's spendable figure. Show the spendable figure as the amount to send from and, when `unsupportedLegacy` is not `null`, warn that part of the total cannot be sent from this wallet. History marks transactions that touched legacy Orchard with `HistoryEntry.unsupportedLegacy: 'legacyOrchard'`.
+
+A view-only account spends nothing, so its pools report `spendable` and `locked` as 0
+and that value under `pendingSpendability`.
 
 ## Read all history pages
 

@@ -155,6 +155,9 @@ test('encrypted Linux wallet reopens with its key and rejects missing or wrong k
   let account;
   try {
     account = await wallet.accounts.import({ ...fixture.import, birthday: 'fullScan' });
+    // A second owner of the same directory waits for the first: retry, nothing to fix (#431).
+    await assert.rejects(open(Uint8Array.from(master)),
+      { code: 'STORAGE_BUSY', retryable: true, recovery: 'none', stage: 'storage' });
   } finally { await wallet.close(); }
 
   for (const name of await readdir(path)) {

@@ -506,7 +506,7 @@ fn responses_from_other_servers_map_to_specific_errors() {
         unary(&url, "GetLightdInfo", &[]),
         Err("GRPC_WEB_ENDPOINT".into())
     );
-    // Not gRPC at all, and HTTP status mapping.
+    // Not gRPC at all, and HTTP status mapping, each with its cause (#431).
     let url = raw_server(
         200,
         &[("content-type", "text/html")],
@@ -515,12 +515,23 @@ fn responses_from_other_servers_map_to_specific_errors() {
     );
     assert_eq!(
         unary(&url, "GetLightdInfo", &[]),
-        Err("PROTOCOL_MISMATCH".into())
+        Err("PROTOCOL_MISMATCH:NOT_GRPC".into())
     );
     let url = raw_server(404, &[("content-type", "text/html")], vec![], None);
-    assert_eq!(unary(&url, "GetLightdInfo", &[]), Err("STATUS_12".into()));
+    assert_eq!(
+        unary(&url, "GetLightdInfo", &[]),
+        Err("STATUS_12:HTTP_STATUS".into())
+    );
     let url = raw_server(503, &[], vec![], None);
-    assert_eq!(unary(&url, "GetLightdInfo", &[]), Err("STATUS_14".into()));
+    assert_eq!(
+        unary(&url, "GetLightdInfo", &[]),
+        Err("STATUS_14:HTTP_STATUS".into())
+    );
+    let url = raw_server(405, &[], vec![], None);
+    assert_eq!(
+        unary(&url, "GetLightdInfo", &[]),
+        Err("STATUS_2:HTTP_STATUS".into())
+    );
     // Missing trailers, a truncated message, compression, and an oversized message.
     let grpc: &[(&str, &str)] = &[("content-type", "application/grpc")];
     let ok: &[(&str, &str)] = &[("grpc-status", "0")];
@@ -562,7 +573,52 @@ fn responses_from_other_servers_map_to_specific_errors() {
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", closed.local_addr().unwrap());
     drop(closed);
-    assert_eq!(unary(&url, "GetLightdInfo", &[]), Err("STATUS_14".into()));
+    assert_eq!(
+        unary(&url, "GetLightdInfo", &[]),
+        Err("STATUS_14:CONNECT_FAILED".into())
+    );
+}
+
+/// Answers whatever arrives with an HTTP/1.1 error and closes, as a web server does.
+fn http1_server() -> std::net::SocketAddr {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            let Ok(mut socket) = socket else { return };
+            let mut buffer = [0; 1024];
+            let _ = socket.read(&mut buffer);
+            let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+        }
+    });
+    address
+}
+
+#[test]
+fn connection_failures_name_their_cause() {
+    // #431: a typo, a server that is not gRPC, and an outage are told apart.
+    assert_eq!(
+        unary("http://nonexistent.invalid:9067", "GetLightdInfo", &[]),
+        Err("STATUS_14:DNS_FAILED".into())
+    );
+    let web = http1_server();
+    // Plaintext to a server that does not speak HTTP/2 (such as a TLS port).
+    assert_eq!(
+        unary(&format!("http://{web}"), "GetLightdInfo", &[]),
+        Err("PROTOCOL_MISMATCH:NOT_GRPC".into())
+    );
+    // TLS to a server that does not speak it (a plaintext port).
+    let tls = unary(
+        &format!("https://localhost:{}", web.port()),
+        "GetLightdInfo",
+        &[],
+    );
+    assert!(
+        tls.as_ref()
+            .is_err_and(|error| error.ends_with(":TLS_FAILED")),
+        "{tls:?}"
+    );
 }
 
 #[test]

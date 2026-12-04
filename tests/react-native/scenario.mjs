@@ -23,7 +23,7 @@ try {
 
   // Wallets: memory and durable, encrypted native storage on an owner thread.
   const reject = async (promise, code) => {
-    try { await promise; } catch (error) { check(error.code === code, `${code}: ${error.code} ${error.message}`); return; }
+    try { await promise; } catch (error) { check(error.code === code, `${code}: ${error.code} ${error.message}`); return error; }
     throw Error(`expected ${code}`);
   };
   // Every React Native wallet names its proving parameter files; none of these proves.
@@ -78,7 +78,8 @@ try {
     const first = await open(key);
     let imported;
     try {
-      await reject(open(key), 'STORAGE_BUSY');
+      const busy = await reject(open(key), 'STORAGE_BUSY');
+      check(busy.retryable === true && busy.recovery === 'none', 'a busy store is retryable (#431)');
       imported = await first.accounts.import({ viewingKey: fixture.ufvk, birthday: 'fullScan' });
     } finally { await first.close(); }
     await reject(open(new Uint8Array(32).fill(8)), 'STORAGE_KEY_MISMATCH');
