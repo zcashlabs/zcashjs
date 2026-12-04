@@ -119,6 +119,17 @@ test('native error codes become the SDK errors the other transports report', asy
   }
 });
 
+test('a mempool stream whose connection dies ends with a retryable error (#375)', async () => {
+  // The native keepalive closes a connection whose PING goes unanswered: an open stream's
+  // pending next resolves with STATUS_14 (UNAVAILABLE) instead of waiting forever.
+  const native = library([batch([1]), error('STATUS_14')]);
+  const stream = createGrpcNativeTransport(native, 'http://127.0.0.1:1', options())
+    .stream({ method: 'GetMempoolStream', request: new Uint8Array() });
+  assert.deepEqual([...(await stream.next()).value], [1]);
+  await assert.rejects(stream.next(), e => e.code === 'TRANSPORT_ERROR' && e.retryable === true);
+  assert.deepEqual(await stream.next(), { value: undefined, done: true });
+});
+
 test('abort and early return cancel the native call, including a pending next', async () => {
   let resolveNext;
   const native = library([new Promise(resolve => { resolveNext = resolve; })]);

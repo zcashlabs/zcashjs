@@ -7,6 +7,7 @@ import { Worker } from 'node:worker_threads';
 import { createShared, instantiate } from './wasi.js';
 import { bindAbi, declaredMemory, initialize, validPages, sharedMemory } from './abi.js';
 import { compile, engineError, failureLatch, startFailure } from './failure.js';
+import { packagedEngine } from './packaged.js';
 
 const closedError = () => engineError('CLOSED', 'voting engine closed');
 
@@ -14,8 +15,8 @@ const thread = new URL('./thread.js', import.meta.url);
 
 /**
  * Starts the engine. `wasm`: the engine module (path, URL or bytes), by default the
- * one this package ships; `root`: the directory the engine sees as `/`, holding its
- * wallets and voting databases.
+ * one @zcashlabs/zcash.js-voting-engine installs; `root`: the directory the engine
+ * sees as `/`, holding its wallets and voting databases.
  */
 export function createEngine(options) {
   // Every rejection is a VotingError (#332).
@@ -25,10 +26,11 @@ export function createEngine(options) {
 async function start(options) {
   const invalid = message => engineError('INVALID_ARGUMENT', `createEngine: ${message}`);
   if (typeof options !== 'object' || options === null) throw invalid('pass { root }');
-  const { wasm = new URL('./engine.wasm', import.meta.url), root, maximumPages = 16384 } = options;
+  const { root, maximumPages = 16384 } = options;
   if (typeof root !== 'string' || root === '') throw invalid('`root`, the directory the engine sees as /, is required');
   if (!(await stat(root).catch(() => undefined))?.isDirectory()) throw invalid('`root` is not a directory');
   if (!validPages(maximumPages)) throw invalid('`maximumPages` must be an integer from 1 to 65536');
+  const wasm = options.wasm === undefined ? await packagedEngine() : options.wasm;
   if (wasm instanceof URL ? wasm.protocol !== 'file:' : /^https?:/i.test(wasm)) {
     throw invalid('`wasm` is not a path or file URL: fetch it and pass the bytes');
   }

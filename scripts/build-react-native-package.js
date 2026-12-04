@@ -34,7 +34,12 @@
 // symbols package, whose native-build.json also lists the stripped libraries under
 // `libraries`.
 //
-//   node scripts/build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] OUTPUT...
+// Each package's README.md is packages/react-native's, naming that package (#391).
+// With --out DIR the packages are written to DIR/react-native[-voting][-android|-ios|-symbols]
+// instead (packages/react-native's committed files copied there too), and nothing in the
+// checkout changes: a read-only checkout can be packaged (#391).
+//
+//   node scripts/build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] [--out DIR] OUTPUT...
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -44,7 +49,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { checkCompanionPackages, nativeSource, verifyMobileBuild } from './build-native-wallet.js';
 import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, PLATFORMS, VARIANTS, checkReactNativePackage, checkSymbolsPackage,
-  nativePackage, oneLine, packageSources, symbolsPackage, symbolsReadme }
+  nativePackage, nativeReadme, oneLine, packageSources, symbolsPackage, symbolsReadme }
   from './check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '..');
@@ -101,7 +106,13 @@ export function systemStrip(commands = stripCommands()) {
   };
 }
 
-export function buildReactNativePackage({ base = root, outputs: paths, variant = 'wallet', require: required = [], strip = systemStrip() }) {
+/**
+ * Assembles the variant's packages from `outputs` (see above), in `base`'s packages/, or
+ * with `out` in out/<package directory name>. Returns each package written, with its
+ * receipt and `path`.
+ */
+export function buildReactNativePackage({ base = root, outputs: paths, variant = 'wallet', require: required = [], strip = systemStrip(),
+  out }) {
   assert.ok(VARIANTS.includes(variant), `unknown variant ${variant}: use ${VARIANTS.join(' or ')}`);
   assert.ok(paths?.length, 'no mobile build outputs');
   const version = checkCompanionPackages(base);
@@ -141,7 +152,10 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
   }
   // Each platform's artifacts, copied and stripped once into a staging directory, then
   // into every package that ships the platform.
-  const staging = join(base, 'build', `react-native-package-${variant}`);
+  const outDir = out === undefined ? undefined : resolve(out);
+  const packagePath = dir => outDir === undefined ? join(base, dir) : join(outDir, basename(dir));
+  const staging = outDir === undefined ? join(base, 'build', `react-native-package-${variant}`)
+    : join(outDir, `.react-native-package-${variant}`);
   rmSync(staging, { recursive: true, force: true });
   // `symbols`: each symbol file's receipt entry; `symbolFiles`: where it is.
   const artifacts = {}, stripped = {}, symbols = {}, symbolFiles = {};
@@ -168,22 +182,27 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
     const written = [];
     for (const target of [nativePackage(variant), ...['android', 'ios'].filter(platform => sources[platform] !== undefined)
       .map(platform => nativePackage(variant, platform))]) {
-      const pkg = join(base, target.dir);
+      const pkg = packagePath(target.dir);
       const platforms = target.platforms.filter(platform => sources[platform] !== undefined);
       // Start from no native files: libraries left by an earlier build (or an older library
       // name) must not ship beside the ones this receipt describes.
       for (const generated of [...Object.values(PLATFORMS).map(({ package: dir }) => dir), 'native-build.json', 'licenses']) {
         rmSync(join(pkg, generated), { recursive: true, force: true });
       }
-      if (target.dir !== NATIVE_PACKAGES[0].dir) {
-        // Everything but package.json is packages/react-native's, copied as it is now.
-        const source = join(base, NATIVE_PACKAGES[0].dir);
+      const source = join(base, NATIVE_PACKAGES[0].dir);
+      if (pkg !== source) {
+        // Everything but package.json is packages/react-native's, copied as it is now, and
+        // package.json is the one committed for the package.
+        mkdirSync(pkg, { recursive: true });
         for (const entry of readdirSync(pkg)) if (entry !== 'package.json') rmSync(join(pkg, entry), { recursive: true, force: true });
+        if (outDir !== undefined) cpSync(join(base, target.dir, 'package.json'), join(pkg, 'package.json'));
         // A package for one platform takes only what its `files` name: not the other's glue.
         for (const path of packageSources(source, JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).files)) {
           mkdirSync(dirname(join(pkg, path)), { recursive: true });
           cpSync(join(source, path), join(pkg, path));
         }
+        // Its README names it, not @zcashlabs/zcash.js-native (#391).
+        writeFileSync(join(pkg, 'README.md'), nativeReadme(readFileSync(join(source, 'README.md'), 'utf8'), target));
       }
       for (const platform of platforms) {
         cpSync(join(staging, PLATFORMS[platform].output), join(pkg, PLATFORMS[platform].package), { recursive: true });
@@ -211,20 +230,22 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
       };
       writeFileSync(join(pkg, 'native-build.json'), `${JSON.stringify(receipt, null, 2)}\n`);
       // The prepack guard, on what was just assembled.
-      checkReactNativePackage({ base, variant, platform: target.platform, unstripped: !strip,
+      checkReactNativePackage({ base, variant, platform: target.platform, unstripped: !strip, package: pkg,
         require: target.platform === 'all' ? required : target.platforms });
-      written.push({ ...target, receipt });
+      written.push({ ...target, receipt, path: pkg });
       const size = Object.keys(receipt.artifacts).reduce((sum, name) => sum + statSync(join(staging, name)).size, 0);
       console.error(`${target.name} ${version}, ${variant} build: ${platforms.join(' + ')}, `
         + `${Object.keys(receipt.artifacts).length} native files (${(size / 1048576).toFixed(1)} MiB`
-        + `${strip ? ', stripped' : ', NOT stripped'}) from ${revision}`);
+        + `${strip ? ', stripped' : ', NOT stripped'}) from ${revision}${outDir === undefined ? '' : ` in ${pkg}`}`);
     }
 
     // The symbols package: every output's symbol files as built, and a receipt that names
     // them and the libraries the native packages ship (#291). Only its package.json is
-    // committed.
-    const target = symbolsPackage(variant), pkg = join(base, target.dir);
+    // committed; --out copies it beside the native packages.
+    const target = symbolsPackage(variant), pkg = packagePath(target.dir);
+    mkdirSync(pkg, { recursive: true });
     for (const entry of readdirSync(pkg)) if (entry !== 'package.json') rmSync(join(pkg, entry), { recursive: true, force: true });
+    if (outDir !== undefined) cpSync(join(base, target.dir, 'package.json'), join(pkg, 'package.json'));
     for (const [name, path] of Object.entries(symbolFiles)) {
       mkdirSync(dirname(join(pkg, name)), { recursive: true });
       cpSync(path, join(pkg, name));
@@ -243,11 +264,12 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
     writeFileSync(join(pkg, 'native-build.json'), `${JSON.stringify(receipt, null, 2)}\n`);
     // Against this run's native packages: one for a platform it did not build is left as
     // it was, and the symbols package's own prepack guard compares it too.
-    checkSymbolsPackage({ base, variant, require: required, platforms: written.map(({ platform }) => platform) });
-    written.push({ ...target, platforms, receipt });
+    checkSymbolsPackage({ base, variant, require: required, platforms: written.map(({ platform }) => platform), package: pkg });
+    written.push({ ...target, platforms, receipt, path: pkg });
     const size = Object.values(symbolFiles).reduce((sum, path) => sum + statSync(path).size, 0);
     console.error(`${target.name} ${version}, ${variant} build: ${platforms.join(' + ')}, `
-      + `${Object.keys(symbols).length} symbol files (${(size / 1048576).toFixed(1)} MiB) from ${revision}`);
+      + `${Object.keys(symbols).length} symbol files (${(size / 1048576).toFixed(1)} MiB) from ${revision}`
+      + `${outDir === undefined ? '' : ` in ${pkg}`}`);
     return written;
   } finally {
     rmSync(staging, { recursive: true, force: true });
@@ -258,13 +280,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   // A one-line reason and exit status 1, not a stack trace: the causes are the inputs.
   try {
     const { values: options, positionals } = parseArgs({ allowPositionals: true,
-      options: { require: { type: 'string' }, variant: { type: 'string', default: 'wallet' }, 'no-strip': { type: 'boolean' } } });
+      options: { require: { type: 'string' }, variant: { type: 'string', default: 'wallet' }, 'no-strip': { type: 'boolean' },
+        out: { type: 'string' } } });
     if (!positionals.length) {
       throw new Error('usage: node scripts/build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] '
-        + 'MOBILE_BUILD_OUTPUT...');
+        + '[--out DIR] MOBILE_BUILD_OUTPUT...');
     }
     buildReactNativePackage({ outputs: positionals, variant: options.variant, strip: options['no-strip'] ? false : systemStrip(),
-      require: options.require?.split(',').map(platform => platform.trim()) ?? [] });
+      require: options.require?.split(',').map(platform => platform.trim()) ?? [], out: options.out });
   } catch (error) {
     console.error(`React Native package not built: ${oneLine(error)}`);
     process.exitCode = 1;

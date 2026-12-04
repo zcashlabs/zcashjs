@@ -24,7 +24,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { assertNoBuildPaths, checkCompanionPackages, nativeSource } from './build-native-wallet.js';
@@ -54,6 +54,30 @@ export function nativePackage(variant = 'wallet', platform = 'all') {
 }
 /** Every native package; the first, packages/react-native, holds the sources. */
 export const NATIVE_PACKAGES = VARIANTS.flatMap(variant => Object.keys(PLATFORM_SETS).map(platform => nativePackage(variant, platform)));
+
+// What each package's README says about itself (#391): every other package's README is
+// packages/react-native's with these lines for its own name, build and platforms.
+const README_BUILDS = { wallet: 'the wallet build', voting: 'the voting build (wallets plus voting, for `@zcashlabs/zcash.js-voting`)' };
+const README_PLATFORMS = { all: 'Android and iOS', android: 'Android only', ios: 'iOS only' };
+const README_CORES = { all: 'an iOS XCFramework and Android libraries for `arm64-v8a` and `x86_64`',
+  android: 'Android libraries for `arm64-v8a` and `x86_64`', ios: 'an iOS XCFramework' };
+const readmeLines = ({ variant, platform, name }) => [
+  `This is \`${name}\`, ${README_BUILDS[variant]} for ${README_PLATFORMS[platform]}.`,
+  `It holds the prebuilt Rust core (${README_CORES[platform]})`,
+  `"plugins": ["${name}"]`,
+  `import { noBackupDirectory } from '${name}';`,
+];
+
+/** A native package's README.md: packages/react-native's (`text`), naming `target` instead. */
+export function nativeReadme(text, target) {
+  const lines = readmeLines(target);
+  for (const [index, line] of readmeLines(NATIVE_PACKAGES[0]).entries()) {
+    // Every occurrence: each of the README's examples imports the package.
+    assert.ok(text.includes(line), `packages/react-native/README.md must hold \`${line}\`, for the other packages' copies`);
+    text = text.replaceAll(line, () => lines[index]);
+  }
+  return text;
+}
 
 /**
  * The symbols package of a variant (#291): the symbol files of its native packages'
@@ -636,13 +660,21 @@ export function checkNotices(base, pkg, label = pkg) {
  * Checks one native package (see the table above). `require` lists the platforms it must
  * ship (default: all of its own); `unstripped` accepts unstripped libraries, which only
  * scripts/build-react-native-package.js --no-strip asks for: the prepack guard never does.
+ * `package` is where the package is, when not in `base` (build-react-native-package.js
+ * --out); `base` is the checkout it is checked against.
  */
-export function checkReactNativePackage({ base = root, variant = 'wallet', platform = 'all', require, unstripped = false } = {}) {
+export function checkReactNativePackage({ base = root, variant = 'wallet', platform = 'all', require, unstripped = false,
+  package: at } = {}) {
   const target = nativePackage(variant, platform);
-  const { dir } = target;
-  const pkg = join(base, dir);
+  const pkg = at === undefined ? join(base, target.dir) : resolve(at);
+  // Messages name the package by its directory in the checkout, or by where it is.
+  const dir = pkg === join(base, target.dir) ? target.dir : pkg;
   const hint = `build it with scripts/build-react-native-package.js${variant === 'wallet' ? '' : ` --variant ${variant}`}`;
   checkCompanionPackages(base);
+  if (pkg !== join(base, target.dir)) {
+    assert.ok(readFileSync(join(pkg, 'package.json')).equals(readFileSync(join(base, target.dir, 'package.json'))),
+      `${dir}/package.json differs from ${target.dir}/package.json; ${hint}`);
+  }
   assert.ok(existsSync(join(pkg, 'native-build.json')), `${dir} has no native-build.json; ${hint}`);
   const receipt = JSON.parse(readFileSync(join(pkg, 'native-build.json'), 'utf8'));
   assert.equal(receipt.format, 'zakura-native-build/1', `${dir} receipt format`);
@@ -743,16 +775,20 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
   for (const path of unstripped ? [] : expected.keys()) {
     if (path.endsWith('.so')) assert.notEqual(elfUnstripped(join(pkg, path)), true, `${dir}/${path} is not stripped; ${hint}`);
   }
-  if (dir !== NATIVE_PACKAGES[0].dir) {
+  const source = join(base, NATIVE_PACKAGES[0].dir);
+  if (pkg !== source) {
     // Every other package is packages/react-native's code: every file as it has it now.
-    const source = join(base, NATIVE_PACKAGES[0].dir);
     // A package for one platform: only the files its `files` name (no other platform's glue).
     const sources = packageSources(source, JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).files);
     assert.deepEqual(packageSources(pkg), sources, `${dir} does not hold packages/react-native's files; ${hint}`);
     for (const path of sources) {
-      assert.ok(readFileSync(join(pkg, path)).equals(readFileSync(join(source, path))),
-        `${dir}/${path} differs from packages/react-native/${path}; ${hint}`);
+      // The README names the package it is in (#391); every other file is the same.
+      const expected = path === 'README.md' ? Buffer.from(nativeReadme(readFileSync(join(source, path), 'utf8'), target))
+        : readFileSync(join(source, path));
+      assert.ok(readFileSync(join(pkg, path)).equals(expected), `${dir}/${path} differs from packages/react-native/${path}; ${hint}`);
     }
+  } else {
+    nativeReadme(readFileSync(join(pkg, 'README.md'), 'utf8'), target);
   }
   return { ...receipt, variant, platform };
 }
@@ -788,14 +824,25 @@ https://zcashlabs.github.io/zcashjs/api/platforms.html#native-crash-symbolicatio
  * receipt names. Against every native package of the variant assembled from the same
  * revision (or those of `platforms`, which the packaging script just wrote): the same
  * symbol entries and libraries for each platform it ships, and each of its Android
- * libraries has the build-id of its symbol file here.
+ * libraries has the build-id of its symbol file here. `package` is where the package is,
+ * when not in `base` (build-react-native-package.js --out); the native packages are then
+ * the ones beside it, as --out writes them.
  */
 export function checkSymbolsPackage({ base = root, variant = 'wallet', require = PLATFORM_SETS.all,
-  platforms = Object.keys(PLATFORM_SETS) } = {}) {
-  const { dir } = symbolsPackage(variant);
-  const pkg = join(base, dir);
+  platforms = Object.keys(PLATFORM_SETS), package: at } = {}) {
+  const target = symbolsPackage(variant);
+  const pkg = at === undefined ? join(base, target.dir) : resolve(at);
+  // Messages name the package by its directory in the checkout, or by where it is.
+  const dir = pkg === join(base, target.dir) ? target.dir : pkg;
+  // Each native package of the variant, beside this one (in packages/, or in --out's DIR).
+  const nativeDir = native => join(dirname(pkg), basename(native.dir));
+  const nativeLabel = native => nativeDir(native) === join(base, native.dir) ? native.dir : nativeDir(native);
   const hint = `build it with scripts/build-react-native-package.js${variant === 'wallet' ? '' : ` --variant ${variant}`}`;
   checkCompanionPackages(base);
+  if (pkg !== join(base, target.dir)) {
+    assert.ok(readFileSync(join(pkg, 'package.json')).equals(readFileSync(join(base, target.dir, 'package.json'))),
+      `${dir}/package.json differs from ${target.dir}/package.json; ${hint}`);
+  }
   assert.ok(existsSync(join(pkg, 'native-build.json')), `${dir} has no native-build.json; ${hint}`);
   const receipt = JSON.parse(readFileSync(join(pkg, 'native-build.json'), 'utf8'));
   assert.equal(receipt.format, 'zakura-native-build/1', `${dir} receipt format`);
@@ -832,11 +879,12 @@ export function checkSymbolsPackage({ base = root, variant = 'wallet', require =
   // The native packages these symbols are for: every one of the variant assembled from
   // this revision (one from another revision cannot be packed from this checkout).
   const natives = platforms.map(platform => nativePackage(variant, platform))
-    .filter(native => existsSync(join(base, native.dir, 'native-build.json')))
-    .map(native => ({ ...native, receipt: JSON.parse(readFileSync(join(base, native.dir, 'native-build.json'), 'utf8')) }))
+    .filter(native => existsSync(join(nativeDir(native), 'native-build.json')))
+    .map(native => ({ ...native, path: nativeDir(native), dir: nativeLabel(native),
+      receipt: JSON.parse(readFileSync(join(nativeDir(native), 'native-build.json'), 'utf8')) }))
     .filter(native => native.receipt.revision === revision);
   assert.ok(natives.length, `no native package of the ${variant} build holds this revision's libraries; ${hint}`);
-  for (const { dir: native, receipt: shipped } of natives) {
+  for (const { dir: native, path: nativePath, receipt: shipped } of natives) {
     for (const platform of shipped.targets ?? []) {
       const own = entries => Object.fromEntries(Object.entries(entries ?? {}).filter(([name]) => name.startsWith(`symbols/${platform}/`)));
       assert.ok(receipt.targets?.includes(platform), `${native} ships ${platform} libraries whose symbols are not in ${dir}; ${hint}`);
@@ -847,8 +895,8 @@ export function checkSymbolsPackage({ base = root, variant = 'wallet', require =
     // Each shipped Android library has the build-id of its symbol file here.
     for (const name of Object.keys(shipped.artifacts ?? {}).filter(name => name.startsWith(PLATFORMS.android.output) && name.endsWith('.so'))) {
       const path = PLATFORMS.android.package + name.slice(PLATFORMS.android.output.length);
-      assert.ok(existsSync(join(base, native, path)), `${native}/${path} is missing; ${hint}`);
-      const id = elfBuildId(join(base, native, path));
+      assert.ok(existsSync(join(nativePath, path)), `${native}/${path} is missing; ${hint}`);
+      const id = elfBuildId(join(nativePath, path));
       if (id === undefined) continue; // Not a 64-bit ELF file: no build-id to check.
       const symbol = symbols[`symbols/android/${name.slice(PLATFORMS.android.output.length)}`];
       assert.equal(id, symbol?.buildId, `${native}/${path} has build-id ${id}, not the one of its symbol file in ${dir}; ${hint}`);
@@ -867,15 +915,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     const { values: { variant, platform, symbols } } = parseArgs({ options: { variant: { type: 'string', default: 'wallet' },
       platform: { type: 'string', default: 'all' }, symbols: { type: 'boolean' } } });
+    ({ name } = symbols ? symbolsPackage(variant) : nativePackage(variant, platform));
+    // npm runs the prepack in the package being packed: that package, even when
+    // build-react-native-package.js --out wrote it outside packages/ (#391).
+    const here = join(process.cwd(), 'package.json');
+    const at = existsSync(here) && JSON.parse(readFileSync(here, 'utf8')).name === name ? { package: process.cwd() } : {};
     if (symbols) {
-      ({ name } = symbolsPackage(variant));
       assert.equal(platform, 'all', 'a symbols package holds both platforms: no --platform');
-      const { revision, targets, packages } = checkSymbolsPackage({ variant });
+      const { revision, targets, packages } = checkSymbolsPackage({ variant, ...at });
       console.error(`${name}: packing the ${targets.join(' + ')} symbol files of the ${variant} build of bindings/ ${revision}, `
         + `for ${packages.join(', ')}`);
     } else {
-      ({ name } = nativePackage(variant, platform));
-      const { revision, targets } = checkReactNativePackage({ variant, platform });
+      const { revision, targets } = checkReactNativePackage({ variant, platform, ...at });
       console.error(`${name}: packing the ${variant} build of bindings/ ${revision} (${targets.join(' + ')})`);
     }
   } catch (error) {

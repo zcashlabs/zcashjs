@@ -7,15 +7,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { buildPaths, checkCompanionPackages, verifyMobileBuild } from '../../scripts/build-native-wallet.js';
 import { buildReactNativePackage as build, stripCommands, systemStrip } from '../../scripts/build-react-native-package.js';
+import { buildVotingPackage, checkVotingEnginePackage } from '../../scripts/build-voting-package.js';
 import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, SYMBOLS_PACKAGES, checkPrivacyManifest, checkReactNativePackage, checkSymbolsPackage,
   elfBuildId, elfDynamicExports, elfLoadAlignments, elfUnstripped, glueRequiredReasonCategories, machoArchiveBitcode, machoArchiveExports, machoArchiveImports,
-  parsePlist, requiredReasonCategories, symbolsReadme }
+  nativePackage, nativeReadme, parsePlist, requiredReasonCategories, symbolsReadme }
   from '../../scripts/check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const manifest = path => JSON.parse(readFileSync(join(root, path, 'package.json'), 'utf8'));
 const companions = ['.', ...NATIVE_PACKAGES.map(({ dir }) => dir), ...SYMBOLS_PACKAGES.map(({ dir }) => dir), 'packages/voting',
-  'packages/sapling-params'];
+  'packages/voting-engine', 'packages/sapling-params'];
 const sha = data => createHash('sha256').update(data).digest('hex');
 // A stand-in strip command: the synthetic libraries' text is "stripped" to upper case
 // (in an iOS archive, its text member's).
@@ -123,6 +124,13 @@ test('a companion peer pin on another SDK version is refused', () => {
       /the SDK's peer pin on @zcashlabs\/zcash.js-native-voting-ios/);
     refused('packages/voting', voting => { delete voting.peerDependenciesMeta['@zcashlabs/zcash.js-native-voting-android']; },
       /packages\/voting's peer on @zcashlabs\/zcash.js-native-voting-android must be optional/);
+    // The voting engine for Node and browsers: its own package, an exact dependency (#391).
+    refused('packages/voting', voting => { voting.dependencies['@zcashlabs/zcash.js-voting-engine'] = '^1.0.0-rc.2'; },
+      /packages\/voting depends on exactly @zcashlabs\/zcash.js-voting-engine/);
+    refused('packages/voting', voting => { delete voting.dependencies; },
+      /packages\/voting depends on exactly @zcashlabs\/zcash.js-voting-engine/);
+    refused('packages/voting-engine', engine => { engine.version = '0.0.0'; }, /packages\/voting-engine version/);
+    refused('packages/voting-engine', engine => { engine.name = '@zcashlabs/zcash.js-voting'; }, /packages\/voting-engine name/);
     // The symbols packages (#291): in lockstep, one manifest but for the name, and never a dependency.
     refused('packages/react-native-voting-symbols', symbols => { symbols.version = '0.0.0'; }, /react-native-voting-symbols version/);
     refused('packages/react-native-symbols', symbols => { symbols.files.pop(); }, /react-native-voting-symbols\/package.json must match packages\/react-native-symbols/);
@@ -130,8 +138,10 @@ test('a companion peer pin on another SDK version is refused', () => {
     refused('packages/react-native-symbols', symbols => { symbols.peerDependencies = { '@zcashlabs/zcash.js': manifest('.').version }; },
       /react-native-symbols must not have peerDependencies/);
     refused('packages/react-native-voting-symbols', symbols => { symbols.license = 'MIT'; }, /react-native-voting-symbols license/);
-    refused('packages/voting', voting => { voting.dependencies = { '@zcashlabs/zcash.js-native-symbols': manifest('.').version }; },
+    refused('packages/voting', voting => { voting.devDependencies = { '@zcashlabs/zcash.js-native-symbols': manifest('.').version }; },
       /packages\/voting must not depend on @zcashlabs\/zcash.js-native-symbols/);
+    refused('packages/voting-engine', engine => { engine.dependencies = { '@zcashlabs/zcash.js-native-voting-symbols': manifest('.').version }; },
+      /packages\/voting-engine must not depend on @zcashlabs\/zcash.js-native-voting-symbols/);
     refused('.', sdk => { sdk.optionalDependencies['@zcashlabs/zcash.js-native-voting-symbols'] = manifest('.').version; },
       /\. must not depend on @zcashlabs\/zcash.js-native-voting-symbols/);
   } finally {
@@ -166,9 +176,10 @@ test('a mobile build is checked for its variant, revision and artifacts', () => 
 
 test('the companion packages carry the SDK license', () => {
   const license = readFileSync(join(root, 'LICENSE'), 'utf8');
-  for (const path of ['packages/react-native', 'packages/voting', 'packages/sapling-params']) {
+  for (const path of ['packages/react-native', 'packages/voting', 'packages/voting-engine', 'packages/sapling-params']) {
     assert.equal(readFileSync(join(root, path, 'LICENSE'), 'utf8'), license, path);
   }
+  // The voting package ships only its own JavaScript since the engine moved out (#391).
   assert.equal(manifest('packages/voting').license, 'MIT');
 });
 
@@ -183,6 +194,8 @@ test('the native packages\' license field names every license their native libra
   assert.ok(!/\bOR\b|[()]/.test(license), 'one conjunctive SPDX expression');
   // Every native package has the same field (checkCompanionPackages); the podspec reads it.
   for (const { dir } of NATIVE_PACKAGES) assert.equal(manifest(dir).license, license, dir);
+  // engine.wasm is the same native engine (the voting build, for WASI): the same field (#391).
+  assert.equal(manifest('packages/voting-engine').license, license);
   assert.match(readFileSync(join(root, 'packages/react-native/ZakuraNative.podspec'), 'utf8'), /s\.license\s*=\s*package\["license"\]/);
 });
 
@@ -196,6 +209,9 @@ function packagingFixture() {
     writeFileSync(join(base, path), data);
   };
   for (const path of companions) write(join(path, 'package.json'), readFileSync(join(root, path, 'package.json')));
+  for (const name of ['index.js', 'index.d.ts', 'README.md', 'LICENSE']) {
+    write(join('packages/voting-engine', name), readFileSync(join(root, 'packages/voting-engine', name)));
+  }
   const tracked = execFileSync('git', ['-C', root, 'ls-files', 'packages/react-native'], { encoding: 'utf8' }).trim().split('\n');
   for (const path of tracked) write(path, readFileSync(join(root, path)));
   write('bindings/Cargo.toml', '[workspace]\n');
@@ -1210,3 +1226,197 @@ test('CI makes a bare React Native app from the community CLI template and the p
 function hasTools(...tools) {
   return tools.every(tool => spawnSync('which', [tool]).status === 0) && process.platform === 'linux';
 }
+
+// The modules a package entry imports, transitively, by relative path, with every bare
+// specifier and asset (`new URL('./x', import.meta.url)`) it names.
+function importGraph(entry) {
+  const seen = new Set(), bare = new Set(), assets = new Set();
+  const visit = path => {
+    if (seen.has(path)) return;
+    seen.add(path);
+    const code = readFileSync(path, 'utf8');
+    for (const [, spec] of code.matchAll(/(?:^\s*(?:import|export)\s[^;'"]*?\bfrom\s*|^\s*import\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)['"]([^'"]+)['"]/gm)) {
+      if (spec.startsWith('.')) visit(resolve(dirname(path), spec)); else bare.add(spec);
+    }
+    for (const [, spec] of code.matchAll(/new URL\(\s*['"]([^'"]+)['"]\s*,\s*import\.meta\.url/g)) assets.add(resolve(dirname(path), spec));
+  };
+  visit(entry);
+  return { modules: [...seen], bare: [...bare], assets: [...assets] };
+}
+
+test('React Native resolves the voting package to modules that never import the engine or its wasm (#391)', async () => {
+  const pkg = join(root, 'packages/voting'), voting = manifest('packages/voting');
+  // What Metro resolves: the `react-native` field and condition of each export.
+  const entries = [voting['react-native'], voting.exports['.']['react-native'], voting.exports['./engine']['react-native']];
+  assert.deepEqual(entries, ['index.js', './index.js', './engine/react-native.js']);
+  for (const entry of entries) {
+    const { modules, bare, assets } = importGraph(join(pkg, entry));
+    assert.deepEqual(bare, [], `${entry} imports ${bare.join()}`);
+    assert.deepEqual(assets, [], entry);
+    assert.ok(!modules.some(path => /engine\/(node|browser|packaged|wasi|thread)/.test(path)), `${entry}: ${modules.join()}`);
+  }
+  // The `react-native` condition comes first, before `browser` and `default` (Metro takes the first match).
+  assert.equal(Object.keys(voting.exports['./engine'])[1], 'react-native');
+  const { createEngine } = await import('../../packages/voting/engine/react-native.js');
+  await assert.rejects(createEngine({}), { code: 'RUNTIME_UNAVAILABLE', message: /On React Native, voting runs on @zcashlabs\/zcash.js-native-voting/ });
+  // Node and browsers do reach it, through the one literal import.
+  for (const entry of ['engine/node.js', 'engine/browser.js']) {
+    assert.ok(importGraph(join(pkg, entry)).bare.includes('@zcashlabs/zcash.js-voting-engine'), entry);
+  }
+});
+
+test('the voting engine is its own package, a dependency of the voting package (#391)', () => {
+  const { base, cleanup } = packagingFixture();
+  try {
+    // The voting package packs its JavaScript only: no engine.wasm, no third-party notices.
+    const voting = packed(join(root, 'packages/voting'));
+    assert.ok(!voting.some(path => path.endsWith('.wasm') || path.startsWith('licenses/') || path === 'engine/build.json'), voting.join());
+    assert.ok(voting.includes('engine/node.js') && voting.includes('engine/packaged.js'));
+    assert.equal(manifest('packages/voting').scripts, undefined, 'nothing to build at prepack');
+    assert.equal(manifest('packages/voting').exports['./engine.wasm'], undefined);
+    // A WASI voting build of the fixture's bindings/, assembled into the engine package.
+    const revision = execFileSync('git', ['-C', base, 'rev-parse', 'HEAD:bindings'], { encoding: 'utf8' }).trim();
+    const output = join(base, 'voting-wasi'), bytes = Buffer.from('\0asm synthetic engine');
+    mkdirSync(join(output, 'wasi'), { recursive: true });
+    writeFileSync(join(output, 'wasi/engine.wasm'), bytes);
+    const receipt = { format: 'zakura-native-build/1', abiVersion: 1, revision, variant: 'voting', artifacts: { 'wasi/engine.wasm': sha(bytes) } };
+    writeFileSync(join(output, 'native-build.json'), JSON.stringify(receipt));
+    // A given output's dependency graph is checked against the license inventory too.
+    const checked = [];
+    buildVotingPackage({ base, output, notices: (native, built, options) => checked.push([native.revision, built.variant, options.voting]) });
+    assert.deepEqual(checked, [[revision, 'voting', true]]);
+    const pkg = join(base, 'packages/voting-engine');
+    assert.ok(readFileSync(join(pkg, 'engine.wasm')).equals(bytes));
+    assert.deepEqual(JSON.parse(readFileSync(join(pkg, 'build.json'), 'utf8')),
+      { nativeRevision: revision, variant: 'voting', engine: { file: 'engine.wasm', bytes: bytes.length, sha256: sha(bytes) } });
+    assert.deepEqual(packed(pkg).filter(path => !path.startsWith('licenses/')),
+      ['LICENSE', 'README.md', 'build.json', 'engine.wasm', 'index.d.ts', 'index.js', 'package.json']);
+    assert.ok(packed(pkg).includes('licenses/NATIVE.txt'));
+    assert.equal(checkVotingEnginePackage({ base }).sha256, sha(bytes));
+    // A failed license check stops the assembly.
+    assert.throws(() => buildVotingPackage({ base, output, notices: () => { throw new Error('missing dependency notices: x@1'); } }),
+      /missing dependency notices/);
+    // The check refuses a changed engine, stale notices or another revision's build.
+    writeFileSync(join(pkg, 'engine.wasm'), 'other');
+    assert.throws(() => checkVotingEnginePackage({ base }), /engine\.wasm length/);
+    writeFileSync(join(pkg, 'engine.wasm'), bytes);
+    writeFileSync(join(base, 'licenses/NATIVE.txt'), 'newer notices\n');
+    assert.throws(() => checkVotingEnginePackage({ base }), /licenses\/NATIVE\.txt differs/);
+    writeFileSync(join(base, 'licenses/NATIVE.txt'), 'NATIVE.txt notices\n');
+    const build = JSON.parse(readFileSync(join(pkg, 'build.json'), 'utf8'));
+    writeFileSync(join(pkg, 'build.json'), JSON.stringify({ ...build, nativeRevision: '0'.repeat(40) }));
+    assert.throws(() => checkVotingEnginePackage({ base }), /an engine of another bindings\/ revision/);
+    writeFileSync(join(output, 'native-build.json'), JSON.stringify({ ...receipt, variant: 'wallet' }));
+    assert.throws(() => buildVotingPackage({ base, output, notices: () => {} }), /variant/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('the voting engine prepack only checks, and skips outside the repository (#391)', () => {
+  const work = mkdtempSync(join(tmpdir(), 'zcash-prepack-'));
+  try {
+    const { prepack } = manifest('packages/voting-engine').scripts;
+    assert.match(prepack, /build-voting-package\.js'.*\[s,'--check'\]/);
+    const run = cwd => spawnSync(prepack, { cwd, shell: true, encoding: 'utf8' });
+    // In the repository: the check. It never builds: without an assembled engine it stops.
+    if (!existsSync(join(root, 'packages/voting-engine/engine.wasm'))) {
+      const result = run(join(root, 'packages/voting-engine'));
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /^@zcashlabs\/zcash\.js-voting-engine cannot be packed: packages\/voting-engine has no engine\.wasm/m);
+    }
+    mkdirSync(join(work, 'a/b'), { recursive: true });
+    const outside = run(join(work, 'a/b'));
+    assert.equal(outside.status, 0, outside.stderr);
+    assert.match(outside.stderr, /^Not checked: no \.\.\/\.\.\/scripts\/build-voting-package\.js outside the zcash\.js repository$/m);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('the voting packages declare the SDK\'s Node (#391)', () => {
+  for (const path of ['packages/voting', 'packages/voting-engine']) assert.deepEqual(manifest(path).engines, manifest('.').engines, path);
+});
+
+test('each native package\'s README, CMake, Gradle and podspec name that package (#391)', () => {
+  const { base, android, ios, wallet, dir, cleanup } = packagingFixture();
+  try {
+    buildReactNativePackage({ base, outputs: [android('android-voting', 'voting'), ios('ios-voting', 'voting')], variant: 'voting' });
+    const readme = pkg => readFileSync(join(pkg, 'README.md'), 'utf8');
+    for (const [name, build, platforms, core] of [
+      ['react-native-voting', 'the voting build', 'Android and iOS', 'an iOS XCFramework and Android libraries'],
+      ['react-native-voting-android', 'the voting build', 'Android only', '(Android libraries'],
+      ['react-native-voting-ios', 'the voting build', 'iOS only', '(an iOS XCFramework)']]) {
+      const text = readme(dir(name)), packageName = `@zcashlabs/zcash.js-native${name.slice('react-native'.length)}`;
+      assert.match(text, new RegExp(`^This is \`${packageName}\`, ${build}.* for ${platforms}\\.$`, 'm'), name);
+      assert.ok(text.includes(core), name);
+      assert.ok(text.includes(`"plugins": ["${packageName}"]`) && text.includes(`from '${packageName}';`), name);
+      assert.ok(!text.includes('"plugins": ["@zcashlabs/zcash.js-native"]'), name);
+      assert.ok(!text.includes("from '@zcashlabs/zcash.js-native';"), `${name}: every example imports the package`);
+    }
+    assert.equal(readme(wallet), readFileSync(join(root, 'packages/react-native/README.md'), 'utf8'));
+    assert.equal(nativeReadme(readme(wallet), nativePackage('wallet')), readme(wallet));
+    // A stale or hand-edited copy is refused; so is a source README the copies cannot be made from.
+    writeFileSync(join(dir('react-native-voting-ios'), 'README.md'), readme(wallet));
+    assert.throws(() => checkReactNativePackage({ base, variant: 'voting', platform: 'ios' }), /react-native-voting-ios\/README\.md differs/);
+    writeFileSync(join(wallet, 'README.md'), readme(wallet).replace('"plugins": ["@zcashlabs/zcash.js-native"]', '"plugins": []'));
+    assert.throws(() => checkReactNativePackage({ base, variant: 'voting' }), /README\.md must hold `"plugins": \["@zcashlabs\/zcash\.js-native"\]`, for the other packages' copies/);
+  } finally {
+    cleanup();
+  }
+  // The glue every package ships unchanged names the package from its package.json.
+  const glue = path => readFileSync(join(root, 'packages/react-native', path), 'utf8');
+  for (const path of ['ZakuraNative.podspec', 'android/build.gradle', 'android/CMakeLists.txt']) {
+    assert.doesNotMatch(glue(path), /@zcashlabs\/zcash\.js-native/, path);
+  }
+  assert.match(glue('ZakuraNative.podspec'), /family = package\["name"\]\.sub\(\/-\(android\|ios\)\\z\/, ""\)/);
+  assert.match(glue('android/build.gradle'), /def family = packageName\.replaceFirst/);
+  assert.match(glue('android/CMakeLists.txt'), /file\(READ "\$\{ZAKURA_ROOT\}\/package\.json"/);
+});
+
+test('--out writes the packages outside the checkout and leaves packages/ unchanged (#391)', () => {
+  const { base, android, ios, wallet, voting, cleanup } = packagingFixture();
+  try {
+    const out = join(base, 'out');
+    const tracked = () => execFileSync('git', ['-C', base, 'status', '--porcelain', '--untracked-files=all', 'packages'], { encoding: 'utf8' });
+    const before = tracked();
+    const written = buildReactNativePackage({ base, out, variant: 'voting',
+      outputs: [android('android-voting', 'voting'), ios('ios-voting', 'voting')] });
+    assert.deepEqual(written.map(({ path }) => path),
+      ['react-native-voting', 'react-native-voting-android', 'react-native-voting-ios', 'react-native-voting-symbols'].map(name => join(out, name)));
+    assert.equal(tracked(), before, 'nothing written under packages/');
+    assert.ok(!existsSync(join(voting, 'native-build.json')) && !existsSync(join(base, 'build')));
+    assert.ok(!existsSync(join(base, 'packages/react-native-voting-symbols/native-build.json')));
+    for (const { path, platform } of written.slice(0, 3)) {
+      assert.equal(checkReactNativePackage({ base, variant: 'voting', platform, package: path }).platform, platform);
+    }
+    // The symbols package too, against the native packages beside it.
+    const symbolsOut = join(out, 'react-native-voting-symbols');
+    assert.deepEqual(checkSymbolsPackage({ base, variant: 'voting', package: symbolsOut }).packages,
+      ['react-native-voting', 'react-native-voting-android', 'react-native-voting-ios'].map(name => join(out, name)));
+    assert.throws(() => checkSymbolsPackage({ base, variant: 'voting' }), /react-native-voting-symbols has no native-build\.json/);
+    assert.deepEqual(packed(join(out, 'react-native-voting')).filter(path => !path.includes('jniLibs') && !path.includes('xcframework')),
+      packed(wallet).filter(path => !['native-build.json'].includes(path) && !path.startsWith('licenses/')).concat(
+        ['native-build.json', ...[...NATIVE_NOTICES, 'README.md'].map(name => `licenses/${name}`)]).sort());
+    // The wallet package itself, copied with its committed files.
+    const [walletOut] = buildReactNativePackage({ base, out, outputs: [android('android-wallet', 'wallet')] });
+    assert.equal(walletOut.path, join(out, 'react-native'));
+    assert.ok(!existsSync(join(wallet, 'native-build.json')));
+    assert.ok(readFileSync(join(walletOut.path, 'index.js')).equals(readFileSync(join(wallet, 'index.js'))));
+    // Checked against the checkout: a changed copy or another package.json is refused.
+    writeFileSync(join(walletOut.path, 'index.js'), 'changed');
+    assert.throws(() => checkReactNativePackage({ base, package: walletOut.path, require: ['android'] }), /index\.js differs from packages\/react-native\/index\.js/);
+    writeFileSync(join(symbolsOut, 'package.json'), '{}');
+    assert.throws(() => checkSymbolsPackage({ base, variant: 'voting', package: symbolsOut }),
+      /react-native-voting-symbols\/package\.json differs from packages\/react-native-voting-symbols\/package\.json/);
+    writeFileSync(join(out, 'react-native-voting/package.json'), '{}');
+    assert.throws(() => checkReactNativePackage({ base, variant: 'voting', package: join(out, 'react-native-voting') }),
+      /react-native-voting\/package\.json differs from packages\/react-native-voting\/package\.json/);
+    // The CLI takes --out too, and its prepack guard checks the package npm packs, wherever it is.
+    const { status, stderr } = spawnSync(process.execPath, [join(root, 'scripts/build-react-native-package.js'), '--out'], { encoding: 'utf8' });
+    assert.equal(status, 1);
+    assert.match(stderr, /--out/);
+  } finally {
+    cleanup();
+  }
+});

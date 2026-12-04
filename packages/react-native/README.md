@@ -1,8 +1,10 @@
 # zcash.js native core for React Native
 
-The native Zakura core for [`@zcashlabs/zcash.js`](https://github.com/zcashlabs/zcashjs) on React Native
-(iOS and Android). It holds the prebuilt Rust core (an iOS XCFramework and Android libraries for `arm64-v8a`
-and `x86_64`) and a C++ TurboModule. Your app uses the SDK through `@zcashlabs/zcash.js`; on React Native it runs on this
+This is `@zcashlabs/zcash.js-native`, the wallet build for Android and iOS.
+
+The native Zakura core for [`@zcashlabs/zcash.js`](https://github.com/zcashlabs/zcashjs) on React Native.
+It holds the prebuilt Rust core (an iOS XCFramework and Android libraries for `arm64-v8a` and `x86_64`)
+and a C++ TurboModule. Your app uses the SDK through `@zcashlabs/zcash.js`; on React Native it runs on this
 package instead of WebAssembly, with the same results, errors and storage format. From this package the app
 imports only `noBackupDirectory()`, for where to keep the wallet (see [Use](#use)).
 

@@ -29,7 +29,7 @@ for (const bundler of ['rolldown', 'webpack']) {
   });
 }
 
-test('the package exports its package.json and the browser engine under the browser condition (#200)', async t => {
+test('the package exports its package.json and the browser engine under the browser condition, and the engine package its engine (#200, #391)', async t => {
   const consumer = engineConsumer();
   t.after(() => rmSync(consumer, { recursive: true, force: true }));
   const resolved = (conditions = []) => execFileSync(process.execPath, [...conditions.map(c => `--conditions=${c}`), '--input-type=module', '-e',
@@ -39,6 +39,15 @@ test('the package exports its package.json and the browser engine under the brow
   assert.match(nodeEngine, /\/engine\/node\.js$/);
   assert.match(manifest, /\/zcash\.js-voting\/package\.json$/);
   assert.match(JSON.parse(resolved(['browser']))[0], /\/engine\/browser\.js$/);
+  // The engine module is the engine package's (#391), not the voting package's.
+  const engine = execFileSync(process.execPath, ['--input-type=module', '-e',
+    "console.log(JSON.stringify([import.meta.resolve('@zcashlabs/zcash.js-voting-engine/engine.wasm'), (await import('@zcashlabs/zcash.js-voting-engine')).wasm.href]))"],
+  { cwd: consumer, encoding: 'utf8' });
+  const [file, located] = JSON.parse(engine);
+  assert.match(file, /\/zcash\.js-voting-engine\/engine\.wasm$/);
+  assert.equal(located, file);
+  assert.throws(() => execFileSync(process.execPath, ['--input-type=module', '-e', "import.meta.resolve('@zcashlabs/zcash.js-voting/engine.wasm')"],
+    { cwd: consumer, stdio: 'ignore' }));
   // Everything the Node engine exports is declared in engine/index.d.ts.
   assert.deepEqual(Object.keys(await import('../../packages/voting/engine/node.js')), ['createEngine']);
 });
