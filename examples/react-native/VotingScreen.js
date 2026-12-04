@@ -32,11 +32,19 @@ export default function VotingScreen({ zcash, directory }) {
         // Voting proves in its own engine; a send would need these files (downloadProvingParameters).
         proving: zcash.nativeProving({ directory: `${directory}/zcash-params` }),
       });
-      const light = await zcash.createLightClient(settings.lightwalletd, { network: 'testnet' });
-      // voting.db goes in the wallet's directory.
-      const session = await createVoting(wallet, { config: settings.config, network: 'testnet', walletId: 'example' });
+      let light, session;
+      try {
+        light = await zcash.createLightClient(settings.lightwalletd, { network: 'testnet' });
+        // voting.db goes in the wallet's directory.
+        session = await createVoting(wallet, { config: settings.config, network: 'testnet', walletId: 'example' });
+      } catch (error) {
+        // Offline at start, say: close the wallet, or opening it again fails with STORAGE_BUSY.
+        await wallet.close().catch(() => {});
+        throw error;
+      }
       context.current = { wallet, light, session };
-      if (closed) return;
+      // Left before it opened: the cleanup below found nothing to close.
+      if (closed) return session.close().finally(() => wallet.close()).catch(() => {});
       log(`Signed config: ${session.rounds().length} rounds, ${session.skippedRounds().length} skipped`);
       const open = await openRounds(session);
       setRounds(open);

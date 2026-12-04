@@ -27,8 +27,10 @@ export interface VotingOptions {
   /** Scopes this wallet's voting state within the database. */
   walletId: string;
   /**
-   * Performs every request in place of the global `fetch`. On React Native the engine performs the round
-   * driver's requests itself unless this is given; given, they go through it, on the JavaScript thread.
+   * Performs every request in place of the global `fetch`. On React Native the engine performs every request
+   * itself (configs, rounds, the round list and the round driver's) unless this is given; given, they go through
+   * it, the driver's on the JavaScript thread. React Native's own `fetch` follows redirects and, on iOS, sends the
+   * app's cookies to the redirect target: pass one that follows no redirects and has no cookie store.
    */
   fetch?: typeof fetch;
   /**
@@ -240,7 +242,10 @@ export interface Voting {
 
 export function createVoting(wallet: WalletClient, options: VotingOptions): Promise<Voting>;
 
-/** The codes voting rejects with (see the voting guide's Errors section). */
+/**
+ * The codes voting rejects with, the same on every platform (see the voting guide's Errors section),
+ * for an exhaustive `switch` on `error.code`.
+ */
 export type VotingErrorCode =
   | 'INVALID_ARGUMENT' | 'TRANSPORT_ERROR' | 'CONFIG_INVALID' | 'PROTOCOL_MISMATCH' | 'NETWORK_MISMATCH'
   | 'RUNTIME_UNAVAILABLE' | 'ASSET_UNAVAILABLE' | 'ABORTED' | 'CLOSED' | 'NOT_ELIGIBLE' | 'STORAGE_ERROR'

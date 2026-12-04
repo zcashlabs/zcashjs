@@ -1,8 +1,9 @@
 // Shielded coin-holder voting over Valar Group's zcash_voting, run inside the
 // wallet's own native engine (the voting build of @zcashlabs/zcash.js-native).
 // The round driver runs on a thread of its own. On React Native the engine performs
-// the driver's requests itself (#346); elsewhere (and with options.fetch) each is
-// performed here with fetch, its body passed as bytes, never as text.
+// the driver's requests itself (#346), and the config, round and round-list fetches
+// (#371); elsewhere (and with options.fetch) each is performed here with fetch, its
+// body passed as bytes, never as text.
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
 // Every error voting rejects with is a VotingError made here or by the engine entries (#332).
 import { engineError, isVotingError } from './engine/failure.js';
@@ -442,6 +443,27 @@ async function serveDriver({ host, wait, cancel, native, fetchImpl, channel, lim
 // unique, not secret, so Math.random serves where Web Crypto is missing (Hermes).
 const instance = `${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`;
 let runCount = 0;
+let getCount = 0;
+
+/**
+ * `url`'s bytes, fetched by the native engine's own HTTP client (`voting_fetch`, #371),
+ * as bytesFrom() fetches them with fetch: a 2xx response only, TRANSPORT_ERROR after
+ * FETCH_TIMEOUT_MS, ABORTED when `signal` aborts. React Native's fetch follows a redirect
+ * whatever `redirect` asks, and on iOS sends the app's cookies with the redirected request;
+ * the engine's client follows none and has no cookie store.
+ */
+async function nativeBytes(call, url, signal) {
+  checkAborted(signal, `${url}: the request`);
+  const id = `${instance}-get-${++getCount}`;
+  const onAbort = () => { call('voting_fetch_cancel', [id]).catch(() => {}); };
+  signal?.addEventListener('abort', onAbort);
+  try {
+    return await call('voting_fetch', [id, url, FETCH_TIMEOUT_MS]);
+  } catch (error) {
+    if (signal?.aborted) throw failure('ABORTED', `${url}: request aborted.`, error);
+    throw error;
+  } finally { signal?.removeEventListener('abort', onAbort); }
+}
 
 /** A round's status on the vote chain (the vote chain's SessionStatus). */
 export const RoundStatus = Object.freeze({ ACTIVE: 1, TALLYING: 2, FINALIZED: 3, PENDING: 4, CEREMONY_FAILED: 5 });
@@ -530,6 +552,8 @@ export async function createVoting(wallet, options) {
   // The native engine performs the round driver's requests itself (#346), unless the app
   // passed its own fetch: then every request goes through it, as on every other platform.
   const nativeHttp = identity.votingHttp === true && options.fetch === undefined;
+  // So does every config, round and round-list fetch (#371): none goes through React Native's fetch.
+  const get = nativeHttp ? (url, signal) => nativeBytes(call, url, signal) : (url, signal) => bytesFrom(fetchImpl, url, signal);
   // Native engines resolve voting_wait when a run has something for this side, instead of
   // this side polling on a timer (#346).
   const engineWaits = identity.votingHttp === true;
@@ -563,7 +587,7 @@ export async function createVoting(wallet, options) {
     let lastError;
     for (const url of mirrors) {
       try {
-        const bytes = await bytesFrom(fetchImpl, url, signal);
+        const bytes = await get(url, signal);
         const resolved = json(await verify('voting_config_resolve', [source, staticBytes, bytes, null]));
         entries(resolved.vote_servers, 'vote servers');
         return { bytes, resolved };
@@ -573,7 +597,7 @@ export async function createVoting(wallet, options) {
   }
   let mirrors;
   try {
-    staticBytes = await bytesFrom(fetchImpl, staticUrl, signal);
+    staticBytes = await get(staticUrl, signal);
     const resolvedStatic = json(await call('voting_config_static', [source, staticBytes]));
     mirrors = entries(resolvedStatic.dynamic_config_urls, 'dynamic config URLs');
     ({ bytes: dynamicBytes, resolved: config } = await loadDynamic(mirrors, signal));
@@ -641,7 +665,7 @@ export async function createVoting(wallet, options) {
     let lastFailure;
     for (const server of config.vote_servers) {
       try {
-        const response = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/round/${encodeURIComponent(roundId)}`, signal);
+        const response = await get(`${server.url.replace(/\/$/, '')}/shielded-vote/v1/round/${encodeURIComponent(roundId)}`, signal);
         const round = json(await verify('voting_round_trusted', [source, staticBytes, dynamicBytes, roundId, response]));
         await owned('voting_round_ensure', [database, network, source, staticBytes, dynamicBytes, roundId, response, round.title || roundId]);
         return { response, round };
@@ -696,7 +720,7 @@ export async function createVoting(wallet, options) {
       let lastFailure;
       for (const server of config.vote_servers) {
         try {
-          const list = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/rounds`, signal);
+          const list = await get(`${server.url.replace(/\/$/, '')}/shielded-vote/v1/rounds`, signal);
           open();
           return json(await verify('voting_open_rounds', [source, staticBytes, dynamicBytes, list, nowSeconds]))
             .map(({ roundId, round }) => Object.freeze({ roundId, round }));
@@ -910,7 +934,8 @@ export async function createVoting(wallet, options) {
 
 /**
  * Building a round (#95): the steps that need no chain writes or coordinator keys.
- * `engine`: the voting engine (as for createVoting); `fetch`: performs every request.
+ * `engine`: the voting engine (as for createVoting); `fetch`: performs every request (on React
+ * Native, the engine's own HTTP client does unless it is given).
  */
 export function createRoundBuilder(options) {
   const { engine, fetch: fetchImpl = globalThis.fetch } = optionsOf('options', options);
@@ -930,7 +955,11 @@ export function createRoundBuilder(options) {
       if (typeof pir !== 'string' || !/^https?:\/\//.test(pir)) throw invalid('pir must be an http(s) URL.');
       if (!networks[network]) throw invalid('network must be mainnet, testnet or regtest.');
       if (typeof light?.getTreeState !== 'function') throw invalid('light must be a light client.');
-      const root = json(new TextDecoder().decode(await bytesFrom(fetchImpl, `${pir.replace(/\/+$/, '')}/root`, signal)),
+      const url = `${pir.replace(/\/+$/, '')}/root`;
+      // A native engine fetches it itself unless a fetch was passed, as createVoting does (#371).
+      const native = options?.fetch === undefined
+        && await call('identity', []).then(identity => json(identity).votingHttp === true, () => false);
+      const root = json(new TextDecoder().decode(native ? await nativeBytes(call, url, signal) : await bytesFrom(fetchImpl, url, signal)),
         'PIR snapshot (/root)');
       if (root.zcash_network !== networks[network]) {
         throw failure('NETWORK_MISMATCH', 'The PIR fleet serves another network.');

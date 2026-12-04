@@ -209,10 +209,11 @@ export async function openVoting(wallet: WalletClient) {
 - `network` must be the wallet's network: a wallet on another network (a custom wallet
   network is never `mainnet`) rejects with `NETWORK_MISMATCH`.
 - `walletId` scopes this wallet's voting state within the database.
-- `fetch` replaces the global `fetch` for every request. On React Native, passing it also
-  sends the round driver's requests through it, on the JavaScript thread, instead of the
-  engine's own HTTP client. `signal` cancels only `createVoting`'s own config fetches;
-  later calls take their own signal.
+- `fetch` replaces the global `fetch` for every request. On React Native the engine's own
+  HTTP client performs every request (configs, rounds, the round list and the round
+  driver's) unless you pass `fetch`; passing it sends them all through it, the driver's on
+  the JavaScript thread. `signal` cancels only `createVoting`'s own config fetches; later
+  calls take their own signal.
 - `maxConcurrentRequests` (1 to 256, default 16) is how many of the round driver's
   requests `advance` performs at once. See [The round driver](#the-round-driver).
 
@@ -734,8 +735,14 @@ export class VotingSession {
       network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: storageKey },
       proving: nativeProving({ directory: `${directory}/zcash-params` }),
     });
-    const light = await createLightClient(endpoint, { network: 'testnet' });
-    const voting = await createVoting(wallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID });
+    let light: LightClient, voting: Voting;
+    try {
+      light = await createLightClient(endpoint, { network: 'testnet' });
+      voting = await createVoting(wallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID });
+    } catch (error) {
+      await wallet.close(); // offline, say: a retry would otherwise find the wallet still open (STORAGE_BUSY)
+      throw error;
+    }
     const session = new VotingSession(wallet, light, voting, status);
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') void session.resume();
@@ -784,9 +791,21 @@ export class VotingSession {
     }
     return rounds;
   }
-  private async remember(roundId: string, keep: boolean) {
-    const rounds = (await this.rounds()).filter(id => id !== roundId).concat(keep ? [roundId] : []);
-    await SecureStore.setItemAsync(`voting-rounds.${WALLET_ID}`, JSON.stringify(rounds), secure);
+  private saved: Promise<void> = Promise.resolve();
+  /** Adds or removes a round, one change at a time: concurrent changes would drop each other's. */
+  private remember(roundId: string, keep: boolean) {
+    const change = this.saved.then(async () => {
+      const rounds = (await this.rounds()).filter(id => id !== roundId).concat(keep ? [roundId] : []);
+      await SecureStore.setItemAsync(`voting-rounds.${WALLET_ID}`, JSON.stringify(rounds), secure);
+    });
+    this.saved = change.catch(() => {});
+    return change;
+  }
+  /** Forgets a round that is over for this wallet, with its hotkey. */
+  private async forget(roundId: string) {
+    await this.remember(roundId, false);
+    this.hotkeys.delete(`voting-hotkey.${WALLET_ID}.${roundId}`);
+    await SecureStore.deleteItemAsync(`voting-hotkey.${WALLET_ID}.${roundId}`);
   }
 
   private progress = (event: RoundEvent) => {
@@ -809,7 +828,10 @@ export class VotingSession {
       const state = await this.light.getTreeState({ height: round.roundParams.snapshot_height, signal });
       await this.wallet.sync({ target: state.point });
       const input = { accountId: account.id, treeState: state.encoded, signal };
-      if (!(await this.voting.eligibility(roundId, input)).eligible) return this.status('Not eligible in this round');
+      if (!(await this.voting.eligibility(roundId, input)).eligible) {
+        await this.forget(roundId);                         // nothing was delegated: never resumed
+        return this.status('Not eligible in this round');
+      }
       await this.voting.setupBundles(roundId, input);
       const mnemonic = await loadMnemonic();                // signer() needs it after every app start
       let signerToken: number;
@@ -817,7 +839,7 @@ export class VotingSession {
       const report = await this.voting.advance(roundId, { hotkeySecret, signal, onProgress: this.progress,
         delegation: { accountId: account.id, signerToken, treeState: state.encoded } });
       await this.after(roundId, report);
-    } catch (error) { this.failed(error); }
+    } catch (error) { await this.failed(roundId, error); }
   }
 
   /** On start and on every return to the foreground: drive each round until it needs the voter. */
@@ -829,7 +851,7 @@ export class VotingSession {
         const report = await this.voting.advance(roundId, { hotkeySecret: await this.hotkey(roundId), signal,
           onProgress: this.progress });
         await this.after(roundId, report);
-      } catch (error) { this.failed(error); }
+      } catch (error) { await this.failed(roundId, error); }
     }
   }
 
@@ -837,8 +859,7 @@ export class VotingSession {
     switch (report.quiescence.kind) {
       case 'background_share_work_only': this.trackShares(roundId); return this.status('Vote cast');
       case 'no_work_left': case 'round_closed':
-        await this.remember(roundId, false);
-        await SecureStore.deleteItemAsync(`voting-hotkey.${WALLET_ID}.${roundId}`);
+        await this.forget(roundId);
         return this.status('Done');
       case 'needs_ballot': case 'needs_bundle_setup': case 'needs_delegation_signatures':
         return this.status('Open the ballot to finish voting');
@@ -858,7 +879,7 @@ export class VotingSession {
     void pass();
   }
 
-  private failed(error: unknown) {
+  private async failed(roundId: string, error: unknown) {
     if (isZcashError(error)) return this.status(`Wallet error (${error.code})`);   // sync, tree state
     if ((error as { code?: unknown }).code === 'HOTKEY_LOST') {   // the session's own, from hotkey()
       return this.status('This round\'s voting key is lost from secure storage: the vote cannot be completed');
@@ -866,7 +887,10 @@ export class VotingSession {
     if (!isVotingError(error)) throw error;                       // the app's own error, for its caller
     const { code } = error;
     if (code === 'ABORTED' || code === 'CLOSED') return;          // left the foreground, or closing
-    if (code === 'NOT_ELIGIBLE') return this.status('Not eligible in this round');
+    if (code === 'NOT_ELIGIBLE') {                                // from setupBundles: nothing was delegated
+      await this.forget(roundId).catch(() => {});
+      return this.status('Not eligible in this round');
+    }
     if (code === 'TRANSPORT_ERROR') return this.status('Offline: will retry');
     this.status(`Voting failed (${code})`);
   }
@@ -899,8 +923,9 @@ passing an empty mnemonic. The session clears the bytes after `signer()`. In a b
 ## Errors
 
 Every failure from `@zcashlabs/zcash.js-voting` and its engines is a `VotingError`: an
-`Error` with `name` `'VotingError'` and a `code`. Test for one with `isVotingError`, as
-`isZcashError` does for the SDK's errors (an SDK `ZcashError` is not a `VotingError`, and the
+`Error` with `name` `'VotingError'` and a `code`. The package exports the type, and the
+codes in the table below as the `VotingErrorCode` union for an exhaustive `switch`. Test
+for one with `isVotingError`, as `isZcashError` does for the SDK's errors (an SDK `ZcashError` is not a `VotingError`, and the
 reverse). Like the SDK's, the message is fixed package text: it never contains a URL, a
 path, server or engine text, or a secret, so it can go to telemetry. Text from elsewhere,
 such as the platform's `fetch` error (which may name the URL) or the engine's own message,
@@ -980,8 +1005,8 @@ dry-run command and never broadcasts.
   independent of one server, compare what several vote servers report.
 - The hotkey secret is application-owned, like a mnemonic. It goes to the engine as bytes,
   and the package clears its own copies after each call; clear yours when done.
-- Requests carry no cookies or referrer. See [Network privacy](#network-privacy) for
-  what servers can still link.
+- Requests carry no cookies or referrer (on React Native, unless a `fetch` you pass adds
+  them). See [Network privacy](#network-privacy) for what servers can still link.
 
 ## Network privacy
 
@@ -991,12 +1016,19 @@ Voting protects what a ballot says, not who sends it:
   host, the vote servers (the round, the round list, chain submissions), the helpers that
   receive vote shares, and the PIR servers. Requests from one address at one time can be
   linked to each other, and to the wallet's lightwalletd traffic from that address.
-- Every request is sent with `credentials: 'omit'` and `referrerPolicy: 'no-referrer'`:
-  no cookies or HTTP authentication are sent or stored, so a cookie jar cannot link a
-  device's helper posts to each other or to its other traffic. A `fetch` you pass must
-  not add them back (on React Native, a client sharing the app's cookie store would).
-  The React Native engine's own client has no cookie store at all, sends no `Cookie`,
-  `Referer` or `Origin` header, and never follows a redirect.
+- On React Native, without a `fetch` of yours, the engine's own HTTP client performs
+  every request: configs, rounds, the round list and the round driver's. It has no
+  cookie store at all, sends no `Cookie`, `Referer` or `Origin` header, and never
+  follows a redirect, so no cookie can be linked to a device's helper posts.
+- Everywhere else, and with a `fetch` you pass, every request goes through `fetch` with
+  `credentials: 'omit'` and `referrerPolicy: 'no-referrer'`, and is refused once it was
+  redirected. In browsers and on Node that sends and stores no cookies or HTTP
+  authentication. A `fetch` you pass must not add them back. React Native's own `fetch`
+  does: it follows redirects whatever `redirect` says, and on iOS it attaches the app's
+  cookies from the shared cookie store to the redirected request (a 307 or 308 repeats a
+  POST body there too). The package refuses the response only after the request has gone.
+  So on React Native pass a `fetch` that follows no redirects and has no cookie store,
+  or none at all.
 - The engine spreads helper shares over time on purpose; they are easier to link by
   timing when sent all at once or right after the vote is cast.
 - To hide the address, pass a `fetch` that goes through Tor or a proxy you trust, and do

@@ -1,5 +1,6 @@
 // Error codes, request options and secret handling against a scripted engine (#300).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { driverCalls, hostRequest } from './driver.js';
 import { createVoting, isVotingError } from '../../packages/voting/index.js';
@@ -115,6 +116,19 @@ test('voting errors are VotingErrors with fixed messages: no URL, server or engi
   await check(failingVoting.ballot('nope', []), 'INVALID_ARGUMENT');
   assert.equal(isVotingError(new Error('x')), false);
   assert.equal(isVotingError(Object.assign(new Error('x'), { code: 'CLOSED', name: 'VotingError' })), false);
+});
+
+test('VotingErrorCode lists exactly the codes voting rejects with and the guide documents (#371)', () => {
+  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+  const quoted = text => [...text.matchAll(/'([A-Z_]+)'/g)].map(m => m[1]).sort();
+  const union = /export type VotingErrorCode =([^;]+);/.exec(read('../../packages/voting/index.d.ts'))?.[1];
+  const codes = /const CODES = new Set\(\[([^\]]+)\]\)/.exec(read('../../packages/voting/index.js'))?.[1];
+  const guide = read('../../docs/api/voting.md');
+  const table = guide.slice(guide.indexOf('## Errors'), guide.indexOf('\n## ', guide.indexOf('## Errors') + 1));
+  const documented = [...table.matchAll(/^\| `([A-Z_]+)` \|/gm)].map(m => m[1]).sort();
+  assert.ok(union && codes && documented.length);
+  assert.deepEqual(quoted(union), quoted(codes));
+  assert.deepEqual(quoted(union), documented);
 });
 
 test('close() resolves when the wallet or engine closed the voting database first', async () => {

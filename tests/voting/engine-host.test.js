@@ -13,10 +13,20 @@ const CONFIG = `https://config.invalid/static.json?checksum=sha256:${'0'.repeat(
 const roundId = 'aa'.repeat(32);
 const VOTING_RUNTIME = 7;
 const encoder = new TextEncoder();
+const frame = (status, text) => {
+  const encoded = encoder.encode(text), out = new Uint8Array(6 + encoded.length);
+  out[0] = status; out[1] = 2; new DataView(out.buffer).setUint32(2, encoded.length, true); out.set(encoded, 6);
+  return out;
+};
 const ok = value => {
   if (value === undefined) return Uint8Array.of(0, 0);
   const bytes = encoder.encode(JSON.stringify(value)), out = new Uint8Array(6 + bytes.length);
   out[1] = 2; new DataView(out.buffer).setUint32(2, bytes.length, true); out.set(bytes, 6);
+  return out;
+};
+const bytes = value => {
+  const out = new Uint8Array(6 + value.length);
+  out[1] = 3; new DataView(out.buffer).setUint32(2, value.length, true); out.set(value, 6);
   return out;
 };
 const configFetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
@@ -57,6 +67,9 @@ function nativeEngine({ advance, identity = { voting: true, votingHttp: true }, 
         waiters.add(waiter);
       });
     },
+    // The engine's own GET (#371): configs, rounds and the round list.
+    voting_fetch: () => bytes(Uint8Array.of(1)),
+    voting_fetch_cancel: () => Uint8Array.of(0, 4, 0),
     voting_close: () => ok(),
     ...driver,
     ...overrides,
@@ -177,4 +190,55 @@ test('a stopped native run cancels the driver and waits for it to end (#297, #34
   assert.deepEqual(events, ['driver ended', 'advance settled']);
   assert.equal(engine.calls.filter(c => c.name === 'voting_cancel').length, 1);
   assert.ok(engine.calls.filter(c => c.name === 'voting_advance_result').length <= 4);
+});
+
+test('a native engine also performs the config, round and round-list fetches; a signal cancels them (#371)', async () => {
+  let pending;
+  const engine = nativeEngine({
+    advance: () => new Promise(resolve => setTimeout(() => resolve(ok({ quiescence: { kind: 'idle' } })), 10)),
+    overrides: {
+      voting_open_rounds: () => ok([]),
+      voting_fetch: args => {
+        const [, url] = decodeArgs(args);
+        // The round list never answers until it is cancelled.
+        if (url.endsWith('/rounds')) return new Promise(resolve => { pending = () => resolve(frame(1, `TRANSPORT_ERROR: ${url}: the run was cancelled`)); });
+        return bytes(Uint8Array.of(1));
+      },
+      voting_fetch_cancel: () => { pending?.(); return Uint8Array.of(0, 4, 1); },
+    },
+  });
+  await withGlobalFetch(() => assert.fail('React Native\'s fetch was used'), async () => {
+    const voting = await open(engine);
+    await voting.round(roundId);
+    await voting.advance(roundId);
+    const controller = new AbortController();
+    const listing = voting.openRounds({ signal: controller.signal });
+    setTimeout(() => controller.abort(), 20);
+    await assert.rejects(listing, { code: 'ABORTED' });
+  });
+  const fetches = engine.calls.filter(c => c.name === 'voting_fetch');
+  assert.deepEqual(fetches.map(c => c.args[1]), ['https://config.invalid/static.json', 'https://config.invalid/dynamic.json',
+    `https://vote.invalid/shielded-vote/v1/round/${roundId}`, 'https://vote.invalid/shielded-vote/v1/rounds']);
+  assert.ok(fetches.every(c => c.runtime === 0 && c.args[2] === 30_000));
+  assert.equal(new Set(fetches.map(c => c.args[0])).size, fetches.length, 'each GET has an id of its own');
+  const cancels = engine.calls.filter(c => c.name === 'voting_fetch_cancel');
+  assert.deepEqual(cancels.map(c => c.args[0]), [fetches.at(-1).args[0]]);
+});
+
+test('a native engine\'s GET failure reaches the app as TRANSPORT_ERROR; with options.fetch it is never used (#371)', async () => {
+  const engine = nativeEngine({ advance: () => ok({ quiescence: { kind: 'idle' } }), overrides: {
+    voting_fetch: args => frame(1, `TRANSPORT_ERROR: ${decodeArgs(args)[1]}: redirected.`) } });
+  // The message is fixed text (#332); the engine's, which names the URL, is the cause.
+  await assert.rejects(open(engine), error => {
+    assert.equal(error.code, 'TRANSPORT_ERROR');
+    assert.ok(!error.message.includes('config.invalid'));
+    assert.match(String(error.cause?.message ?? error.cause), /https:\/\/config\.invalid\/static\.json: redirected\./);
+    return true;
+  });
+  const fetched = [];
+  const other = nativeEngine({ advance: () => ok({ quiescence: { kind: 'idle' } }) });
+  const voting = await open(other, { fetch: async url => { fetched.push(url); return configFetch(); } });
+  await voting.round(roundId);
+  assert.ok(!other.calls.some(c => c.name === 'voting_fetch'));
+  assert.equal(fetched.length, 3);
 });
