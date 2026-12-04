@@ -389,7 +389,8 @@ instead) or a round that no longer takes ballots.
 Delegating the account's notes needs the account's ID, a signer token from its mnemonic,
 and the tree state at the round's snapshot height. The wallet must be synced at least to
 that height first: `eligibility`, `setupBundles` and delegation fail with `SYNC_REQUIRED`
-otherwise.
+otherwise. `wallet.sync({ target })` does that. If another sync pass is running, such as a
+`watchSync` pass, it waits for that pass to finish and then runs its own.
 
 ```ts
 import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
@@ -709,20 +710,29 @@ A voting module for a React Native app: secure storage for the hotkey and mnemon
 resuming rounds on start and foreground, progress, share passes, cancellation and
 errors. The UI calls `vote` from a ballot screen and shows `status`.
 
+It runs on the wallet that the [wallet module](react-native-wallet.md#wallet-module)
+(`MobileWallet`) opens, with its storage key and `proving`, and never opens the wallet
+itself: a second open of the same directory fails with `STORAGE_BUSY`. Through
+`MobileWallet.use()` it opens voting after each open of the wallet, and closes voting
+before each close, so voting stops when the app goes to the background and resumes when
+it returns.
+
 ```ts
-import { createLightClient, createWalletClient, isZcashError, nativeProving } from '@zcashlabs/zcash.js';
+import { createLightClient, isZcashError } from '@zcashlabs/zcash.js';
 import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
 import { createVoting, isVotingError } from '@zcashlabs/zcash.js-voting';
 import type { Choice, RoundEvent, RoundReport, Voting } from '@zcashlabs/zcash.js-voting';
 
-// In the app: `import * as SecureStore from 'expo-secure-store'` and `import { AppState } from 'react-native'`.
+// In the app: `import * as SecureStore from 'expo-secure-store'`.
 declare const SecureStore: {
   getItemAsync(key: string): Promise<string | null>;
   setItemAsync(key: string, value: string, options?: { keychainAccessible?: number }): Promise<void>;
   deleteItemAsync(key: string): Promise<void>;
   AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: number;
 };
-declare const AppState: { addEventListener(type: 'change', listener: (state: string) => void): { remove(): void } };
+// From the wallet module: `import type { MobileWallet, WalletUser } from './wallet'`.
+interface WalletUser { opened(wallet: WalletClient): void; closing(): Promise<void> }
+interface MobileWallet { use(user: WalletUser): () => void }
 
 const CONFIG = 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f';
 const WALLET_ID = 'main';
@@ -736,33 +746,46 @@ type Planned = RoundReport & { plan?: { hotkey_bound: boolean } };
 export class VotingSession {
   private foreground = new AbortController();
   private hotkeys = new Map<string, Promise<Uint8Array>>();
-  private constructor(readonly wallet: WalletClient, readonly light: LightClient, readonly voting: Voting,
-    private readonly status: (text: string) => void) {}
-
-  /** Opens the wallet and voting, then resumes every round in progress while the app is in the foreground. */
-  static async open(endpoint: string, directory: string, storageKey: Uint8Array, status: (text: string) => void) {
-    const wallet = await createWalletClient(endpoint, {
-      network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: storageKey },
-      proving: nativeProving({ directory: `${directory}/zcash-params` }),
-    });
-    let light: LightClient, voting: Voting;
-    try {
-      light = await createLightClient(endpoint, { network: 'testnet' });
-      voting = await createVoting(wallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID });
-    } catch (error) {
-      await wallet.close(); // offline, say: a retry would otherwise find the wallet still open (STORAGE_BUSY)
-      throw error;
-    }
-    const session = new VotingSession(wallet, light, voting, status);
-    const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') void session.resume();
-      else session.foreground.abort(); // runs stop at once; the next resume continues from the last saved step
-    });
-    session.close = async () => { subscription.remove(); session.foreground.abort(); await voting.close(); await wallet.close(); };
-    void session.resume();
-    return session;
+  private open: { wallet: WalletClient; voting: Promise<Voting> } | null = null;
+  private readonly release: () => void;
+  private constructor(mobileWallet: MobileWallet, readonly light: LightClient,
+    private readonly status: (text: string) => void) {
+    this.release = mobileWallet.use({ opened: wallet => this.opened(wallet), closing: () => this.closing() });
   }
-  close = async () => {};
+
+  /** Voting on the wallet module's wallet: it follows the wallet's opens and closes. */
+  static async start(mobileWallet: MobileWallet, endpoint: string, status: (text: string) => void) {
+    return new VotingSession(mobileWallet, await createLightClient(endpoint, { network: 'testnet' }), status);
+  }
+
+  async close() {
+    this.release();
+    await this.closing();
+  }
+
+  /** After each open of the wallet (start, return to the foreground): opens voting and resumes every round. */
+  private opened(wallet: WalletClient) {
+    this.foreground = new AbortController();
+    const voting = createVoting(wallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID });
+    voting.catch(error => this.failed(null, error).catch(() => this.status('Voting could not open')));
+    this.open = { wallet, voting };
+    void this.resume();
+  }
+
+  /** Before each close of the wallet (background, stop): stops the runs, then closes voting. */
+  private async closing() {
+    const open = this.open;
+    this.open = null;
+    this.foreground.abort();               // advance() stops; the next resume continues from the last saved step
+    const voting = await open?.voting.catch(() => undefined);
+    await voting?.close();                 // waits for calls in flight, such as a proof
+  }
+
+  private async session() {
+    const open = this.open;
+    if (!open) throw Object.assign(Error('The wallet is closed'), { code: 'CLOSED' });
+    return { wallet: open.wallet, voting: await open.voting };
+  }
 
   /** The wallet's hotkey for the round: stored before first use, loaded on every later run. */
   private hotkey(roundId: string) {
@@ -774,11 +797,12 @@ export class VotingSession {
         if (stored) return fromHex(stored);
         // null: never stored, or (Android) stored but no longer readable. A round already bound to a hotkey
         // cannot use a new one: its weight stays delegated to the lost one.
-        const { quiescence, plan } = await this.voting.advance(roundId) as Planned; // no hotkey: drives only what needs none
+        const { voting } = await this.session();
+        const { quiescence, plan } = await voting.advance(roundId) as Planned; // no hotkey: drives only what needs none
         if (plan ? plan.hotkey_bound : quiescence.kind !== 'round_closed') {
           throw Object.assign(Error('The hotkey for this round is lost'), { code: 'HOTKEY_LOST' });
         }
-        const { secret } = await this.voting.generateHotkey();
+        const { secret } = await voting.generateHotkey();
         await SecureStore.setItemAsync(key, toHex(secret), secure);
         return secret;
       })();
@@ -794,9 +818,10 @@ export class VotingSession {
     if (stored !== null) return JSON.parse(stored) as string[];
     // Never stored, or (Android) stored but no longer readable: rebuilt from the voting database, never
     // started from [], which remember() would then store over the rounds still in progress.
+    const { voting } = await this.session();
     const rounds: string[] = [];
-    for (const { roundId } of await this.voting.openRounds()) {
-      const { quiescence, plan } = await this.voting.advance(roundId) as Planned; // a ballot, bundles or more
+    for (const { roundId } of await voting.openRounds()) {
+      const { quiescence, plan } = await voting.advance(roundId) as Planned; // a ballot, bundles or more
       if (plan?.hotkey_bound || quiescence.kind !== 'needs_ballot') rounds.push(roundId);
     }
     return rounds;
@@ -829,36 +854,41 @@ export class VotingSession {
   async vote(roundId: string, choices: readonly Choice[], loadMnemonic: () => Promise<Uint8Array>) {
     const signal = this.foreground.signal;
     try {
-      const round = await this.voting.round(roundId, { signal });
+      const { wallet, voting } = await this.session();
+      const round = await voting.round(roundId, { signal });
       const hotkeySecret = await this.hotkey(roundId);   // stored before anything uses it
       await this.remember(roundId, true);
-      await this.voting.ballot(roundId, choices, { signal });
-      const [account] = await this.wallet.accounts.list();
+      await voting.ballot(roundId, choices, { signal });
+      const [account] = await wallet.accounts.list();
       if (!account) throw Error('The wallet has no account');
       const state = await this.light.getTreeState({ height: round.roundParams.snapshot_height, signal });
-      await this.wallet.sync({ target: state.point });
+      // Waits for a running watchSync pass, then scans to the snapshot in a pass of its own.
+      const synced = await wallet.sync({ target: state.point, signal });
+      if (!synced.targetReached) return this.status('Sync stopped: open the ballot again');
       const input = { accountId: account.id, treeState: state.encoded, signal };
-      if (!(await this.voting.eligibility(roundId, input)).eligible) {
+      if (!(await voting.eligibility(roundId, input)).eligible) {
         await this.forget(roundId);                         // nothing was delegated: never resumed
         return this.status('Not eligible in this round');
       }
-      await this.voting.setupBundles(roundId, input);
+      await voting.setupBundles(roundId, input);
       const mnemonic = await loadMnemonic();                // signer() needs it after every app start
       let signerToken: number;
-      try { signerToken = await this.voting.signer(account.id, mnemonic); } finally { mnemonic.fill(0); }
-      const report = await this.voting.advance(roundId, { hotkeySecret, signal, onProgress: this.progress,
+      try { signerToken = await voting.signer(account.id, mnemonic); } finally { mnemonic.fill(0); }
+      const report = await voting.advance(roundId, { hotkeySecret, signal, onProgress: this.progress,
         delegation: { accountId: account.id, signerToken, treeState: state.encoded } });
       await this.after(roundId, report);
     } catch (error) { await this.failed(roundId, error); }
   }
 
   /** On start and on every return to the foreground: drive each round until it needs the voter. */
-  async resume() {
-    this.foreground = new AbortController();
+  private async resume() {
     const signal = this.foreground.signal;
-    for (const roundId of await this.rounds()) {
+    let rounds: string[];
+    try { rounds = await this.rounds(); } catch (error) { return this.failed(null, error); } // a rebuild needs voting
+    for (const roundId of rounds) {
       try {
-        const report = await this.voting.advance(roundId, { hotkeySecret: await this.hotkey(roundId), signal,
+        const { voting } = await this.session();
+        const report = await voting.advance(roundId, { hotkeySecret: await this.hotkey(roundId), signal,
           onProgress: this.progress });
         await this.after(roundId, report);
       } catch (error) { await this.failed(roundId, error); }
@@ -883,26 +913,30 @@ export class VotingSession {
     const signal = this.foreground.signal;
     const pass = async () => {
       let delay: number | null = 60;
-      try { delay = (await this.voting.trackShares(roundId, { signal })).next_delay_seconds; } catch { /* retry in a minute */ }
+      try {
+        delay = (await (await this.session()).voting.trackShares(roundId, { signal })).next_delay_seconds;
+      } catch { /* retry in a minute; a close aborts the signal */ }
       if (delay !== null && !signal.aborted) setTimeout(() => void pass(), delay * 1000);
     };
     void pass();
   }
 
-  private async failed(roundId: string, error: unknown) {
+  /** roundId is null when opening voting failed. */
+  private async failed(roundId: string | null, error: unknown) {
+    const code = (error as { code?: unknown }).code;
+    // Left the foreground, or closing: from the wallet, voting, or session() once the wallet closed.
+    if (code === 'ABORTED' || code === 'CLOSED') return;
     if (isZcashError(error)) return this.status(`Wallet error (${error.code})`);   // sync, tree state
-    if ((error as { code?: unknown }).code === 'HOTKEY_LOST') {   // the session's own, from hotkey()
+    if (code === 'HOTKEY_LOST') {                                 // the session's own, from hotkey()
       return this.status('This round\'s voting key is lost from secure storage: the vote cannot be completed');
     }
     if (!isVotingError(error)) throw error;                       // the app's own error, for its caller
-    const { code } = error;
-    if (code === 'ABORTED' || code === 'CLOSED') return;          // left the foreground, or closing
-    if (code === 'NOT_ELIGIBLE') {                                // from setupBundles: nothing was delegated
-      await this.forget(roundId).catch(() => {});
+    if (error.code === 'NOT_ELIGIBLE') {                          // from setupBundles: nothing was delegated
+      if (roundId !== null) await this.forget(roundId).catch(() => {});
       return this.status('Not eligible in this round');
     }
-    if (code === 'TRANSPORT_ERROR') return this.status('Offline: will retry');
-    this.status(`Voting failed (${code})`);
+    if (error.code === 'TRANSPORT_ERROR') return this.status('Offline: will retry');
+    this.status(`Voting failed (${error.code})`);
   }
 }
 
@@ -915,20 +949,33 @@ export async function loadMnemonic(): Promise<Uint8Array> {
 }
 ```
 
+Start it once the wallet module exists: `await VotingSession.start(mobileWallet, ENDPOINT, setStatus)`.
+
 `SecureStore.getItemAsync` resolving `null` is not proof that an item was never written
 (see [The hotkey](#the-hotkey)), so the session treats it as unknown for both of its items.
 A missing hotkey for a round the engine has already bound to one fails with the session's own
 `HOTKEY_LOST`, never a new hotkey; `failed` checks for it before `isVotingError`, since it is
-not a `VotingError`. A missing rounds list is rebuilt from the voting
+not a `VotingError`. `failed` ignores `ABORTED` and `CLOSED` first, from whichever side: the
+wallet module closing the wallet ends the runs that way, as does `session()` between a
+close and the next open. A missing rounds list is rebuilt from the voting
 database: every open round holding a ballot or more. Rounds past `voteEndTime` are left
 out, since `openRounds()` lists only rounds still taking ballots; the app can no longer act
 on those anyway. Each rebuild runs `advance` once per open round, without a hotkey.
 
 `loadMnemonic` stands for the app's own: it reads the mnemonic from secure storage as
 UTF-8 bytes, after asking the voter to unlock it, and refuses a missing one rather than
-passing an empty mnemonic. The session clears the bytes after `signer()`. In a background task (see
-[Delayed share work](#delayed-share-work)), open the wallet and voting the same way, call
-`trackShares` for each stored round, and close both.
+passing an empty mnemonic. The session clears the bytes after `signer()`.
+
+`wallet.sync({ target })` scans to the round's snapshot. While `watchSync` (the wallet
+module's) has a pass running, the targeted sync waits for that pass to finish and then runs
+its own; it does not fail with `STORAGE_BUSY`. Its `signal`, or the wallet closing, ends the
+wait with `ABORTED`.
+
+In a background task (see [Delayed share work](#delayed-share-work)), skip the pass while
+the app has the wallet open (`mobileWallet.current !== null`). Otherwise open the wallet as
+the wallet module's [background task](react-native-wallet.md#background-tasks) does, with
+the storage key and `proving`, then open voting on it, call `trackShares` for each stored
+round, and close voting, then the wallet.
 
 ## Errors
 

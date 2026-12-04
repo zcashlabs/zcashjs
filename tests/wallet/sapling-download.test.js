@@ -102,6 +102,12 @@ test('a cold download is verified, cached in its directory and read offline afte
   const shared = await directory(t), again = await serve(t);
   await Promise.all([1, 2].map(() => load(downloadedProving({ directory: shared, baseUrl: again.baseUrl }))));
   assert.deepEqual(again.requests.sort(), [output.assetId, spend.assetId]);
+  // So do two downloadProvingParameters at once: run together, their appends to one
+  // .part file would interleave (#350).
+  const both = await directory(t), twice = await serve(t);
+  await Promise.all([1, 2].map(() => downloadProvingParameters({ directory: both, baseUrl: twice.baseUrl })));
+  assert.deepEqual(twice.requests.sort(), [output.assetId, spend.assetId]);
+  assert.ok((await readFile(join(both, spend.assetId))).equals(real[spend.assetId]));
 });
 
 test('the default directory is $XDG_CACHE_HOME/zcash.js/sapling-params, with no request once filled', async t => {

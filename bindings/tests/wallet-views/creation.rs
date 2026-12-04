@@ -439,6 +439,32 @@ fn creation_pre_sapling_completion_reopen_and_freshness() {
         crate::wallet::storage_close(g).unwrap();
     }
 }
+#[test]
+fn creation_with_an_explicit_birthday_needs_no_sync() {
+    // #356: create takes a checkpoint the way import does, before the first sync.
+    let (_, g) = open();
+    assert_eq!(
+        hd(g, "account_create_hd", 40, json!({})).unwrap_err(),
+        "SYNC_REQUIRED"
+    );
+    let birthday = fixture(40)["birthday"].clone();
+    let first = hd(g, "account_create_hd", 40, json!({"birthday":birthday})).unwrap();
+    assert_eq!(first["accountIndex"], 0);
+    assert_eq!(first["birthdayHeight"], birthday["firstScanHeight"]);
+    let second = hd(g, "account_create_hd", 40, json!({"birthday":birthday})).unwrap();
+    assert_eq!(
+        second["accountIndex"], 1,
+        "create still picks the next index"
+    );
+    let mut unknown = json!({"birthday":birthday});
+    unknown["accountIndex"] = json!(5);
+    assert_eq!(
+        hd(g, "account_create_hd", 40, unknown).unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    crate::wallet::storage_close(g).unwrap();
+}
+
 /// #373: a created account whose default address index is past the transparent gap limit
 /// polls every receiver through that index once a scanned tip can bind the reply, and a
 /// deposit to the default's transparent receiver is discovered.

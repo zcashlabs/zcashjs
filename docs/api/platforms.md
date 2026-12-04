@@ -297,8 +297,15 @@ errors and storage behavior match the other platforms, and a native/WebAssembly 
 suite checks this. Wallet calls (storage, scanning, proving, signers) run on the
 wallet's native thread, and proving-parameter file reads and checks on a native file
 thread, so none of them blocks the JavaScript thread; a call made while a scan or proof
-runs waits for it asynchronously. Short stateless calls (codecs, address and key
-parsing, hashing small inputs) run on the JavaScript thread.
+runs waits for it asynchronously. Network calls finish on a native network thread, and
+releasing the proving parameters runs on the file thread. The other stateless calls run
+on the JavaScript thread, because the binding API they share with the WebAssembly build
+is synchronous: on another thread the JavaScript thread would still wait for them. Most
+are short (address and key parsing, hashing small inputs, starting a network call).
+Some grow with their input: decoding a light-server message (up to its message limit,
+4 MiB at most), opening a viewing key, and parsing, combining or redacting a PCZT (up to
+the size the app allows). A large PCZT can take noticeable time on a low-end Android
+device, so avoid handling one during an animation.
 
 Storage is a directory in app storage, given as an absolute path:
 `{ kind: 'native-filesystem', path, encryptionKey? }`. Paths for storage and proving
@@ -419,7 +426,13 @@ or an over-the-air update) destroys the native runtimes the old JavaScript runti
 Each closes its wallets, releasing their directories, as soon as the call it is running
 finishes; results still on their way are dropped. The reloaded app then reopens the same
 wallet. If the old runtime is still in a long call, such as a proof, opening waits for it,
-up to 30 seconds, before failing with `STORAGE_BUSY`.
+up to 30 seconds, before failing with `STORAGE_BUSY`. A voting proof still running when its
+wallet closes does not hold the wallet that long: closing waits up to 10 seconds for it,
+then leaves it to end on its own, unable to read or write an encrypted wallet's files, and
+drops its result. The
+reload also releases what the old JavaScript held natively and can no longer release
+itself: its gRPC calls and streams are cancelled, its viewing-key and PCZT handles are
+freed, and its voting drivers are cancelled and their results dropped.
 
 Cancellation works with React Native's own `AbortController` and `AbortSignal` (checked on
 React Native 0.88). On Node, an `AbortSignal` wrapped in a `Proxy` is refused with
@@ -824,37 +837,72 @@ components make, or test that logic on Node, where the SDK runs on WebAssembly.
 
 A crash in the native core (a Rust panic that aborts, or a signal) is reported in
 `libzcashjs_bindings_native.so` on Android and in the app's own binary on iOS, where the
-static library is linked. The packaged libraries carry no debug information, so what a
-crash reporter shows depends on the platform.
+static library is linked. The packaged libraries carry no debug information. Their
+symbol files are in a symbols package of the same version, which an app never installs:
 
-On iOS the app's dSYM covers the core: Xcode makes it when it archives the app (Debug
-Information Format "DWARF with dSYM File", the Release default), and it takes the Rust
-function names from the library's symbol table. Upload the app's dSYM as usual
-(Crashlytics' `upload-symbols` run script, `sentry-cli debug-files upload`, or App Store
-Connect); the core needs nothing extra. The names are mangled Rust symbols (`_R…`,
-`_ZN…`): Sentry demangles them, and `rustfilt` does by hand. File and line numbers
-need the core's debug information at the app's link, which only a native package you
-build yourself has (see
-[building the React Native packages](building-locally.md#react-native)).
+| Your app installs | Symbols package |
+| --- | --- |
+| `@zcashlabs/zcash.js-native`, `-native-android` or `-native-ios` | `@zcashlabs/zcash.js-native-symbols` |
+| `@zcashlabs/zcash.js-native-voting`, `-native-voting-android` or `-native-voting-ios` | `@zcashlabs/zcash.js-native-voting-symbols` |
+
+Fetch the one for the version your app ships as a tarball, outside the app:
+
+```sh
+# In the app: the version of the native package it ships.
+version=$(node -p "require('@zcashlabs/zcash.js-native/package.json').version")
+cd "$(mktemp -d)"
+npm pack "@zcashlabs/zcash.js-native-symbols@$version"
+tar -xzf zcashlabs-zcash.js-native-symbols-*.tgz   # into package/
+```
+
+It holds `symbols/android/<abi>/libzcashjs_bindings_native.so` (each Android library as
+linked, with its symbol table and line tables) and
+`symbols/ios/aarch64-apple-ios/libzcashjs_bindings_native.a` (the iOS device library as
+built, with its line tables). Its `native-build.json` lists each symbol file's SHA-256
+and, on Android, its GNU build-id under `symbols`, and the SHA-256 of each library the
+native packages ship under `libraries`: the same entries as `artifacts` in the
+`native-build.json` of the native package your app installed.
 
 On Android the packaged `.so` is stripped, so `android.ndk.debugSymbolLevel` and the
 crash reporters' Gradle plugins, which work from the libraries the app packs, find no
 symbols for it, and frames show as addresses. Each library carries a GNU build-id
 (`readelf -n libzcashjs_bindings_native.so`), which crash reports record and which
-matches it to its unstripped copy: `symbols/android/<abi>/libzcashjs_bindings_native.so`
-in the `cargo xtask build-mobile` output that built it (`native-build.json` lists each
-symbol file's build-id under `symbols`). To upload them:
+matches it to its symbol file in `package/symbols/android`. To upload them:
 
 - Play Console: zip the ABI directories (`arm64-v8a/libzcashjs_bindings_native.so`,
   `x86_64/…`) together with the app's own native symbols, if it has any (the
   `native-debug-symbols.zip` that `debugSymbolLevel` writes), and upload the zip under the
   app version's **Downloads** tab in App bundle explorer.
 - Firebase Crashlytics: set `nativeSymbolUploadEnabled true` and
-  `unstrippedNativeLibsDir` to the `symbols/android` directory in the release build
-  type's `firebaseCrashlytics` block, then run
+  `unstrippedNativeLibsDir` to the `package/symbols/android` directory in the release
+  build type's `firebaseCrashlytics` block, then run
   `./gradlew app:uploadCrashlyticsSymbolFileRelease`.
-- Sentry: `sentry-cli debug-files upload --org ORG --project PROJECT symbols/android`.
+- Sentry: `sentry-cli debug-files upload --org ORG --project PROJECT package/symbols/android`.
   Sentry matches the files by build-id.
+
+On iOS the app's dSYM covers the core's function names: Xcode makes it when it archives
+the app (Debug Information Format "DWARF with dSYM File", the Release default), and it
+takes them from the library's symbol table. Upload the app's dSYM as usual
+(Crashlytics' `upload-symbols` run script, `sentry-cli debug-files upload`, or App Store
+Connect). The names are mangled Rust symbols (`_R…`, `_ZN…`): Sentry demangles them,
+and `rustfilt` does by hand. The dSYM has no file and line numbers for the core, since
+the packaged library has no line tables. Look a frame up in the symbols package's
+device library with Xcode's tools instead. For a frame `zb_call + 12`:
+
+```sh
+cd package/symbols/ios/aarch64-apple-ios
+# The Rust code is one object; the archive's other members are C code (SQLite, ring) and Rust's builtins.
+object=$(ar t libzcashjs_bindings_native.a | grep '^zcashjs_bindings_native-.*\.rcgu\.o$')
+ar x libzcashjs_bindings_native.a "$object"
+# nm prints Mach-O names with a leading underscore, which crash reports leave out.
+start=$(nm --defined-only "$object" | awk '$3 == "_zb_call" { print $1 }')
+atos -o "$object" -arch arm64 "$(printf '0x%x' $((0x$start + 12)))"
+# zb_call (in zcashjs_bindings_native-….rcgu.o) (ffi.rs:191)
+```
+
+The function's code is the same in the app as in this object, so its offset is too.
+To get file and line numbers in the app's dSYM itself, build the native package yourself
+(see [building the React Native packages](building-locally.md#react-native)).
 
 ### Store submission
 

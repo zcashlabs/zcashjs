@@ -18,6 +18,11 @@ Never install two for the same platform; the Expo plugin and the package's JavaS
 single-platform packages leave out the other platform's libraries. Everything below applies to each of them;
 use the name of the one you install.
 
+Each row also has a symbols package of the same version, `@zcashlabs/zcash.js-native-symbols` and
+`@zcashlabs/zcash.js-native-voting-symbols`, with the libraries' symbol files for crash reporters. An app never
+installs it; see
+[native crash symbolication](https://zcashlabs.github.io/zcashjs/api/platforms.html#native-crash-symbolication).
+
 This package is experimental.
 
 ## Install
