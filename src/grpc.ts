@@ -10,7 +10,7 @@ import { invalidArgument, failure, isZcashError } from './errors.js';
 import { ownBytes } from './clients/owned-plumbing.js';
 import { anySignal, refuseSignalProxy } from './abort.js';
 import { waitFor } from './abort.js';
-import { nativeTransport, platformName } from './runtime/platform.js';
+import { nativeTransport, platformName, requireReactNativeTransport } from './runtime/platform.js';
 import type { PlatformName } from './runtime/platform.js';
 
 const transports = new WeakMap<GrpcTransport, Readonly<{ url: string; options: TransportOptions }>>();
@@ -37,6 +37,7 @@ function integer(value: unknown, minimum: number, maximum = Number.MAX_SAFE_INTE
 
 /** Opaque configuration only; platform loading and connections are lazy. */
 export function grpc(url: string, options: TransportOptions): GrpcTransport {
+  requireReactNativeTransport();
   let message = 'gRPC endpoint must be an HTTP(S) origin without credentials, path, query or fragment.';
   try {
     if (typeof url !== 'string' || /[\s\\?#]/.test(url) || !/^https?:\/\//.test(url)) throw invalidArgument();
