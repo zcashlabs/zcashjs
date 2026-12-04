@@ -100,7 +100,7 @@ a bare React Native app whose preset does not, set it in `metro.config.js`:
 ```js
 const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
 module.exports = mergeConfig(getDefaultConfig(__dirname), {
-  resolver: { allowOptionalDependencies: true },
+  transformer: { allowOptionalDependencies: true },
 });
 ```
 

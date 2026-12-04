@@ -199,6 +199,9 @@ test('browser condition excludes native entry and root dependency graph stays br
   assert.equal(pkg.optionalDependencies['@grpc/grpc-js'], '1.14.7');
   assert.equal(pkg.exports['./grpc-node'].default, undefined);
   assert.equal(pkg.exports['./grpc-node'].import, undefined);
+  // Outside the Node condition only declarations resolve, for moduleResolution bundler (#435).
+  assert.deepEqual(pkg.exports['./grpc-node'], { node: { types: './dist/src/clients/grpc-node.d.ts',
+    default: './dist/src/clients/grpc-node.js' }, types: './dist/src/clients/grpc-node.d.ts' });
   // Resolve with browser conditions and without Node conditions using installed Vite.
   const output = await build({ configFile: false, logLevel: 'silent', build: {
     write: false, lib: { entry: 'dist/src/index.js', formats: ['es'] }, minify: false } });

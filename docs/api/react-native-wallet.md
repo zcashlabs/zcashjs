@@ -601,11 +601,20 @@ export class MobileWallet {
     return await wallet.addresses.current(args) ?? (await wallet.addresses.next(args)).address;
   }
 
+  /**
+   * What the account holds and what `send` can spend now, in ZEC, or null until the account is
+   * scanned. `legacyOrchard`: part of `total` is legacy Orchard, which this SDK can never spend.
+   */
   async balance() {
     const wallet = this.opened();
     if (!this.account) throw Error('The wallet has no account');
     const { amounts } = await wallet.getBalance({ accountId: this.account.id });
-    return amounts === null ? null : formatZec(amounts.total); // null until the account is scanned
+    if (amounts === null) return null;
+    return {
+      total: formatZec(amounts.total),
+      spendable: formatZec(amounts.ironwood.spendable), // the default policy spends Ironwood only
+      legacyOrchard: amounts.unsupportedLegacy !== null,
+    };
   }
 
   /**
@@ -717,6 +726,22 @@ only costs a longer scan, one too late misses what the account received before i
 before mid-2022 still means gigabytes: before restoring from one, check the connection
 (`isConnectionExpensive` from `@react-native-community/netinfo` is `true` on cellular data
 and metered Wi-Fi) and offer to wait for Wi-Fi.
+
+A restored account shows legacy Orchard funds, but this SDK cannot spend them or move
+them: it has no legacy Orchard proving and no migration. They count in `total` and never
+in `spendable`, and `balance()` sets `legacyOrchard`. Most shielded mainnet funds from
+before Ironwood are Orchard, so expect this after many restores, and tell the user to
+spend or move those funds with the wallet they came from.
+
+### Balance
+
+`balance()` returns `total`, the account's balance in every pool, and `spendable`, what
+`send` can use now. Show `spendable` as the amount to send from. They differ by funds that
+are not yet confirmed or are locked by a pending payment, by Sapling and transparent funds,
+which the default Ironwood-only policy does not spend, and by legacy Orchard funds, which no
+policy spends. When `legacyOrchard` is `true`, warn that part
+of the total cannot be sent from this wallet. See
+[balances](queries.md#spendable-balance-and-legacy-funds) for the figures behind them.
 
 ### Proving parameters
 
