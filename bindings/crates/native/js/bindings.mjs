@@ -54,6 +54,15 @@ function invoke(transport, runtime, name, args) {
   try { return transport.call(runtime, name, encoded); } finally { encoded.fill(0); }
 }
 
+// Start a call. Encoded synchronously, as the caller may zero secret buffers right after
+// the call; and zeroed as soon as start() returns, not when the call settles: every
+// transport has copied the arguments by then (the JSI transport into native memory),
+// and a call whose session closes (a reload) never settles (#350).
+function started(transport, runtime, name, args) {
+  const encoded = encodeArgs(args);
+  try { return transport.start(runtime, name, encoded); } finally { encoded.fill(0); }
+}
+
 function readValue(bytes, at) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tag = bytes[at];
@@ -89,11 +98,7 @@ export function createStatelessBindings(transport) {
   const call = (name, ...args) => decodeResult(invoke(transport, 0, name, args));
   const later = (name, ...args) => {
     if (!transport.start) return new Promise(resolve => resolve(call(name, ...args)));
-    const encoded = encodeArgs(args);
-    let pending;
-    try { pending = transport.start(0, name, encoded); }
-    catch (error) { encoded.fill(0); throw error; }
-    return Promise.resolve(pending).finally(() => encoded.fill(0)).then(decodeResult);
+    return Promise.resolve(started(transport, 0, name, args)).then(decodeResult);
   };
   const release = token => { try { transport.call(0, 'free', encodeArgs([token])); } catch { /* best effort */ } };
   const registry = typeof FinalizationRegistry === 'function' ? new FinalizationRegistry(release) : undefined;
@@ -176,12 +181,7 @@ export function createRuntimeBindings(transport, runtime) {
   for (const name of asynchronous) {
     exports[name] = (...args) => {
       if (!transport.start) return decodeResult(invoke(transport, runtime, name, args));
-      // Encode synchronously: the caller may zero secret buffers right after the call.
-      const encoded = encodeArgs(args);
-      let pending;
-      try { pending = transport.start(runtime, name, encoded); }
-      catch (error) { encoded.fill(0); throw error; }
-      return Promise.resolve(pending).finally(() => encoded.fill(0)).then(decodeResult);
+      return Promise.resolve(started(transport, runtime, name, args)).then(decodeResult);
     };
   }
   return Object.freeze(exports);
