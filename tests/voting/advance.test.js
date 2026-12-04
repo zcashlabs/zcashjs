@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createVoting } from '../../packages/voting/index.js';
-import { driverCalls } from './driver.js';
+import { driverCalls, hostRequest } from './driver.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
 // The wallet's network: the SDK's testnet preset, known by its genesis block (#211).
@@ -118,7 +118,7 @@ function requestingEngine(events) {
   const start = engine.start;
   engine.start = async (runtime, name, args) => {
     if (name === 'voting_host_next') {
-      return ok({ id: ++id, method: 'GET', url: 'https://helper.invalid/', headers: [], body: '', timeoutMs: 60_000,
+      return hostRequest({ id: ++id, method: 'GET', url: 'https://helper.invalid/', headers: [], timeoutMs: 60_000,
         maxResponseBytes: 1024 });
     }
     if (name === 'voting_host_reply') {
@@ -206,7 +206,7 @@ function timerDriver({ requests }) {
     if (name === 'voting_host_next') {
       if (stopped && ++polls.after > 1000) return Promise.reject(Object.assign(new Error('busy-polled'), { code: 'BUSY' }));
       if (!stopped) polls.before++;
-      return Promise.resolve(requests ? ok({ id: 1, method: 'GET', url: 'https://helper.invalid/', headers: [], body: '',
+      return Promise.resolve(requests ? hostRequest({ id: 1, method: 'GET', url: 'https://helper.invalid/', headers: [],
         timeoutMs: 60_000, maxResponseBytes: 1024 }) : ok());
     }
     if (name === 'voting_host_reply') return Promise.resolve(Uint8Array.of(0, 4, 1));
@@ -244,7 +244,7 @@ function burstEngine({ count = 16, deadlineMs = 2000 } = {}) {
     const started = Date.now();
     for (let id = 1; id <= count; id++) {
       queued.push({ id, at: Date.now(), request: { id, method: 'POST', url: `https://helper.invalid/share/${id}`, headers: [],
-        body: '7b7d', timeoutMs: deadlineMs, maxResponseBytes: 1024 } });
+        timeoutMs: deadlineMs, maxResponseBytes: 1024 }, body: encoder.encode('{}') });
     }
     await Promise.race([done, cancelled]);
     return ok({ quiescence: { kind: 'idle' }, elapsedMs: Date.now() - started });
@@ -257,7 +257,7 @@ function burstEngine({ count = 16, deadlineMs = 2000 } = {}) {
       const next = queued.shift();
       if (!next) return ok();
       sent.set(next.id, next.at);
-      return ok(next.request);
+      return hostRequest(next.request, next.body);
     }
     if (name === 'voting_host_reply') {
       const [, id] = decodeArgs(args);

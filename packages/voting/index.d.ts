@@ -26,6 +26,10 @@ export interface VotingOptions {
   path?: string;
   /** Scopes this wallet's voting state within the database. */
   walletId: string;
+  /**
+   * Performs every request in place of the global `fetch`. On React Native the engine performs the round
+   * driver's requests itself unless this is given; given, they go through it, on the JavaScript thread.
+   */
   fetch?: typeof fetch;
   /**
    * Cancels createVoting's own config fetches (`ABORTED`); later calls take their own signal.

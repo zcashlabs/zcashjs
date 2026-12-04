@@ -1,21 +1,22 @@
 //! Voting calls (feature `voting`), on the runtime's owner thread, where the
 //! wallet domain and the voting databases live. The round driver itself runs on
-//! a thread of its own (#296). Structured results are JSON; byte strings in JSON
-//! are hex.
+//! a thread of its own (#296), and on native targets performs its own HTTP
+//! (src/http.rs, #346). Structured results are JSON; byte strings in JSON are hex.
+//! Request and response bodies the host carries are bytes, never in JSON.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use crate::wire::{Args, Value};
 use zcashjs_bindings_voting::zcash_voting::{
-    self, RouteResponse,
+    self, RouteFuture, RouteHttp, RouteRequest, RouteResponse,
     prelude::{
         ChainSubmissionControl, HelperHealth, NoopRoundDriveReporter, RoundDrivePolicy,
         RoundDriveReporter, RoundHostContext,
     },
     wire::{RoundRunReportView, ShareTrackingPassReportView},
 };
-use zcashjs_bindings_voting::{config, drive, progress, round, route, session};
+use zcashjs_bindings_voting::{config, drive, progress, round, route, session, wake};
 
 type Outcome = Result<Value, String>;
 
@@ -153,6 +154,80 @@ struct Context {
     /// Vote proofs (ZKP2, one per proposal) a vote batch proves at once (#295).
     #[serde(default)]
     max_proof_concurrency: Option<usize>,
+    /// The engine performs the run's requests itself instead of queueing them for the
+    /// host (#346); native targets only.
+    #[serde(default)]
+    native_http: bool,
+    /// Requests the engine performs at once with `nativeHttp` (#294): 1 to 256, default 16.
+    #[serde(default)]
+    max_concurrent_requests: Option<usize>,
+}
+
+/// Requests a run with `nativeHttp` performs at once unless the host says otherwise,
+/// as advance() does on the host (#294).
+const CONCURRENT_REQUESTS: usize = 16;
+
+/// The run's network: queued for the host, or performed by the engine itself (#346).
+enum Route {
+    Host(route::HostRoute<route::Queue>),
+    #[cfg(not(target_family = "wasm"))]
+    Native(crate::http::NativeRoute),
+}
+
+impl RouteHttp for Route {
+    fn execute<'a>(
+        &'a self,
+        request: RouteRequest<'a>,
+        on_dispatch: &'a (dyn Fn() + Send + Sync),
+    ) -> RouteFuture<'a> {
+        match self {
+            Route::Host(route) => route.execute(request, on_dispatch),
+            #[cfg(not(target_family = "wasm"))]
+            Route::Native(route) => route.execute(request, on_dispatch),
+        }
+    }
+
+    fn enforces_connect_timeout(&self) -> bool {
+        match self {
+            Route::Host(route) => route.enforces_connect_timeout(),
+            #[cfg(not(target_family = "wasm"))]
+            Route::Native(route) => route.enforces_connect_timeout(),
+        }
+    }
+}
+
+/// Cancels a run's own requests (the engine's HTTP, #346); the host's are cancelled
+/// through their channel.
+type Canceller = Arc<dyn Fn() + Send + Sync>;
+
+/// The route `context` asks for on `channel`, and what cancels its requests.
+fn route_for(context: &Context) -> Result<(Arc<Route>, Option<Canceller>), String> {
+    if !context.native_http {
+        if context.max_concurrent_requests.is_some() {
+            return Err("INVALID_ARGUMENT".into());
+        }
+        let queue = route::Queue::new(context.channel.clone());
+        return Ok((Arc::new(Route::Host(route::HostRoute::new(queue))), None));
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let limit = match context.max_concurrent_requests {
+            None => CONCURRENT_REQUESTS,
+            Some(n @ 1..=crate::http::MAX_CONCURRENCY) => n,
+            Some(_) => return Err("INVALID_ARGUMENT".into()),
+        };
+        let net = crate::http::Net::new(limit);
+        let cancel = Arc::clone(&net);
+        Ok((
+            Arc::new(Route::Native(crate::http::NativeRoute::new(net))),
+            Some(Arc::new(move || cancel.cancel())),
+        ))
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = CONCURRENT_REQUESTS;
+        Err("RUNTIME_UNAVAILABLE".into())
+    }
 }
 
 /// Vote proofs proved at once unless the host asks for more: one. Each proof is
@@ -180,7 +255,21 @@ struct Drive {
     owner: std::thread::ThreadId,
     database: u32,
     control: ChainSubmissionControl,
+    /// Cancels the requests the engine performs itself, if it does (#346).
+    net: Option<Canceller>,
     outcome: Option<Outcome>,
+}
+
+impl Drive {
+    /// Cancels the driver (#297): call with DRIVES held, then [`wake::notify`] the channel
+    /// once it is released.
+    fn cancel(&self, channel: &str) {
+        self.control.cancel();
+        if let Some(net) = &self.net {
+            net();
+        }
+        route::cancel(channel);
+    }
 }
 
 static DRIVES: Mutex<BTreeMap<String, Drive>> = Mutex::new(BTreeMap::new());
@@ -223,6 +312,8 @@ impl Drop for Run {
         }
         drop(drives);
         ENDED.notify_all();
+        // A host waiting on the run takes its outcome now (#346).
+        wake::notify(&self.channel);
     }
 }
 
@@ -233,13 +324,19 @@ fn stop_drives(handles: &[u32]) {
     let ours = |drive: &Drive| {
         drive.owner == owner && handles.contains(&drive.database) && drive.outcome.is_none()
     };
-    let mut drives = drives();
+    let drives = drives();
+    let mut cancelled = Vec::new();
     for (channel, drive) in drives.iter() {
         if ours(drive) {
-            drive.control.cancel();
-            route::cancel(channel);
+            drive.cancel(channel);
+            cancelled.push(channel.clone());
         }
     }
+    drop(drives);
+    for channel in &cancelled {
+        wake::notify(channel);
+    }
+    let mut drives = self::drives();
     while drives.values().any(ours) {
         drives = ENDED.wait(drives).unwrap_or_else(|p| p.into_inner());
     }
@@ -247,7 +344,12 @@ fn stop_drives(handles: &[u32]) {
 
 /// Reserves `channel` for a run on `database`: INVALID_ARGUMENT while another run holds
 /// it (or its outcome is not yet taken). The run frees the channel if it drops unstarted.
-fn reserve(channel: &str, database: u32, control: &ChainSubmissionControl) -> Result<Run, String> {
+fn reserve(
+    channel: &str,
+    database: u32,
+    control: &ChainSubmissionControl,
+    net: Option<Canceller>,
+) -> Result<Run, String> {
     let mut drives = drives();
     if drives.contains_key(channel) {
         return Err("INVALID_ARGUMENT".into());
@@ -261,6 +363,7 @@ fn reserve(channel: &str, database: u32, control: &ChainSubmissionControl) -> Re
             owner: std::thread::current().id(),
             database,
             control: control.clone(),
+            net,
             outcome: None,
         },
     );
@@ -312,8 +415,8 @@ fn advance(a: &Args) -> Outcome {
     let channel = context.channel.clone();
     let database = a.u32(0)?;
     let control = ChainSubmissionControl::new(1);
-    let run = reserve(&channel, database, &control)?;
-    let route = Arc::new(route::HostRoute::new(route::Queue::new(channel)));
+    let (route, net) = route_for(&context)?;
+    let run = reserve(&channel, database, &control, net)?;
     // The app's hotkey secret, once votes may be cast: bytes, never text, so the argument
     // (zeroed when the call's arguments drop) is its only copy outside the driver's (#300).
     let hotkey = a.opt_bytes(7)?;
@@ -403,10 +506,13 @@ fn track_shares(a: &Args) -> Outcome {
     let endpoints = chain_endpoints(source, static_bytes, dynamic_bytes)?;
     let voting_db = session::database(database)?;
     // Tracking takes no control of its own: cancelling the run cancels its requests.
-    let run = reserve(&context.channel, database, &ChainSubmissionControl::new(1))?;
-    let route = Arc::new(route::HostRoute::new(route::Queue::new(
-        context.channel.clone(),
-    )));
+    let (route, net) = route_for(&context)?;
+    let run = reserve(
+        &context.channel,
+        database,
+        &ChainSubmissionControl::new(1),
+        net,
+    )?;
     let now = context.now_seconds.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -448,14 +554,108 @@ fn advance_result(channel: &str) -> Outcome {
 /// already running completes first). Whether a running driver was found.
 fn cancel(channel: &str) -> bool {
     let drives = drives();
-    match drives.get(channel) {
+    let found = match drives.get(channel) {
         Some(drive) if drive.outcome.is_none() => {
-            drive.control.cancel();
-            route::cancel(channel);
+            drive.cancel(channel);
             true
         }
         _ => false,
+    };
+    drop(drives);
+    if found {
+        wake::notify(channel);
     }
+    found
+}
+
+/// Whether a host waiting on `channel` has something to do: the driver has ended (or
+/// there is none), it reported progress, or, when `requests`, it queued a request.
+fn ready(channel: &str, requests: bool) -> bool {
+    let ended = drives()
+        .get(channel)
+        .is_none_or(|drive| drive.outcome.is_some());
+    ended || progress::has_events(channel) || (requests && route::has_requests(channel))
+}
+
+/// Calls that finish later, from another thread, so the calling (JavaScript) thread
+/// never blocks or polls (#346):
+///
+/// - `voting_wait(channel, flags)` resolves (with none) once the driver on `channel` has
+///   something for the host: it ended (or there is no such driver), it reported
+///   progress, or, with flag 1, it queued a request for the host. At once if it already
+///   has. The host then takes what there is, and waits again.
+///
+/// Returns `finish` back for other names.
+pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
+    name: &str,
+    args: &Args,
+    finish: F,
+) -> Result<(), F> {
+    if name != "voting_wait" {
+        return Err(finish);
+    }
+    let parsed = args
+        .check(2)
+        .and_then(|()| Ok((args.str(0)?.to_owned(), args.u32(1)?)));
+    match parsed {
+        Ok((channel, flags)) if flags <= 1 => {
+            let requests = flags == 1;
+            let checked = channel.clone();
+            wake::wait(
+                &channel,
+                move || ready(&checked, requests),
+                Box::new(move || finish(crate::wire::ok(Value::None))),
+            );
+        }
+        Ok(_) => finish(crate::wire::error("INVALID_ARGUMENT")),
+        Err(code) => finish(crate::wire::error(code)),
+    }
+    Ok(())
+}
+
+/// A request for the host, as `voting_host_next` returns it (#346): a u32 LE length, the
+/// request's JSON metadata `{id, method, url, headers, timeoutMs, maxResponseBytes}`,
+/// then the body's bytes. The body never passes through JSON or text.
+fn host_request(id: u64, request: route::HostRequest) -> Value {
+    let meta = serde_json::json!({
+        "id": id, "method": request.method, "url": request.url, "headers": request.headers,
+        "timeoutMs": request.timeout_ms, "maxResponseBytes": request.max_response_bytes,
+    })
+    .to_string();
+    let mut out = Vec::with_capacity(4 + meta.len() + request.body.len());
+    out.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+    out.extend_from_slice(meta.as_bytes());
+    out.extend_from_slice(&request.body);
+    Value::Bytes(out)
+}
+
+/// The host's answer to a request (`voting_host_reply`): `meta` is `{status, headers}` with
+/// the body's bytes in `body`, or `{failure: "before"|"after"|"read", message}` and no body.
+fn host_reply(channel: &str, id: &str, meta: &str, body: Option<&[u8]>) -> Outcome {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reply {
+        status: Option<u16>,
+        #[serde(default)]
+        headers: Vec<(String, String)>,
+        failure: Option<String>,
+        #[serde(default)]
+        message: String,
+    }
+    let id: u64 = id.parse().map_err(|_| "INVALID_ARGUMENT")?;
+    let reply: Reply = serde_json::from_str(meta).map_err(|_| "INVALID_ARGUMENT")?;
+    let outcome = match (reply.failure.as_deref(), reply.status, body) {
+        (None, Some(status), body) => Ok(RouteResponse {
+            status,
+            headers: reply.headers,
+            body: body.unwrap_or_default().to_vec(),
+        }),
+        (Some("before"), None, None) => Err(route::HostFailure::BeforeDispatch(reply.message)),
+        (Some("after"), None, None) => Err(route::HostFailure::AfterDispatch(reply.message)),
+        (Some("read"), None, None) => Err(route::HostFailure::ResponseRead(reply.message)),
+        _ => return Err("INVALID_ARGUMENT".into()),
+    };
+    Ok(Value::Bool(route::reply(channel, id, outcome)))
 }
 
 /// Calls JavaScript makes on its own thread while the driver runs.
@@ -463,63 +663,84 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
     let r = match name {
         // Pure functions of their inputs: callable on runtime 0 and on owners.
         // Pure functions of their inputs: callable on runtime 0 and on owners.
-        "voting_config_static" => a.check(2).and_then(|()| text(config::resolve_static(a.str(0)?, a.bytes(1)?))),
+        "voting_config_static" => a
+            .check(2)
+            .and_then(|()| text(config::resolve_static(a.str(0)?, a.bytes(1)?))),
         "voting_config_resolve" => a.check(4).and_then(|()| {
-            text(config::resolve_dynamic(a.str(0)?, a.bytes(1)?, a.bytes(2)?, utf8(a.opt_bytes(3)?)?))
+            text(config::resolve_dynamic(
+                a.str(0)?,
+                a.bytes(1)?,
+                a.bytes(2)?,
+                utf8(a.opt_bytes(3)?)?,
+            ))
         }),
         "voting_round_trusted" => a.check(5).and_then(|()| {
-            text(round::trusted_round_json(a.str(0)?, a.bytes(1)?, a.bytes(2)?, a.str(3)?, a.bytes(4)?))
+            text(round::trusted_round_json(
+                a.str(0)?,
+                a.bytes(1)?,
+                a.bytes(2)?,
+                a.str(3)?,
+                a.bytes(4)?,
+            ))
         }),
         // (source, staticConfig, dynamicConfig, roundList, nowSeconds) -> JSON [{roundId, round}] (#298)
         "voting_open_rounds" => a.check(5).and_then(|()| {
-            text(round::open_rounds_json(a.str(0)?, a.bytes(1)?, a.bytes(2)?, a.bytes(3)?, a.u32(4)?.into()))
+            text(round::open_rounds_json(
+                a.str(0)?,
+                a.bytes(1)?,
+                a.bytes(2)?,
+                a.bytes(3)?,
+                a.u32(4)?.into(),
+            ))
         }),
         // Round building (#95). (treeState) -> JSON {height, snapshotBlockhash, ncRoot}
-        "voting_round_anchor" => a
-            .check(1)
-            .and_then(|()| text(zcashjs_bindings_voting::builder::anchor_from_tree_state(a.bytes(0)?))),
+        "voting_round_anchor" => a.check(1).and_then(|()| {
+            text(zcashjs_bindings_voting::builder::anchor_from_tree_state(
+                a.bytes(0)?,
+            ))
+        }),
         // (encodedProposals) -> hex SHA-256
         "voting_round_proposals_hash" => a.check(1).and_then(|()| {
-            Ok(Value::Str(zcashjs_bindings_voting::builder::proposals_hash(a.str(0)?)))
+            Ok(Value::Str(
+                zcashjs_bindings_voting::builder::proposals_hash(a.str(0)?),
+            ))
         }),
         // (roundIdHex, eaPk, layoutJson, keyId, secret) -> JSON {entry, publicKey}
         "voting_round_attest" => a.check(5).and_then(|()| {
-            text(zcashjs_bindings_voting::builder::attest_round(a.str(0)?, a.bytes(1)?, a.str(2)?, a.str(3)?, a.bytes(4)?))
+            text(zcashjs_bindings_voting::builder::attest_round(
+                a.str(0)?,
+                a.bytes(1)?,
+                a.str(2)?,
+                a.str(3)?,
+                a.bytes(4)?,
+            ))
         }),
         "voting_hotkey_generate" => a.check(1).and_then(|()| {
             let (secret, address) = session::generate_hotkey(a.str(0)?)?;
-            Ok(Value::Str(serde_json::json!({ "secret": hex::encode(secret), "address": hex::encode(address) }).to_string()))
+            Ok(Value::Str(
+                serde_json::json!({ "secret": hex::encode(secret), "address": hex::encode(address) })
+                    .to_string(),
+            ))
         }),
         // (channel) -> JSON {events: [RoundDriveEventView], dropped, ended} or none (#295)
-        "voting_progress_next" => a.check(1).and_then(|()| Ok(progress::take(a.str(0)?).map_or(Value::None, Value::Str))),
-        // (channel) -> JSON {id, method, url, headers, body (hex), timeoutMs, maxResponseBytes} or none
-        "voting_host_next" => a.check(1).and_then(|()| Ok(match route::next_request(a.str(0)?) {
-            Some((id, request)) => Value::Str(serde_json::json!({
-                "id": id, "method": request.method, "url": request.url, "headers": request.headers,
-                "body": hex::encode(&request.body), "timeoutMs": request.timeout_ms, "maxResponseBytes": request.max_response_bytes,
-            }).to_string()),
-            None => Value::None,
-        })),
+        "voting_progress_next" => a
+            .check(1)
+            .and_then(|()| Ok(progress::take(a.str(0)?).map_or(Value::None, Value::Str))),
+        // (channel) -> bytes: [u32 LE n][n bytes of JSON metadata][body] (see host_request), or none
+        "voting_host_next" => a.check(1).and_then(|()| {
+            Ok(match route::next_request(a.str(0)?) {
+                Some((id, request)) => host_request(id, request),
+                None => Value::None,
+            })
+        }),
         // (channel) -> none while the driver runs; then, once, its JSON report or its error (#296)
         "voting_advance_result" => a.check(1).and_then(|()| advance_result(a.str(0)?)),
         // (channel) -> whether a running driver was cancelled (#297)
         "voting_cancel" => a.check(1).and_then(|()| Ok(Value::Bool(cancel(a.str(0)?)))),
-        // (channel, id, replyJson): {status, headers, body (hex)} or {failure: "before"|"after"|"read", message}
-        "voting_host_reply" => a.check(3).and_then(|()| {
-            #[derive(serde::Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Reply { status: Option<u16>, #[serde(default)] headers: Vec<(String, String)>, #[serde(default)] body: String, failure: Option<String>, #[serde(default)] message: String }
-            let id: u64 = a.str(1)?.parse().map_err(|_| "INVALID_ARGUMENT")?;
-            let reply: Reply = serde_json::from_str(a.str(2)?).map_err(|_| "INVALID_ARGUMENT")?;
-            let outcome = match (reply.failure.as_deref(), reply.status) {
-                (None, Some(status)) => Ok(RouteResponse { status, headers: reply.headers, body: hex::decode(&reply.body).map_err(|_| "INVALID_ARGUMENT")? }),
-                (Some("before"), None) => Err(route::HostFailure::BeforeDispatch(reply.message)),
-                (Some("after"), None) => Err(route::HostFailure::AfterDispatch(reply.message)),
-                (Some("read"), None) => Err(route::HostFailure::ResponseRead(reply.message)),
-                _ => return Err("INVALID_ARGUMENT".into()),
-            };
-            Ok(Value::Bool(route::reply(a.str(0)?, id, outcome)))
-        }),
+        // (channel, id, replyJson, body): see host_reply
+        "voting_host_reply" => a
+            .check(4)
+            .and_then(|()| host_reply(a.str(0)?, a.str(1)?, a.str(2)?, a.opt_bytes(3)?)),
         _ => return None,
     };
     Some(r)
