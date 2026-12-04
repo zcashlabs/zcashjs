@@ -56,6 +56,11 @@ try {
       && engine.generation > 0 && Object.isFrozen(engine), 'native engine handle');
     check(!Object.keys(memory).some(key => key.includes('engine')), 'engine handle is not enumerable');
     await reject(memory.propose({ accountId: 'test', to: 'test', amount: 1n }), 'SYNC_REQUIRED');
+    // The default work queue admits 64 calls at once, as a screen mounting many queries
+    // makes; the 65th is RESOURCE_LIMIT (#343).
+    const calls = Array.from({ length: 65 }, () => memory.accounts.list().then(() => 'resolved', error => error.code));
+    const settled = await Promise.all(calls);
+    results.queue = { admitted: settled.slice(0, 64).filter(value => value === 'resolved').length, overflow: settled[64] };
   } finally { await memory.close(); }
 
   const root = mkdtempSync(join(tmpdir(), 'zcash-rn-'));

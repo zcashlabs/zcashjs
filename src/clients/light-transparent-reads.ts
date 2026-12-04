@@ -2,7 +2,7 @@ import { admitSignal, signalAborted as nativeAborted, anySignal } from '../abort
 import type { CustomLightTransport, LightClient, Op, NonEmpty } from '../types.js';
 import { txId } from '../primitives.js';
 import { ownBytes, copyRecord } from './owned-plumbing.js';
-import { failure, invalidArgument, isZcashError } from '../errors.js';
+import { failure, invalidArgument, isZcashError, passNativeFault } from '../errors.js';
 
 type Family = 'main' | 'test' | 'regtest';
 type Addresses = { addresses: NonEmpty<string> } & Op;
@@ -114,8 +114,9 @@ async function read<T>(
       try {
         const decode = get(() => addressCodec.decode);
         get(() => apply(decode, addressCodec, [token, family]));
-      } catch {
+      } catch (error) {
         check();
+        passNativeFault(error); // A faulty native module is not a bad address (#343).
         throw invalidArgument();
       }
       addresses.push(token);

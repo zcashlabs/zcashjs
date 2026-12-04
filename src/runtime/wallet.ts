@@ -107,7 +107,10 @@ export function runtimeOptions(value: unknown): RuntimeOptions {
     threading: { mode: 'baseline' },
     maxMemoryBytes: 1024 * 1024 * 1024,
     maxQueuedBytes: 128 * 1024 * 1024,
-    maxQueuedJobs: 8,
+    // Calls in flight per wallet (queued for its single owner, which runs them one at a time).
+    // A React screen mounting many queries at once needs room; each admitted call reserves
+    // 8 KiB of control space, and maxQueuedBytes bounds their payloads (#343).
+    maxQueuedJobs: 64,
     scanBatchSize: 16,
     maxPcztBytes: 4 * 1024 * 1024,
     onDiagnostic: undefined,

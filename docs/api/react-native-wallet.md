@@ -778,6 +778,18 @@ idempotency keys.
 - A `null` mnemonic alone never moves or deletes anything: the next send returns
   `needs-mnemonic`, and `relinkMnemonic` stores the phrase again.
 
+### Concurrent calls
+
+A wallet admits 64 calls in flight at once by default (`runtime.maxQueuedJobs`); one more
+fails at once with `RESOURCE_LIMIT`, and is not queued. Its single owner runs them one at a
+time, so a screen whose components each call `accounts.list()` or `getBalance` when they
+mount waits for them in turn rather than failing. Share one result between components
+(load it once in the module and pass it down) rather than calling per component. When
+many calls are expected at once, raise the limit through `runtime` when the wallet opens,
+for example `runtime: { maxQueuedJobs: 128 }`. The wallet reserves 8 KiB of
+`runtime.maxMemoryBytes` per admitted call, and `runtime.maxQueuedBytes` bounds the calls'
+arguments together.
+
 For a review screen before sending, use [reviewed proposals](proposals.md) in place of
 `wallet.send({ accountId, to, amount })`. For voting from the same app, see the
 [voting module](voting.md#react-native-example).

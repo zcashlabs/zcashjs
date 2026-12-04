@@ -7,6 +7,7 @@ import { blockHash } from './primitives.js';
 import { copyRecord } from './clients/owned-plumbing.js';
 import { bodyReader, refuseRedirect, selectFetch } from './clients/body.js';
 import type { BodyReader, ReadResult } from './clients/body.js';
+import { requireReactNativeTransport } from './runtime/platform.js';
 
 interface State {
   readonly url: string;
@@ -45,6 +46,7 @@ function integer(value: unknown, minimum: number): asserts value is number {
 }
 
 export function httpTransport(url: string, options: Partial<TransportOptions> = {}): HttpTransport {
+  requireReactNativeTransport();
   let endpoint: URL;
   let message = 'HTTP endpoint must be an absolute HTTP(S) URL without credentials or a fragment.';
   try {

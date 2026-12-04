@@ -2,11 +2,20 @@ import type { Birthday, LightClient, Op } from './types.js';
 import { networkBinding } from './network.js';
 import { snapshot, ownBytes } from './clients/owned-plumbing.js';
 import { operation } from './clients/light-chain-reads.js';
-import { failure, invalidArgument, isZcashError, errorTag } from './errors.js';
+import { failure, invalidArgument, isZcashError, errorTag, passNativeFault } from './errors.js';
 import { initialize } from './runtime/lightwire-capsule.mjs';
 const invalidBirthday = () => failure('PROTOCOL_MISMATCH', 'account', 'correct-input', 'Invalid birthday tree state.');
 const mismatch = () => failure('NETWORK_MISMATCH', 'account', 'correct-input', 'Birthday network mismatch.');
 const resource = () => failure('RESOURCE_LIMIT', 'account', 'configure', 'Birthday tree exceeds limit.');
+/** A native call whose failure is a verdict on the tree state unless the engine itself failed (#343). */
+function native<T>(call: () => T): T {
+  try {
+    return call();
+  } catch (error) {
+    passNativeFault(error);
+    throw error;
+  }
+}
 
 export async function resolveBirthday(
   args: { light: LightClient; firstScanHeight: number; recoverUntilExclusive?: number } & Op,
@@ -38,7 +47,7 @@ export async function resolveBirthday(
     if (point.height !== first - 1) throw invalidBirthday();
     const bytes = ownBytes(result.encoded, invalidBirthday, resource);
     if (bytes.length > 65536) throw resource();
-    const dto = initialize().decodeResponse('GetTreeState', bytes) as {
+    const dto = native(() => initialize().decodeResponse('GetTreeState', bytes)) as {
       height: string;
       hash: string;
       sapling_tree: string;
@@ -60,7 +69,7 @@ export async function resolveBirthday(
       }
     }
     const genesis = Uint8Array.from(network.genesisHash.match(/../g)!.reverse(), byte => parseInt(byte, 16));
-    bound.codec.validateBirthday(bound.definition.parameters.bytes, genesis, first, bytes, recover);
+    native(() => bound.codec.validateBirthday(bound.definition.parameters.bytes, genesis, first, bytes, recover));
     pending.check();
     return {
       network,
