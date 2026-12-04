@@ -102,7 +102,7 @@ function optionsOf(field, value) {
   if (typeof value !== 'object' || value === null) throw invalid(`${field} must be an object.`);
   return value;
 }
-/** A string or UTF-8 Uint8Array secret (as the SDK's accounts.import takes) as bytes, or INVALID_ARGUMENT naming its type (#213). */
+/** A UTF-8 Uint8Array secret (as the SDK's accounts.import takes) or a string, as bytes, or INVALID_ARGUMENT naming its type (#213). */
 function secretBytes(field, value, required = false) {
   const bytes = typeof value === 'string' ? utf8(value) : value instanceof Uint8Array ? value : undefined;
   if (!bytes) {

@@ -201,8 +201,9 @@ export interface Voting {
   /** An account `setupBundles` would refuse with `NOT_ELIGIBLE` resolves `{ eligible: false }` with zero counts. */
   eligibility(roundId: string, input: PipelineInput): Promise<Eligibility>;
   /**
-   * The signer token for `accountId`. `mnemonic` and `passphrase` are strings or UTF-8 bytes (as the
-   * SDK's `accounts.import` takes them); any other type rejects with `INVALID_ARGUMENT` naming it.
+   * The signer token for `accountId`. Pass `mnemonic` and `passphrase` as UTF-8 bytes, as the SDK's
+   * `accounts.import` takes them, and clear them after the call. Strings are accepted too but cannot
+   * be cleared; any other type rejects with `INVALID_ARGUMENT` naming it.
    */
   signer(accountId: string, mnemonic: string | Uint8Array, passphrase?: string | Uint8Array): Promise<number>;
   /**

@@ -352,7 +352,7 @@ import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
 import type { Round, Voting } from '@zcashlabs/zcash.js-voting';
 
 export async function delegate(wallet: WalletClient, light: LightClient, voting: Voting,
-  roundId: string, round: Round, hotkeySecret: Uint8Array, mnemonic: string) {
+  roundId: string, round: Round, hotkeySecret: Uint8Array, mnemonic: Uint8Array) {
   const [account] = await wallet.accounts.list();
   if (!account) throw Error('The wallet has no account');
   const accountId = account.id;                                  // the wallet's account UUID
@@ -361,7 +361,8 @@ export async function delegate(wallet: WalletClient, light: LightClient, voting:
   await wallet.sync({ target: state.point });                    // scan at least to the snapshot
   const treeState = state.encoded;                               // TreeState protobuf bytes
 
-  const signerToken = await voting.signer(accountId, mnemonic);
+  let signerToken: number;
+  try { signerToken = await voting.signer(accountId, mnemonic); } finally { mnemonic.fill(0); }
   const eligibility = await voting.eligibility(roundId, { accountId, treeState });
   if (!eligibility.eligible) return undefined;                   // no eligible notes at the snapshot
   await voting.setupBundles(roundId, { accountId, treeState }); // the account's notes at the snapshot, in bundles
@@ -387,8 +388,9 @@ type fails with `INVALID_ARGUMENT` naming the field.
 `eligibility` resolves `{ eligible: false }` with zero counts for an account with no
 spendable notes at the snapshot, or whose notes do not reach the minimum voting weight;
 `setupBundles` rejects with `NOT_ELIGIBLE` for it. `signer(accountId, mnemonic, passphrase?)` takes the
-mnemonic and passphrase as strings or UTF-8 `Uint8Array`s, as `accounts.import` does;
-with bytes, clear them after the call.
+mnemonic and passphrase as UTF-8 `Uint8Array`s, like `accounts.import` and
+`restoreSigner`; clear them after the call, as the example does. It also accepts
+strings, but a string cannot be cleared, so pass bytes.
 
 `delegation.roundName` defaults to the round's title.
 

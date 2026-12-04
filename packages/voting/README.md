@@ -38,7 +38,7 @@ import { createVoting } from '@zcashlabs/zcash.js-voting';
 /** The app's secure storage: Keychain or Keystore on React Native (e.g. expo-secure-store), the OS keychain elsewhere. */
 interface Secrets { get(key: string): Promise<Uint8Array | undefined>; set(key: string, value: Uint8Array): Promise<void> }
 
-export async function vote(endpoint: string, directory: string, key: Uint8Array, mnemonic: string, secrets: Secrets) {
+export async function vote(endpoint: string, directory: string, key: Uint8Array, mnemonic: Uint8Array, secrets: Secrets) {
   // React Native: an absolute path in app storage. On Node and browsers, see "Engines" below.
   const wallet = await createWalletClient(endpoint, {
     network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
@@ -80,7 +80,9 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
   await wallet.sync({ target: state.point });   // eligibility and setupBundles need the wallet scanned to the snapshot
   const treeState = state.encoded;
 
-  const signerToken = await voting.signer(accountId, mnemonic);   // after every app start: the token is not stored
+  // After every app start: the token is not stored. `mnemonic` is UTF-8 bytes; clear them after.
+  let signerToken: number;
+  try { signerToken = await voting.signer(accountId, mnemonic); } finally { mnemonic.fill(0); }
   await voting.setupBundles(roundId, { accountId, treeState });  // the account's notes at the snapshot, in bundles
   report = await voting.advance(roundId, {
     hotkeySecret,
@@ -109,7 +111,8 @@ empty `choices` (skip a proposal with `option: null`) or a closed round. After v
 
 `eligibility` resolves `{ eligible: false }` with zero counts when the account has no spendable notes at the snapshot
 (or too few to reach the minimum weight); `setupBundles` rejects with `NOT_ELIGIBLE` for it.
-`signer(accountId, mnemonic, passphrase?)` takes the mnemonic and passphrase as strings or UTF-8 `Uint8Array`s.
+`signer(accountId, mnemonic, passphrase?)` takes the mnemonic and passphrase as UTF-8 `Uint8Array`s, like the SDK's
+`accounts.import`; clear them after the call. It also accepts strings, which cannot be cleared.
 
 `openRounds({ signal?, nowSeconds? })` fetches the vote chain's round list (`/shielded-vote/v1/rounds`) once and returns
 the rounds open for ballots, `[{ roundId, round }]`, each bound to the signed config; it writes nothing to the voting
