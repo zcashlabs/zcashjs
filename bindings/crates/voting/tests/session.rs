@@ -208,6 +208,23 @@ fn the_pipeline_reads_the_open_wallet_from_another_thread() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// #427: the pipeline's wallet readers keep temporary data in memory, as the owner's
+/// connection does, so an encrypted wallet's sorts never spill to plaintext files.
+#[test]
+fn wallet_readers_keep_temporary_data_in_memory() {
+    let root = scratch("reader-temp");
+    let generation = open_wallet(&root);
+    let source = zcashjs_bindings_core::wallet::reader_source(generation).unwrap();
+    let temp: u32 = source
+        .connection()
+        .unwrap()
+        .query_row("PRAGMA temp_store", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(temp, 2);
+    zcashjs_bindings_core::api::storage_close(generation).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn memory_wallets_have_no_file_for_the_pipeline_to_read() {
     zcashjs_bindings_core::host::install(&zcashjs_bindings_core::host::StdHost).unwrap();

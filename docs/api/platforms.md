@@ -239,7 +239,7 @@ dependencies of `@zcashlabs/zcash.js` (`peerDependenciesMeta` marks each one
 - Metro must keep `allowOptionalDependencies` on, because the SDK's React Native build
   `require`s all six packages and skips the ones that are missing. Expo's Metro config
   does; in a bare React Native app whose preset does not, set
-  `resolver.allowOptionalDependencies: true` in `metro.config.js`.
+  `transformer.allowOptionalDependencies: true` in `metro.config.js`.
 - Install the native package you use as a direct dependency of the app, as the commands
   above do. npm, pnpm and Yarn Plug'n'Play do not install an optional peer for you.
 
@@ -315,7 +315,8 @@ device, so avoid handling one during an animation.
 
 Storage is a directory in app storage, given as an absolute path:
 `{ kind: 'native-filesystem', path, encryptionKey? }`. Paths for storage and proving
-must start with `/`. Keep the wallet and the proving parameters out of the documents
+must start with `/`. The SDK creates the storage directory but not its parent: a path whose
+parent is missing or is a file fails with `INVALID_ARGUMENT`, not `STORAGE_ERROR`. Keep the wallet and the proving parameters out of the documents
 directory: iOS backs it up to iCloud and to computer backups, and Android Auto Backup
 copies it (Expo apps allow backups unless `android.allowBackup` is `false`). The native
 package's `noBackupDirectory()` returns a directory the OS keeps and never backs up,
@@ -438,7 +439,8 @@ closing waits up to 10 seconds for it, then leaves it to end on its own, unable 
 write an encrypted wallet's files, and drops its result. The reload also releases what the
 old JavaScript held natively and can no longer release itself: its gRPC calls and streams
 are cancelled, its viewing-key and PCZT handles are freed, and its voting drivers are
-cancelled and their results dropped.
+cancelled and their results dropped. `DevSettings.reload()` does nothing in a Release
+build, so test reloading in a Debug build.
 
 Cancellation works with React Native's own `AbortController` and `AbortSignal` (checked on
 React Native 0.88). On Node, an `AbortSignal` wrapped in a `Proxy` is refused with
@@ -822,12 +824,17 @@ packages, so add `@zcashlabs` to the preset's `transformIgnorePatterns`:
 ```js
 // jest.config.js
 module.exports = {
-  preset: 'react-native', // or 'jest-expo': add |@zcashlabs/.* to its pattern the same way
+  preset: '@react-native/jest-preset', // or 'jest-expo': add |@zcashlabs/.* to its pattern the same way
   transformIgnorePatterns: [
     'node_modules/(?!((jest-)?react-native|@react-native(-community)?|@zcashlabs)/)',
   ],
 };
 ```
+
+React Native 0.88 has no `react-native` Jest preset: install `@react-native/jest-preset`
+(the React Native template lists it). Older React Native versions that still ship
+`react-native/jest-preset.js` use `preset: 'react-native'` with the same
+`transformIgnorePatterns`.
 
 Jest has no native module. Mock the package the app installed (the SDK loads it on
 import):

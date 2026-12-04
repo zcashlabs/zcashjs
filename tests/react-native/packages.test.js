@@ -1194,10 +1194,12 @@ test('CI makes a bare React Native app from the community CLI template and the p
       '@zcashlabs/zcash.js': `file:${join(packs, tarball('@zcashlabs/zcash.js', version))}`,
       '@zcashlabs/zcash.js-native': `file:${join(packs, tarball('@zcashlabs/zcash.js-native', version))}` });
     const metro = readFileSync(join(app, 'metro.config.js'), 'utf8');
-    assert.match(metro, /const config = \{\n {2}resolver: \{ allowOptionalDependencies: true \},\n\};/);
-    const { allowOptionalDependencies } = new Function('require', 'module', '__dirname', `${metro}; return module.exports;`)(
-      () => ({ getDefaultConfig: () => ({}), mergeConfig: (base, config) => config.resolver }), {}, app);
-    assert.equal(allowOptionalDependencies, true);
+    // Under `transformer`, where Metro reads it: under `resolver` it does nothing and a bare
+    // React Native 0.79 app fails to bundle (#433).
+    assert.match(metro, /const config = \{\n {2}transformer: \{ allowOptionalDependencies: true \},\n\};/);
+    const config = new Function('require', 'module', '__dirname', `${metro}; return module.exports;`)(
+      () => ({ getDefaultConfig: () => ({}), mergeConfig: (base, config) => config }), {}, app);
+    assert.deepEqual(config, { transformer: { allowOptionalDependencies: true } });
     const gradle = readFileSync(join(app, 'android/gradle.properties'), 'utf8');
     assert.match(gradle, /^reactNativeArchitectures=arm64-v8a,x86_64$/m);
     assert.match(gradle, /^# \.\/gradlew <task> -PreactNativeArchitectures=x86_64$/m);
@@ -1211,13 +1213,38 @@ test('CI makes a bare React Native app from the community CLI template and the p
     // app is refused.
     template();
     writeFileSync(join(app, 'metro.config.js'), 'module.exports = {};\n');
-    assert.throws(() => bareAppFromPacks({ packs, app }), /cannot set resolver\.allowOptionalDependencies/);
+    assert.throws(() => bareAppFromPacks({ packs, app }), /cannot set transformer\.allowOptionalDependencies/);
     assert.equal(JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).dependencies['@zcashlabs/zcash.js'], undefined, 'nothing written');
     template();
     writeFileSync(join(app, 'android/gradle.properties'), 'newArchEnabled=true\n');
     assert.throws(() => bareAppFromPacks({ packs, app }), /cannot set reactNativeArchitectures/);
     writeFileSync(join(app, 'package.json'), JSON.stringify({ dependencies: { expo: '~53.0.0', 'react-native': '0.79.2' } }));
     assert.throws(() => bareAppFromPacks({ packs, app }), /is an Expo app/);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('the Metro setting the docs give a bare app is one Metro has, where it sits (#433)', async () => {
+  const { BARE_METRO_SETTING, checkMetroSetting } = await import('../../scripts/example-from-packs.js');
+  const work = mkdtempSync(join(tmpdir(), 'zcash-bare-metro-'));
+  try {
+    // An installed bare app: @react-native/metro-config and the metro-config it loads, whose
+    // defaults have Metro 0.82's shape (allowOptionalDependencies is a transformer option, off).
+    const modules = join(work, 'node_modules');
+    mkdirSync(join(modules, '@react-native/metro-config'), { recursive: true });
+    mkdirSync(join(modules, 'metro-config'));
+    writeFileSync(join(work, 'package.json'), '{"name":"bare"}');
+    writeFileSync(join(modules, '@react-native/metro-config/package.json'), '{"name":"@react-native/metro-config","version":"0.79.7"}');
+    writeFileSync(join(modules, 'metro-config/package.json'), '{"name":"metro-config","version":"0.82.5"}');
+    writeFileSync(join(modules, 'metro-config/index.js'), 'exports.getDefaultConfig = { getDefaultValues: () => ({'
+      + ' resolver: { nodeModulesPaths: [] }, transformer: { allowOptionalDependencies: false, asyncRequireModulePath: "" } }) };\n');
+    assert.equal(BARE_METRO_SETTING, 'transformer: { allowOptionalDependencies: true }');
+    assert.match(checkMetroSetting(work), /Metro options \(metro-config 0\.82\.5\)/);
+    // The setting the docs gave before: Metro has no resolver.allowOptionalDependencies.
+    assert.throws(() => checkMetroSetting(work, 'resolver: { allowOptionalDependencies: true }'),
+      /resolver\.allowOptionalDependencies is not a Metro option \(metro-config 0\.82\.5/);
+    assert.throws(() => checkMetroSetting(work, 'serializer: { allowOptionalDependencies: true }'), /not a Metro option/);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -1416,6 +1443,47 @@ test('--out writes the packages outside the checkout and leaves packages/ unchan
     const { status, stderr } = spawnSync(process.execPath, [join(root, 'scripts/build-react-native-package.js'), '--out'], { encoding: 'utf8' });
     assert.equal(status, 1);
     assert.match(stderr, /--out/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('the prepack guard of an --out package runs the check of the checkout it was built from, wherever it is (#432)', () => {
+  const { base, android, ios, cleanup } = packagingFixture();
+  try {
+    // Two levels below the checkout's root but not in packages/: ../../scripts is not the checkout's.
+    const out = join(base, 'build/deeper/out');
+    for (const name of ['check-react-native-package.js', 'build-native-wallet.js', 'build-lock.js']) {
+      cpSync(join(root, 'scripts', name), join(base, 'scripts', name));
+    }
+    const written = buildReactNativePackage({ base, out, variant: 'voting',
+      outputs: [android('android-voting', 'voting'), ios('ios-voting', 'voting')] });
+    const prepack = ({ path, dir }) => spawnSync(manifest(dir).scripts.prepack, { cwd: path, shell: true, encoding: 'utf8' });
+    for (const target of written) {
+      assert.equal(readFileSync(join(target.path, '.zcashjs-checkout'), 'utf8'), `${base}\n`);
+      assert.ok(!packed(target.path).includes('.zcashjs-checkout'), `${target.path}: the pointer is never packed`);
+      const run = prepack(target);
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(run.stderr, new RegExp(`^${target.name.replaceAll('.', '\\.')}: packing the `, 'm'));
+    }
+    const [native, , iosOnly, symbols] = written;
+    // It is the checkout's check: a mismatched library is refused.
+    writeFileSync(join(iosOnly.path, 'ios/ZakuraNative.xcframework/Info.plist'), 'changed');
+    let run = prepack(iosOnly);
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /^@zcashlabs\/zcash\.js-native-voting-ios cannot be packed: .*Info\.plist checksum/m);
+    // Without a check to run (the pointer gone, or the checkout moved), a package with
+    // native libraries is refused rather than packed unchecked.
+    for (const target of [native, symbols]) {
+      rmSync(join(target.path, '.zcashjs-checkout'));
+      run = prepack(target);
+      assert.equal(run.status, 1, run.stderr);
+      assert.match(run.stderr, /^Not packed: no \.\.\/\.\.\/scripts\/check-react-native-package\.js to check its native libraries with/m);
+    }
+    writeFileSync(join(native.path, '.zcashjs-checkout'), `${join(base, 'moved')}\n`);
+    run = prepack(native);
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, new RegExp(`^Not packed: no ${join(base, 'moved/scripts/check-react-native-package.js').replaceAll('.', '\\.')} `, 'm'));
   } finally {
     cleanup();
   }

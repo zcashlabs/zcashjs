@@ -4,6 +4,7 @@ import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { expoFetch, platformConfigs } from './react-native-types/configs.js';
+import { BARE_METRO_SETTING } from './example-from-packs.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const book = join(root, 'docs/api');
@@ -39,6 +40,24 @@ try {
       files.push(file);
       if (match[1]) reactNative.push(file);
     }
+  }
+  // The Metro setting a bare React Native app needs is the one CI bundles a bare app with
+  // (scripts/example-from-packs.js --bare), and sits under `transformer`: under `resolver`
+  // Metro ignores it and the app fails to bundle (#433).
+  const metro = [];
+  for (const page of pages) {
+    const markdown = await readFile(page, 'utf8');
+    for (const [, section] of markdown.matchAll(/(\w+)(?:\.|: \{ )allowOptionalDependencies/g)) {
+      if (section !== 'transformer') throw Error(`${relative(root, page)}: ${section}.allowOptionalDependencies is not a Metro setting; use transformer`);
+    }
+    for (const [, block] of markdown.matchAll(/^ *```js\n([\s\S]*?)^ *```/gm)) {
+      if (!block.includes('allowOptionalDependencies')) continue;
+      if (!block.includes(`${BARE_METRO_SETTING},`)) throw Error(`${relative(root, page)}: a metro.config.js example without \`${BARE_METRO_SETTING}\`, the setting CI bundles a bare app with`);
+      metro.push(page);
+    }
+  }
+  for (const page of ['docs/api/installation.md', 'packages/react-native/README.md']) {
+    if (!metro.includes(join(root, page))) throw Error(`${page} no longer shows the bare app's metro.config.js setting`);
   }
   if (!files.length) throw Error('No guide examples found');
   if (!reactNative.length) throw Error('No React Native examples found');
