@@ -34,17 +34,19 @@ const sdk = await import('../../dist/react-native/index.js');
 const code = async run => {
   try { await run(); return 'resolved'; } catch (error) { return error?.code ?? `non-SDK ${error}`; }
 };
+// React Native wallets name their parameter files (#330); these are never loaded here.
+const wallet = { network: 'testnet', storage: { kind: 'memory' }, proving: sdk.nativeProving({ directory: '/nonexistent/zcash-params' }) };
 const out = {};
 for (mode of Object.keys(results)) {
   out[mode] = [
     await code(() => sdk.defineNetwork('testnet')),
-    await code(() => sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', storage: { kind: 'memory' } })),
+    await code(() => sdk.createWalletClient('http://127.0.0.1:1', wallet)),
   ];
 }
 // Caller mistakes are still the caller's, whatever the native module does.
 out.callerMistakes = [
   await code(() => sdk.defineNetwork('not-a-network')),
   await code(() => sdk.defineNetwork({ identity: 'x', genesisHash: '00', parameters: new Uint8Array(1), parametersFormat: 'zcash-js-network/1' })),
-  await code(() => sdk.createWalletClient('not a url', { network: 'testnet', storage: { kind: 'memory' } })),
+  await code(() => sdk.createWalletClient('not a url', wallet)),
 ];
 console.log(JSON.stringify(out));
