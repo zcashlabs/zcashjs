@@ -37,6 +37,8 @@ aes-gcm = "0.10"
 hkdf = "0.12"
 hmac = "0.12"
 getrandom = { version = "=0.4.3", features = ["sys_rng"] }
+# Wipes secrets with volatile writes the optimizer keeps (#349); already in the graph.
+zeroize = "1.9.0"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 h2 = { version = "0.4.21", optional = true }

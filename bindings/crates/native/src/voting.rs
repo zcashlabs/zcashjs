@@ -486,9 +486,20 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
         "voting_round_attest" => a.check(5).and_then(|()| {
             text(zcashjs_bindings_voting::builder::attest_round(a.str(0)?, a.bytes(1)?, a.str(2)?, a.str(3)?, a.bytes(4)?))
         }),
+        // {address, secret}: built in one exact allocation, the secret wiped (#349).
         "voting_hotkey_generate" => a.check(1).and_then(|()| {
             let (secret, address) = session::generate_hotkey(a.str(0)?)?;
-            Ok(Value::Str(serde_json::json!({ "secret": hex::encode(secret), "address": hex::encode(address) }).to_string()))
+            let secret = zeroize::Zeroizing::new(secret);
+            let mut json = String::with_capacity(2 * (address.len() + secret.len()) + 26);
+            json.push_str("{\"address\":\"");
+            json.push_str(&hex::encode(address));
+            json.push_str("\",\"secret\":\"");
+            for b in secret.iter() {
+                json.push(char::from(b"0123456789abcdef"[usize::from(b >> 4)]));
+                json.push(char::from(b"0123456789abcdef"[usize::from(b & 15)]));
+            }
+            json.push_str("\"}");
+            Ok(Value::Str(json))
         }),
         // (channel) -> JSON {events: [RoundDriveEventView], dropped, ended} or none (#295)
         "voting_progress_next" => a.check(1).and_then(|()| Ok(progress::take(a.str(0)?).map_or(Value::None, Value::Str))),
