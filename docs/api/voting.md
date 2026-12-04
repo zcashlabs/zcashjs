@@ -634,7 +634,7 @@ resuming rounds on start and foreground, progress, share passes, cancellation an
 errors. The UI calls `vote` from a ballot screen and shows `status`.
 
 ```ts
-import { createLightClient, createWalletClient } from '@zcashlabs/zcash.js';
+import { createLightClient, createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
 import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
 import { createVoting } from '@zcashlabs/zcash.js-voting';
 import type { Choice, RoundEvent, RoundReport, Voting } from '@zcashlabs/zcash.js-voting';
@@ -665,6 +665,7 @@ export class VotingSession {
   static async open(endpoint: string, directory: string, storageKey: Uint8Array, status: (text: string) => void) {
     const wallet = await createWalletClient(endpoint, {
       network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: storageKey },
+      proving: nativeProving({ directory: `${directory}/zcash-params` }),
     });
     const light = await createLightClient(endpoint, { network: 'testnet' });
     const voting = await createVoting(wallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID });

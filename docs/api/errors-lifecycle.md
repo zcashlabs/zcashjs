@@ -32,6 +32,8 @@ These returned details belong in the application's private UI/state, not generic
 | `STALE_PROPOSAL` | Obtain a fresh proposal for review after resolving the retained intent |
 | `SIGNER_REQUIRED` | Attach or supply an appropriate signer |
 | `PROVING_MATERIAL_REQUIRED` | Configure matching local proof assets |
+| `ASSET_UNAVAILABLE` | A proving parameter file could not be read or downloaded: on React Native, run `downloadProvingParameters` for the `nativeProving` directory; otherwise check the network and retry |
+| `ASSET_INTEGRITY` | A proving parameter file has the wrong size or digest and was not used: download it again |
 | `STORAGE_BUSY` | Another connection or owner holds a lock for a moment: retry (`retryable`). If it persists, release the other owner |
 | `TRANSPORT_ERROR` | A server or network outage: retry (`retryable` when it comes from the wallet engine); check the endpoint if it persists |
 | `ACCOUNT_BUSY` | Let the account's unresolved payment complete, or abandon it, then remove the account |

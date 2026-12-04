@@ -32,7 +32,7 @@ native package per platform, never two. With a wallet build, `createVoting` fail
 ## Flow
 
 ```ts
-import { createWalletClient, createLightClient } from '@zcashlabs/zcash.js';
+import { createWalletClient, createLightClient, nativeProving } from '@zcashlabs/zcash.js';
 import { createVoting } from '@zcashlabs/zcash.js-voting';
 
 /** The app's secure storage: Keychain or Keystore on React Native (e.g. expo-secure-store), the OS keychain elsewhere. */
@@ -42,6 +42,8 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
   // React Native: an absolute path in app storage. On Node and browsers, see "Engines" below.
   const wallet = await createWalletClient(endpoint, {
     network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
+    // React Native wallets name their proving parameter files; elsewhere, leave this out.
+    proving: nativeProving({ directory: `${directory}/zcash-params` }),
   });
   const light = await createLightClient(endpoint, { network: 'testnet' });
   const voting = await createVoting(wallet, {

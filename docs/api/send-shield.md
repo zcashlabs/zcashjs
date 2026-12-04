@@ -2,7 +2,10 @@
 
 Before sending, fund and sync the account, then attach a ready signer (or pass one
 explicitly). Endpoint-created wallets supply an Ironwood transaction policy,
-Sapling parameters fetched on first use, and a submission route. For explicit component setup,
+Sapling parameters fetched on first use, and a submission route. On React Native there
+are none to fetch on first use: pass `proving: nativeProving({ directory })` and fetch the
+files with `downloadProvingParameters` before the first send (see [React
+Native](wallet-runtime.md#react-native)). For explicit component setup,
 configure `transactionPolicy` and `broadcaster` yourself. See [Open a
 wallet](wallet-runtime.md) for defaults and overrides.
 
