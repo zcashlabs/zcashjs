@@ -27,8 +27,10 @@ export interface VotingOptions {
   /** Scopes this wallet's voting state within the database. */
   walletId: string;
   /**
-   * Performs every request in place of the global `fetch`. On React Native the engine performs the round
-   * driver's requests itself unless this is given; given, they go through it, on the JavaScript thread.
+   * Performs every request in place of the global `fetch`. On React Native the engine performs every request
+   * itself (configs, rounds, the round list and the round driver's) unless this is given; given, they go through
+   * it, the driver's on the JavaScript thread. React Native's own `fetch` follows redirects and, on iOS, sends the
+   * app's cookies to the redirect target: pass one that follows no redirects and has no cookie store.
    */
   fetch?: typeof fetch;
   /**

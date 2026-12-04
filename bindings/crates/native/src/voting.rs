@@ -582,6 +582,10 @@ fn ready(channel: &str, requests: bool) -> bool {
 ///   something for the host: it ended (or there is no such driver), it reported
 ///   progress, or, with flag 1, it queued a request for the host. At once if it already
 ///   has. The host then takes what there is, and waits again.
+/// - `voting_fetch(id, url, timeoutMs)` GETs `url` over the engine's own HTTP client and
+///   resolves with the body of a 2xx response, or fails with `TRANSPORT_ERROR` naming the
+///   URL; a redirect is refused, never followed, and no cookie is sent (#371).
+///   `voting_fetch_cancel(id)` stops it.
 ///
 /// Returns `finish` back for other names.
 pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
@@ -589,6 +593,10 @@ pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
     args: &Args,
     finish: F,
 ) -> Result<(), F> {
+    if name == "voting_fetch" {
+        fetch(args, finish);
+        return Ok(());
+    }
     if name != "voting_wait" {
         return Err(finish);
     }
@@ -609,6 +617,38 @@ pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
         Err(code) => finish(crate::wire::error(code)),
     }
     Ok(())
+}
+
+/// `voting_fetch(id, url, timeoutMs)`: see [`deferred`].
+fn fetch<F: FnOnce(Vec<u8>) + Send + 'static>(args: &Args, finish: F) {
+    let parsed = args.check(3).and_then(|()| {
+        Ok((
+            args.str(0)?.to_owned(),
+            args.str(1)?.to_owned(),
+            args.u32(2)?,
+        ))
+    });
+    let (id, url, timeout_ms) = match parsed {
+        Ok(parsed) => parsed,
+        Err(code) => return finish(crate::wire::error(code)),
+    };
+    #[cfg(not(target_family = "wasm"))]
+    crate::http::start_get(
+        &id,
+        url,
+        std::time::Duration::from_millis(timeout_ms.into()),
+        move |outcome| {
+            finish(match outcome {
+                Ok(body) => crate::wire::ok(Value::Bytes(body)),
+                Err(error) => crate::wire::error(error),
+            })
+        },
+    );
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (id, url, timeout_ms);
+        finish(crate::wire::error("RUNTIME_UNAVAILABLE"));
+    }
 }
 
 /// A request for the host, as `voting_host_next` returns it (#346): a u32 LE length, the
@@ -735,6 +775,11 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
         "voting_advance_result" => a.check(1).and_then(|()| advance_result(a.str(0)?)),
         // (channel) -> whether a running driver was cancelled (#297)
         "voting_cancel" => a.check(1).and_then(|()| Ok(Value::Bool(cancel(a.str(0)?)))),
+        // (id) -> whether a voting_fetch was in flight to cancel (#371)
+        #[cfg(not(target_family = "wasm"))]
+        "voting_fetch_cancel" => a
+            .check(1)
+            .and_then(|()| Ok(Value::Bool(crate::http::cancel_get(a.str(0)?)))),
         // (channel, id, replyJson, body): see host_reply
         "voting_host_reply" => a
             .check(4)

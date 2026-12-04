@@ -208,10 +208,11 @@ export async function openVoting(wallet: WalletClient) {
 - `network` must be the wallet's network: a wallet on another network (a custom wallet
   network is never `mainnet`) rejects with `NETWORK_MISMATCH`.
 - `walletId` scopes this wallet's voting state within the database.
-- `fetch` replaces the global `fetch` for every request. On React Native, passing it also
-  sends the round driver's requests through it, on the JavaScript thread, instead of the
-  engine's own HTTP client. `signal` cancels only `createVoting`'s own config fetches;
-  later calls take their own signal.
+- `fetch` replaces the global `fetch` for every request. On React Native the engine's own
+  HTTP client performs every request (configs, rounds, the round list and the round
+  driver's) unless you pass `fetch`; passing it sends them all through it, the driver's on
+  the JavaScript thread. `signal` cancels only `createVoting`'s own config fetches; later
+  calls take their own signal.
 - `maxConcurrentRequests` (1 to 256, default 16) is how many of the round driver's
   requests `advance` performs at once. See [The round driver](#the-round-driver).
 
@@ -864,8 +865,8 @@ dry-run command and never broadcasts.
   independent of one server, compare what several vote servers report.
 - The hotkey secret is application-owned, like a mnemonic. It goes to the engine as bytes,
   and the package clears its own copies after each call; clear yours when done.
-- Requests carry no cookies or referrer. See [Network privacy](#network-privacy) for
-  what servers can still link.
+- Requests carry no cookies or referrer (on React Native, unless a `fetch` you pass adds
+  them). See [Network privacy](#network-privacy) for what servers can still link.
 
 ## Network privacy
 
@@ -875,12 +876,19 @@ Voting protects what a ballot says, not who sends it:
   host, the vote servers (the round, the round list, chain submissions), the helpers that
   receive vote shares, and the PIR servers. Requests from one address at one time can be
   linked to each other, and to the wallet's lightwalletd traffic from that address.
-- Every request is sent with `credentials: 'omit'` and `referrerPolicy: 'no-referrer'`:
-  no cookies or HTTP authentication are sent or stored, so a cookie jar cannot link a
-  device's helper posts to each other or to its other traffic. A `fetch` you pass must
-  not add them back (on React Native, a client sharing the app's cookie store would).
-  The React Native engine's own client has no cookie store at all, sends no `Cookie`,
-  `Referer` or `Origin` header, and never follows a redirect.
+- On React Native, without a `fetch` of yours, the engine's own HTTP client performs
+  every request: configs, rounds, the round list and the round driver's. It has no
+  cookie store at all, sends no `Cookie`, `Referer` or `Origin` header, and never
+  follows a redirect, so no cookie can be linked to a device's helper posts.
+- Everywhere else, and with a `fetch` you pass, every request goes through `fetch` with
+  `credentials: 'omit'` and `referrerPolicy: 'no-referrer'`, and is refused once it was
+  redirected. In browsers and on Node that sends and stores no cookies or HTTP
+  authentication. A `fetch` you pass must not add them back. React Native's own `fetch`
+  does: it follows redirects whatever `redirect` says, and on iOS it attaches the app's
+  cookies from the shared cookie store to the redirected request (a 307 or 308 repeats a
+  POST body there too). The package refuses the response only after the request has gone.
+  So on React Native pass a `fetch` that follows no redirects and has no cookie store,
+  or none at all.
 - The engine spreads helper shares over time on purpose; they are easier to link by
   timing when sent all at once or right after the vote is cast.
 - To hide the address, pass a `fetch` that goes through Tor or a proxy you trust, and do
