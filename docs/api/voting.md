@@ -258,8 +258,10 @@ support rejects with `PROTOCOL_MISMATCH`.
 `createVoting` tries the dynamic config mirrors in order and uses the first that fetches
 and validates. When every mirror fails, it rejects with the last mirror's error:
 `TRANSPORT_ERROR` if that mirror could not be fetched, `CONFIG_INVALID` or
-`PROTOCOL_MISMATCH` if it was fetched but refused. `round()` tries the vote servers the
-same way.
+`PROTOCOL_MISMATCH` if it was fetched but refused. `round()` asks every vote server at
+once and uses the first, in config order, whose answer binds to the config; the others
+that answer must agree with it on the proposals (see [Trust](#trust)). When none
+answers, it rejects with the last server's error.
 
 ## Vote
 
@@ -1178,6 +1180,7 @@ export async function attemptVoting<T>(work: () => Promise<T>) {
 | `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked during the call. Later calls on that wallet's runtime fail with `DOMAIN_INVALID`; close voting and the wallet, then open both again. |
 | `DOMAIN_INVALID` | React Native: a call on a runtime that panicked earlier (see `RUNTIME_PANIC`). |
+| `SERVERS_DISAGREE` | From `round()`, `ballot()` and every call that fetches the round: two configured vote servers that answered describe the round's proposals differently (ids, titles, option labels, their order or count). No ballot can be cast until they agree. `error.cause` names the two servers. See [Trust](#trust). |
 | `VOTING_FAILED` | Any other engine failure, for example from the voting database or the round driver. The engine's text is in `error.cause`. |
 
 The codes are the same on every platform. An engine failure with a code of its own that
@@ -1229,6 +1232,22 @@ dry-run command and never broadcasts.
   `openRounds`, `ballot` and `advance`'s `round_closed` all rely on them. To be
   independent of one server, compare what several vote servers report, and never destroy
   anything on `round_closed` alone (see [The hotkey](#the-hotkey)).
+- A round's proposals (their ids, titles, options, option labels and how many options
+  each has) come from the vote server and are not signed by the config. A dishonest or
+  compromised vote server could relabel or reorder the options, so the index a voter picks
+  is cast for a different choice than the one shown. When the dynamic config lists more
+  than one vote server, `round()` asks every one, and every server that answers must give
+  the same proposals in the same order, or the round rejects with `SERVERS_DISAGREE`:
+  `round()`, `ballot()`, `advance()` and the delegation calls all fetch the round this
+  way, so a ballot is only cast against proposals every answering server agreed on. A
+  server that fails, or whose round does not bind to the config, is left out, so the check
+  is only as strong as the honest servers that answer. With one vote server there is
+  nothing to cross-check, and the proposals are that server's word. Apps should show the
+  proposals from `round()` (not from another source), treat `SERVERS_DISAGREE` as a
+  reason not to vote rather than retry against fewer servers, and, for a high-stakes
+  round, compare the proposals with the round's published announcement. The vote chain's
+  `proposals_hash` does not help: it is chosen by whoever creates the round with no
+  canonical encoding, so a wallet cannot recompute it from the proposals.
 - The hotkey secret is as sensitive as a mnemonic for the round. `deriveHotkey` derives it
   from the account's spending key, so the mnemonic recovers it; a copy the app caches, or
   a random one from `generateHotkey`, is the app's to keep. It goes to the engine as bytes,

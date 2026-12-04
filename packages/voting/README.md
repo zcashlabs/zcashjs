@@ -111,7 +111,8 @@ why), and one advertising versions this build does not support with `PROTOCOL_MI
 
 `createVoting` tries the dynamic config mirrors in order. When every mirror fails, it rejects with the last
 mirror's error: `TRANSPORT_ERROR` if it could not be fetched, `CONFIG_INVALID` or `PROTOCOL_MISMATCH` if it was
-refused. `round()` tries the vote servers the same way.
+refused. `round()` asks every vote server at once and uses the first, in config order, that answers; when none
+answers, it rejects with the last server's error.
 
 `round.status` is a `RoundStatus` (`PENDING` 4, `ACTIVE` 1, `TALLYING` 2, `FINALIZED` 3, `CEREMONY_FAILED` 5);
 ballots are taken only while it is `ACTIVE` and before `voteEndTime`. `ballot` rejects with `INVALID_ARGUMENT` for an
@@ -185,6 +186,7 @@ is any, is in `error.cause`, for diagnostics only.
 | `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked; later calls on that runtime fail with `DOMAIN_INVALID`. |
 | `DOMAIN_INVALID` | React Native: a call on a runtime that panicked earlier. |
+| `SERVERS_DISAGREE` | The configured vote servers that answered describe a round's proposals differently (ids, titles, options, their order or count); `round()`, `ballot()` and every call that fetches the round reject. The config does not sign proposals. |
 | `VOTING_FAILED` | Any other engine failure; the engine's text is in `error.cause`. |
 
 The codes are the same on every platform. Any other engine code is reported as the documented code it means (or
@@ -294,6 +296,10 @@ dry-run command and never broadcasts.
 - Vote-chain round metadata supplies the snapshot height and roots; a server advertising an election key the
   config did not sign is refused. A round's `status` and `voteEndTime` are the vote server's, unsigned: a dishonest
   server can show an open round as closed or the reverse.
+- A round's proposals (ids, titles, options, their order and count) are the vote server's too, unsigned: a dishonest
+  server could relabel options so a ballot's index picks another choice. With more than one vote server configured,
+  every server that answers must agree on them, or the round rejects with `SERVERS_DISAGREE`; with one there is
+  nothing to cross-check. The vote chain's `proposals_hash` has no canonical encoding, so it cannot be checked.
 - Requests carry no cookies (`credentials: 'omit'`) or referrer. Servers still see the device's address and timing;
   route `fetch` through Tor or a proxy to hide it (on React Native, passing `fetch` routes every request through it).
   React Native's own `fetch` follows redirects and, on iOS, sends the app's cookies to the redirect target: on React

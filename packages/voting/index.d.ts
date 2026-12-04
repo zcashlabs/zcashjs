@@ -175,14 +175,17 @@ export interface Voting {
   skippedRounds(): readonly { roundId: string; reason: 'malformed' | 'unauthenticated'; detail?: string }[];
   /**
    * Fetches the vote chain's metadata for one round, binds it to the signed config, registers the
-   * round in the voting database and returns it. Refetched on every call.
+   * round in the voting database and returns it. Refetched on every call. Every configured vote
+   * server is asked: when more than one answers, they must agree on the proposals (ids, titles,
+   * options and their order), or it rejects with `SERVERS_DISAGREE`, as do `ballot()` and the calls
+   * that fetch the round for it. The config does not sign proposals.
    */
   round(roundId: string, options?: CallOptions): Promise<Round>;
   /**
    * The rounds open for ballots (status `ACTIVE` and `voteEndTime` still ahead of `nowSeconds`,
    * default now), from one request for the vote chain's round list. Each is bound to the signed
    * config as `round()` binds it; rounds the config does not authenticate are left out. Nothing is
-   * written to the voting database. Tries the vote servers in order, like `round()`: each server's
+   * written to the voting database. Tries the vote servers in order: each server's
    * overview (`/rounds/overview`, the rounds not yet finalized) first, its full list only when it
    * has none. The list is reused for 60 seconds (the servers send no ETag or Last-Modified);
    * `fresh: true` fetches it again, and `refresh()` drops it.
@@ -267,7 +270,7 @@ export type VotingErrorCode =
   | 'INVALID_ARGUMENT' | 'TRANSPORT_ERROR' | 'CONFIG_INVALID' | 'PROTOCOL_MISMATCH' | 'NETWORK_MISMATCH'
   | 'RUNTIME_UNAVAILABLE' | 'ASSET_UNAVAILABLE' | 'ABORTED' | 'CLOSED' | 'NOT_ELIGIBLE' | 'STORAGE_ERROR'
   | 'STORAGE_BUSY' | 'RESOURCE_LIMIT' | 'WORKER_CRASHED' | 'RUNTIME_PANIC' | 'DOMAIN_INVALID' | 'VOTING_FAILED'
-  | 'SYNC_REQUIRED' | 'RETRY_LATER';
+  | 'SYNC_REQUIRED' | 'RETRY_LATER' | 'SERVERS_DISAGREE';
 
 /**
  * Every error this package and its engines reject with. `message` is fixed package text, never a
