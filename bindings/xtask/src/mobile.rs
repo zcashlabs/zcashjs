@@ -115,10 +115,7 @@ pub fn build(
     ];
     tree.extend_from_slice(variant.features());
     let graph = run.capture(root, "cargo", &tree)?;
-    let mut lines: Vec<&str> = graph.lines().map(|l| l.trim_end_matches(" (*)")).collect();
-    lines.sort_unstable();
-    lines.dedup();
-    let graph_sha = digest(lines.join("\n").as_bytes());
+    let graph_sha = graph_digest(&graph, root);
     run.set("ZAKURA_NATIVE_GRAPH_SHA256", &graph_sha);
     // Build next to the output and rename it into place only on success, so a failed
     // run leaves nothing behind to block the retry (#163).
@@ -807,6 +804,33 @@ fn prerequisites(targets: &[String]) -> Result<Option<PathBuf>> {
     Ok(ndk_bin)
 }
 
+/// The digest `native-build.json` records as `dependencyGraphSha256`: the sorted, unique
+/// lines of `cargo tree --prefix none -f {p}`. Cargo prints a path crate (the workspace's
+/// own, lightwire) with its absolute directory; that becomes its path relative to
+/// `root` (bindings/), so a build verifies from any checkout of the same source (#363).
+/// `checkMobileNotices` in scripts/build-native-wallet.js computes the same digest.
+pub fn graph_digest(tree: &str, root: &Path) -> String {
+    let mut roots = vec![root.display().to_string()];
+    if let Ok(canonical) = root.canonicalize() {
+        roots.push(canonical.display().to_string());
+    }
+    let mut lines: Vec<String> = tree
+        .lines()
+        .map(|line| {
+            let mut line = line.trim_end_matches(" (*)").to_string();
+            for root in &roots {
+                line = line
+                    .replace(&format!("({root}/"), "(")
+                    .replace(&format!("({root})"), "(.)");
+            }
+            line
+        })
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    digest(lines.join("\n").as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -927,5 +951,57 @@ mod tests {
         assert!(check_apple_exports("lib.a(x.o):\n")
             .unwrap_err()
             .contains("_zb_abi_version"));
+    }
+
+    /// The same graph from two checkouts digests the same. The fixture and its digest
+    /// are shared with tests/react-native/dependency-graph.test.js, which checks that
+    /// `checkMobileNotices` agrees (#363).
+    #[test]
+    fn graph_digest_ignores_the_checkout_path() {
+        let tree = |root: &str| {
+            format!(
+                "zcashjs-bindings-native v0.1.0 ({root}/crates/native)\n\
+                 zcashjs-bindings-core v0.1.0 ({root}/crates/core)\n\
+                 serde v1.0.0\n\
+                 zakura-lightwire v0.1.0 ({root}/lightwire)\n\
+                 serde_derive v1.0.0 (proc-macro)\n\
+                 zcashjs-bindings-core v0.1.0 ({root}/crates/core) (*)\n\
+                 serde_derive v1.0.0 (proc-macro) (*)\n\
+                 zcash_voting v5.4.0 (https://github.com/example/zcash_voting?branch=main#5ef7bf5e)\n"
+            )
+        };
+        let one = graph_digest(
+            &tree("/home/a/zcash.js/bindings"),
+            Path::new("/home/a/zcash.js/bindings"),
+        );
+        let two = graph_digest(
+            &tree("/srv/ci/work/zcash.js-wt-2/bindings"),
+            Path::new("/srv/ci/work/zcash.js-wt-2/bindings"),
+        );
+        assert_eq!(one, two);
+        assert_eq!(
+            one,
+            digest(
+                "serde v1.0.0\n\
+                 serde_derive v1.0.0 (proc-macro)\n\
+                 zakura-lightwire v0.1.0 (lightwire)\n\
+                 zcash_voting v5.4.0 (https://github.com/example/zcash_voting?branch=main#5ef7bf5e)\n\
+                 zcashjs-bindings-core v0.1.0 (crates/core)\n\
+                 zcashjs-bindings-native v0.1.0 (crates/native)"
+                    .as_bytes()
+            )
+        );
+        assert_eq!(
+            one,
+            "a39b5f86336aa51d6844934bbfed92ffdc62a0f75a4582eb3bcda9fc58350adf"
+        );
+        // A crate outside the checkout keeps its path, and so changes the digest.
+        assert_ne!(
+            one,
+            graph_digest(
+                &tree("/home/a/zcash.js/bindings"),
+                Path::new("/home/b/zcash.js/bindings")
+            )
+        );
     }
 }
