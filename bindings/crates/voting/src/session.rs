@@ -53,7 +53,7 @@ pub fn open(path: &str, wallet_id: &str) -> Result<u32, String> {
     if wallet_id.is_empty() {
         return Err("INVALID_ARGUMENT".into());
     }
-    let database = VotingDb::open(path).map_err(|e| e.to_string())?;
+    let database = VotingDb::open(path).map_err(coded)?;
     database.set_wallet_id(wallet_id);
     DOMAIN.with(|d| {
         let mut d = d.borrow_mut();
@@ -81,6 +81,40 @@ pub fn generate_hotkey(network_name: &str) -> Result<(Vec<u8>, Vec<u8>), String>
         .map_err(|e| e.to_string())?;
     Ok((
         hotkey.stored_secret().to_vec(),
+        hotkey.raw_orchard_address().to_vec(),
+    ))
+}
+
+/// The recoverable voting hotkey of bound account `account_id` for round
+/// `round_id` (64 lowercase hex digits), from core signer `token` (#347): its
+/// 64-byte secret, the same on every device for the same mnemonic, account and
+/// round, and its Orchard address. See `voting_hotkey_seed` in the core for
+/// the derivation.
+pub fn derive_hotkey(
+    token: u32,
+    generation: u32,
+    account_id: &str,
+    network_name: &str,
+    round_id: &str,
+) -> Result<(zeroize::Zeroizing<Vec<u8>>, Vec<u8>), String> {
+    let network = network(network_name)?;
+    let round: [u8; 32] = (round_id.len() == 64
+        && round_id
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+    .then(|| hex::decode(round_id).ok()?.try_into().ok())
+    .flatten()
+    .ok_or("INVALID_ARGUMENT")?;
+    let seed = zcashjs_bindings_core::wallet::signer::voting_hotkey_seed(
+        token,
+        generation,
+        account_id,
+        network_name,
+        &round,
+    )?;
+    let hotkey = VotingHotkey::from_stored_secret(seed.as_slice(), network).map_err(coded)?;
+    Ok((
+        zeroize::Zeroizing::new(hotkey.stored_secret().to_vec()),
         hotkey.raw_orchard_address().to_vec(),
     ))
 }
@@ -150,7 +184,7 @@ pub fn prepare_delegation(
                     bundle_policy: recoverable_bundle_policy_v1(),
                 },
             )
-            .map_err(|e| e.to_string())
+            .map_err(coded)
         })?
     })?;
     let summary = serde_json::json!({
@@ -214,7 +248,7 @@ pub fn delegation_pipeline(
         recoverable_bundle_policy_v1(),
         session,
     )
-    .map_err(|e| e.to_string())
+    .map_err(coded)
 }
 
 /// What the host supplies to bind the delegation pipeline to a round.
@@ -271,15 +305,28 @@ fn pipeline(
     )
 }
 
-/// A pipeline failure as the host's error: `NOT_ELIGIBLE: <detail>` for an
-/// account with no spendable notes at the snapshot, or whose notes do not reach
-/// the minimum voting weight, so the host need not match message text (#213,
-/// #300); the engine's text otherwise.
-fn coded(error: VotingError) -> String {
+/// `zcash_voting`'s text for a wallet scanned short of the round's snapshot
+/// height, an `InvalidInput` with no kind of its own (`selection.rs`; pinned by
+/// a test so an upstream rewording is caught).
+const NOT_SYNCED: &str = "wallet is not synced to voting snapshot height";
+
+/// An engine failure as the host's error, so the host need not match message
+/// text (#213, #300, #348):
+/// - `NOT_ELIGIBLE: <detail>`: an account with no spendable notes at the
+///   snapshot, or whose notes do not reach the minimum voting weight;
+/// - `SYNC_REQUIRED: <detail>`: the wallet is not scanned to the snapshot;
+/// - `RETRY_LATER: <detail>`: what `zcash_voting` itself calls retryable (the
+///   voting state or database busy, a PIR server briefly unavailable);
+/// - the engine's text otherwise.
+pub fn coded(error: VotingError) -> String {
     match error.kind() {
         VotingErrorKind::NoSpendableNotes | VotingErrorKind::InsufficientEligibility => {
             format!("NOT_ELIGIBLE: {error}")
         }
+        VotingErrorKind::InvalidInput if error.to_string().contains(NOT_SYNCED) => {
+            format!("SYNC_REQUIRED: {error}")
+        }
+        _ if error.retryable() => format!("RETRY_LATER: {error}"),
         _ => error.to_string(),
     }
 }
@@ -386,5 +433,42 @@ mod tests {
             message: "boom".into(),
         };
         assert_eq!(coded(other), "Internal error: boom");
+    }
+
+    #[test]
+    fn an_unsynced_wallet_and_retryable_failures_have_codes_of_their_own() {
+        let unsynced = VotingError::InvalidInput {
+            message:
+                "wallet is not synced to voting snapshot height 4245460. Fully scanned height is 0."
+                    .into(),
+        };
+        assert!(coded(unsynced).starts_with("SYNC_REQUIRED: Invalid input: wallet is not synced"));
+        let other_input = VotingError::InvalidInput {
+            message: "bad".into(),
+        };
+        assert_eq!(coded(other_input), "Invalid input: bad");
+        for retryable in [
+            VotingError::DbBusy {
+                message: "database is locked".into(),
+            },
+            VotingError::Busy {
+                message: "bundle locked".into(),
+            },
+            VotingError::PirUnavailable {
+                endpoint: None,
+                http_status: Some(503),
+                retryable: true,
+                message: "unavailable".into(),
+            },
+        ] {
+            assert!(coded(retryable).starts_with("RETRY_LATER: "));
+        }
+        let permanent = VotingError::PirUnavailable {
+            endpoint: None,
+            http_status: None,
+            retryable: false,
+            message: "bad layout".into(),
+        };
+        assert!(!coded(permanent).starts_with("RETRY_LATER"));
     }
 }

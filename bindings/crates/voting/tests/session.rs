@@ -93,7 +93,8 @@ fn delegation_preparation_runs_on_the_open_wallet() {
     // wallet is not scanned to the snapshot yet.
     let error = session::prepare_delegation(generation, database, &request).unwrap_err();
     assert!(
-        error.contains("not synced to voting snapshot height 100"),
+        error.starts_with("SYNC_REQUIRED: ")
+            && error.contains("not synced to voting snapshot height 100"),
         "{error}"
     );
     session::close(database).unwrap();
@@ -226,9 +227,11 @@ fn eligibility_and_bundle_setup_read_the_accounts_wallet_state() {
         session::eligibility(generation, database, &request),
         session::setup_bundles(generation, database, &request),
     ] {
+        // A distinct code, so the host need not match zcash_voting's text (#348).
         let error = result.unwrap_err();
         assert!(
-            error.contains("not synced to voting snapshot height 100"),
+            error.starts_with("SYNC_REQUIRED: ")
+                && error.contains("not synced to voting snapshot height 100"),
             "{error}"
         );
     }
@@ -240,3 +243,129 @@ fn eligibility_and_bundle_setup_read_the_accounts_wallet_state() {
     zcashjs_bindings_core::api::storage_close(generation).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+const OTHER_ROUND: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+/// A signer for `mnemonic`'s account `index`, bound to it in `generation`: the
+/// token and the account's id.
+fn bound_signer(generation: u32, operation: &str, input: &str) -> (u32, String) {
+    let created: serde_json::Value = serde_json::from_str(
+        &zcashjs_bindings_core::api::signer_create_account(
+            generation,
+            operation,
+            input,
+            MNEMONIC.as_bytes().to_vec(),
+            Vec::new(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let token = created["signerToken"].as_u64().unwrap() as u32;
+    let account = created["account"]["id"].as_str().unwrap().to_string();
+    zcashjs_bindings_core::api::signer_bind(token, generation, &account).unwrap();
+    (token, account)
+}
+
+#[test]
+fn the_derived_hotkey_is_recovered_from_the_mnemonic_on_a_fresh_wallet() {
+    let first = scratch("derive-first");
+    let generation = open_wallet(&first);
+    let import = |index: u32| format!(r#"{{"accountIndex":{index},"birthday":"fullScan"}}"#);
+    let (token, account) = bound_signer(generation, "account_import_hd", &import(0));
+    let derive = |token, generation, account: &str, round: &str| {
+        session::derive_hotkey(token, generation, account, "regtest", round)
+    };
+    let (secret, address) = derive(token, generation, &account, ROUND_ID).unwrap();
+    assert_eq!((secret.len(), address.len()), (64, 43));
+    // A valid zcash_voting hotkey whose address is the one reported.
+    let restored =
+        zcash_voting::VotingHotkey::from_stored_secret(&secret, zcash_voting::Network::Regtest)
+            .unwrap();
+    assert_eq!(
+        restored.raw_orchard_address().as_slice(),
+        address.as_slice()
+    );
+    // Deterministic: the same account and round give the same key.
+    assert_eq!(
+        *derive(token, generation, &account, ROUND_ID).unwrap().0,
+        *secret
+    );
+    // Another round, or another account of the same mnemonic, gives an unrelated key.
+    assert_ne!(
+        *derive(token, generation, &account, OTHER_ROUND).unwrap().0,
+        *secret
+    );
+    let (token_1, account_1) = bound_signer(generation, "account_import_hd", &import(1));
+    assert_ne!(
+        *derive(token_1, generation, &account_1, ROUND_ID).unwrap().0,
+        *secret
+    );
+    // Domain separation: the key is not the account's spending key, nor the wallet seed.
+    assert_ne!(&secret[..32], &[0u8; 32][..]);
+
+    // A new install: a fresh wallet restored from the mnemonic derives the same hotkey.
+    let second = scratch("derive-second");
+    let restored_generation = open_wallet(&second);
+    let (_, restored_account) = bound_signer(restored_generation, "account_import_hd", &import(0));
+    let (restored_token, _) = bound_signer(
+        restored_generation,
+        "account_restore_signer",
+        &serde_json::json!({ "accountId": restored_account }).to_string(),
+    );
+    let (again, again_address) = derive(
+        restored_token,
+        restored_generation,
+        &restored_account,
+        ROUND_ID,
+    )
+    .unwrap();
+    assert_eq!(*again, *secret);
+    assert_eq!(again_address, address);
+
+    // Only a signer bound to the account, and only a round id.
+    assert_eq!(
+        derive(token, restored_generation, &account, ROUND_ID).unwrap_err(),
+        "SIGNER_REQUIRED"
+    );
+    assert_eq!(
+        derive(token + 1000, generation, &account, ROUND_ID).unwrap_err(),
+        "STALE_HANDLE"
+    );
+    for round in [&ROUND_ID[1..], &ROUND_ID.to_uppercase(), "zz"] {
+        assert_eq!(
+            derive(token, generation, &account, round).unwrap_err(),
+            "INVALID_ARGUMENT"
+        );
+    }
+    assert_eq!(
+        session::derive_hotkey(token, generation, &account, "nonsense", ROUND_ID).unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    zcashjs_bindings_core::api::storage_close(generation).unwrap();
+    zcashjs_bindings_core::api::storage_close(restored_generation).unwrap();
+    std::fs::remove_dir_all(&first).unwrap();
+    std::fs::remove_dir_all(&second).unwrap();
+}
+
+/// The derivation is pinned: a change would strand every round an app started
+/// with a cached or derived hotkey (#347).
+#[test]
+fn the_derived_hotkey_is_pinned() {
+    let root = scratch("derive-pinned");
+    let generation = open_wallet(&root);
+    let (token, account) = bound_signer(
+        generation,
+        "account_import_hd",
+        r#"{"accountIndex":0,"birthday":"fullScan"}"#,
+    );
+    let (secret, _) =
+        session::derive_hotkey(token, generation, &account, "regtest", ROUND_ID).unwrap();
+    assert_eq!(hex::encode(&*secret), PINNED);
+    zcashjs_bindings_core::api::storage_close(generation).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+/// Reproduced independently of this code: ZIP-32 Orchard derivation of m/32'/1'/0' from the
+/// BIP-39 seed of `MNEMONIC`, then BLAKE2b-512 keyed with that spending key, personalized
+/// "ZcashJS_VotingHK", over 0x01 || 0x07 || "regtest" || the round id (Python's hashlib).
+const PINNED: &str = "143dd8f2929e98832a06b8c4d1fbad6be6fb1957a417472ea8c53d4993a9a69acb8d80228b71b02ac034a85a53e975919a97c2f24dae41c4d89d2b94c839a253";

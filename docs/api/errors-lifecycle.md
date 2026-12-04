@@ -90,6 +90,20 @@ complete (every step mined) nor abandoned.
 compatibility and are not currently emitted by the bundled runtime.
 
 
+### Voting codes
+
+`@zcashlabs/zcash.js-voting` rejects with codes of its own (see
+[Coin-holder voting](voting.md#errors)). Two of them say what to do without reading the
+message:
+
+| Code | Typical response |
+| --- | --- |
+| `SYNC_REQUIRED` | The wallet is not scanned to the round's snapshot height: sync it to that height, then call `eligibility`, `setupBundles` or `advance` again. |
+| `RETRY_LATER` | The voting database is busy, a delegation bundle is locked by another run, or a PIR server is briefly unavailable: nothing was lost, call again later. |
+
+`NOT_ELIGIBLE` means the account cannot vote in the round. `VOTING_FAILED` is any other
+engine failure; its text is for diagnostics, not for matching.
+
 ## Recovery actions
 
 Every error carries `recovery`, the next step the SDK expects. Its values:

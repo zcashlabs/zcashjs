@@ -117,6 +117,17 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
         "voting_setup_bundles" => a
             .check(3)
             .and_then(|()| text(session::setup_bundles(a.u32(0)?, a.u32(1)?, a.str(2)?))),
+        // (signerToken, walletGeneration, accountId, network, roundId) -> bytes: the 64-byte
+        // secret, then the 43-byte address (#347). On the owner thread, where the signer lives;
+        // bytes, never hex text, so the host can clear them.
+        "voting_hotkey_derive" => a.check(5).and_then(|()| {
+            let (secret, address) =
+                session::derive_hotkey(a.u32(0)?, a.u32(1)?, a.str(2)?, a.str(3)?, a.str(4)?)?;
+            let mut out = Vec::with_capacity(secret.len() + address.len());
+            out.extend_from_slice(&secret);
+            out.extend_from_slice(&address);
+            Ok(Value::Bytes(out))
+        }),
         "voting_prepare_delegation" => a.check(3).and_then(|()| {
             let (bundle, summary) = session::prepare_delegation(a.u32(0)?, a.u32(1)?, a.str(2)?)?;
             let mut summary: serde_json::Value =

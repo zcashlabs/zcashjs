@@ -173,9 +173,12 @@ export interface Voting {
    * The rounds open for ballots (status `ACTIVE` and `voteEndTime` still ahead of `nowSeconds`,
    * default now), from one request for the vote chain's round list. Each is bound to the signed
    * config as `round()` binds it; rounds the config does not authenticate are left out. Nothing is
-   * written to the voting database. Tries the vote servers in order, like `round()`.
+   * written to the voting database. Tries the vote servers in order, like `round()`: each server's
+   * overview (`/rounds/overview`, the rounds not yet finalized) first, its full list only when it
+   * has none. The list is reused for 60 seconds (the servers send no ETag or Last-Modified);
+   * `fresh: true` fetches it again, and `refresh()` drops it.
    */
-  openRounds(options?: CallOptions & { nowSeconds?: number }): Promise<readonly { roundId: string; round: Round }[]>;
+  openRounds(options?: CallOptions & { nowSeconds?: number; fresh?: boolean }): Promise<readonly { roundId: string; round: Round }[]>;
   /**
    * Fetches the dynamic config again (the first mirror that validates), so `rounds()`,
    * `skippedRounds()` and `openRounds()` see rounds published since `createVoting()`.
@@ -188,6 +191,14 @@ export interface Voting {
    * cannot vote with the weight delegated to the first.
    */
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
+  /**
+   * The account's recoverable hotkey for the round: derived in the engine from the account's
+   * spending key and the round id, so the same mnemonic, account and round give the same hotkey on
+   * any device, and a lost copy is derived again with `signer()`. Another round or account gives
+   * an unrelated hotkey. `signerToken` is `signer()`'s for `accountId`; it rejects with the
+   * wallet's `SIGNER_REQUIRED` for a token not bound to the account.
+   */
+  deriveHotkey(roundId: string, input: { accountId: string; signerToken: number }): Promise<{ secret: Uint8Array; address: Uint8Array }>;
   /**
    * Rejects with `INVALID_ARGUMENT` for an empty `choices` (skip a proposal with `option: null`) or
    * a round that no longer takes ballots (status past `ACTIVE`, or `voteEndTime` reached).

@@ -130,6 +130,53 @@ fn a_noncanonical_round_key_skips_only_that_round() {
     );
 }
 
+/// What the live staging config does (#348): an unauthenticated and a malformed
+/// round in one document leave every other round authenticated, and are
+/// reported, not fatal.
+#[test]
+fn an_unauthenticated_and_a_malformed_round_are_skipped_without_failing_the_others() {
+    let baseline = resolved(DYNAMIC);
+    let mut authenticated_before = round_ids(&baseline, "authenticated_rounds");
+    assert!(authenticated_before.len() >= 2);
+    let forged = authenticated_before[0].clone();
+    let mut document: Value = serde_json::from_slice(DYNAMIC).unwrap();
+    let noncanonical: Value = serde_json::from_slice(NONCANONICAL).unwrap();
+    let rounds = document["rounds"].as_object_mut().unwrap();
+    rounds.get_mut(&forged).unwrap()["ea_pk"] = rounds[&authenticated_before[1]]["ea_pk"].clone();
+    rounds.insert(
+        NONCANONICAL_ID.into(),
+        noncanonical["rounds"][NONCANONICAL_ID].clone(),
+    );
+    let resolved = resolved(&serde_json::to_vec(&document).unwrap());
+    // Every other round still authenticates.
+    let mut authenticated = round_ids(&resolved, "authenticated_rounds");
+    authenticated.sort();
+    authenticated_before.retain(|id| *id != forged);
+    authenticated_before.sort();
+    assert_eq!(authenticated, authenticated_before);
+    // Both are reported, with their reasons, beside what the fixture already skips.
+    let reasons = |resolved: &Value| -> Vec<(String, String)> {
+        let mut list: Vec<_> = resolved["skipped_rounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["round_id"].as_str().unwrap().to_owned(),
+                    s["reason"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        list.sort();
+        list
+    };
+    let mut want = reasons(&baseline);
+    want.push((forged, "unauthenticated".to_owned()));
+    want.push((NONCANONICAL_ID.to_owned(), "malformed".to_owned()));
+    want.sort();
+    assert_eq!(reasons(&resolved), want);
+}
+
 #[test]
 fn skipping_a_malformed_round_authenticates_nothing_new() {
     let mut document: Value = serde_json::from_slice(NONCANONICAL).unwrap();

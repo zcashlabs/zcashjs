@@ -60,7 +60,9 @@ function failure(code, message = code, cause) {
 // The codes voting rejects with (docs/api/voting.md#errors), the same on every platform (#300).
 const CODES = new Set(['INVALID_ARGUMENT', 'TRANSPORT_ERROR', 'CONFIG_INVALID', 'PROTOCOL_MISMATCH', 'NETWORK_MISMATCH',
   'RUNTIME_UNAVAILABLE', 'ASSET_UNAVAILABLE', 'STORAGE_ERROR', 'STORAGE_BUSY', 'RESOURCE_LIMIT', 'ABORTED', 'CLOSED',
-  'WORKER_CRASHED', 'RUNTIME_PANIC', 'DOMAIN_INVALID', 'NOT_ELIGIBLE', 'VOTING_FAILED']);
+  'WORKER_CRASHED', 'RUNTIME_PANIC', 'DOMAIN_INVALID', 'NOT_ELIGIBLE', 'VOTING_FAILED',
+  // The wallet is not scanned to the round's snapshot; a busy database or briefly unavailable server (#348).
+  'SYNC_REQUIRED', 'RETRY_LATER']);
 // Engine codes with a documented meaning under another name.
 const ALIASES = {
   // A handle the engine closed: the voting database, closed with its wallet, or the wallet itself.
@@ -142,6 +144,14 @@ function entries(list, field) {
  * link a device's helper posts to each other and to its other traffic), and no referrer (#300).
  */
 const PRIVATE = Object.freeze({ credentials: 'omit', referrerPolicy: 'no-referrer' });
+
+/** How long openRounds() reuses the vote chain's round list before fetching it again (#348). */
+const ROUND_LIST_TTL_MS = 60_000;
+/** Whether `bytes` start, after whitespace, as a JSON object. */
+const isJsonObject = bytes => {
+  for (const b of bytes) if (b !== 0x20 && b !== 0x0a && b !== 0x0d && b !== 0x09) return b === 0x7b;
+  return false;
+};
 
 /** How long one config, round or PIR request may take, body included, before it fails (#197). */
 const FETCH_TIMEOUT_MS = 30_000;
@@ -581,6 +591,49 @@ export async function createVoting(wallet, options) {
     return [database, network, source, staticBytes, dynamicBytes, roundId, response, last];
   };
 
+  // The vote chain's round list for openRounds() (#348). The servers send no ETag or
+  // Last-Modified, so a list is reused for ROUND_LIST_TTL_MS; concurrent callers share one
+  // fetch. Each server is asked first for its overview (`/rounds/overview`: only the rounds
+  // not yet finalized or failed, a few bytes where the full list is megabytes), and for the
+  // full list (`/rounds`) only when it has no overview.
+  let listCache;
+  function roundList(signal, fresh) {
+    const now = Date.now();
+    if (fresh || !listCache || (!listCache.pending && now - listCache.at >= ROUND_LIST_TTL_MS)) {
+      const entry = listCache = { pending: true, at: now };
+      entry.promise = fetchRoundList().then(bytes => { entry.pending = false; entry.at = Date.now(); return bytes; },
+        error => { if (listCache === entry) listCache = undefined; throw error; });
+      entry.promise.catch(() => {});
+    }
+    const { promise } = listCache;
+    if (!signal) return promise;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(failure('ABORTED', 'The round list fetch was aborted.', signal.reason));
+      signal.addEventListener('abort', onAbort);
+      promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    });
+  }
+  // Not tied to one caller's signal (others may share it); FETCH_TIMEOUT_MS bounds it, close() ends it.
+  async function fetchRoundList() {
+    let lastFailure;
+    for (const server of config.vote_servers) {
+      const base = `${server.url.replace(/\/$/, '')}/shielded-vote/v1/rounds`;
+      for (const url of [`${base}/overview`, base]) {
+        try {
+          const bytes = await bytesFrom(fetchImpl, url, listStop.signal);
+          // A server without the overview may answer 200 with its web app's HTML: only a JSON object counts.
+          if (url !== base && !isJsonObject(bytes)) throw failure('PROTOCOL_MISMATCH', 'The vote server has no round overview.');
+          return bytes;
+        } catch (error) {
+          open();
+          lastFailure = error;
+        }
+      }
+    }
+    throw lastFailure;
+  }
+  const listStop = new AbortController();
+
   const api = Object.freeze({
     /** Rounds the signed config authenticates: `[{ roundId, eaPk }]`. */
     rounds: () => {
@@ -598,24 +651,15 @@ export async function createVoting(wallet, options) {
      * written to the voting database. Status and end time are the vote server's, unsigned.
      */
     openRounds: tracked(async options => {
-      const { signal, nowSeconds = Math.floor(Date.now() / 1000) } = optionsOf('options', options);
+      const { signal, nowSeconds = Math.floor(Date.now() / 1000), fresh = false } = optionsOf('options', options);
       signalOf('options.signal', signal);
       if (!isU32(nowSeconds)) throw invalid('options.nowSeconds must be Unix seconds.');
+      if (typeof fresh !== 'boolean') throw invalid('options.fresh must be a boolean.');
       checkAborted(signal, 'The round list fetch');
-      let lastFailure;
-      for (const server of config.vote_servers) {
-        try {
-          const list = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/rounds`, signal);
-          open();
-          return json(await verify('voting_open_rounds', [source, staticBytes, dynamicBytes, list, nowSeconds]))
-            .map(({ roundId, round }) => Object.freeze({ roundId, round }));
-        } catch (error) {
-          open();
-          if (signal?.aborted) throw error;
-          lastFailure = error;
-        }
-      }
-      throw lastFailure;
+      const list = await roundList(signal, fresh);
+      open();
+      return json(await verify('voting_open_rounds', [source, staticBytes, dynamicBytes, list, nowSeconds]))
+        .map(({ roundId, round }) => Object.freeze({ roundId, round }));
     }),
     /**
      * Fetches the dynamic config again, so rounds published since createVoting() (or the last
@@ -627,6 +671,7 @@ export async function createVoting(wallet, options) {
       const loaded = await loadDynamic(mirrors, signal);
       open();
       ({ bytes: dynamicBytes, resolved: config } = loaded);
+      listCache = undefined;
     }),
     /** A round's metadata from the vote chain, bound to the signed config, and registered locally. */
     round: tracked(async (roundId, options) => {
@@ -640,6 +685,28 @@ export async function createVoting(wallet, options) {
     generateHotkey: tracked(async () => {
       const hotkey = json(await call('voting_hotkey_generate', [network]));
       return Object.freeze({ secret: unhex(hotkey.secret), address: unhex(hotkey.address) });
+    }),
+    /**
+     * The account's recoverable hotkey for the round (#347): derived in the engine from the
+     * account's spending key (so from the mnemonic) and the round id. The same mnemonic, account
+     * and round give the same hotkey on any device, so a lost copy is derived again; another round
+     * or account gives an unrelated one. `signerToken` is signer()'s, for `accountId`.
+     */
+    deriveHotkey: tracked(async (roundId, input) => {
+      if (typeof roundId !== 'string' || !ROUND_ID.test(roundId)) {
+        throw invalid('roundId must be a round id: 64 lowercase hex characters.');
+      }
+      const { accountId, signerToken } = optionsOf('input', input);
+      text('input.accountId', accountId);
+      if (!isU32(signerToken)) throw invalid('input.signerToken must be the token signer() returned.');
+      // The signer's own codes (SIGNER_REQUIRED, STALE_HANDLE) pass through, as from signer().
+      const bytes = await owned('voting_hotkey_derive', [signerToken, engine.generation, accountId, network, roundId], true);
+      if (!(bytes instanceof Uint8Array) || bytes.length !== 64 + 43) {
+        throw failure('PROTOCOL_MISMATCH', 'Malformed engine result.');
+      }
+      try {
+        return Object.freeze({ secret: bytes.slice(0, 64), address: bytes.slice(64) });
+      } finally { bytes.fill(0); }
     }),
     /** Records the voter's choices: `[{ proposalId, option }]`, `option: null` to skip. */
     ballot: tracked(async (roundId, choices, options) => {
@@ -800,6 +867,7 @@ export async function createVoting(wallet, options) {
       closed = true;
       // Round fetches stop at once: their callers then reject with CLOSED.
       for (const entry of rounds.values()) entry.controller.abort();
+      listStop.abort();
       for (const halt of runs) halt(failure('CLOSED', 'Voting closed during advance().'));
       await Promise.all(inFlight);
       try {
