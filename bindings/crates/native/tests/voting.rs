@@ -348,8 +348,9 @@ fn the_driver_runs_while_the_owner_thread_is_busy() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// #297: `voting_cancel` stops a running driver; closing its database cancels it and
-/// waits for it to end; a channel is never driven twice at once.
+/// #297: `voting_cancel` of a channel with no running driver finds nothing; closing a
+/// database cancels its driver, if still running, and detaches from it; a channel is
+/// never driven twice at once.
 #[test]
 fn drivers_are_cancelled_and_closing_detaches_from_them() {
     let runtime = zcashjs_bindings_native::runtime_create().unwrap();
@@ -392,36 +393,27 @@ fn drivers_are_cancelled_and_closing_detaches_from_them() {
         call(0, "voting_advance_result", &[s("cancel-none")]).unwrap_err(),
         "STALE_HANDLE"
     );
-    // A cancelled driver's outcome is ABORTED at once (#366); once the driver has ended
-    // its channel is gone, and cancelling it again finds nothing.
+    // This round has nothing for the real driver to do (it needs bundle setup), so it can
+    // end before a cancel reaches it, the sooner on a fast machine. Cancelling a driver
+    // that has ended finds nothing. Cancelling one still running (its outcome ABORTED at
+    // once, #366) is tested over a driver held running, in src/voting/tests.rs.
     call(runtime, "voting_advance", &args("cancel-a")).unwrap();
-    let cancelled = std::time::Instant::now();
-    let _ = call(0, "voting_cancel", &[s("cancel-a")]).unwrap();
-    let deadline = cancelled + std::time::Duration::from_secs(120);
-    loop {
-        match call(0, "voting_advance_result", &[s("cancel-a")]) {
-            Err(code) if code == "ABORTED" => {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the driver never ended"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            Err(code) if code == "STALE_HANDLE" => break,
-            other => panic!("{other:?}"),
-        }
-    }
-    eprintln!(
-        "the cancelled driver ended {:?} after voting_cancel",
-        cancelled.elapsed()
+    let report = json(finish("cancel-a"));
+    assert_eq!(
+        report["quiescence"]["kind"], "needs_bundle_setup",
+        "{report}"
     );
     assert_eq!(
         call(0, "voting_cancel", &[s("cancel-a")]).unwrap(),
         Value::Bool(false)
     );
+    assert_eq!(
+        call(0, "voting_advance_result", &[s("cancel-a")]).unwrap_err(),
+        "STALE_HANDLE"
+    );
     // voting_close cancels a driver still running on its database and detaches from it
-    // (#366): the driver's outcome is no longer pending; a channel still held is never
-    // driven again.
+    // (#366): whether the driver had ended or not, its outcome is no longer pending; a
+    // channel still held is never driven again.
     call(runtime, "voting_advance", &args("cancel-b")).unwrap();
     assert_eq!(
         call(runtime, "voting_advance", &args("cancel-b")).unwrap_err(),
