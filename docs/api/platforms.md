@@ -471,7 +471,8 @@ the sync and `await wallet.close()`; on `active`, open the wallet again and rest
 incoming calls, and the app usually comes straight back. Closing, rather than only
 stopping the sync, releases the wallet's file locks (required in an App Group
 container, see above), lets a background pass open the wallet, and leaves nothing open
-if the OS ends the suspended app.
+if the OS ends the suspended app. The [React Native wallet](react-native-wallet.md#wallet-module)
+module follows the same pattern, together with secret storage, restore and sends.
 
 ```ts
 import type { SyncStatus, WalletClient } from '@zcashlabs/zcash.js';
