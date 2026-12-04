@@ -57,3 +57,28 @@ export function driverCalls(advance, track = advance) {
     },
   };
 }
+
+/**
+ * voting_host_next's answer for one request (#346): a u32 LE length, the request's JSON
+ * metadata, then its body's bytes, as one bytes value.
+ */
+export function hostRequest(meta, body = new Uint8Array()) {
+  const json = encoder.encode(JSON.stringify(meta)), size = 4 + json.length + body.length;
+  const out = new Uint8Array(6 + size), view = new DataView(out.buffer);
+  out[1] = 3; view.setUint32(2, size, true); view.setUint32(6, json.length, true);
+  out.set(json, 10); out.set(body, 10 + json.length);
+  return out;
+}
+
+/** Every argument of an engine call: numbers, strings, bytes, and null for none. */
+export function decodeArgs(bytes) {
+  const out = [], view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), text = new TextDecoder();
+  for (let at = 0; at < bytes.length;) {
+    const tag = bytes[at++];
+    if (tag === 0) { out.push(null); continue; }
+    const n = view.getUint32(at, true); at += 4;
+    if (tag === 1) out.push(n);
+    else { const chunk = bytes.slice(at, at + n); at += n; out.push(tag === 2 ? text.decode(chunk) : chunk); }
+  }
+  return out;
+}
