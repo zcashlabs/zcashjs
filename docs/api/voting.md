@@ -7,7 +7,8 @@ runs inside the wallet's own engine and uses the wallet database that engine alr
 Delegation is signed by the wallet's key authority, so no spending key leaves the engine.
 
 On React Native the engine performs the requests the round driver needs (vote chain,
-helpers, vote-tree sync, PIR) itself, off the JavaScript thread. On Node and in browsers,
+helpers, vote-tree sync, PIR), and the package's own config, round and round-list
+fetches, itself, off the JavaScript thread. On Node and in browsers,
 and on React Native when you pass your own `fetch`, the package performs them with
 `fetch`, passing request and response bodies as bytes.
 
@@ -208,9 +209,9 @@ export async function openVoting(wallet: WalletClient) {
 - `network` must be the wallet's network: a wallet on another network (a custom wallet
   network is never `mainnet`) rejects with `NETWORK_MISMATCH`.
 - `walletId` scopes this wallet's voting state within the database.
-- `fetch` replaces the global `fetch` for every request. On React Native, passing it also
-  sends the round driver's requests through it, on the JavaScript thread, instead of the
-  engine's own HTTP client. `signal` cancels only `createVoting`'s own config fetches;
+- `fetch` replaces the global `fetch` for every request. On React Native, passing it
+  sends every request (the configs, rounds and round list, and the round driver's) through
+  it, on the JavaScript thread, instead of the engine's own HTTP client. `signal` cancels only `createVoting`'s own config fetches;
   later calls take their own signal.
 - `maxConcurrentRequests` (1 to 256, default 16) is how many of the round driver's
   requests `advance` performs at once. See [The round driver](#the-round-driver).
@@ -234,8 +235,12 @@ Every config, round and PIR request also has a fixed 30-second timeout, and fail
 
 A round entry in the config that does not decode, or that no trusted key signed, is left
 out of `rounds()`. `voting.skippedRounds()` lists it as
-`{ roundId, reason: 'malformed' | 'unauthenticated', detail? }`, and the other rounds stay
-usable. A static or dynamic config that fails to decode or validate, including one that
+`{ roundId, reason: 'malformed' | 'unauthenticated', detail }`, and the other rounds stay
+usable. `detail` says why, as far as the entry shows: for an unauthenticated round, a
+legacy `auth_version` (only version 2, which binds the round to the PIR layout, is
+accepted), signatures only by keys the static config does not trust, or no signature that
+verifies. Valar's staging config skips 246 of its 549 rounds this way: 245 legacy
+`auth_version` 1 entries and the malformed round of #160. A static or dynamic config that fails to decode or validate, including one that
 lists no dynamic config URLs or no vote servers, rejects `createVoting` with
 `CONFIG_INVALID` (the message says why). One advertising versions this build does not
 support rejects with `PROTOCOL_MISMATCH`.
@@ -253,7 +258,7 @@ import type { Voting } from '@zcashlabs/zcash.js-voting';
 
 /** The first round still open for ballots: ACTIVE, with its end in the future. */
 export async function openRound(voting: Voting) {
-  const [open] = await voting.openRounds();      // one request; each round bound to the signed config
+  const [open] = await voting.openRounds();      // the vote server's overview; each round bound to the signed config
   return open;                                   // { roundId, round } or undefined
 }
 
@@ -268,12 +273,16 @@ export async function vote(voting: Voting, hotkeySecret: Uint8Array) {
 }
 ```
 
-`openRounds()` makes one request, for the vote chain's round list
-(`/shielded-vote/v1/rounds`), keeps the rounds that are `ACTIVE` with `voteEndTime` still
-ahead, and binds each to the signed config as `round()` does: rounds the config does not
-authenticate are left out. It writes nothing to the voting database. `nowSeconds` replaces
-the clock for tests. The list holds every round the chain has had (several megabytes on
-staging), so call it when the app needs the list, not in a loop.
+`openRounds()` makes one request, for the vote server's overview of the rounds not yet
+finalized (`/shielded-vote/v1/rounds/overview`), keeps the rounds that are `ACTIVE` with
+`voteEndTime` still ahead, and binds each to the signed config as `round()` does: rounds the
+config does not authenticate, and entries that do not decode, are left out without failing
+the others. It writes nothing to the voting database. `nowSeconds` replaces the clock for
+tests. A server without the overview gets one request for its full round list
+(`/shielded-vote/v1/rounds`), which holds every round the chain has had: 7.5 MB, 1,679
+rounds on staging. Neither takes a status filter or pages, and the servers send no `ETag`
+or `Last-Modified`, so the list is reused for 60 seconds; `openRounds({ fresh: true })`
+fetches it again and `refresh()` drops it.
 
 `round(roundId)` fetches one round's metadata, binds it, and registers the round in the
 voting database; the other calls on that round use what it fetched. Authenticating the
@@ -348,8 +357,8 @@ instead) or a round that no longer takes ballots.
 
 Delegating the account's notes needs the account's ID, a signer token from its mnemonic,
 and the tree state at the round's snapshot height. The wallet must be synced at least to
-that height first: `eligibility` and `setupBundles` fail with `VOTING_FAILED` ("wallet is
-not synced to voting snapshot height") otherwise.
+that height first: `eligibility`, `setupBundles` and delegation fail with `SYNC_REQUIRED`
+otherwise.
 
 ```ts
 import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
@@ -817,6 +826,8 @@ Failures are `Error`s with a `code`:
 | `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error; the message names the URL and status. |
 | `ABORTED` | A `signal` aborted the call. |
 | `CLOSED` | Voting, the wallet or the engine was closed, including a call that reached the voting database after its wallet closed it. |
+| `SYNC_REQUIRED` | From `eligibility`, `setupBundles` and delegation: the wallet is not scanned to the round's snapshot height. Sync it to the snapshot (`wallet.sync({ target })`, as in the delegation example), then call again. |
+| `RETRY_LATER` | Retryable: the voting database is busy (SQLite busy or locked past its timeout), a bundle is locked by another run, or a PIR server is briefly unavailable. Nothing was lost; call again later. |
 | `NOT_ELIGIBLE` | From `setupBundles`: the account has no spendable notes at the snapshot, or not enough to reach the minimum voting weight. (`eligibility` resolves `{ eligible: false }` instead.) |
 | `STORAGE_ERROR` | The voting database is encrypted with another key than the wallet's. From `createEngine` in a browser: the OPFS directory could not be opened. |
 | `STORAGE_BUSY` | The voting database is open in another owner (another engine or process). |
@@ -864,8 +875,8 @@ dry-run command and never broadcasts.
   independent of one server, compare what several vote servers report.
 - The hotkey secret is application-owned, like a mnemonic. It goes to the engine as bytes,
   and the package clears its own copies after each call; clear yours when done.
-- Requests carry no cookies or referrer. See [Network privacy](#network-privacy) for
-  what servers can still link.
+- Requests carry no cookies or referrer (with your own `fetch` on iOS, see the redirect
+  caveat). See [Network privacy](#network-privacy) for what servers can still link.
 
 ## Network privacy
 
@@ -875,12 +886,28 @@ Voting protects what a ballot says, not who sends it:
   host, the vote servers (the round, the round list, chain submissions), the helpers that
   receive vote shares, and the PIR servers. Requests from one address at one time can be
   linked to each other, and to the wallet's lightwalletd traffic from that address.
-- Every request is sent with `credentials: 'omit'` and `referrerPolicy: 'no-referrer'`:
-  no cookies or HTTP authentication are sent or stored, so a cookie jar cannot link a
-  device's helper posts to each other or to its other traffic. A `fetch` you pass must
-  not add them back (on React Native, a client sharing the app's cookie store would).
-  The React Native engine's own client has no cookie store at all, sends no `Cookie`,
-  `Referer` or `Origin` header, and never follows a redirect.
+- On React Native, unless you pass `fetch`, the engine performs every voting request
+  itself: the configs, rounds and round list as well as the round driver's. Its client has
+  no cookie store at all, sends no `Cookie`, `Referer` or `Origin` header, and never
+  follows a redirect (a 3xx fails with `TRANSPORT_ERROR`, or is judged by `zcash_voting`
+  for the driver's requests), so nothing reaches a redirect target.
+- Everywhere else, each request is sent with `fetch`, `credentials: 'omit'` and
+  `referrerPolicy: 'no-referrer'`: no cookies or HTTP authentication are sent or stored, so
+  a cookie jar cannot link a device's helper posts to each other or to its other traffic.
+  A `fetch` you pass must not add them back.
+- A `fetch` you pass on React Native is React Native's own unless you wrap another
+  (checked in the sources of 0.79 and 0.88). On Android, `credentials: 'omit'` makes
+  OkHttp use `CookieJar.NO_COOKIES`, redirects included. On iOS, React Native's redirect
+  handler (`RCTHTTPRequestHandler`) sets the next request's cookies from the shared cookie
+  store whatever `credentials` says, so **a redirect on iOS sends the app's cookies for the
+  new URL**. React Native also follows redirects whatever `redirect` says, and voting
+  refuses a redirected response only afterwards: by then the request, its headers and a
+  307 or 308 POST body (a vote share, a chain submission) have reached the redirect target.
+  The core SDK has the same limit (see [Light-client transports](platforms.md#light-client-transports)).
+- The staging dynamic config names a single PIR endpoint (`stage.pir.valargroup.org`),
+  so that one server sees every PIR query from every voter (the queries hide which
+  nullifiers are asked about, not who asks or when) and is a single point of failure for
+  delegation. Two vote servers are named.
 - The engine spreads helper shares over time on purpose; they are easier to link by
   timing when sent all at once or right after the vote is cast.
 - To hide the address, pass a `fetch` that goes through Tor or a proxy you trust, and do

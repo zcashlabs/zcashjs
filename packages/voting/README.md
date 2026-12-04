@@ -10,8 +10,9 @@ isolation. The developer guide's [voting chapter](https://zcashlabs.github.io/zc
 setup on each platform.
 
 Voting runs inside the engine the wallet runs on, so it uses the wallet database that engine already owns. On
-React Native the engine performs the round driver's requests (vote chain, helpers, vote-tree sync, PIR) itself, off
-the JavaScript thread, with no cookie store and no redirects followed. On Node and in browsers, and on React Native
+React Native the engine performs the round driver's requests (vote chain, helpers, vote-tree sync, PIR), and this
+package's config, round and round-list fetches, itself, off the JavaScript thread, with no cookie store and no
+redirects followed. On Node and in browsers, and on React Native
 when you pass `fetch`, this package performs them with `fetch`, passing bodies as bytes.
 
 ## Install
@@ -112,8 +113,9 @@ empty `choices` (skip a proposal with `option: null`) or a closed round. After v
 (or too few to reach the minimum weight); `setupBundles` rejects with `NOT_ELIGIBLE` for it.
 `signer(accountId, mnemonic, passphrase?)` takes the mnemonic and passphrase as strings or UTF-8 `Uint8Array`s.
 
-`openRounds({ signal?, nowSeconds? })` fetches the vote chain's round list (`/shielded-vote/v1/rounds`) once and returns
-the rounds open for ballots, `[{ roundId, round }]`, each bound to the signed config; it writes nothing to the voting
+`openRounds({ signal?, nowSeconds?, fresh? })` fetches the vote server's overview of the rounds not yet finalized
+(`/shielded-vote/v1/rounds/overview`; the full list, `/shielded-vote/v1/rounds`, from a server without it), reuses it
+for 60 seconds unless `fresh` is `true`, and returns the rounds open for ballots, `[{ roundId, round }]`, each bound to the signed config; it writes nothing to the voting
 database. `round(roundId)` fetches one round and registers it. The engine authenticates the config once (in
 `createVoting`, on a runtime of its own, off the JavaScript thread on React Native and Node) and reuses that for the
 same bytes. `refresh()` fetches the dynamic config again, for rounds published since `createVoting`.
@@ -164,6 +166,8 @@ Errors carry a `code`:
 | `ABORTED` | A `signal` aborted the call. |
 | `CLOSED` | Voting, the wallet or the engine was closed. |
 | `NOT_ELIGIBLE` | From `setupBundles`: no spendable notes at the snapshot, or too few for the minimum weight. |
+| `SYNC_REQUIRED` | The wallet is not scanned to the round's snapshot height: sync it there, then call again. |
+| `RETRY_LATER` | The voting database is busy, a bundle is locked by another run, or a PIR server is briefly unavailable: call again later. |
 | `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked; later calls on that runtime fail with `DOMAIN_INVALID`. |
 | `DOMAIN_INVALID` | React Native: a call on a runtime that panicked earlier. |
@@ -273,9 +277,10 @@ dry-run command and never broadcasts.
 - Vote-chain round metadata supplies the snapshot height and roots; a server advertising an election key the
   config did not sign is refused. A round's `status` and `voteEndTime` are the vote server's, unsigned: a dishonest
   server can show an open round as closed or the reverse.
-- Requests carry no cookies (`credentials: 'omit'`) or referrer. Servers still see the device's address and timing;
-  route `fetch` through Tor or a proxy to hide it (on React Native, passing `fetch` routes the round driver's
-  requests through it too).
+- Requests carry no cookies (`credentials: 'omit'`, or on React Native the engine's own client, which has no cookie
+  store) or referrer. Servers still see the device's address and timing; route `fetch` through Tor or a proxy to hide
+  it (on React Native, passing `fetch` routes every voting request through it, where React Native's iOS networking
+  re-attaches the app's cookies on a followed redirect).
 - The hotkey secret is app-owned, like a mnemonic: the engine never stores it. Store it per wallet and round before
   its first use and load it on every later run; a hotkey made again on a rerun cannot vote with the weight delegated to
   the first. The guide's voting chapter has a React Native example (secure storage, resume, progress, share passes,

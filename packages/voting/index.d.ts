@@ -166,7 +166,10 @@ export interface BundleLayout {
  */
 export interface Voting {
   rounds(): readonly { roundId: string; eaPk: string }[];
-  /** Rounds the config lists but leaves out: entries that do not decode (`malformed`) or that no trusted key signed (`unauthenticated`). */
+  /**
+   * Rounds the config lists but leaves out: entries that do not decode (`malformed`) or that no trusted key signed
+   * (`unauthenticated`). `detail` says why, as far as the entry shows (a legacy `auth_version`, untrusted keys, ...).
+   */
   skippedRounds(): readonly { roundId: string; reason: 'malformed' | 'unauthenticated'; detail?: string }[];
   /**
    * Fetches the vote chain's metadata for one round, binds it to the signed config, registers the
@@ -177,9 +180,12 @@ export interface Voting {
    * The rounds open for ballots (status `ACTIVE` and `voteEndTime` still ahead of `nowSeconds`,
    * default now), from one request for the vote chain's round list. Each is bound to the signed
    * config as `round()` binds it; rounds the config does not authenticate are left out. Nothing is
-   * written to the voting database. Tries the vote servers in order, like `round()`.
+   * written to the voting database. Tries the vote servers in order, like `round()`: each server's
+   * overview (`/rounds/overview`, the rounds not yet finalized) first, its full list only when it
+   * has none. The list is reused for 60 seconds (the servers send no ETag or Last-Modified);
+   * `fresh: true` fetches it again, and `refresh()` drops it.
    */
-  openRounds(options?: CallOptions & { nowSeconds?: number }): Promise<readonly { roundId: string; round: Round }[]>;
+  openRounds(options?: CallOptions & { nowSeconds?: number; fresh?: boolean }): Promise<readonly { roundId: string; round: Round }[]>;
   /**
    * Fetches the dynamic config again (the first mirror that validates), so `rounds()`,
    * `skippedRounds()` and `openRounds()` see rounds published since `createVoting()`.
@@ -189,7 +195,8 @@ export interface Voting {
   /**
    * A new voting hotkey. The engine never stores it: store `secret` (like a mnemonic) per wallet and round
    * before its first use, and load it on every later run. A hotkey made again for a round already started
-   * cannot vote with the weight delegated to the first.
+   * cannot vote with the weight delegated to the first. `secret` is the only copy left on this side:
+   * clear it with `fill(0)` once stored.
    */
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
   /**
