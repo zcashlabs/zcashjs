@@ -760,10 +760,20 @@ export class VotingSession {
   /** After each open of the wallet (start, return to the foreground): opens voting and resumes every round. */
   private opened(wallet: WalletClient) {
     this.foreground = new AbortController();
+    this.connect(wallet, this.foreground.signal);
+  }
+
+  /** Opens voting, then resumes every round. Offline, it tries again every 30 s until the wallet closes. */
+  private connect(wallet: WalletClient, signal: AbortSignal) {
     const voting = createVoting(wallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID });
-    voting.catch(error => this.failed(null, error).catch(() => this.status('Voting could not open')));
     this.open = { wallet, voting };
-    void this.resume();
+    voting.then(() => { if (this.open?.voting === voting) void this.resume(); }, async error => {
+      await this.failed(null, error).catch(() => this.status('Voting could not open'));
+      if (this.open?.voting !== voting || signal.aborted) return;   // closed meanwhile
+      if (!isVotingError(error) || error.code !== 'TRANSPORT_ERROR') return; // the next foreground tries again
+      const timer = setTimeout(() => this.connect(wallet, signal), 30_000);
+      signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    });
   }
 
   /** Before each close of the wallet (background, stop): stops the runs, then closes voting. */
@@ -929,7 +939,9 @@ export class VotingSession {
       if (roundId !== null) await this.forget(roundId).catch(() => {});
       return this.status('Not eligible in this round');
     }
-    if (error.code === 'TRANSPORT_ERROR') return this.status('Offline: will retry');
+    if (error.code === 'TRANSPORT_ERROR') {                       // opening voting retries; a vote does not
+      return this.status(roundId === null ? 'Offline: voting opens when back online' : 'Offline: try again when back online');
+    }
     this.status(`Voting failed (${error.code})`);
   }
 }
@@ -955,6 +967,12 @@ close and the next open. A missing rounds list is rebuilt from the voting
 database: every open round holding a ballot or more. Rounds past `voteEndTime` are left
 out, since `openRounds()` lists only rounds still taking ballots; the app can no longer act
 on those anyway. Each rebuild runs `advance` once per open round, without a hotkey.
+
+Opening voting fetches its configs. When that fails with `TRANSPORT_ERROR` (offline, say),
+the session shows "Offline: voting opens when back online" and tries again every 30
+seconds while the wallet is open, then resumes every round. Other failures to open wait for
+the next return to the foreground. A `vote` that fails with `TRANSPORT_ERROR`, or meets
+voting not open yet, is not retried: the voter opens the ballot again once online.
 
 `loadMnemonic` stands for the app's own: it reads the mnemonic from secure storage as
 UTF-8 bytes, after asking the voter to unlock it, and refuses a missing one rather than

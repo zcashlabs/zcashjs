@@ -22,7 +22,7 @@ const modules = {
   ForegroundWallet: 'docs/api/platforms.md',
 };
 const packages = {
-  '@zcashlabs/zcash.js': join(root, 'dist/react-native/index.js'),
+  '@zcashlabs/zcash.js': join(import.meta.dirname, 'guide-sdk.mjs'),
   '@zcashlabs/zcash.js-voting': join(root, 'packages/voting/index.js'),
 };
 
@@ -37,17 +37,19 @@ function extract(name, page) {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }, reportDiagnostics: true,
   });
   assert.deepEqual(diagnostics, [], `${page}: ${name} compiles`);
-  // A module's own endpoint is kept for the live run; offline, the scenario names its own.
-  return outputText.replace(/^const ENDPOINT = ('[^']+');$/m, 'const ENDPOINT = globalThis.__guideEndpoint ?? $1;').replace(/^(import .* from )'([^']+)';$/gm, (_, head, specifier) => {
+  // A module's own endpoint is kept for the live run; offline, the scenario names its own. Voting
+  // fetches its configs natively unless given a fetch: offline, the scenario serves them.
+  const voting = /createVoting\(wallet, \{ /g;
+  if (name === 'VotingSession') assert.equal(outputText.match(voting)?.length, 1, `${page}: ${name} calls createVoting once`);
+  return outputText.replace(/^const ENDPOINT = ('[^']+');$/m, 'const ENDPOINT = globalThis.__guideEndpoint ?? $1;')
+    .replace(voting, 'createVoting(wallet, { fetch: globalThis.__guideVotingFetch, ').replace(/^(import .* from )'([^']+)';$/gm, (_, head, specifier) => {
     assert.ok(packages[specifier], `${page}: ${name} imports ${specifier}, which the scenario does not provide`);
     return `${head}${JSON.stringify(pathToFileURL(packages[specifier]).href)};`;
   });
 }
 
 function run(t, live) {
-  assert.ok(existsSync(packages['@zcashlabs/zcash.js']), 'run npm run build first');
-  const proving = join(root, '.cache/proving');
-  assert.ok(existsSync(join(proving, 'sapling-spend.params')), 'run npm run build first (fetches the Sapling parameters)');
+  assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
   // The voting build carries the wallet too: one host library serves all three modules.
   const mobile = buildMobileHost({ voting: true });
   const compiled = mkdtempSync(join(tmpdir(), 'zcash-rn-guide-'));
@@ -57,7 +59,7 @@ function run(t, live) {
     cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: live ? 3000000 : 600000,
     env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zcashjs-native-bridge'),
       ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs'), ZAKURA_GUIDE_MODULES: compiled,
-      ZAKURA_PROVING_DIR: proving, ZAKURA_GUIDE_LIVE: live ? '1' : '' },
+      ZAKURA_GUIDE_LIVE: live ? '1' : '' },
   });
   return JSON.parse(output.trim().split('\n').at(-1));
 }
@@ -69,21 +71,27 @@ test('the guide\'s React Native modules run against the native library', { timeo
     reopened: true, quickReturn: true, disposed: true, storageBusy: 0,
   });
   assert.deepEqual(results.wallet.first, {
-    states: ['opening', 'needs-account'], orphanRemoved: true, keyHex: 64, keyClass: 'after-first-unlock',
-    restoreOffline: 'TRANSPORT_ERROR',
+    states: ['opening', 'needs-account'], keyHex: 64, keyClass: 'after-first-unlock', walletCreated: true,
+    createOffline: 'TRANSPORT_ERROR', restoreOffline: 'TRANSPORT_ERROR',
+    locked: { states: ['opening', 'error'], walletKept: true, keyKept: true },
+    lost: { states: ['opening', 'needs-recovery'], setAside: 1, journalKept: true, newWallet: true, newKey: true,
+      discarded: true },
   });
   assert.deepEqual(results.wallet.account, {
-    receive: 'SYNC_REQUIRED', balance: null, cancelled: { kind: 'cancelled' }, paramsDownloaded: 2,
-    send: { kind: 'failed', code: 'SYNC_REQUIRED' }, prompts: 2,
+    opened: true, receive: 'SYNC_REQUIRED', balance: null, cancelled: { kind: 'cancelled' },
+    send: { kind: 'failed', code: 'SYNC_REQUIRED' }, paramsDownloaded: false, prompts: 2,
     inactiveKeptOpen: true, closedInBackground: true, filesReleased: true, reopenedWithAccount: true,
     afterBiometricChange: { kind: 'needs-mnemonic' }, relinkWrong: 'ACCOUNT_KEY_MISMATCH',
     relink: { deletedFirst: true, requireAuthentication: true, valid: true },
     sendAfterRelink: { kind: 'failed', code: 'SYNC_REQUIRED' }, promptsAfterRelink: 0,
-    stopped: 'closed', storageBusy: 0,
+    pending: { kind: 'pending', operationId: 'op-1', code: 'TIMEOUT' }, pendingKey: 'payment-2',
+    invalidated: { kind: 'paused' }, reopen: { states: ['closed', 'opening'], reopened: true, again: false },
+    invalidatedAgain: { kind: 'paused' }, stopped: 'closed', storageBusy: 0,
   });
   assert.deepEqual(results.voting, {
-    resumedEmpty: true, hotkeyClass: 'after-first-unlock', remembered: true, ballotStatus: 'Offline: will retry',
-    resumed: 'Open the ballot to finish voting', closed: true,
+    openOffline: 'Offline: voting opens when back online', voteOffline: 'Offline: try again when back online',
+    sharedWallet: true, hotkeyClass: 'after-first-unlock', remembered: true, ballotStatus: 'Wallet error (TRANSPORT_ERROR)',
+    closedWithWallet: true, resumed: 'Open the ballot to finish voting', reopenedShared: true, storageBusy: 0, closed: true,
   });
 });
 
