@@ -9,4 +9,5 @@ pub mod round;
 pub mod route;
 pub mod session;
 pub mod signer;
+pub mod wake;
 pub use zcash_voting;
