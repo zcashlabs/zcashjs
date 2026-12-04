@@ -150,13 +150,13 @@ build of the same committed `bindings/` revision as `dist/react-native`, in the 
 variant (wallet unless `--variant voting`). On macOS with the NDK,
 `--targets android,ios` builds both platforms into one output.
 
-One run writes, for its variant, the two-platform package and one package per platform
-among the outputs:
+One run writes, for its variant, the two-platform package, one package per platform
+among the outputs, and the symbols package:
 
-| Variant | Two platforms | Android | iOS |
-| --- | --- | --- | --- |
-| wallet | `packages/react-native` | `packages/react-native-android` | `packages/react-native-ios` |
-| voting | `packages/react-native-voting` | `packages/react-native-voting-android` | `packages/react-native-voting-ios` |
+| Variant | Two platforms | Android | iOS | Symbol files |
+| --- | --- | --- | --- | --- |
+| wallet | `packages/react-native` | `packages/react-native-android` | `packages/react-native-ios` | `packages/react-native-symbols` |
+| voting | `packages/react-native-voting` | `packages/react-native-voting-android` | `packages/react-native-voting-ios` | `packages/react-native-voting-symbols` |
 
 Only `packages/react-native` has committed sources. The other directories commit only
 their `package.json`; the script copies everything else their `files` name from
@@ -193,7 +193,7 @@ The usage is
 
 Each `build-mobile` output also keeps symbol files for
 [native crash symbolication](platforms.md#native-crash-symbolication) in `symbols/`,
-which the packaging script never packs:
+which no native package holds:
 
 - `symbols/android/<abi>/libzcashjs_bindings_native.so`: each Android library as linked,
   with its symbol table and line tables. It has the GNU build-id of the stripped library
@@ -205,6 +205,27 @@ which the packaging script never packs:
 under `symbols`. The packaging script checks them and copies the list into each
 package's receipt, and the prepack guard checks that each packed Android library has the
 build-id of its symbol file.
+
+The packaging script copies the symbol files, as built, into the variant's symbols
+package (`@zcashlabs/zcash.js-native-symbols`, or `-native-voting-symbols`), with the
+same notices, a README and a `native-build.json` that lists them under `symbols` and the
+stripped libraries under `libraries`. Like the platform packages, it commits only its
+`package.json`. Its prepack guard (`check-react-native-package.js --symbols`, with
+`--variant voting` for the voting build) refuses a symbols package without both
+platforms, a symbol file that is missing, extra or has another SHA-256 than its
+receipt, an Android symbol file without the build-id its receipt names, or symbols that
+are not those of the variant's native packages of the same revision: each of them must
+list the same symbol files and libraries for every platform it ships, and each of its
+Android libraries must have the build-id of its symbol file in the symbols package.
+
+The Android and iOS builds name the checkout, the crate sources in Cargo's home, the
+NDK and the build cache as `/source`, `/cargo`, `/ndk` and `/cache` in panic messages
+and debug information. Two builds of one revision from different paths are then
+byte-identical, build-ids included, and the symbol files name no directory of the
+machine that built them. The scheduled reproducible-build workflow checks this for both
+variants on both platforms. The one exception is the debug map in the iOS XCFramework's
+archives, which names their objects in the build cache (see below) and which packing
+strips: the workflow compares those archives as packed.
 
 On iOS the prelink keeps the line tables out of the prelinked object: it records a
 debug map that names the objects in the Cargo build cache (`--cache`) instead. An app
