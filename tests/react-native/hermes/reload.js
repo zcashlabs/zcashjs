@@ -5,8 +5,9 @@
 // (phase "second"). The second runtime must reopen the wallet (the first one's native
 // runtime was destroyed and released it), and the first runtime's late results must
 // not reach it. The native objects the first runtime left on runtime 0 (a viewing-key
-// handle it never freed) must be gone too (#350). Plain script, no bundling: only
-// __zakuraNative and host globals.
+// handle it never freed) must be gone too (#350). Calls on a native runtime go through
+// native.start, as the SDK makes them: the blocking native.call refuses them (#376).
+// Plain script, no bundling: only __zakuraNative and host globals.
 (function () {
   var native = globalThis.__zakuraNative;
   var PARAMS = '{"encoding":"regtest","Overwinter":10,"Sapling":20,"Blossom":30,"Heartwood":40,"Canopy":50,'
@@ -37,9 +38,13 @@
     for (var i = 0; i < 32; i++) genesis.push(3);
     var key = [];
     for (var j = 0; j < 32; j++) key.push(7);
-    return generation(native.call(runtime, 'storage_initialize_native', encode([
+    return native.start(runtime, 'storage_initialize_native', encode([
       str(globalThis.__hostScratch + '/reload-wallet'), str('zcash-js-network/1'), bytes(utf8(PARAMS)), bytes(genesis),
-      bytes(key)])));
+      bytes(key)])).then(generation);
+  }
+  function fail(error) {
+    globalThis.__hostError = String(error && error.message || error);
+    globalThis.__hostDone = false;
   }
 
   // A viewing-key handle on runtime 0, a native object only JavaScript frees.
@@ -60,26 +65,25 @@
       if (viewing[0] !== 0 || objects() !== 1) throw new Error('viewing_open failed');
     }
     var runtime = native.createRuntime();
-    var wallet = open(runtime);
-    if (globalThis.__hostPhase === 'first') {
-      // Owner-thread calls still queued or running when the JS runtime goes away.
-      for (var k = 0; k < 500; k++) {
-        native.start(runtime, 'storage_binding', encode([number(wallet)]));
+    open(runtime).then(function (wallet) {
+      if (globalThis.__hostPhase === 'first') {
+        // Owner-thread calls still queued or running when the JS runtime goes away.
+        for (var k = 0; k < 500; k++) {
+          native.start(runtime, 'storage_binding', encode([number(wallet)]));
+        }
+        globalThis.__hostDone = true;
+        return undefined;
       }
-      globalThis.__hostDone = true;
-      return;
-    }
-    native.start(runtime, 'storage_binding', encode([number(wallet)])).then(function (result) {
-      if (!(result instanceof Uint8Array) || result[0] !== 0) throw new Error('storage_binding failed');
-      native.call(runtime, 'storage_close', encode([number(wallet)]));
-      native.destroyRuntime(runtime);
-      globalThis.__hostDone = true;
-    }).catch(function (error) {
-      globalThis.__hostError = String(error && error.message || error);
-      globalThis.__hostDone = false;
-    });
+      return native.start(runtime, 'storage_binding', encode([number(wallet)])).then(function (result) {
+        if (!(result instanceof Uint8Array) || result[0] !== 0) throw new Error('storage_binding failed');
+        return native.start(runtime, 'storage_close', encode([number(wallet)]));
+      }).then(function (result) {
+        if (!(result instanceof Uint8Array) || result[0] !== 0) throw new Error('storage_close failed');
+        native.destroyRuntime(runtime);
+        globalThis.__hostDone = true;
+      });
+    }).catch(fail);
   } catch (error) {
-    globalThis.__hostError = String(error && error.message || error);
-    globalThis.__hostDone = false;
+    fail(error);
   }
 })();
