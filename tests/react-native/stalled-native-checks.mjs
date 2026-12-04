@@ -33,8 +33,10 @@ export async function stalledNativeChecks(sdk) {
   const code = async run => {
     try { await run(); return 'resolved'; } catch (error) { return error?.code ?? `non-SDK ${error}`; }
   };
+  // Required on React Native (#330); never loaded here. Made before any fault is injected.
+  const proving = sdk.nativeProving({ directory: '/nonexistent/zcash-params' });
   const open = (signal) => sdk.createWalletClient('http://127.0.0.1:1',
-    { network: 'testnet', storage: { kind: 'memory' }, ...(signal ? { signal } : {}) });
+    { network: 'testnet', storage: { kind: 'memory' }, proving, ...(signal ? { signal } : {}) });
   const results = {};
   try {
     // A healthy wallet first: the stateless calls now go through this transport too.
