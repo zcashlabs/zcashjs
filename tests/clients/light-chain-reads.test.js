@@ -86,6 +86,13 @@ test('range admission rejects invalid/oversized ranges before transport', async 
     await assert.rejects(async () => collect(internal.streamCompactBlocks(codec, custom, args)), errorCode('INVALID_ARGUMENT'));
   }
   await assert.rejects(async () => collect(internal.streamCompactBlocks(codec, { ...custom, protocolRevision: 'v0.5.0' }, range)), errorCode('PROTOCOL_MISMATCH'));
+  // A well-formed range longer than 1,024 blocks names its cause; a malformed one does not (#432).
+  for (const args of [{ fromHeight: 0, toHeight: 1024 }, { fromHeight: 3_500_000, toHeight: 3_504_999 }]) {
+    await assert.rejects(async () => collect(internal.streamCompactBlocks(codec, custom, args)),
+      error => error.code === 'INVALID_ARGUMENT' && error.detail === 'RANGE_TOO_LARGE');
+  }
+  await assert.rejects(async () => collect(internal.streamCompactBlocks(codec, custom, { fromHeight: 8, toHeight: 7 })),
+    error => error.code === 'INVALID_ARGUMENT' && error.detail === undefined);
   assert.equal(calls, 0);
 });
 test('stream checks order, count, linkage, points and terminal failure without replay', async t => {
