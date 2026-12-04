@@ -388,14 +388,16 @@ sources until one aborts, so each wallet call would stay in memory until `close(
 The React Native build installs these globals when the engine lacks them or has a
 nonconforming one. They are app-wide, so other code in the app sees them too:
 
-- `Symbol.asyncIterator` (Hermes has none), as `Symbol.for('Symbol.asyncIterator')`.
 - `TextDecoder` (UTF-8 with `fatal`, `ignoreBOM` and `stream`, and windows-1252 for the
-  `ascii`, `latin1` and `windows-1252` labels) and `TextEncoder`.
-- `structuredClone`, for the plain data the SDK passes.
-- On React Native 0.86 and older, whose `abort-controller` polyfill predates abort
-  reasons: `AbortController.prototype.abort` is wrapped to record the reason, and
-  `AbortSignal.prototype.reason`, `AbortSignal.prototype.throwIfAborted` and
-  `AbortSignal.abort` are added.
+  `ascii`, `latin1` and `windows-1252` labels) and `TextEncoder`. They stay global because
+  `@zcashlabs/zcash.js-voting` uses them.
+
+Nothing else is installed. The SDK keeps its own `structuredClone` and async-iteration key,
+and does not need `AbortSignal` `reason` or `throwIfAborted`. On legacy Hermes, which has no
+`Symbol.asyncIterator`, the SDK's streams use the `'@@asyncIterator'` key that Babel's
+`for await` falls back to: iterate them with `for await`, not
+`stream[Symbol.asyncIterator]()`, and write the streams of a custom light transport as
+`async function*` generators.
 
 The native package also replaces React Native's partial `URL` and `URLSearchParams` with
 `react-native-url-polyfill` when it loads.
@@ -907,6 +909,12 @@ stripped as the packages ship them:
   download and install sizes for each device after upload; the linked size has not been
   measured here.
 - The proving parameters (about 51 MB) are downloaded at run time, not shipped in the app.
+- The SDK's JavaScript grows the app's Hermes bytecode bundle as well. A minimal app (one
+  empty component) bundled by Metro for release (`dev: false`, minified) and compiled with
+  that React Native version's `hermesc -O` grows by about 626 KiB of bytecode (305 KiB
+  gzipped) on React Native 0.79 and about 744 KiB (346 KiB gzipped) on 0.88 when it
+  imports the 1.0.0-rc.2 SDK. The native package's own JavaScript (the module binding and
+  `react-native-url-polyfill`) comes on top.
 
 The sizes are from CI's build of the libraries (the "Size report" step of the React
 Native workflow prints the unstripped sizes), stripped with the packaging script's
@@ -944,6 +952,20 @@ final `url` other than the one requested; the default `fetch` reports the final 
 custom `fetch` that follows redirects and reports neither cannot be checked: configure
 the endpoint's final URL. The native gRPC transport does not follow redirects.
 
+The refusal comes after the redirect, so the redirect target has already received the
+request. React Native's `fetch` (0.79 through 0.88) is whatwg-fetch over React Native's
+`XMLHttpRequest`, which has no `redirect` setting: `'manual'` and `'error'` are dropped
+like `'follow'`, and the platform's HTTP stack follows the redirect (OkHttp on Android,
+`NSURLSession` on iOS). On Android the target receives the request's headers, those from
+the `headers` callback included (OkHttp drops only `Authorization` on a redirect to
+another host). React Native's iOS networking replaces a redirected request's headers
+with the cookies for the new URL, so there the headers are not resent. On both, a 307 or
+308 resends the POST body: the JSON-RPC request or gRPC-Web message, for a broadcast the
+raw transaction. `expo/fetch` (Expo SDK 53) also takes no `redirect` option. Configure
+the endpoint's final URL, and put credentials in `headers` only for an endpoint you
+trust not to redirect. The native gRPC transport (no `transportOptions.fetch`) sends
+nothing to a redirect target.
+
 A fetch that cannot stream buffers each response in full before the SDK sees it. The
 SDK refuses a declared `Content-Length` over the transport's limit before reading, and
 checks the size after buffering. But a hostile server that omits the length can still
@@ -957,9 +979,11 @@ fails with `PROTOCOL_MISMATCH` and `detail: 'GRPC_WEB_ENDPOINT'`: pass a streami
 `fetch`.
 
 Finish or `return()` the light client's streams (a `for await` loop that ends or
-`break`s does this). Hermes has no `FinalizationRegistry`, so the SDK cannot notice a
-dropped iterator. Instead it cancels a native stream that has gone unread for 5 minutes,
-which closes its connection stream; reading it after that fails with `TIMEOUT`.
+`break`s does this). The SDK cancels a native stream that has gone unread for 5 minutes,
+which closes its connection stream; reading it after that fails with `TIMEOUT`. This
+applies on every Hermes version: legacy Hermes has no `FinalizationRegistry`, so the SDK
+cannot notice a dropped iterator, and Hermes V1 (React Native 0.84 and later) runs a
+finalizer only after a garbage collection finds the iterator, which can take a long time.
 
 ## Logging
 
