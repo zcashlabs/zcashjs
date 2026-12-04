@@ -89,10 +89,31 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
   gRPC-Web-only server answers fails with `PROTOCOL_MISMATCH`, detail `GRPC_WEB_ENDPOINT`
   (#217).
 
+### Wallet sync
+- Sync no longer stops for good at busy blocks. Sixteen testnet blocks near 4683842 or
+  4688444 (about 300 Orchard actions each) overran the native scan budget of 4096 note
+  commitments per batch, and every later `sync()` failed with `RESOURCE_LIMIT`. A batch
+  over a native budget is now retried smaller, down to one block, and the batch size
+  grows back afterwards (#355).
+- That rejection carries `detail: 'SCAN_BATCH_LIMIT'`. A single block over the budget,
+  which valid chain data cannot produce, fails with recovery `none` instead of
+  `configure`: no option changes the budget. `sync()` errors and `lastError` keep `detail`
+  (#355).
+- `sync({ target })` while another pass runs (a `watchSync` pass, say) waits for that pass
+  to settle and then runs its own, instead of failing with `STORAGE_BUSY`. Its `signal`,
+  or closing the wallet, ends the wait with `ABORTED` (#369).
+
 ### Light client
 - A gRPC-Web request that a native gRPC server answers (content-type `application/grpc`)
   fails with `PROTOCOL_MISMATCH`, detail `NATIVE_GRPC_ENDPOINT`, and a hint, instead of
   `Invalid gRPC-Web response.` (#217).
+
+### Wallet
+- On Node, a process exits by itself once its wallets are closed. A signer returned by
+  `accounts.create`, `import` or `restoreSigner` and not yet disposed kept the wallet
+  worker thread and a MessagePort referenced, so the process never exited. An idle signer
+  no longer holds the process; one with a call in flight still does. Disposing signers
+  is still how their keys are cleared.
 
 ### Documentation
 - A [coin-holder voting](docs/api/voting.md) chapter; `@next` install commands; React
@@ -108,6 +129,12 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
   `ASSET_UNAVAILABLE` / `ASSET_INTEGRITY` failures, and the first-run experience (suggest
   Wi-Fi, download ahead, show progress with a counting `fetch`). The security page notes
   that the download host sees the device's IP address (#335).
+- The React Native wallet module no longer downloads the Sapling parameters (about 51 MB)
+  before every first send: its Ironwood-only wallets never load them. It stays closed when
+  the app launches in the background, exposes the open wallet as `current`, and shares it
+  through `use()`. The voting module runs on that wallet (with its `proving`) instead of
+  opening the same directory again, which failed with `STORAGE_BUSY`, and closes voting
+  before the wallet closes in the background (#369).
 
 ## 1.0.0-rc.2
 

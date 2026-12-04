@@ -62,6 +62,27 @@ int main(void) {
   ZbBuffer closed = zb_call(runtime, (const uint8_t *)"storage_binding", 15, (const uint8_t[]){1, 1, 0, 0, 0}, 5);
   CHECK(closed.ptr[0] == 2, "destroyed runtime refuses calls");
   zb_buffer_free(closed);
+  /* Sessions (#350): calls and runtimes of a session; closing it destroys its runtimes
+   * and refuses its later calls. */
+  uint64_t session = zb_session_open();
+  CHECK(session != 0, "session");
+  uint64_t owned = zb_session_runtime_create(session);
+  CHECK(owned != 0, "session runtime");
+  struct completion in_session = {0, -1};
+  zb_session_call_start_cb(session, 0, (const uint8_t *)"identity", 8, NULL, 0, complete, &in_session);
+  while (atomic_load(&in_session.calls) == 0) sched_yield();
+  CHECK(in_session.status == 0, "session call");
+  ZbBuffer sync = zb_session_call(session, owned, (const uint8_t *)"identity", 8, NULL, 0);
+  CHECK(sync.len > 1 && sync.ptr[0] == 0, "session owner call");
+  zb_buffer_free(sync);
+  zb_session_close(session);
+  zb_session_close(session);
+  ZbBuffer gone = zb_session_call(session, 0, (const uint8_t *)"identity", 8, NULL, 0);
+  CHECK(gone.len > 1 && gone.ptr[0] == 2 && memmem(gone.ptr, gone.len, "CLOSED", 6) != NULL, "closed session refuses calls");
+  zb_buffer_free(gone);
+  ZbBuffer destroyed = zb_call(owned, (const uint8_t *)"identity", 8, NULL, 0);
+  CHECK(destroyed.ptr[0] == 2, "closed session's runtime destroyed");
+  zb_buffer_free(destroyed);
   puts("abi ok");
   return 0;
 }

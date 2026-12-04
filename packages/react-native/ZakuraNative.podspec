@@ -14,7 +14,9 @@ end
 Pod::Spec.new do |s|
   s.name         = "ZakuraNative"
   s.version      = package["version"]
-  s.summary      = package["description"]
+  # CocoaPods caps a summary at 140 characters, which the packages' descriptions exceed (#379).
+  s.summary      = "#{package["name"]}: the native Zakura core of zcash.js for React Native"
+  s.description  = package["description"]
   s.homepage     = "https://github.com/zcashlabs/zcashjs"
   s.license      = package["license"]
   s.authors      = "Zcash Labs"
@@ -39,5 +41,13 @@ Pod::Spec.new do |s|
     "HEADER_SEARCH_PATHS" => "\"$(PODS_TARGET_SRCROOT)/include\" \"$(PODS_TARGET_SRCROOT)/cpp\""
   }
 
-  install_modules_dependencies(s)
+  # An app's Podfile (React Native's react_native_pods.rb) defines
+  # install_modules_dependencies: React Native's pods for the app's architecture. Outside
+  # one (`pod spec lint`, `pod lib lint`, `pod ipc spec`, `pod repo push`) it is
+  # undefined (#379), and the pod depends on React-Core, which the module's headers need.
+  if respond_to?(:install_modules_dependencies, true)
+    install_modules_dependencies(s)
+  else
+    s.dependency "React-Core"
+  end
 end

@@ -15,24 +15,30 @@ enum Object {
     Viewing(Box<api::ViewingHandle>),
     Pczt(Box<api::StandalonePczt>),
 }
-static OBJECTS: Mutex<Option<HashMap<u64, Object>>> = Mutex::new(None);
+/// Live objects, each with the session that created it (#350).
+static OBJECTS: Mutex<Option<HashMap<u64, (u64, Object)>>> = Mutex::new(None);
 static NEXT_OBJECT: AtomicU64 = AtomicU64::new(1);
 const MAX_OBJECTS: usize = 4096;
 
 fn store(object: Object) -> Outcome {
     let mut table = OBJECTS.lock().map_err(|_| "DOMAIN_INVALID")?;
     let table = table.get_or_insert_with(HashMap::new);
+    // Checked under the table's lock, so `release_session` finds every object it allowed.
+    let session = crate::session::current();
+    if !crate::session::is_open(session) {
+        return Err("CLOSED".into());
+    }
     if table.len() >= MAX_OBJECTS {
         return Err("RESOURCE_LIMIT".into());
     }
     let id = NEXT_OBJECT.fetch_add(1, Ordering::Relaxed);
-    table.insert(id, object);
+    table.insert(id, (session, object));
     Ok(Value::Handle(id))
 }
 fn with<T>(id: u64, f: impl FnOnce(&Object) -> Result<T, String>) -> Result<T, String> {
     let table = OBJECTS.lock().map_err(|_| "DOMAIN_INVALID")?;
     // A freed handle is a JS-side use-after-free, which the glue reports as CLOSED.
-    let object = table.as_ref().and_then(|t| t.get(&id)).ok_or("CLOSED")?;
+    let (_, object) = table.as_ref().and_then(|t| t.get(&id)).ok_or("CLOSED")?;
     f(object)
 }
 fn viewing<T>(
@@ -55,8 +61,27 @@ fn pczt<T>(
 }
 fn free(id: u64) -> Outcome {
     let mut table = OBJECTS.lock().map_err(|_| "DOMAIN_INVALID")?;
-    table.as_mut().and_then(|t| t.remove(&id));
+    let object = table.as_mut().and_then(|t| t.remove(&id));
+    drop(table);
+    drop(object);
     Ok(Value::None)
+}
+
+/// Frees the objects `session` created (#350): after a reload, JavaScript never frees
+/// the handles it held, and without FinalizationRegistry never frees any.
+pub fn release_session(session: u64) {
+    let released: Vec<(u64, Object)> = {
+        let mut table = OBJECTS.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(table) = table.as_mut() else { return };
+        let ids: Vec<u64> = table
+            .iter()
+            .filter(|(_, (owner, _))| *owner == session)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.iter().filter_map(|id| table.remove(id)).collect()
+    };
+    // Dropped outside the lock: freeing large PCZTs need not hold up other calls.
+    drop(released);
 }
 
 pub fn live_objects() -> usize {
@@ -157,6 +182,7 @@ pub fn stateless(name: &str, a: &Args) -> Option<Result<Outcome, ErrorObject>> {
                     table
                         .as_ref()
                         .and_then(|t| t.get(&id))
+                        .map(|(_, object)| object)
                         .ok_or(String::from("CLOSED"))
                 };
                 match (get(left)?, get(right)?) {

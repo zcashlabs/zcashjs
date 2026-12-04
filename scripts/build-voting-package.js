@@ -9,17 +9,20 @@
 //
 // The engine is a `cargo xtask build-mobile --targets wasi --variant voting` output of the
 // committed bindings/, the same revision the SDK pins. Assembling checks its receipt
-// (variant voting, that revision, engine.wasm's SHA-256) and that every crate in its
-// dependency graph has license notices (checkMobileNotices), then writes engine.wasm,
-// build.json and the third-party notices into the package and checks the result. The
-// prepack only checks, so `npm pack` never runs cargo; outside the repository it checks
-// nothing, as the native packages' prepack does.
+// (variant voting, that revision, engine.wasm's SHA-256), that every crate in its
+// dependency graph has license notices (checkMobileNotices), and that the engine names
+// none of the builder's directories (#390), then writes engine.wasm, build.json and the
+// third-party notices into the package and checks the result. The prepack only checks
+// (that includes the directories), so `npm pack` never runs cargo; outside the
+// repository it checks nothing, as the native packages' prepack does.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildVotingEngine, checkCompanionPackages, checkMobileNotices, nativeSource, verifyMobileBuild } from './build-native-wallet.js';
+import {
+  assertNoBuildPaths, buildVotingEngine, checkCompanionPackages, checkMobileNotices, nativeSource, verifyMobileBuild,
+} from './build-native-wallet.js';
 
 const root = resolve(import.meta.dirname, '..');
 export const VOTING_ENGINE_PACKAGE = 'packages/voting-engine';
@@ -40,7 +43,8 @@ function revisionOf(base) {
 
 /**
  * Checks the assembled package: engine.wasm is the one build.json names (the voting build
- * of the committed bindings/, by SHA-256 and length) and licenses/ is the repository's.
+ * of the committed bindings/, by SHA-256 and length) naming none of the builder's
+ * directories (#390), and licenses/ is the repository's.
  */
 export function checkVotingEnginePackage({ base = root } = {}) {
   const revision = revisionOf(base);
@@ -54,6 +58,7 @@ export function checkVotingEnginePackage({ base = root } = {}) {
   assert.equal(build.engine?.file, 'engine.wasm', `${VOTING_ENGINE_PACKAGE}/build.json engine file`);
   assert.equal(bytes.length, build.engine.bytes, `${VOTING_ENGINE_PACKAGE}/engine.wasm length`);
   assert.equal(sha(bytes), build.engine.sha256, `${VOTING_ENGINE_PACKAGE}/engine.wasm checksum`);
+  assertNoBuildPaths(join(pkg, 'engine.wasm'), `${VOTING_ENGINE_PACKAGE}/engine.wasm`);
   assert.ok(existsSync(join(pkg, 'licenses')), `${VOTING_ENGINE_PACKAGE} has no licenses/; ${hint}`);
   const notices = files(join(base, 'licenses'));
   assert.deepEqual(files(join(pkg, 'licenses')), notices, `${VOTING_ENGINE_PACKAGE}/licenses must hold the repository's licenses/`);
@@ -81,6 +86,7 @@ export function buildVotingPackage({ base = root, output: given, notices = check
   const pkg = join(base, VOTING_ENGINE_PACKAGE);
   const bytes = readFileSync(join(output, 'wasi/engine.wasm'));
   assert.equal(sha(bytes), receipt.artifacts['wasi/engine.wasm'], `${output}: engine.wasm checksum`);
+  assertNoBuildPaths(join(output, 'wasi/engine.wasm'));
   writeFileSync(join(pkg, 'engine.wasm'), bytes);
   writeFileSync(join(pkg, 'build.json'), `${JSON.stringify({
     nativeRevision: revision,

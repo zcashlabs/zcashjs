@@ -13,9 +13,10 @@ export async function packagedEngine() {
   try {
     installed = await import('@zcashlabs/zcash.js-voting-engine');
   } catch (cause) {
-    throw Object.assign(engineError('ASSET_UNAVAILABLE', `createEngine: the engine module is missing: ${ENGINE_PACKAGE}, `
-      + `a dependency of @zcashlabs/zcash.js-voting, did not load, so the install is broken; reinstall `
-      + `@zcashlabs/zcash.js-voting, or pass \`wasm\` (${cause?.message ?? cause})`), { cause });
+    // Fixed text; the loader's error, which may name paths, is the cause (#332).
+    throw engineError('ASSET_UNAVAILABLE', `createEngine: the engine module is missing: ${ENGINE_PACKAGE}, `
+      + 'a dependency of @zcashlabs/zcash.js-voting, did not load, so the install is broken; reinstall '
+      + '@zcashlabs/zcash.js-voting, or pass `wasm`.', cause);
   }
   return installed.wasm;
 }

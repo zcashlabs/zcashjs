@@ -7,8 +7,8 @@ account, attach a signer, sync, receive, send and close, following the app betwe
 foreground and the background.
 
 Set up the SDK and a native package first (see [Platforms](platforms.md#react-native)).
-The examples use Expo modules: `expo-secure-store`, `expo-crypto`, `expo-file-system` and
-`expo/fetch`. A bare React Native app can install them as Expo modules, or use another
+The examples use Expo modules: `expo-secure-store`, `expo-crypto` and `expo-file-system`.
+A bare React Native app can install them as Expo modules, or use another
 Keychain/Keystore library with the same settings.
 
 ## Secrets
@@ -42,7 +42,9 @@ const keyOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEV
 
 /** The wallet's storage key: the stored one, or a new one, stored before it is used. */
 export async function loadStorageKey(): Promise<Uint8Array> {
-  const stored = await SecureStore.getItemAsync('zcash.storage-key', keyOptions); // rejects, never null, when unreadable
+  // Rejects while the device is locked before its first unlock (iOS): "try later", not "no key".
+  // Resolves null when there is no item, and on Android also when the item can no longer be decrypted.
+  const stored = await SecureStore.getItemAsync('zcash.storage-key', keyOptions);
   if (stored) return fromHex(stored);
   const key = Crypto.getRandomBytes(32);
   await SecureStore.setItemAsync('zcash.storage-key', toHex(key), keyOptions);
@@ -51,7 +53,11 @@ export async function loadStorageKey(): Promise<Uint8Array> {
 ```
 
 Store the key before the wallet first opens with it: a wallet created with a key the app
-then fails to store cannot be opened again. Clear the array (`key.fill(0)`) once
+then fails to store cannot be opened again. A `null` from `getItemAsync` means only that
+no readable key is stored now, not that the wallet is new: an existing wallet directory
+can no longer be opened with a new key (`STORAGE_KEY_MISMATCH`). The
+[wallet module](#wallet-module) sets such a wallet aside instead of opening it, and never
+deletes it (see [a wallet without a readable key](#a-wallet-without-a-readable-key)). Clear the array (`key.fill(0)`) once
 `createWalletClient` returns; the SDK keeps its own copy until the wallet closes.
 
 ### Accessibility: when the Keychain can read an item
@@ -77,6 +83,21 @@ key never leaves the device. expo-secure-store also excludes its items from Andr
 Backup, unless the app has its own backup rules: then add its exclusion to them and set
 the plugin's `configureAndroidBackup` to `false`.
 
+On Android, `getItemAsync` resolves `null`, not a rejection, for an item that exists but
+can no longer be read (expo-secure-store 14.2 for Expo SDK 53 and 58.0 for SDK 58,
+`readJSONEncodedItem` in `SecureStoreModule.kt`):
+
+- its Keystore key is missing, for example after the Keystore was reset or the app's
+  data was restored without it: expo-secure-store **deletes the item** and returns `null`;
+- the Keystore key cannot decrypt it (`BadPaddingException`): it also **deletes the item**;
+- the Keystore key was permanently invalidated (`KeyPermanentlyInvalidatedException`),
+  which happens to keys that require authentication when the lock screen or the enrolled
+  biometrics change: the item stays, but it never decrypts again.
+
+Other read failures reject. On iOS, `null` means the Keychain has no such item. So on
+either platform a `null` storage key next to an existing wallet directory means the key
+is lost, not that the wallet is new: never delete the wallet for it.
+
 The wallet's files follow iOS data protection too: keep them readable after the first
 unlock in the same way (see
 [file protection and background work](platforms.md#storage-directories-file-protection-and-background-work)).
@@ -94,10 +115,13 @@ ID, Touch ID or a fingerprint:
   `plugins`, with `faceIDPermission` for the text. Expo Go cannot use the option.
 - Android requires user authentication for every use of the item's Keystore key.
 - Enrolling another fingerprint or face, or removing them, invalidates the item:
-  `getItemAsync` resolves `null` from then on. The mnemonic is not lost, since the user
-  has its written backup, but the app must ask for it again and store it again (the
-  module below does this with `relinkMnemonic`, which checks the phrase against the
-  account first).
+  `getItemAsync` resolves `null` from then on. On Android it also resolves `null` when
+  the item's Keystore key is missing or cannot decrypt it, as for the
+  [storage key](#accessibility-when-the-keychain-can-read-an-item). The mnemonic is not
+  lost, since the user has its written backup, but the app must ask for it again and
+  store it again (the module below does this with `relinkMnemonic`, which checks the
+  phrase against the account first). A `null` mnemonic never means the wallet is gone:
+  leave the wallet directory alone.
 - A cancelled or failed prompt rejects `getItemAsync`. That is the user's answer, not
   damaged storage: leave the item in place.
 - `SecureStore.canUseBiometricAuthentication()` is `false` when the device has no
@@ -175,15 +199,15 @@ each `WalletState` it reports and calls the public methods.
 
 ```ts
 import {
-  accountIndex, createLightClient, createWalletClient, downloadProvingParameters, formatZec,
-  isZcashError, nativeProving, parseZec, resolveBirthday,
+  accountIndex, createLightClient, createWalletClient, formatZec, isZcashError, nativeProving, parseZec,
+  resolveBirthday,
 } from '@zcashlabs/zcash.js';
 import type { AccountRecord, CreatedAccount, MemorySigner, SignerBinding, SyncStatus, WalletClient } from '@zcashlabs/zcash.js';
 import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
 
 // In the app: `import * as SecureStore from 'expo-secure-store'`, `import * as Crypto from 'expo-crypto'`,
-// `import { Directory } from 'expo-file-system'`, `import { fetch as expoFetch } from 'expo/fetch'`,
-// `import { AppState } from 'react-native'`, `import { entropyToMnemonic } from '@scure/bip39'` and
+// `import { Directory, File } from 'expo-file-system'`, `import { AppState } from 'react-native'`,
+// `import { entropyToMnemonic } from '@scure/bip39'` and
 // `import { wordlist } from '@scure/bip39/wordlists/english.js'`. Hermes provides TextEncoder.
 interface SecureStoreOptions { keychainAccessible?: number; requireAuthentication?: boolean; authenticationPrompt?: string }
 declare const SecureStore: {
@@ -194,10 +218,19 @@ declare const SecureStore: {
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: number;
 };
 declare const Crypto: { getRandomBytes(byteCount: number): Uint8Array };
-declare class Directory { constructor(...uris: string[]); readonly exists: boolean; delete(): void }
-declare const expoFetch: typeof fetch;
+declare class Directory {
+  constructor(...uris: string[]);
+  readonly exists: boolean;
+  create(): void;
+  delete(): void;
+  move(destination: Directory): void | Promise<void>; // returns nothing on SDK 53, a promise on SDK 58
+}
+declare class File { constructor(...uris: string[]); readonly exists: boolean }
 type AppStateStatus = 'active' | 'background' | 'inactive' | 'unknown' | 'extension';
-declare const AppState: { addEventListener(type: 'change', listener: (state: AppStateStatus) => void): { remove(): void } };
+declare const AppState: {
+  currentState: AppStateStatus;
+  addEventListener(type: 'change', listener: (state: AppStateStatus) => void): { remove(): void };
+};
 declare function entropyToMnemonic(entropy: Uint8Array, wordlist: string[]): string;
 declare const wordlist: string[];
 declare class TextEncoder { encode(input?: string): Uint8Array }
@@ -217,18 +250,34 @@ const mnemonicOptions = (): SecureStoreOptions => ({
 const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16));
 const appError = (code: string, message: string) => Object.assign(Error(message), { code });
-const paths = () => ({ wallet: `${noBackupDirectory()}/wallet`, params: `${noBackupDirectory()}/zcash-params` });
+const paths = () => ({
+  wallet: `${noBackupDirectory()}/wallet`,
+  unreadable: `${noBackupDirectory()}/wallet-unreadable`, // wallets whose key was lost, set aside
+  params: `${noBackupDirectory()}/zcash-params`,
+});
 
 export type WalletState =
   | { kind: 'opening' | 'closed' | 'needs-account' }
+  | { kind: 'needs-recovery' }               // the key was lost and the wallet set aside: restore from the phrase
   | { kind: 'syncing' | 'synced'; status: SyncStatus }
   | { kind: 'error'; code: string; message: string };
 export type SendResult =
   | { kind: 'confirmed'; txids: string[] }
-  | { kind: 'paused' }                      // left the foreground: call send again with the same requestId
+  | { kind: 'pending'; operationId: string; code: string } // signed, may be on its way: show "sending", call send again with the same requestId
+  | { kind: 'paused' }                      // stopped before signing: call send again with the same requestId
   | { kind: 'needs-mnemonic' }              // biometrics changed: ask for the backup, then relinkMnemonic
   | { kind: 'cancelled' }                   // the user dismissed the biometric prompt
-  | { kind: 'failed'; code: string; operationId?: string };
+  | { kind: 'failed'; code: string; operationId?: string }; // nothing was signed
+/** Another module that uses the open wallet, such as voting: told after each open and before each close. */
+export interface WalletUser { opened(wallet: WalletClient): void; closing(): Promise<void> }
+
+/** The payment's operation when the error leaves it signed: a step with a txid has finalized
+ * bytes, which may have reached the network or may still be dispatched. An unread state counts too. */
+function signedOperation(error: unknown) {
+  if (!isZcashError(error) || error.operationId === undefined) return undefined;
+  const steps = error.paymentState?.steps;
+  return steps === undefined || steps.some(step => step.txid !== null) ? error.operationId : undefined;
+}
 
 /** Encodes the phrase as UTF-8 bytes for one call and clears them afterwards. */
 async function withBytes<T>(phrase: string, use: (mnemonic: Uint8Array) => Promise<T>): Promise<T> {
@@ -236,12 +285,21 @@ async function withBytes<T>(phrase: string, use: (mnemonic: Uint8Array) => Promi
   try { return await use(mnemonic); } finally { mnemonic.fill(0); }
 }
 
-/** The stored key, or a new one. A wallet directory without its key cannot be opened: it is removed. */
-async function storageKey(walletPath: string) {
-  const stored = await SecureStore.getItemAsync(KEY, keyOptions); // rejects while unreadable: never take that as "no key"
+/**
+ * The stored key, or a new one. A rejection (locked before the first unlock) is "try later".
+ * `null` is no key now: none yet, or one that is lost (on Android, expo-secure-store returns
+ * `null` for an item it can no longer decrypt). A wallet left without its key is moved aside,
+ * never deleted: it holds the operation journal and payments not yet broadcast.
+ */
+async function storageKey({ wallet, unreadable }: ReturnType<typeof paths>) {
+  const stored = await SecureStore.getItemAsync(KEY, keyOptions);
   if (stored) return fromHex(stored);
-  const orphan = new Directory(`file://${walletPath}`);
-  if (orphan.exists) orphan.delete();      // the account is recovered from its mnemonic
+  if (['wallet.db', 'wallet.db-journal'].some(name => new File(`file://${wallet}/${name}`).exists)) {
+    const aside = new Directory(`file://${unreadable}`);
+    if (!aside.exists) aside.create();
+    await new Directory(`file://${wallet}`).move(new Directory(`file://${unreadable}/${Date.now()}`));
+    if (new Directory(`file://${wallet}`).exists) throw appError('WALLET_NOT_SET_ASIDE', 'The wallet has no key and could not be moved');
+  }
   const key = Crypto.getRandomBytes(32);
   await SecureStore.setItemAsync(KEY, toHex(key), keyOptions);
   return key;
@@ -255,16 +313,29 @@ export class MobileWallet {
   private watching: Promise<void> = Promise.resolve();
   private queue: Promise<void> = Promise.resolve();
   private subscription: { remove(): void } | null = null;
+  private readonly users = new Set<WalletUser>();
+  private reopened = false;                // one automatic reopen per foreground: never a loop
   constructor(private readonly report: (state: WalletState) => void) {}
 
-  /** Opens the wallet, then closes it in the background and reopens it in the foreground. */
+  /** Opens the wallet in the foreground, closes it in the background and reopens it on return. */
   start() {
     this.subscription = AppState.addEventListener('change', state => {
       // 'inactive' (a Face ID prompt, the app switcher, a call on iOS) is not 'background': keep going.
-      if (state === 'active') void this.enqueue(() => this.open());
+      if (state === 'active') { this.reopened = false; void this.enqueue(() => this.open()); }
       else if (state === 'background') { this.foreground.abort(); void this.enqueue(() => this.close()); }
     });
-    return this.enqueue(() => this.open());
+    // Launched in the background (to run a background task): stay closed until 'active'.
+    return AppState.currentState === 'active' ? this.enqueue(() => this.open()) : this.queue;
+  }
+
+  /** The open wallet; null while the app is in the background, before an open and after a close. */
+  get current() { return this.wallet; }
+
+  /** Shares the open wallet with another module, such as voting. Returns the function that stops sharing. */
+  use(user: WalletUser) {
+    this.users.add(user);
+    if (this.wallet) user.opened(this.wallet);
+    return () => { this.users.delete(user); };
   }
 
   async stop() {
@@ -283,8 +354,8 @@ export class MobileWallet {
     if (this.wallet) return;
     this.report({ kind: 'opening' });
     this.foreground = new AbortController();
-    const { wallet: path, params } = paths();
-    const key = await storageKey(path);
+    const { wallet: path, unreadable, params } = paths();
+    const key = await storageKey(paths());
     let wallet: WalletClient;
     try {
       wallet = await createWalletClient(ENDPOINT, {
@@ -292,10 +363,22 @@ export class MobileWallet {
         proving: nativeProving({ directory: params }),
       });
     } finally { key.fill(0); }             // the SDK keeps its own copy until close
+    let account: AccountRecord | undefined;
+    try { [account] = await wallet.accounts.list(); } catch (error) {
+      await wallet.close().catch(() => undefined); // never keep a wallet that failed to open
+      throw error;
+    }
     this.wallet = wallet;
-    const [account] = await wallet.accounts.list();
     this.account = account ?? null;
-    if (account) this.follow(wallet); else this.report({ kind: 'needs-account' });
+    if (account) this.follow(wallet);
+    else this.report({ kind: new Directory(`file://${unreadable}`).exists ? 'needs-recovery' : 'needs-account' });
+    for (const user of this.users) user.opened(wallet);
+  }
+
+  /** Deletes the wallets set aside after their key was lost. Only after the user restored and checked payments. */
+  discardUnreadableWallets() {
+    const aside = new Directory(`file://${paths().unreadable}`);
+    if (aside.exists) aside.delete();
   }
 
   private async close() {
@@ -306,6 +389,7 @@ export class MobileWallet {
     this.foreground.abort();               // ends watchSync, a send at its next safe point, and waits
     const signer = this.signer;
     this.signer = null;
+    await Promise.allSettled([...this.users].map(user => user.closing())); // they finish with the wallet first
     await this.watching;
     const held = await signer?.catch(() => undefined);
     try { await held?.binding.dispose(); } finally {
@@ -322,7 +406,11 @@ export class MobileWallet {
         for await (const status of wallet.watchSync({ signal })) {
           this.report({ kind: status.targetReached ? 'synced' : 'syncing', status }); // lastError: retried by the watcher
         }
-      } catch (error) { if (!signal.aborted) this.failed(error); } // a terminal error; the next foreground retries
+      } catch (error) {
+        // The watcher's next pass meets a wallet that any call invalidated: reopen it. Other terminal
+        // errors wait for the next foreground.
+        if (!signal.aborted && !this.reopen(wallet, error)) this.failed(error);
+      }
     })();
   }
 
@@ -334,11 +422,13 @@ export class MobileWallet {
   /** A new account, after the user has written down the phrase. False when they did not confirm. */
   async createAccount(confirmBackup: (phrase: string) => Promise<boolean>) {
     const wallet = this.opened();
-    const synced = await wallet.sync({ signal: this.foreground.signal }); // create() needs the chain state
-    if (!synced.targetReached) throw Error('Sync stopped before reaching its target');
+    // A birthday at the tip lets create() run before the first sync; without one it fails SYNC_REQUIRED.
+    const light = await createLightClient(ENDPOINT, { network: NETWORK });
+    const { signal } = this.foreground;
+    const birthday = await resolveBirthday({ light, firstScanHeight: (await light.getTip({ signal })).height, signal });
     const phrase = entropyToMnemonic(Crypto.getRandomBytes(32), wordlist); // 24 words
     if (!await confirmBackup(phrase)) return false;
-    await this.adopt(wallet, phrase, await withBytes(phrase, mnemonic => wallet.accounts.create({ mnemonic })));
+    await this.adopt(wallet, phrase, await withBytes(phrase, mnemonic => wallet.accounts.create({ mnemonic, birthday })));
     return true;
   }
 
@@ -425,21 +515,50 @@ export class MobileWallet {
     const account = this.account;
     if (!account) throw Error('The wallet has no account');
     const signal = this.foreground.signal;
+    let dispatched: string | undefined;    // the operationId once wallet.send has returned
     try {
-      await downloadProvingParameters({ directory: paths().params, fetch: expoFetch, signal }); // skips valid files
       await this.signing(wallet, account);
       const pending = await wallet.send({ accountId: account.id, to, amount: parseZec(zec), idempotencyKey: requestId, signal });
+      dispatched = pending.operationId;
       const confirmed = await pending.wait({ confirmations: 1, timeoutMs: 900_000, signal }); // watchSync keeps scanning
       return { kind: 'confirmed', txids: confirmed.transactions.map(step => step.txid) };
     } catch (error) {
-      const code = (error as { code?: string }).code;
-      if (code === 'ABORTED' || code === 'CLOSED') return { kind: 'paused' };
+      const reopening = this.reopen(wallet, error);
+      const code = (error as { code?: string }).code ?? 'APP';
       if (code === 'NEEDS_MNEMONIC') return { kind: 'needs-mnemonic' };
       if (code === 'AUTH_FAILED') return { kind: 'cancelled' };       // the item stays; the next send asks again
+      // TIMEOUT (the wait gave up, the payment did not), SUBMISSION_UNKNOWN, OBSERVATION_UNAVAILABLE,
+      // SYNC_REQUIRED after signing, ABORTED, CLOSED, RUNTIME_UNAVAILABLE...: never a new requestId.
+      const operationId = dispatched ?? signedOperation(error);
+      if (operationId) return { kind: 'pending', operationId, code };
+      if (code === 'ABORTED' || code === 'CLOSED' || reopening) return { kind: 'paused' };
       if (!isZcashError(error)) throw error;
-      // INSUFFICIENT_FUNDS, IDEMPOTENCY_CONFLICT, SYNC_REQUIRED (with operationId: recover it, see operations.md), ...
+      // INSUFFICIENT_FUNDS, IDEMPOTENCY_CONFLICT, SIGNER_REJECTED, ...
       return { kind: 'failed', code: error.code, ...(error.operationId ? { operationId: error.operationId } : {}) };
     }
+  }
+
+  /**
+   * After an error whose recovery is 'reopen' the wallet is unusable, and every later call on it
+   * fails with CLOSED: close it and open it again. Our own close() clears this.wallet first.
+   */
+  private reopen(wallet: WalletClient, error: unknown) {
+    const code = (error as { code?: string }).code;
+    if (this.reopened || this.wallet !== wallet
+      || !(isZcashError(error) && error.recovery === 'reopen' || code === 'CLOSED')) return false;
+    this.reopened = true;
+    void this.enqueue(async () => {
+      if (this.wallet !== wallet) return;  // closed or reopened meanwhile
+      await this.close().catch(() => undefined); // its runtime is gone: closing may fail
+      for (let attempt = 1; ; attempt++) {
+        try { return await this.open(); } catch (error) {
+          // STORAGE_BUSY: the old runtime is still releasing the directory.
+          if (!isZcashError(error) || error.code !== 'STORAGE_BUSY' || attempt === 5) throw error;
+          await new Promise(resolve => setTimeout(resolve, 1_000));
+        }
+      }
+    });
+    return true;
   }
 
   private failed(error: unknown) {
@@ -458,9 +577,23 @@ The module keeps its secrets as [above](#secrets): the storage key is read on ev
 in the foreground or in a background task, and never needs a prompt; the mnemonic is
 read only to sign, behind biometrics, and its bytes are cleared after each call.
 
+### Proving parameters
+
+The module opens the wallet with the default Ironwood-only transaction policy, whose
+proofs never load the Sapling parameters, so `send` downloads nothing. `nativeProving`
+only names the directory where they would be. An app that opens the wallet with a
+`transactionPolicy` that sends from or to Sapling needs the parameters (about 51 MB)
+before its first Sapling proof, which otherwise fails with `ASSET_UNAVAILABLE`. Give such
+an app an explicit step, outside `send`, that tells the user, suggests Wi-Fi and calls
+`prepareProving` from [Platforms](platforms.md#proving-parameters) with the same
+directory, once. Files already there are not downloaded again.
+
 ### Foreground and background
 
-`start()` opens the wallet and listens to `AppState`:
+`start()` opens the wallet only if the app is in the foreground (`AppState.currentState`
+is `active`), and listens to `AppState`. When the OS starts the app in the background to run
+a background task, the module stays closed until the app becomes `active`, so the task can
+open the wallet itself.
 
 - **`background`**: the module aborts its foreground work and closes the wallet. Aborting
   ends `watchSync`, and stops a send at its next safe point and its wait for
@@ -477,17 +610,59 @@ read only to sign, behind biometrics, and its bytes are cleared after each call.
 
 After a reopen the account has no signer until the next send reads the mnemonic again.
 
-A send interrupted by the background returns `{ kind: 'paused' }`. The payment is recorded
-in the wallet: call `send` again with the same `requestId`, `to` and amount to continue the
-same payment rather than starting a second one (see
-[operations](operations.md#reopen-and-discover-work)). The 15-minute `timeoutMs` belongs to
-the wait only; a timeout does not cancel the payment.
+`current` is the open wallet, or `null` while the app is in the background. Code that
+uses the wallet takes it from `current` each time instead of keeping it. Another module
+that needs the wallet for longer, such as the [voting module](voting.md#react-native-example),
+calls `use()` instead of opening the wallet a second time (that would fail with
+`STORAGE_BUSY`): its `opened` runs after every open, and its `closing` runs, and is waited
+for, before every close, so it stops its work while the wallet is still open.
+
+A send interrupted by the background before signing returns `{ kind: 'paused' }`. The
+payment is recorded in the wallet: call `send` again with the same `requestId`, `to` and
+amount to continue the same payment rather than starting a second one (see
+[operations](operations.md#reopen-and-discover-work)).
+
+### Sending, failed, and paying twice
+
+Once a payment is signed it may reach the network even when `send` cannot tell. The module
+returns `{ kind: 'pending', operationId, code }` for any error after `wallet.send` returned,
+and for any error whose `paymentState` has a step with a `txid` (finalized bytes) or that
+carries an `operationId` without a state. That covers `TIMEOUT` from the wait (the
+15-minute `timeoutMs` belongs to the wait only; a timeout does not cancel the payment),
+`SUBMISSION_UNKNOWN`, `SUBMISSION_REJECTED`, `OBSERVATION_UNAVAILABLE`, `SYNC_REQUIRED`
+after signing, and an abort or a runtime failure after signing. Show it as "sending, will
+confirm", never as "failed, try again". To retry, call `send` again with the **same**
+`requestId`, `to` and amount: the wallet finds the recorded payment by its
+`idempotencyKey`, and dispatches or observes the same signed bytes instead of making a
+new payment. A new `requestId` would make a second payment. To inspect it without
+retrying, call `wallet.operations.resume({ operationId })` (see
+[unknown submission](operations.md#unknown-submission-and-cancellation)).
+
+`{ kind: 'failed' }` means nothing was signed, for example `INSUFFICIENT_FUNDS`. Its
+`operationId`, when present, names a recorded proposal whose inputs stay locked until
+`lockExpiryHeight`; the same `requestId` continues it.
+
+### When the wallet must be reopened
+
+An error whose `recovery` is `reopen` (`RUNTIME_UNAVAILABLE` after a native panic,
+`STORAGE_ERROR`, `MIGRATION_REQUIRED`, `WORKER_CRASHED`; see
+[recovery actions](errors-lifecycle.md#recovery-actions)) leaves the wallet unusable, and
+every later call on it fails with `CLOSED`. When `send` or the `watchSync` watcher meets
+such an error, or `CLOSED` from a wallet the module did not close, the module closes the
+wallet and opens it again through the same queue, retrying `STORAGE_BUSY` while the old
+runtime releases the directory. The watcher's next pass meets an invalidation from any
+other call, so the UI sees `opening` and then `syncing` rather than silence. The module
+reopens once per foreground: if the reopened wallet fails the same way, it reports the
+error instead of reopening in a loop. After the reopen, check a send that was in progress
+with the same `requestId`, as above.
 
 ### Background tasks
 
 Background work (`expo-background-task`, `BGTaskScheduler` on iOS, `WorkManager` on Android)
-runs without UI. In the task, open the wallet with the storage key, run one
-`wallet.sync()`, and close it. It never reads the mnemonic and never sends. The key's
+runs without UI. In the task, open the wallet with the storage key and the same `proving`,
+run one `wallet.sync()`, and close it. It never reads the mnemonic and never sends.
+Pass `() => mobileWallet.current !== null` as `defineWalletSync`'s `inForeground`, so the
+task skips its pass while the module has the wallet open. The key's
 `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` class is what lets the task read it on a locked
 phone. When the app is also running, its module may hold the wallet open: opening it again
 in the task then fails with `STORAGE_BUSY`, and the task can skip its pass. See also
@@ -498,15 +673,51 @@ scheduling a pass, iOS background time and an Android foreground service.
 ### First run, reinstall and new devices
 
 - **First run**: `storageKey` makes and stores a key, and the wallet opens empty
-  (`needs-account`). The UI offers `createAccount` or `restoreAccount`.
-- **A wallet directory without its key**: `storageKey` removes the directory and starts
-  over, as [Platforms](platforms.md#react-native) describes. It does this only when the
-  key is absent, never when reading it fails.
+  (`needs-account`). The UI offers `createAccount` or `restoreAccount`. Both work before
+  the wallet's first sync because both pass a birthday: `createAccount` resolves one at the
+  current tip. `accounts.create({ mnemonic })` without a birthday instead takes it from the
+  last completed sync and fails with `SYNC_REQUIRED` until one has run
+  (see [accounts and signers](accounts-signers.md#recover-an-existing-mnemonic-account)).
+- **A wallet directory without a readable key**: `storageKey` moves it aside and starts
+  over, and the wallet opens as `needs-recovery` (see
+  [below](#a-wallet-without-a-readable-key)). A rejected read is never taken as a lost key.
 - **Reinstall on iOS**: Keychain items may outlive the app; the wallet directory does
   not. The wallet opens empty with the old key. A stored mnemonic may still be there, but
   ask for the phrase rather than rely on it.
 - **A new phone**: the `THIS_DEVICE_ONLY` items and the wallet stay behind. The user
   restores from the phrase with `restoreAccount`.
+
+### A wallet without a readable key
+
+The storage key can be lost while the wallet stays: on Android, expo-secure-store
+returns `null` for an item whose Keystore key is gone or can no longer decrypt it, and
+deletes the item in most of those cases (see
+[Accessibility](#accessibility-when-the-keychain-can-read-an-item)). The mnemonic item is
+often lost at the same time, for the same reason. A wallet that `storageKey` finds
+without a key can no longer be opened, but it is never deleted: it holds the
+[operation journal](operations.md#reopen-and-discover-work), and with it payments that
+were signed but not broadcast, in flight or waiting for confirmation, and their
+idempotency keys.
+
+- `storageKey` moves the directory, when it holds `wallet.db` or its journal, to
+  `wallet-unreadable/<time>` beside it, makes a new key and opens a new, empty wallet. It
+  never deletes the old one. If the move fails it throws, and opens nothing.
+- `open()` then reports `needs-recovery` instead of `needs-account`, also when a
+  background task did the move. Tell the user that the wallet must be restored from its
+  written phrase, then call `restoreAccount`, with the account's first-use height where
+  the user knows it. Do not offer `createAccount` here.
+- Restoring brings back what the chain holds: funds, received notes and mined
+  transactions. It does not bring back the old wallet's payments in flight. A payment
+  that was broadcast appears once it is mined, as ordinary history; one signed but never
+  broadcast is gone, and its inputs are spendable again. Tell the user to check recent
+  payments in the history after the sync before paying again, rather than resending
+  the ones they cannot see (see [operations](operations.md#reopen-and-discover-work)).
+- Keep `wallet-unreadable` until the user has restored and checked those payments. Only
+  its old key can open it, so on a device it is kept for support, or for an app that
+  holds a copy of the key elsewhere. Call `discardUnreadableWallets()` when the user
+  confirms, or keep it.
+- A `null` mnemonic alone never moves or deletes anything: the next send returns
+  `needs-mnemonic`, and `relinkMnemonic` stores the phrase again.
 
 For a review screen before sending, use [reviewed proposals](proposals.md) in place of
 `wallet.send({ accountId, to, amount })`. For voting from the same app, see the

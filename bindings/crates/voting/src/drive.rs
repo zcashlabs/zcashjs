@@ -83,7 +83,8 @@ pub async fn advance_round<R: RouteHttp>(
 /// vote end, and records what it learned. The round driver leaves these
 /// shares to the host's background timer (`background_share_work_only`);
 /// the report's `next_delay_seconds` is when to run the next pass, `None`
-/// when nothing is pending.
+/// when nothing is pending. `cancelled` is polled between helpers and shares:
+/// once it returns true the pass stops early, its report `cancelled` (#371).
 pub async fn track_shares<R: RouteHttp>(
     voting_db: Arc<VotingDb>,
     route: Arc<R>,
@@ -91,6 +92,7 @@ pub async fn track_shares<R: RouteHttp>(
     round_id: &str,
     now_seconds: u64,
     vote_end_time_seconds: Option<u64>,
+    cancelled: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<ShareTrackingReport, String> {
     let transport: Arc<dyn HelperTransport> = Arc::new(HyperTransport::with_shared_route(route));
     let client = HelperClient::new(transport, HelperHealth::default());
@@ -101,9 +103,9 @@ pub async fn track_shares<R: RouteHttp>(
         vote_end_time_seconds,
         policy: ShareTimingPolicy::default(),
     };
-    track_pending_shares(&voting_db, &params, &client, &|| false)
+    track_pending_shares(&voting_db, &params, &client, cancelled)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(crate::session::coded)
 }
 
 /// One ballot decision from the host: a 0-based option index, or `null` to skip.
@@ -144,6 +146,6 @@ pub fn set_ballot<R: RouteHttp>(
     )?;
     let plan = executor
         .set_ballot_intents(&intents)
-        .map_err(|e| e.to_string())?;
+        .map_err(crate::session::coded)?;
     Ok(format!("{plan:?}"))
 }

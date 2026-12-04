@@ -39,8 +39,33 @@ impl Host for NativeHost {
             conn.execute_batch("PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;")
                 .map_err(|_| ())?;
         }
+        // SQLite leaves a deleted row's bytes in the freed page (#350). In a plaintext
+        // database they stay readable on disk: overwrite freed content with zeros. An
+        // encrypted database (`vfs`) stores every page, freed ones too, sealed under the
+        // wallet's key, so there they are ciphertext and the extra writes buy nothing.
+        if !memory
+            && !conn
+                .path()
+                .is_some_and(|path| crate::vfs::encrypted(Path::new(path)))
+        {
+            conn.execute_batch("PRAGMA secure_delete=ON;")
+                .map_err(|_| ())?;
+        }
         Ok(())
     }
+}
+/// `secure_delete` for a plaintext voting database, as `NativeHost::configure` sets it
+/// for a plaintext wallet (#350).
+#[cfg(feature = "voting")]
+pub fn configure_voting(
+    database: &VotingDatabase,
+    conn: &rusqlite::Connection,
+) -> Result<(), String> {
+    if !database.encrypted {
+        conn.execute_batch("PRAGMA secure_delete=ON;")
+            .map_err(|_| "STORAGE_ERROR")?;
+    }
+    Ok(())
 }
 static HOST: NativeHost = NativeHost;
 
@@ -240,7 +265,7 @@ pub fn open(
         None => None,
         Some(mut key) => {
             let keys = crate::vfs::Keys::new(&key);
-            key.iter_mut().for_each(|b| *b = 0);
+            zeroize::Zeroize::zeroize(&mut key);
             Some(keys.ok_or("INVALID_ARGUMENT")?)
         }
     };
@@ -278,8 +303,24 @@ pub fn open(
 
 /// Close a wallet opened by `open` (or memory storage) and release its directory.
 pub fn close(generation: u32) -> Result<(), String> {
+    close_by(generation, std::time::Instant::now() + STOP_WAIT)
+}
+
+/// The longest closing wallets waits for their voting drivers to stop (#350): well
+/// inside DRAIN_WAIT, so a reload's reopen does not fail with STORAGE_BUSY behind a
+/// driver that is mid-proof.
+#[cfg(feature = "voting")]
+const STOP_WAIT: std::time::Duration = crate::voting::STOP_WAIT;
+#[cfg(not(feature = "voting"))]
+const STOP_WAIT: std::time::Duration = std::time::Duration::ZERO;
+#[cfg(unix)]
+const _: () = assert!(STOP_WAIT.as_secs() * 2 < DRAIN_WAIT.as_secs());
+
+fn close_by(generation: u32, deadline: std::time::Instant) -> Result<(), String> {
     #[cfg(feature = "voting")]
-    crate::voting::close_for_wallet(generation);
+    crate::voting::close_for_wallet(generation, deadline);
+    #[cfg(not(feature = "voting"))]
+    let _ = deadline;
     let result = api::storage_close(generation);
     // A failed close leaves the database invalid; the lease is still released so the
     // directory can be reopened after the runtime is destroyed.
@@ -291,8 +332,10 @@ pub fn close(generation: u32) -> Result<(), String> {
 /// step, so its directories are released before its thread exits (#279).
 pub fn close_all() {
     let generations: Vec<u32> = LEASES.with(|l| l.borrow().keys().copied().collect());
+    // One wait for all of them, however many wallets the runtime had open.
+    let deadline = std::time::Instant::now() + STOP_WAIT;
     for generation in generations {
-        let _ = close(generation);
+        let _ = close_by(generation, deadline);
     }
 }
 
@@ -421,4 +464,36 @@ fn uri_path(path: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plaintext database zeroes what it frees (#350).
+    #[test]
+    fn plaintext_databases_overwrite_what_they_free() {
+        let dir = std::env::temp_dir().join(format!("zakura-secure-delete-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wallet.db");
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE;
+        let secure = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row("PRAGMA secure_delete", [], |r| r.get(0))
+                .unwrap()
+        };
+        let conn = HOST.open(path.to_str().unwrap(), flags).unwrap();
+        HOST.configure(&conn, false).unwrap();
+        assert_eq!(secure(&conn), 1);
+        // Freed rows leave no trace in the file.
+        let secret = "zakura-secure-delete-canary";
+        conn.execute_batch("CREATE TABLE t(x TEXT);").unwrap();
+        conn.execute("INSERT INTO t VALUES (?1)", [secret.repeat(64)])
+            .unwrap();
+        conn.execute_batch("DELETE FROM t;").unwrap();
+        drop(conn);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
