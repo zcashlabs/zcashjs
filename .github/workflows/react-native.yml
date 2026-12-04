@@ -310,6 +310,18 @@ jobs:
         with:
           name: rn-packs
           path: ${{ runner.temp }}/packs
+      # The podspec outside an app's Podfile, as `pod spec lint` and `pod repo push` read it
+      # (#379), in the packed package: --quick, since a build would need React Native's
+      # pods, which only an app's node_modules provides (trunk's React-Core is not them).
+      - if: matrix.target == 'ios' && matrix.expo == '53'
+        name: Lint the podspec
+        run: |
+          mkdir "$RUNNER_TEMP/pod"
+          tar -xzf "$RUNNER_TEMP"/packs/zcashlabs-zcash.js-native-[0-9]*.tgz -C "$RUNNER_TEMP/pod"
+          cd "$RUNNER_TEMP/pod/package"
+          pod ipc spec ZakuraNative.podspec > /dev/null
+          pod lib lint --quick ZakuraNative.podspec
+          pod spec lint --quick ZakuraNative.podspec
       - name: Install Maestro
         # A pinned release checked against its SHA-256, not a piped installer script (#119).
         env:
