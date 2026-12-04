@@ -84,3 +84,31 @@ test('genesis discovery uses transport retries, headers, bounds, timeout and can
   setTimeout(() => late.abort(), 10);
   await assert.rejects(pending, { code: 'ABORTED' });
 });
+
+test('an AbortController installed after the SDK loads leaves HTTP calls working (#434)', async t => {
+  // A JavaScript polyfill (abortcontroller-polyfill, react-native-polyfill-globals) imported
+  // after the SDK: its signals are not the engine's AbortSignal.
+  class PolyfillSignal {
+    aborted = false;
+    #listeners = new Set();
+    addEventListener(_type, listener) { this.#listeners.add(listener); }
+    removeEventListener(_type, listener) { this.#listeners.delete(listener); }
+    dispatch() { for (const listener of this.#listeners) listener(); }
+  }
+  class PolyfillController {
+    signal = new PolyfillSignal();
+    abort() { if (!this.signal.aborted) { this.signal.aborted = true; this.signal.dispatch(); } }
+  }
+  t.mock.method(globalThis, 'fetch', async (_url, init) => reply(JSON.parse(init.body), genesis.verbose.hash));
+  const { AbortController: savedController, AbortSignal: savedSignal } = globalThis;
+  globalThis.AbortController = PolyfillController;
+  try {
+    assert.equal(await readGenesisHash(transport()), genesis.verbose.hash);
+    // Polyfills replace AbortSignal too; a signal from the SDK's load-time AbortController still works.
+    globalThis.AbortSignal = PolyfillSignal;
+    assert.equal(await readGenesisHash(transport({ readRetry: { attempts: 2, delayMs: 1 } })), genesis.verbose.hash);
+    assert.equal(await readGenesisHash(transport(), { signal: new savedController().signal }), genesis.verbose.hash);
+  } finally {
+    Object.assign(globalThis, { AbortController: savedController, AbortSignal: savedSignal });
+  }
+});

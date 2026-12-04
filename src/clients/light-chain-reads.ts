@@ -1,4 +1,4 @@
-import { signalAborted, admitSignal, waitFor, anySignal, releaseSignal } from '../abort.js';
+import { signalAborted, admitSignal, waitFor, anySignal, releaseSignal, OwnAbortController } from '../abort.js';
 import type {
   BlockSelector,
   Network,
@@ -68,11 +68,11 @@ const aborted = () => failure('ABORTED', 'query', 'none', 'Light-chain read abor
 export function operation(signal: AbortSignal | undefined, release: () => void = () => { },
   abortError: () => ZcashError = aborted) {
   admitSignal(signal);
-  const controller = new AbortController();
+  const controller = new OwnAbortController();
   const dependent = signal === undefined ? undefined : anySignal([signal]);
   let cancelled = false,
     closed = false;
-  const interruption = new AbortController();
+  const interruption = new OwnAbortController();
   function close() {
     if (closed) return;
     closed = true;

@@ -9,7 +9,7 @@ import type {
 import { invalidArgument, failure, isZcashError } from './errors.js';
 
 import { ownBytes } from './clients/owned-plumbing.js';
-import { anySignal, refuseSignalProxy, releaseSignal } from './abort.js';
+import { anySignal, refuseSignalProxy, releaseSignal, OwnAbortController } from './abort.js';
 import { waitFor } from './abort.js';
 import { nativeTransport, platformName, requireReactNativeTransport } from './runtime/platform.js';
 import type { PlatformName } from './runtime/platform.js';
@@ -213,7 +213,7 @@ export function grpcAdapter(transport: GrpcTransport): CustomLightTransport {
     },
     stream(args) {
       const owned = admit(args),
-        stop = new AbortController();
+        stop = new OwnAbortController();
       const signal = anySignal([owned.signal, stop.signal]);
       let iterator: AsyncIterator<Uint8Array> | undefined,
         done = false,

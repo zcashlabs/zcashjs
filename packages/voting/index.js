@@ -473,14 +473,15 @@ let getCount = 0;
  * the engine's client follows none and has no cookie store.
  */
 async function nativeBytes(call, url, signal) {
-  checkAborted(signal, `${url}: the request`);
+  // No URL in the messages (#332), as in bytesFrom().
+  if (signal?.aborted) throw failure('ABORTED', 'A voting request was aborted.', signal.reason);
   const id = `${instance}-get-${++getCount}`;
   const onAbort = () => { call('voting_fetch_cancel', [id]).catch(() => {}); };
   signal?.addEventListener('abort', onAbort);
   try {
     return await call('voting_fetch', [id, url, FETCH_TIMEOUT_MS]);
   } catch (error) {
-    if (signal?.aborted) throw failure('ABORTED', `${url}: request aborted.`, error);
+    if (signal?.aborted) throw failure('ABORTED', 'A voting request was aborted.', error);
     throw error;
   } finally { signal?.removeEventListener('abort', onAbort); }
 }

@@ -4,7 +4,7 @@
 import { failure, isZcashError } from '../errors.js';
 import type { FetchLike, FetchLikeResponse, ReceiverRecovery } from '../types.js';
 import { selectFetch, bodyReader } from '../clients/body.js';
-import { anySignal, releaseSignal } from '../abort.js';
+import { anySignal, releaseSignal, OwnAbortController } from '../abort.js';
 import { hex } from '../hash.js';
 import type { EnhanceAccept, PirAnswer, PirRequest, PirStep, ReceiverBegin, ReceiverOutcome } from './commands.js';
 
@@ -32,7 +32,7 @@ async function perform(
   // The caller's abort, a sibling's failure, or this request's own deadline ends it. The
   // deadline is an ordinary timer: AbortSignal.timeout's does not keep Node's event loop
   // alive, so a lone stalled request would end the process instead of timing out.
-  const deadline = new AbortController();
+  const deadline = new OwnAbortController();
   const timer = setTimeout(() => deadline.abort(), timeoutMs);
   const signal = anySignal([step, deadline.signal, ...(caller ? [caller] : [])]);
   try {
@@ -116,7 +116,7 @@ export async function runPirTask(session: PirSession, first: PirStep, options: P
       const requests = step.requests ?? [];
       if (!requests.length || requests.length > MAX_REQUESTS) throw protocol();
       // The first failure stops the step's other downloads.
-      const siblings = new AbortController();
+      const siblings = new OwnAbortController();
       const answers = await Promise.all(requests.map(request =>
         perform(fetchImpl, request, options.signal, siblings.signal, timeoutMs).catch((error: unknown) => {
           siblings.abort();

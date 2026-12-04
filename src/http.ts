@@ -1,4 +1,4 @@
-import { bridgeSignal, delay as sharedDelay, schedule as scheduleTimer, waitFor } from './abort.js';
+import { bridgeSignal, delay as sharedDelay, schedule as scheduleTimer, waitFor, OwnAbortController, OwnAbortSignal } from './abort.js';
 import type { BlockHash, FetchLikeResponse, HttpTransport, Op, TransportOptions, ZcashError } from './types.js';
 import { failure, invalidArgument, isZcashError } from './errors.js';
 import { JsonNumber, parseJson, protocolError } from './json.js';
@@ -185,7 +185,7 @@ async function attempt(
   dispatched?: () => void,
 ): Promise<Json> {
   if (caller?.aborted) throw aborted();
-  const controller = new AbortController();
+  const controller = new OwnAbortController();
   let stopped: ZcashError | undefined;
   const stop = (error: ZcashError) => {
     if (stopped) return;
@@ -278,7 +278,7 @@ function parseEnvelope(text: string, id: string): Json {
 async function delay(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) throw aborted();
   if (ms === 0) return;
-  await sharedDelay(ms, signal ?? new AbortController().signal, aborted);
+  await sharedDelay(ms, signal ?? new OwnAbortController().signal, aborted);
 }
 
 type RpcParameter = string | number | boolean | { readonly addresses: readonly string[]; readonly chainInfo: true };
@@ -329,7 +329,7 @@ export async function readRpc(
 ): Promise<Json> {
   const state = transports.get(transport);
   if (!state || !readMethods.has(method) || !Array.isArray(params)
-    || (signal !== undefined && !(signal instanceof AbortSignal))) throw invalidArgument();
+    || (signal !== undefined && !(signal instanceof OwnAbortSignal))) throw invalidArgument();
   const parameters = ownParameters(method, params);
   for (let index = 0; index < state.options.readRetry.attempts; index++) {
     const id = (++state.nextId).toString();
@@ -355,7 +355,7 @@ export async function sendRawTransaction(
 
     || hex.length % 2 !== 0
     || !/^[0-9a-f]+$/.test(hex)
-    || (signal !== undefined && !(signal instanceof AbortSignal))) throw invalidArgument();
+    || (signal !== undefined && !(signal instanceof OwnAbortSignal))) throw invalidArgument();
   const id = (++state.nextId).toString();
   const body = JSON.stringify({ jsonrpc: '2.0', id, method: 'sendrawtransaction', params: [hex] });
   let dispatched = false;

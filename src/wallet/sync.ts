@@ -1,4 +1,4 @@
-import { delay, anySignal, releaseSignal } from '../abort.js';
+import { delay, anySignal, releaseSignal, OwnAbortController } from '../abort.js';
 import { observationOptions } from '../options.js';
 import { ObserverBuffer } from '../observer-buffer.js';
 import type { ChainPoint, ErrorInfo, LightClient, ObservationOptions, Op, SyncStatus, TreeState } from '../types.js';
@@ -137,7 +137,7 @@ export class WalletSync {
 
   private startWatching() {
     if (this.watching || !this.subscribers.size) return;
-    const controller = new AbortController();
+    const controller = new OwnAbortController();
     this.watchController = controller;
     this.watching = (async () => {
       while (!controller.signal.aborted && this.subscribers.size) {
@@ -283,7 +283,7 @@ export class WalletSync {
       const pending = operation(signal);
       return pending.wait(this.running).finally(() => pending.close());
     }
-    this.controller = new AbortController();
+    this.controller = new OwnAbortController();
     this.running = this.run(target, signal).finally(() => {
       this.running = undefined;
       this.controller = undefined;

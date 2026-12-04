@@ -61,6 +61,8 @@ class FallbackTextDecoder implements Decoder {
         this.bomHandled = false;
         throw new TypeError('The encoded data was not valid for encoding utf-8');
       }
+      // U+FFFD is output: a BOM after it is content, not a BOM to strip (#434).
+      this.bomHandled = true;
       units.push(0xfffd);
     };
     const emit = (code: number) => {
