@@ -77,6 +77,7 @@ try {
   // same directory, no mnemonic and no hotkey, one share pass for the stored round, both closed.
   const background = await sdk.createWalletClient('http://127.0.0.1:1', {
     network: 'testnet', storage: { kind: 'native-filesystem', path: join(directory, 'wallet'), encryptionKey: new Uint8Array(32).fill(7) },
+    proving: sdk.nativeProving({ directory: join(directory, 'zcash-params') }), // required on React Native; never loaded here
   });
   try {
     const voting = await createVoting(background, { config: SOURCE, network: 'testnet', walletId: 'wallet-1', fetch: fetchStub });
