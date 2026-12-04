@@ -3023,3 +3023,43 @@ fn native_restore_signer_preserves_existing_account_and_scan_revision() {
     );
     crate::wallet::storage_close(g).unwrap();
 }
+/// #373 known limit (upstream): a unified address with a transparent receiver must use an
+/// unexposed index inside the transparent gap, and for these accounts every index there is
+/// invalid for Sapling. A request that needs both fails rather than exposing a transparent
+/// receiver discovery would not poll; dropping either receiver succeeds.
+#[test]
+fn default_address_beyond_recovery_gap_unified_next_with_transparent_and_sapling_is_refused() {
+    for (phrase, _) in BEYOND_GAP {
+        let (_path, g) = open();
+        let account = mnemonic(g, hd_input(0), phrase.as_bytes(), b"").unwrap();
+        let next = |request: Option<Value>| {
+            let mut args = json!({"accountId":account["id"]});
+            if let Some(request) = request {
+                args["request"] = request;
+            }
+            call(g, "address_next", args)
+        };
+        for request in [
+            None,
+            Some(json!({"format":"unified"})),
+            Some(
+                json!({"format":"unified","transparent":"require","sapling":"require","ironwood":"require"}),
+            ),
+        ] {
+            assert_eq!(next(request).unwrap_err(), "ADDRESS_GAP_LIMIT");
+        }
+        for (request, receivers) in [
+            (
+                json!({"format":"unified","transparent":"allow","sapling":"require","ironwood":"require"}),
+                json!(["sapling", "orchard"]),
+            ),
+            (
+                json!({"format":"unified","transparent":"require","sapling":"omit","ironwood":"require"}),
+                json!(["p2pkh", "orchard"]),
+            ),
+        ] {
+            assert_eq!(next(Some(request)).unwrap()["receiverTypes"], receivers);
+        }
+        crate::wallet::storage_close(g).unwrap();
+    }
+}
