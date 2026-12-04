@@ -203,7 +203,8 @@ jobs:
   # The packages an app installs: the native packages assembled from both platforms'
   # libraries and packed with their prepack checks (the two-platform package, and the
   # -android and -ios builds as a dry run), and the SDK packed from the simulate job's
-  # build (its prepack would only build it again).
+  # build (its prepack would only build it again). The symbols package, which no app
+  # installs, is packed as a dry run with its prepack check (#291).
   package:
     needs: [simulate, mobile]
     runs-on: ubuntu-24.04
@@ -234,7 +235,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/packs"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/packs"
           (cd packages/react-native && npm pack --pack-destination "$RUNNER_TEMP/packs")
-          for platform in android ios; do (cd "packages/react-native-$platform" && npm pack --dry-run > /dev/null); done
+          for package in android ios symbols; do (cd "packages/react-native-$package" && npm pack --dry-run > /dev/null); done
           ls -l "$RUNNER_TEMP/packs"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -242,9 +243,9 @@ jobs:
           path: ${{ runner.temp }}/packs
           retention-days: 3
 
-  # The voting build's packages, @zcashlabs/zcash.js-native-voting and its -android and
-  # -ios packages, assembled from both voting builds (stripped, receipts merged) and
-  # checked by each package's prepack guard.
+  # The voting build's packages, @zcashlabs/zcash.js-native-voting and its -android, -ios
+  # and -symbols packages, assembled from both voting builds (stripped, receipts merged)
+  # and checked by each package's prepack guard.
   voting-package:
     name: Native voting packages
     needs: [simulate, mobile]
@@ -273,7 +274,7 @@ jobs:
       - run: node scripts/build-react-native-package.js --variant voting --require android,ios native-android native-ios
       - name: Prepack guards
         run: |
-          for package in react-native-voting react-native-voting-android react-native-voting-ios; do
+          for package in react-native-voting react-native-voting-android react-native-voting-ios react-native-voting-symbols; do
             (cd "packages/$package" && npm run prepack)
           done
 

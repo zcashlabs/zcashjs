@@ -7,12 +7,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { checkCompanionPackages, verifyMobileBuild } from '../../scripts/build-native-wallet.js';
 import { buildReactNativePackage as build, stripCommands, systemStrip } from '../../scripts/build-react-native-package.js';
-import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, checkPrivacyManifest, checkReactNativePackage, elfBuildId, elfUnstripped, machoArchiveBitcode, machoArchiveExports, parsePlist }
+import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, SYMBOLS_PACKAGES, checkPrivacyManifest, checkReactNativePackage, checkSymbolsPackage,
+  elfBuildId, elfUnstripped, machoArchiveBitcode, machoArchiveExports, parsePlist, symbolsReadme }
   from '../../scripts/check-react-native-package.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const manifest = path => JSON.parse(readFileSync(join(root, path, 'package.json'), 'utf8'));
-const companions = ['.', ...NATIVE_PACKAGES.map(({ dir }) => dir), 'packages/voting', 'packages/sapling-params'];
+const companions = ['.', ...NATIVE_PACKAGES.map(({ dir }) => dir), ...SYMBOLS_PACKAGES.map(({ dir }) => dir), 'packages/voting',
+  'packages/sapling-params'];
 const sha = data => createHash('sha256').update(data).digest('hex');
 // A stand-in strip command: the synthetic libraries' text is "stripped" to upper case
 // (in an iOS archive, its text member's).
@@ -109,6 +111,17 @@ test('a companion peer pin on another SDK version is refused', () => {
       /the SDK's peer pin on @zcashlabs\/zcash.js-native-voting-ios/);
     refused('packages/voting', voting => { delete voting.peerDependenciesMeta['@zcashlabs/zcash.js-native-voting-android']; },
       /packages\/voting's peer on @zcashlabs\/zcash.js-native-voting-android must be optional/);
+    // The symbols packages (#291): in lockstep, one manifest but for the name, and never a dependency.
+    refused('packages/react-native-voting-symbols', symbols => { symbols.version = '0.0.0'; }, /react-native-voting-symbols version/);
+    refused('packages/react-native-symbols', symbols => { symbols.files.pop(); }, /react-native-voting-symbols\/package.json must match packages\/react-native-symbols/);
+    refused('packages/react-native-voting-symbols', symbols => { symbols.scripts.prepack += ' --platform ios'; }, /react-native-voting-symbols prepack/);
+    refused('packages/react-native-symbols', symbols => { symbols.peerDependencies = { '@zcashlabs/zcash.js': manifest('.').version }; },
+      /react-native-symbols must not have peerDependencies/);
+    refused('packages/react-native-voting-symbols', symbols => { symbols.license = 'MIT'; }, /react-native-voting-symbols license/);
+    refused('packages/voting', voting => { voting.dependencies = { '@zcashlabs/zcash.js-native-symbols': manifest('.').version }; },
+      /packages\/voting must not depend on @zcashlabs\/zcash.js-native-symbols/);
+    refused('.', sdk => { sdk.optionalDependencies['@zcashlabs/zcash.js-native-voting-symbols'] = manifest('.').version; },
+      /\. must not depend on @zcashlabs\/zcash.js-native-voting-symbols/);
   } finally {
     rmSync(copy, { recursive: true, force: true });
   }
@@ -184,7 +197,7 @@ function packagingFixture() {
   write('dist/react-native/build.json', JSON.stringify({ nativeRevision: revision }));
   const header = readFileSync(join(root, 'packages/react-native/include/zakura_native.h'));
   // `symbols`: the symbol files build-mobile keeps beside the libraries, by path, as their
-  // data and receipt entry.
+  // data and receipt entry (by default, synthetic ones for each library).
   const output = (name, variant, files, symbols = {}) => {
     const artifacts = {};
     for (const [path, data] of Object.entries(files)) {
@@ -200,9 +213,12 @@ function packagingFixture() {
       ...(variant ? { variant } : {}) }));
     return join(base, name);
   };
-  const android = (name, variant, library = abi => `${variant} ${abi}`, symbols = {}) => output(name, variant,
+  const symbol = (data, extra = {}) => ({ data, entry: { sha256: sha(data), ...extra } });
+  const android = (name, variant, library = abi => `${variant} ${abi}`, symbols = Object.fromEntries(['arm64-v8a', 'x86_64'].map(abi =>
+    [`symbols/android/${abi}/libzcashjs_bindings_native.so`, symbol(`unstripped ${name} ${abi}`, { buildId: `${abi}-id` })]))) => output(name, variant,
     Object.fromEntries(['arm64-v8a', 'x86_64'].map(abi => [`android/jniLibs/${abi}/libzcashjs_bindings_native.so`, library(abi)])), symbols);
-  const ios = (name, variant, archive = iosArchive(`${variant} archive`), symbols = {}) => output(name, variant, {
+  const ios = (name, variant, archive = iosArchive(`${variant} archive`),
+    symbols = { 'symbols/ios/aarch64-apple-ios/libzcashjs_bindings_native.a': symbol(`unstripped ${name} archive`) }) => output(name, variant, {
     'ios/ZakuraNative.xcframework/Info.plist': `${variant} plist`, 'ios/ZakuraNative.xcframework/ios-arm64/libzcashjs_bindings_native.a': archive }, symbols);
   const wallet = join(base, 'packages/react-native');
   const voting = join(base, 'packages/react-native-voting');
@@ -331,12 +347,13 @@ test('each prepack guard takes only its own variant, unmixed', () => {
   }
 });
 
-test('one run assembles the package for both platforms and one per platform, from one source', () => {
+test('one run assembles the package for both platforms, one per platform and the symbols package, from one source', () => {
   const { base, android, ios, wallet, dir, receipt, cleanup } = packagingFixture();
   try {
     const written = buildReactNativePackage({ base, outputs: [android('android-wallet', 'wallet'), ios('ios-wallet', 'wallet')] });
     assert.deepEqual(written.map(({ name }) => name),
-      ['@zcashlabs/zcash.js-native', '@zcashlabs/zcash.js-native-android', '@zcashlabs/zcash.js-native-ios']);
+      ['@zcashlabs/zcash.js-native', '@zcashlabs/zcash.js-native-android', '@zcashlabs/zcash.js-native-ios',
+        '@zcashlabs/zcash.js-native-symbols']);
     const [androidOnly, iosOnly] = [dir('react-native-android'), dir('react-native-ios')];
     assert.deepEqual(receipt(androidOnly).targets, ['android']);
     assert.deepEqual(receipt(iosOnly).targets, ['ios']);
@@ -517,6 +534,94 @@ test('the symbol files stay in the outputs, recorded in the receipts (#291)', ()
   }
 });
 
+test('each variant\'s symbols package holds its outputs\' symbol files, and is never a dependency (#291)', () => {
+  const { base, android, ios, wallet, voting, dir, receipt, cleanup } = packagingFixture();
+  try {
+    for (const [variant, native] of [['wallet', wallet], ['voting', voting]]) {
+      const outputs = [android(`android-${variant}`, variant), ios(`ios-${variant}`, variant)];
+      buildReactNativePackage({ base, outputs, variant, require: ['android', 'ios'] });
+      const { dir: path, name } = SYMBOLS_PACKAGES.find(pkg => pkg.variant === variant);
+      const pkg = join(base, path);
+      const symbols = receipt(pkg);
+      assert.equal(symbols.variant, variant);
+      assert.deepEqual(symbols.targets, ['android', 'ios']);
+      // The native packages' symbol entries, and the libraries they ship.
+      assert.deepEqual(symbols.symbols, receipt(native).symbols);
+      assert.deepEqual(symbols.libraries, receipt(native).artifacts);
+      assert.equal(symbols.builds.length, 2);
+      for (const [name, { sha256 }] of Object.entries(symbols.symbols)) {
+        assert.equal(sha(readFileSync(join(pkg, name))), sha256, name);
+        assert.ok(readFileSync(join(pkg, name)).equals(readFileSync(join(base, `${name.includes('/ios/') ? 'ios' : 'android'}-${variant}`, name))));
+      }
+      assert.deepEqual(packed(pkg), ['LICENSE', 'README.md', ...[...NATIVE_NOTICES, 'README.md'].map(file => `licenses/${file}`),
+        'native-build.json', 'package.json', ...Object.keys(symbols.symbols)].sort());
+      assert.equal(readFileSync(join(pkg, 'README.md'), 'utf8'), symbolsReadme(variant));
+      assert.match(symbolsReadme(variant), new RegExp(`^# ${name.replace(/[.]/g, '\\.')}\n`));
+      assert.equal(checkSymbolsPackage({ base, variant }).variant, variant);
+    }
+    // Rebuilt from scratch: nothing left from an earlier run.
+    writeFileSync(join(dir('react-native-symbols'), 'stale.so'), 'left behind');
+    buildReactNativePackage({ base, outputs: [android('android-again', 'wallet'), ios('ios-again', 'wallet')] });
+    assert.ok(!existsSync(join(dir('react-native-symbols'), 'stale.so')));
+    // No app, SDK or native package depends on a symbols package.
+    for (const path of companions.filter(path => !path.endsWith('-symbols'))) {
+      for (const key of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
+        for (const { name } of SYMBOLS_PACKAGES) assert.ok(!manifest(path)[key]?.[name], `${path} ${key}`);
+      }
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('the symbols package guard refuses files, platforms or symbols the native packages do not have (#291)', () => {
+  const { base, android, ios, dir, receipt, cleanup } = packagingFixture();
+  try {
+    const symbols = dir('react-native-symbols');
+    const build = (...outputs) => buildReactNativePackage({ base, outputs });
+    build(android('android-a', 'wallet'), ios('ios-a', 'wallet'));
+    const check = (pattern, options = {}) => assert.throws(() => checkSymbolsPackage({ base, ...options }), pattern);
+    // A symbol file that differs, is missing or is not listed.
+    const so = join(symbols, 'symbols/android/x86_64/libzcashjs_bindings_native.so');
+    const original = readFileSync(so);
+    writeFileSync(so, 'another build');
+    check(/react-native-symbols\/symbols\/android\/x86_64\/libzcashjs_bindings_native\.so checksum/);
+    rmSync(so);
+    check(/symbols\/android\/x86_64\/libzcashjs_bindings_native\.so is missing/);
+    writeFileSync(so, original);
+    writeFileSync(join(symbols, 'symbols/android/x86_64/extra.so'), 'extra');
+    check(/symbols\/android\/x86_64\/extra\.so is not in native-build\.json/);
+    rmSync(join(symbols, 'symbols/android/x86_64/extra.so'));
+    assert.doesNotThrow(() => checkSymbolsPackage({ base }));
+    // Symbols of another build than the native packages ship.
+    const own = receipt(symbols);
+    writeFileSync(join(symbols, 'native-build.json'), JSON.stringify({ ...own,
+      libraries: { ...own.libraries, 'android/jniLibs/x86_64/libzcashjs_bindings_native.so': '0'.repeat(64) } }));
+    check(/lists other android libraries than packages\/react-native ships/);
+    writeFileSync(join(symbols, 'native-build.json'), JSON.stringify({ ...own, variant: 'voting' }));
+    check(/holds the symbols of a voting build, not wallet/);
+    writeFileSync(join(symbols, 'native-build.json'), JSON.stringify(own));
+    // A later Android-only run: its symbols package lacks iOS, so it is refused for
+    // packing (both platforms), and -native-ios, left from the first run, ships iOS
+    // libraries whose symbols it no longer holds.
+    build(android('android-b', 'wallet'));
+    check(/packages\/react-native-symbols has no ios symbols/);
+    check(/packages\/react-native-ios ships ios libraries whose symbols are not in packages\/react-native-symbols/, { require: ['android'] });
+    rmSync(join(dir('react-native-ios'), 'native-build.json'));
+    assert.equal(checkSymbolsPackage({ base, require: ['android'] }).targets.join(), 'android');
+    // The Android symbols of a different build than the native packages': refused.
+    const other = android('android-d', 'wallet');
+    buildReactNativePackage({ base, outputs: [other] });
+    const stale = receipt(symbols);
+    build(android('android-e', 'wallet'));
+    writeFileSync(join(symbols, 'native-build.json'), JSON.stringify(stale));
+    for (const [name] of Object.entries(stale.symbols)) cpSync(join(other, name), join(symbols, name));
+    check(/does not hold the android symbol files of packages\/react-native's libraries/, { require: ['android'] });
+  } finally {
+    cleanup();
+  }
+});
+
 test('Android libraries need a GNU build-id, the one of their symbol files (#291)', { skip: !hasTools('cc') }, () => {
   const { base, android, receipt, wallet, cleanup } = packagingFixture();
   try {
@@ -540,6 +645,27 @@ test('Android libraries need a GNU build-id, the one of their symbol files (#291
       outputs: [android(name, 'wallet', () => data, symbols(buildId))] });
     pack('android-id', withId);
     assert.equal(receipt(wallet).symbols['symbols/android/x86_64/libzcashjs_bindings_native.so'].buildId, id);
+    // The symbols package's files have that build-id, and the shipped libraries too.
+    assert.equal(elfBuildId(join(base, 'packages/react-native-symbols/symbols/android/x86_64/libzcashjs_bindings_native.so')), id);
+    assert.equal(checkSymbolsPackage({ base, require: ['android'] }).symbols['symbols/android/x86_64/libzcashjs_bindings_native.so'].buildId, id);
+    // A symbols package whose receipt and files name another build-id than the libraries'.
+    const symbolsReceipt = join(base, 'packages/react-native-symbols/native-build.json');
+    const good = readFileSync(symbolsReceipt, 'utf8');
+    const otherId = elfBuildId(join(work, 'other.so'));
+    const swapped = JSON.parse(good);
+    for (const abi of ['arm64-v8a', 'x86_64']) {
+      const name = `symbols/android/${abi}/libzcashjs_bindings_native.so`;
+      cpSync(join(work, 'other.so'), join(base, 'packages/react-native-symbols', name));
+      swapped.symbols[name] = { sha256: sha(other), buildId: otherId };
+    }
+    writeFileSync(symbolsReceipt, JSON.stringify(swapped));
+    assert.throws(() => checkSymbolsPackage({ base, require: ['android'] }),
+      /does not hold the android symbol files of packages\/react-native's libraries/);
+    // Its own receipt naming a build-id its file does not have.
+    swapped.symbols['symbols/android/x86_64/libzcashjs_bindings_native.so'].buildId = id;
+    writeFileSync(symbolsReceipt, JSON.stringify(swapped));
+    assert.throws(() => checkSymbolsPackage({ base, require: ['android'] }),
+      /x86_64\/libzcashjs_bindings_native\.so does not have the build-id its receipt names/);
     assert.throws(() => pack('android-none', without), /arm64-v8a\/libzcashjs_bindings_native\.so has no GNU build-id/);
     assert.throws(() => pack('android-other', other), /is not the library of the symbol file its receipt names/);
     assert.throws(() => pack('android-wrong', withId, 'f'.repeat(40)), /is not the library of the symbol file its receipt names/);
@@ -617,6 +743,9 @@ test('the prepack guard runs the check in the repository and skips outside it (#
     let run = prepack(join(root, 'packages/react-native-voting-ios'), 'packages/react-native-voting-ios');
     assert.equal(run.status, 1, run.stderr);
     assert.match(run.stderr, /^@zcashlabs\/zcash\.js-native-voting-ios cannot be packed: packages\/react-native-voting-ios has no native-build\.json/m);
+    run = prepack(join(root, 'packages/react-native-voting-symbols'), 'packages/react-native-voting-symbols');
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /^@zcashlabs\/zcash\.js-native-voting-symbols cannot be packed: packages\/react-native-voting-symbols has no native-build\.json/m);
     // A git-URL or copied install, without the repository's scripts/: not checked, not broken.
     mkdirSync(join(work, 'a/b'), { recursive: true });
     run = prepack(join(work, 'a/b'), 'packages/react-native');

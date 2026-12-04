@@ -175,6 +175,29 @@ export function checkCompanionPackages(base = root) {
     assert.deepEqual(manifest.repository, { ...source[1].repository, directory: dir }, `${dir} repository`);
     assert.deepEqual(manifest.scripts, { ...source[1].scripts, prepack: `${source[1].scripts.prepack}${flags}` }, `${dir} prepack`);
   }
+  // Each variant's symbols package (#291): in lockstep, with packages/react-native's
+  // license and prepack launcher, and no dependency on or from anything.
+  const symbols = ['', '-voting'].map(variant => ({ dir: `packages/react-native${variant}-symbols`,
+    name: `@zcashlabs/zcash.js-native${variant}-symbols`, flags: ` --symbols${variant && ' --variant voting'}` }));
+  const [symbolsSource] = symbols.map(({ dir }) => read(dir));
+  for (const { dir, name, flags } of symbols) {
+    const manifest = read(dir);
+    assert.equal(manifest.name, name, `${dir} name`);
+    assert.equal(manifest.version, sdk.version, `${dir} version must match the SDK`);
+    assert.deepEqual(manifest.publishConfig, sdk.publishConfig, `${dir} publishConfig must match the SDK`);
+    assert.equal(manifest.license, source[1].license, `${dir} license must match packages/react-native`);
+    assert.deepEqual(manifest.repository, { ...source[1].repository, directory: dir }, `${dir} repository`);
+    assert.deepEqual(manifest.scripts, { prepack: `${source[1].scripts.prepack}${flags}` }, `${dir} prepack`);
+    for (const key of ['dependencies', 'peerDependencies', 'optionalDependencies', 'main', 'react-native']) {
+      assert.ok(!Object.hasOwn(manifest, key), `${dir} must not have ${key}: an app never installs it`);
+    }
+    assert.deepEqual(shared(manifest), shared(symbolsSource), `${dir}/package.json must match packages/react-native-symbols`);
+  }
+  for (const [dir, manifest] of [['.', sdk], ...natives.map(({ dir }) => [dir, read(dir)]), ['packages/voting', read('packages/voting')]]) {
+    for (const key of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
+      for (const { name } of symbols) assert.ok(!manifest[key]?.[name], `${dir} must not depend on ${name}`);
+    }
+  }
   return sdk.version;
 }
 
