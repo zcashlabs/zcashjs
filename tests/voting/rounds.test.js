@@ -202,3 +202,82 @@ test('deriveHotkey() keeps the wallet\'s codes, with fixed messages, from a fail
   await assert.rejects(voting.deriveHotkey(roundId, input), fixed('VOTING_FAILED', /acc-detail/));
   await voting.close();
 });
+
+// Every configured vote server is asked for the round; those that answer must agree on its proposals (#425).
+const SERVERS = ['https://a.invalid', 'https://b.invalid', 'https://c.invalid'];
+const PROPOSALS = [
+  { id: 1, title: 'Fund it?', options: [{ index: 0, label: 'Yes' }, { index: 1, label: 'No' }] },
+  { id: 2, title: 'Which?', options: [{ index: 0, label: 'A' }, { index: 1, label: 'B' }, { index: 2, label: 'C' }] },
+];
+const clone = value => JSON.parse(JSON.stringify(value));
+// A voting instance whose servers answer with `proposals[server]` (a server mapped to null fails).
+async function servers(proposals) {
+  const fetched = [];
+  const resolve = () => ok({ authenticated_rounds: [], vote_servers: SERVERS.map(url => ({ url })) });
+  const { voting, calls } = await scripted({
+    engineCalls: {
+      voting_config_resolve: resolve,
+      // The scripted engine returns the server's proposals as the bound round's: the response is the server's URL.
+      voting_round_trusted: args => {
+        const server = SERVERS.find(url => new TextDecoder().decode(args).includes(url));
+        return ok({ title: 'round', status: 1, proposals: proposals[server] });
+      },
+    },
+    body: url => {
+      fetched.push(url);
+      const server = SERVERS.find(base => url.startsWith(base));
+      if (url.includes('/round/') && server && proposals[server] === null) return undefined;
+      return encoder.encode(server ?? url).buffer;
+    },
+  });
+  return { voting, calls, fetched };
+}
+const choices = [{ proposalId: 1, option: 0 }];
+
+test('servers that agree on the proposals: the round binds, and a ballot is cast (#425)', async () => {
+  const { voting, calls, fetched } = await servers(Object.fromEntries(SERVERS.map(url => [url, clone(PROPOSALS)])));
+  assert.deepEqual((await voting.round(roundId)).proposals, PROPOSALS);
+  assert.deepEqual(fetched.filter(url => url.includes('/round/')).map(url => new URL(url).origin), SERVERS, 'every server is asked');
+  await voting.ballot(roundId, choices);
+  assert.ok(calls.includes('voting_ballot'));
+  assert.equal(calls.filter(name => name === 'voting_round_ensure').length, 1);
+});
+
+test('a server that does not answer is left out of the cross-check (#425)', async () => {
+  const { voting, calls } = await servers({ [SERVERS[0]]: null, [SERVERS[1]]: clone(PROPOSALS), [SERVERS[2]]: clone(PROPOSALS) });
+  assert.deepEqual((await voting.round(roundId)).proposals, PROPOSALS);
+  await voting.ballot(roundId, choices);
+  assert.ok(calls.includes('voting_ballot'));
+});
+
+for (const [what, change] of [
+  ['an option label', p => { p[0].options[0].label = 'No'; p[0].options[1].label = 'Yes'; }],
+  ['the option order', p => { p[0].options.reverse(); }],
+  ['the option count', p => { p[1].options.pop(); }],
+  ['the proposal order', p => { p.reverse(); }],
+  ['a proposal title', p => { p[1].title = 'Which one?'; }],
+  ['the proposal count', p => { p.push({ id: 3, title: 'More?', options: [{ index: 0, label: 'Yes' }] }); }],
+  ['an option description', p => { p[0].options[0].description = 'Spend it all'; }],
+]) {
+  test(`servers that disagree on ${what}: SERVERS_DISAGREE, and no ballot (#425)`, async () => {
+    const changed = clone(PROPOSALS);
+    change(changed);
+    // The dishonest server is the last one asked: the first answer alone would have looked fine.
+    const { voting, calls } = await servers({ [SERVERS[0]]: clone(PROPOSALS), [SERVERS[1]]: null, [SERVERS[2]]: changed });
+    const disagree = { code: 'SERVERS_DISAGREE', message: /proposals differently/ };
+    await assert.rejects(voting.round(roundId), disagree);
+    await assert.rejects(voting.ballot(roundId, choices), disagree);
+    await assert.rejects(voting.advance(roundId), disagree);
+    assert.ok(!calls.includes('voting_round_ensure') && !calls.includes('voting_ballot') && !calls.includes('voting_advance'), calls.join());
+    const error = await voting.round(roundId).catch(e => e);
+    assert.match(error.cause.message, /https:\/\/a\.invalid and https:\/\/c\.invalid/);
+    assert.doesNotMatch(error.message, /invalid/, 'the message names no server');
+  });
+}
+
+test('one vote server: nothing to cross-check (#425)', async () => {
+  const { voting, calls } = await scripted({ round: () => ({ status: 1, proposals: PROPOSALS }) });
+  assert.deepEqual((await voting.round(roundId)).proposals, PROPOSALS);
+  await voting.ballot(roundId, choices);
+  assert.ok(calls.includes('voting_ballot'));
+});
