@@ -759,6 +759,24 @@ test('the native packages declare the Node their build tooling needs and a podsp
     /s\.source\s*=\s*\{ :http => "https:\/\/registry\.npmjs\.org\/#\{package\["name"\]\}\/-\/#\{package\["name"\]\.split\("\/"\)\.last\}-#\{package\["version"\]\}\.tgz",\s*:flatten => true \}/);
 });
 
+test('the podspec passes `pod spec lint` outside an app\'s Podfile (#379)', () => {
+  const podspec = readFileSync(join(root, 'packages/react-native/ZakuraNative.podspec'), 'utf8');
+  // install_modules_dependencies is React Native's react_native_pods.rb, which only an
+  // app's Podfile loads: outside one the pod depends on React-Core instead.
+  assert.match(podspec, /^ {2}if respond_to\?\(:install_modules_dependencies, true\)\n {4}install_modules_dependencies\(s\)\n {2}else\n {4}s\.dependency "React-Core"\n {2}end\n/m);
+  assert.equal(podspec.match(/install_modules_dependencies\(/g).length, 1, 'install_modules_dependencies is called only when defined');
+  // CocoaPods warns of a summary over 140 characters, which fails the lint; the package's
+  // description, longer, is the pod's description.
+  const summary = podspec.match(/^\s*s\.summary\s*=\s*"(.*)"$/m)?.[1];
+  assert.ok(summary, 'no literal s.summary');
+  assert.match(podspec, /^\s*s\.description\s*=\s*package\["description"\]$/m);
+  for (const { name } of NATIVE_PACKAGES) {
+    const rendered = summary.replaceAll('#{package["name"]}', name);
+    assert.doesNotMatch(rendered, /#\{/, 'the summary interpolates only the package name');
+    assert.ok(rendered.length <= 140, `${name}: summary of ${rendered.length} characters`);
+  }
+});
+
 test('the iOS packages carry a privacy manifest for the required-reason APIs the library calls (#289)', () => {
   // What `plutil -convert json` makes of the committed manifest.
   assert.deepEqual(checkPrivacyManifest(join(root, 'packages/react-native')), {
