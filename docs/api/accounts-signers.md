@@ -22,7 +22,7 @@ Pass UTF-8 mnemonic bytes from your application's BIP39 input flow. The returned
 
 `fullScan` is explicit and can be expensive. A known `Birthday` checkpoint limits recovery work. `resolveBirthday` can resolve a height against a light client; the checkpoint must match the account's network and history.
 
-For a new account, first sync the wallet and check `targetReached`, then call `wallet.accounts.create({ mnemonic })`. Creation uses coherent local chain state and may fail with `SYNC_REQUIRED`. The SDK does not generate or back up the mnemonic for you.
+For a new account, either sync the wallet first or pass a birthday. Without a birthday, `wallet.accounts.create({ mnemonic })` takes the account's birthday from the wallet's last completed sync, so before the first sync (or when the sync did not reach its target) it fails with `SYNC_REQUIRED`: sync and check `targetReached` first. With a birthday, `wallet.accounts.create({ mnemonic, birthday })` works on a wallet that has never synced, the same way `accounts.import` does; resolve the birthday from a recent height with `resolveBirthday` (see [recover from a known scan height](#recover-from-a-known-scan-height)). `create` takes a checkpoint only, never `'fullScan'`: a new phrase has no history. Either way, `create` picks the next unused account index for the mnemonic. The SDK does not generate or back up the mnemonic for you.
 
 ## Create a new mnemonic account
 
@@ -78,6 +78,11 @@ project. Declare it in a global declaration file, for example `text-encoder.d.ts
 ```ts
 declare class TextEncoder { encode(input?: string): Uint8Array }
 ```
+
+To create the account without syncing first, pass a birthday instead (see below):
+`resolveBirthday({ light, firstScanHeight: (await light.getTip()).height })` makes a
+checkpoint at the current tip, and `wallet.accounts.create({ mnemonic, birthday })` then
+needs no sync. The wallet's first sync scans from that height.
 
 `confirmBackup` is an application callback returning a boolean after the user's
 backup decision. Never log the phrase or put it in analytics. The SDK takes UTF-8

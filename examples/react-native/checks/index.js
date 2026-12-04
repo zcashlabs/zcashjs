@@ -21,7 +21,15 @@ export async function checks(zcash, directory, log) {
   check(found.address === fixture.address, 'native address derivation');
   log('Viewing keys and addresses: ok');
 
-  const memory = await zcash.createWalletClient('http://127.0.0.1:1', { network: 'testnet', storage: { kind: 'memory' } });
+  // Every React Native wallet names its Sapling parameter files (downloadProvingParameters
+  // fetches them); these checks never prove, so the files need not exist.
+  const proving = zcash.nativeProving({ directory: `${directory}/zcash-params` });
+  check(proving.assets.length === 2, 'native proving options');
+  await rejects(zcash.createWalletClient('http://127.0.0.1:1', { network: 'testnet', storage: { kind: 'memory' } }),
+    'INVALID_ARGUMENT');
+  log('Proving parameter options: ok');
+
+  const memory = await zcash.createWalletClient('http://127.0.0.1:1', { network: 'testnet', storage: { kind: 'memory' }, proving });
   try {
     check((await memory.accounts.list()).length === 0, 'empty memory wallet');
     await rejects(memory.propose({ accountId: 'x', to: 'x', amount: 1n }), 'SYNC_REQUIRED');
@@ -31,7 +39,7 @@ export async function checks(zcash, directory, log) {
   const path = `${directory}/zcash-example-wallet-${Date.now()}`;
   const key = new Uint8Array(32).fill(7);
   const open = encryptionKey => zcash.createWalletClient('http://127.0.0.1:1', {
-    network: definition, storage: { kind: 'native-filesystem', path, ...(encryptionKey ? { encryptionKey } : {}) },
+    network: definition, storage: { kind: 'native-filesystem', path, ...(encryptionKey ? { encryptionKey } : {}) }, proving,
   });
   const first = await open(key);
   let imported;
@@ -46,8 +54,4 @@ export async function checks(zcash, directory, log) {
     check(accounts.length === 1 && accounts[0].id === imported.id, 'account persisted across encrypted reopen');
   } finally { await reopened.close(); }
   log('Encrypted durable wallet and reopen: ok');
-
-  const proving = zcash.nativeProving({ directory: `${directory}/zcash-params` });
-  check(proving.assets.length === 2, 'native proving options');
-  log('Proving parameter options: ok');
 }

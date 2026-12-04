@@ -86,7 +86,8 @@ __pycache__/
 /packages/voting/licenses/
 
 # The native packages other than @zcashlabs/zcash.js-native (its -android and -ios builds,
-# and the voting build's three) are assembled from packages/react-native by
+# and the voting build's three) are assembled from packages/react-native, and each
+# variant's -symbols package from the build-mobile outputs, by
 # scripts/build-react-native-package.js: only their package.json is committed.
 /packages/react-native-*/*
 !/packages/react-native-*/package.json

@@ -6,8 +6,11 @@ and 1244): eligibility at a snapshot, delegation, ballots and the round driver. 
 runs inside the wallet's own engine and uses the wallet database that engine already owns.
 Delegation is signed by the wallet's key authority, so no spending key leaves the engine.
 
-The engine opens no connections. The package makes every request the engine needs (vote
-chain, helpers, vote-tree sync, PIR) with `fetch`, on the JavaScript thread.
+On React Native the engine performs the requests the round driver needs (vote chain,
+helpers, vote-tree sync, PIR), and the package's own config, round and round-list
+fetches, itself, off the JavaScript thread. On Node and in browsers,
+and on React Native when you pass your own `fetch`, the package performs them with
+`fetch`, passing request and response bodies as bytes.
 
 The package is an experimental prerelease. The full package README is in the
 [repository](https://github.com/zcashlabs/zcashjs/blob/main/packages/voting/README.md).
@@ -49,7 +52,7 @@ SHA-256 and the `bindings/` revision it was built from.
 ```ts
 import { createWalletClient } from '@zcashlabs/zcash.js';
 import { createEngine } from '@zcashlabs/zcash.js-voting/engine';
-import { createVoting } from '@zcashlabs/zcash.js-voting';
+import { createVoting, isVotingError } from '@zcashlabs/zcash.js-voting';
 
 export async function openOnNode(endpoint: string, key: Uint8Array, config: string) {
   const engine = await createEngine({
@@ -138,12 +141,13 @@ one; wallet and voting databases are intact and reopen.
 - `RUNTIME_UNAVAILABLE`: no cross-origin isolation in a browser, a worker script that did
   not load (an unbundled engine), a `wasm` that is a WebAssembly module but not the
   voting engine, or an engine with another ABI version.
-- `ASSET_UNAVAILABLE` (browsers): fetching `wasm` failed or returned an HTTP error; the message
-  names the URL and status.
+- `ASSET_UNAVAILABLE`: reading `wasm` failed (Node), or fetching it failed or returned an
+  HTTP error (browsers; the status is `error.status`).
 - `STORAGE_ERROR`: the OPFS directory could not be opened.
 - `WORKER_CRASHED`: an engine thread crashed during startup.
 
-A `wasm` that is not WebAssembly at all rejects with the platform's `CompileError`.
+A `wasm` that is not WebAssembly at all rejects with `RUNTIME_UNAVAILABLE`, with the
+platform's `CompileError` as `cause`.
 
 `engine.start()` always returns a promise; on a closed or crashed engine it rejects with
 `CLOSED` or `WORKER_CRASHED`.
@@ -172,7 +176,7 @@ To build `-native-voting` from source, see [Build from source](building-locally.
 
 ```ts
 import type { WalletClient } from '@zcashlabs/zcash.js';
-import { createVoting } from '@zcashlabs/zcash.js-voting';
+import { createVoting, isVotingError } from '@zcashlabs/zcash.js-voting';
 
 export async function openVoting(wallet: WalletClient) {
   return createVoting(wallet, {
@@ -206,8 +210,11 @@ export async function openVoting(wallet: WalletClient) {
 - `network` must be the wallet's network: a wallet on another network (a custom wallet
   network is never `mainnet`) rejects with `NETWORK_MISMATCH`.
 - `walletId` scopes this wallet's voting state within the database.
-- `fetch` replaces the global `fetch` for every request. `signal` cancels only
-  `createVoting`'s own config fetches; later calls take their own signal.
+- `fetch` replaces the global `fetch` for every request. On React Native the engine's own
+  HTTP client performs every request (configs, rounds, the round list and the round
+  driver's) unless you pass `fetch`; passing it sends them all through it, the driver's on
+  the JavaScript thread. `signal` cancels only `createVoting`'s own config fetches; later
+  calls take their own signal.
 - `maxConcurrentRequests` (1 to 256, default 16) is how many of the round driver's
   requests `advance` performs at once. See [The round driver](#the-round-driver).
 
@@ -230,10 +237,15 @@ Every config, round and PIR request also has a fixed 30-second timeout, and fail
 
 A round entry in the config that does not decode, or that no trusted key signed, is left
 out of `rounds()`. `voting.skippedRounds()` lists it as
-`{ roundId, reason: 'malformed' | 'unauthenticated', detail? }`, and the other rounds stay
-usable. A static or dynamic config that fails to decode or validate, including one that
-lists no dynamic config URLs or no vote servers, rejects `createVoting` with
-`CONFIG_INVALID` (the message says why). One advertising versions this build does not
+`{ roundId, reason: 'malformed' | 'unauthenticated', detail }`, and the other rounds stay
+usable. `detail` says why, as far as the entry shows: for an unauthenticated round, a
+legacy `auth_version` (only version 2, which binds the round to the PIR layout, is
+accepted), signatures only by keys the static config does not trust, or no signature that
+verifies. Valar's staging config skips 246 of its 549 rounds this way: 245 legacy
+`auth_version` 1 entries and the malformed round of #160. A static or dynamic config that
+fails to decode or validate, including one that lists no dynamic config URLs or no vote
+servers, rejects `createVoting` with
+`CONFIG_INVALID` (`error.cause` says why). One advertising versions this build does not
 support rejects with `PROTOCOL_MISMATCH`.
 
 `createVoting` tries the dynamic config mirrors in order and uses the first that fetches
@@ -249,7 +261,7 @@ import type { Voting } from '@zcashlabs/zcash.js-voting';
 
 /** The first round still open for ballots: ACTIVE, with its end in the future. */
 export async function openRound(voting: Voting) {
-  const [open] = await voting.openRounds();      // one request; each round bound to the signed config
+  const [open] = await voting.openRounds();      // the vote server's overview; each round bound to the signed config
   return open;                                   // { roundId, round } or undefined
 }
 
@@ -264,12 +276,16 @@ export async function vote(voting: Voting, hotkeySecret: Uint8Array) {
 }
 ```
 
-`openRounds()` makes one request, for the vote chain's round list
-(`/shielded-vote/v1/rounds`), keeps the rounds that are `ACTIVE` with `voteEndTime` still
-ahead, and binds each to the signed config as `round()` does: rounds the config does not
-authenticate are left out. It writes nothing to the voting database. `nowSeconds` replaces
-the clock for tests. The list holds every round the chain has had (several megabytes on
-staging), so call it when the app needs the list, not in a loop.
+`openRounds()` makes one request, for the vote server's overview of the rounds not yet
+finalized (`/shielded-vote/v1/rounds/overview`), keeps the rounds that are `ACTIVE` with
+`voteEndTime` still ahead, and binds each to the signed config as `round()` does: rounds the
+config does not authenticate, and entries that do not decode, are left out without failing
+the others. It writes nothing to the voting database. `nowSeconds` replaces the clock for
+tests. A server without the overview gets one request for its full round list
+(`/shielded-vote/v1/rounds`), which holds every round the chain has had: 7.5 MB, 1,679
+rounds on staging. Neither takes a status filter or pages, and the servers send no `ETag`
+or `Last-Modified`, so the list is reused for 60 seconds; `openRounds({ fresh: true })`
+fetches it again and `refresh()` drops it.
 
 `round(roundId)` fetches one round's metadata, binds it, and registers the round in the
 voting database; the other calls on that round use what it fetched. Authenticating the
@@ -298,9 +314,21 @@ hotkey made on a rerun (after an app restart, say) loses the round's vote.
   the operating system's credential store on desktops.
   Delete it once the round has ended and `advance` reports `no_work_left` or
   `round_closed`.
+- **Never take a missing hotkey for a new round.** A read that finds nothing is not proof
+  that nothing was stored. On Android, expo-secure-store resolves `null` for an item it
+  can no longer decrypt (`readJSONEncodedItem` in `SecureStoreModule.kt`, versions 14.2
+  and 58.0): its Keystore key is gone or was replaced (the item is deleted then), or it
+  was permanently invalidated. Every item of one keychain service shares that key, so
+  they are all lost at once. Before making a hotkey for a round, ask the engine whether
+  the round is already bound to one: `advance(roundId)` without `hotkeySecret` drives only
+  the work that needs no hotkey, and its report's `plan.hotkey_bound` is `true` once a
+  delegation has gone past being prepared, or a vote or share exists. A bound round's
+  hotkey is lost: report that to the voter, and never make another for the round, since
+  the weight stays delegated to the lost one. Keep the round's other state; a share pass
+  (`trackShares`) needs no hotkey.
 
 ```ts
-import type { Voting } from '@zcashlabs/zcash.js-voting';
+import type { RoundReport, Voting } from '@zcashlabs/zcash.js-voting';
 
 /** The app's secure storage (expo-secure-store on React Native, the OS keychain on Node). */
 export interface SecretStore {
@@ -312,7 +340,19 @@ const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padSt
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16));
 const loading = new Map<string, Promise<Uint8Array>>();
 
-/** The wallet's hotkey for the round: the stored one, or a new one, stored before it is returned. */
+/**
+ * Whether the round already holds delegation, vote or share state for a hotkey. A run without
+ * one drives only what needs none; a finalized round is not driven (no plan) and takes nothing more.
+ */
+export async function hotkeyBound(voting: Voting, roundId: string) {
+  const { quiescence, plan } = await voting.advance(roundId) as RoundReport & { plan?: { hotkey_bound: boolean } };
+  return plan ? plan.hotkey_bound : quiescence.kind !== 'round_closed';
+}
+
+/**
+ * The wallet's hotkey for the round: the stored one, or a new one, stored before it is returned.
+ * Rejects with code `HOTKEY_LOST` when nothing is stored but the round is bound to a hotkey.
+ */
 export function hotkeyFor(voting: Voting, store: SecretStore, walletId: string, roundId: string) {
   const key = `voting-hotkey.${walletId}.${roundId}`;
   let hotkey = loading.get(key);           // two callers at once must not make two hotkeys
@@ -320,6 +360,10 @@ export function hotkeyFor(voting: Voting, store: SecretStore, walletId: string, 
     hotkey = (async () => {
       const stored = await store.get(key);
       if (stored) return fromHex(stored);
+      // null: never stored, or (Android) stored but no longer readable. Only the engine can tell.
+      if (await hotkeyBound(voting, roundId)) {
+        throw Object.assign(Error('The hotkey for this round is lost: its vote cannot be completed'), { code: 'HOTKEY_LOST' });
+      }
       const { secret } = await voting.generateHotkey();
       await store.set(key, toHex(secret)); // persisted before any call can use it
       return secret;
@@ -344,15 +388,16 @@ instead) or a round that no longer takes ballots.
 
 Delegating the account's notes needs the account's ID, a signer token from its mnemonic,
 and the tree state at the round's snapshot height. The wallet must be synced at least to
-that height first: `eligibility` and `setupBundles` fail with `VOTING_FAILED` ("wallet is
-not synced to voting snapshot height") otherwise.
+that height first: `eligibility`, `setupBundles` and delegation fail with `SYNC_REQUIRED`
+otherwise. `wallet.sync({ target })` does that. If another sync pass is running, such as a
+`watchSync` pass, it waits for that pass to finish and then runs its own.
 
 ```ts
 import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
 import type { Round, Voting } from '@zcashlabs/zcash.js-voting';
 
 export async function delegate(wallet: WalletClient, light: LightClient, voting: Voting,
-  roundId: string, round: Round, hotkeySecret: Uint8Array, mnemonic: string) {
+  roundId: string, round: Round, hotkeySecret: Uint8Array, mnemonic: Uint8Array) {
   const [account] = await wallet.accounts.list();
   if (!account) throw Error('The wallet has no account');
   const accountId = account.id;                                  // the wallet's account UUID
@@ -361,7 +406,8 @@ export async function delegate(wallet: WalletClient, light: LightClient, voting:
   await wallet.sync({ target: state.point });                    // scan at least to the snapshot
   const treeState = state.encoded;                               // TreeState protobuf bytes
 
-  const signerToken = await voting.signer(accountId, mnemonic);
+  let signerToken: number;
+  try { signerToken = await voting.signer(accountId, mnemonic); } finally { mnemonic.fill(0); }
   const eligibility = await voting.eligibility(roundId, { accountId, treeState });
   if (!eligibility.eligible) return undefined;                   // no eligible notes at the snapshot
   await voting.setupBundles(roundId, { accountId, treeState }); // the account's notes at the snapshot, in bundles
@@ -387,8 +433,9 @@ type fails with `INVALID_ARGUMENT` naming the field.
 `eligibility` resolves `{ eligible: false }` with zero counts for an account with no
 spendable notes at the snapshot, or whose notes do not reach the minimum voting weight;
 `setupBundles` rejects with `NOT_ELIGIBLE` for it. `signer(accountId, mnemonic, passphrase?)` takes the
-mnemonic and passphrase as strings or UTF-8 `Uint8Array`s, as `accounts.import` does;
-with bytes, clear them after the call.
+mnemonic and passphrase as UTF-8 `Uint8Array`s, like `accounts.import` and
+`restoreSigner`; clear them after the call, as the example does. It also accepts
+strings, but a string cannot be cleared, so pass bytes.
 
 `delegation.roundName` defaults to the round's title.
 
@@ -408,11 +455,18 @@ with the round's `status` and, in `unmet`, what the driver would otherwise have 
 for. A finalized or failed round is not driven at all.
 
 The driver runs on a thread of its own, not on the wallet's: `sync`, balances and sends
-go on while it proves. It reads the wallet through read-only connections. Its network
-requests go through your `fetch`, up to `maxConcurrentRequests` at once (default 16).
-Each request is answered as soon as it settles, before its own deadline. Lower the limit
-only if the network can't take that many parallel requests: the driver sends a vote's
-helper shares in parallel, and a share answered after its deadline is retried.
+go on while it proves. It reads the wallet through read-only connections. It makes up to
+`maxConcurrentRequests` network requests at once (default 16). Each request is answered
+as soon as it settles, before its own deadline. Lower the limit only if the network
+can't take that many parallel requests: the driver sends a vote's helper shares in
+parallel, and a share answered after its deadline is retried.
+
+On React Native the engine performs these requests itself, over HTTP/1.1 or HTTP/2 with
+Mozilla's root certificates, the same set the native gRPC transport uses. Their bodies
+(a PIR query is about 1.6 MB, a response up to 8 MiB) never reach the JavaScript thread,
+and `advance` wakes only when the driver reports progress or ends. With your own `fetch`,
+or on Node and in browsers, the package performs each request with `fetch`, and the
+bodies cross between the engine and JavaScript as bytes.
 
 The driver judges the round's phase by the system clock. `nowSeconds` (Unix seconds)
 replaces that clock for one run, for tests that drive a round through its phases; omit
@@ -426,28 +480,36 @@ import type { Voting } from '@zcashlabs/zcash.js-voting';
 export function advanceUntilStopped(voting: Voting, roundId: string, hotkeySecret: Uint8Array) {
   const controller = new AbortController();
   const run = voting.advance(roundId, { hotkeySecret, signal: controller.signal });
-  return { run, stop: () => controller.abort() }; // run rejects with ABORTED once the driver has stopped
+  return { run, stop: () => controller.abort() }; // run rejects with ABORTED at once
 }
 ```
 
-Stopping cancels the driver in the engine:
+Stopping cancels the driver in the engine, and `advance` rejects with `ABORTED` at once,
+even in the middle of a proof:
 
-- Requests in flight are aborted through their `fetch` signal, and the driver never
-  sends another.
+- Requests in flight are aborted (through their `fetch` signal, or by the engine on
+  React Native), and the driver never sends another.
 - The driver stops at its next checkpoint: between proofs, between steps, and in any
-  wait. A proof already running is not interrupted. It completes first, and its result
-  is kept for the next run.
-- So `advance` rejects within moments when the driver is between proofs or waiting on
-  the network. During a proof, it rejects when that proof ends. zcash_voting's own
-  timings on a desktop are up to about 8 s for a delegation proof and about 6.5 s for a
-  vote proof. A phone is likely several times slower.
+  wait. A proof already running can't be interrupted (`zcash_voting` has no way to stop
+  the prover). The engine lets it finish on its own thread and saves it, and the driver
+  stops after that. `advance` doesn't wait for this.
+- The next `advance()` on the same voting instance continues from that proof instead of
+  proving it again. If the proof is still running when that call starts, the call waits
+  for it to be saved first.
+- A proof the driver starts after the stop is discarded, not saved. (In a combined
+  delegation-and-vote step, a vote proof can start right after the delegation proof,
+  before the driver sees the stop.)
+- If the process ends before a proof is saved (the OS suspends or kills the app), that
+  proof is lost and the next run proves it again. Everything saved before it is safe.
 
-Closing the wallet while a run is in progress cancels the driver the same way, and
-`wallet.close()` waits for the driver to stop.
+Closing the wallet while a run is in progress cancels the driver the same way.
+`wallet.close()` waits for the driver to stop, including any proof in progress: the
+engine writes the encrypted voting database only while the wallet's keys are loaded.
 
 `voting.close()` stops every running `advance()`; those calls reject with `CLOSED`. It
-waits for every call in flight to end, so for a run that is proving, until the proof
-ends. Then it closes the voting database. Calls still
+waits for every call in flight to end (a stopped `advance()` ends at once), then closes
+the voting database. It doesn't wait for a proof in progress. The engine keeps the
+database open until that proof is saved, then closes it. Calls still
 waiting (on a round fetch, say) when it runs, and later calls, reject with `CLOSED`.
 Calling `close()` again returns the first call's promise. Closing the wallet closes its
 voting database too; `voting.close()` after that (or after the engine closed) still
@@ -605,17 +667,32 @@ resent. Make sure one runs in the last hours before the end.
 On React Native:
 
 - **Foreground.** Listen to `AppState`. On `active`, run the resume loop and start the
-  share timer for each round that needs it. On `background`, abort both: `advance()`
-  rejects with `ABORTED` once the driver has stopped, and the next resume continues
-  from the last saved step.
-- **Leaving the foreground mid-proof.** The OS suspends the app within seconds (iOS) or
-  may stop it later (Android). On iOS, `UIApplication.beginBackgroundTask` buys about 30
-  seconds to abort. That is not enough to finish a run, and maybe not enough for the
-  driver to stop: it stops once the proof in progress ends, which can take longer than
-  that on a slow phone (see [The round driver](#the-round-driver)). Durable state is safe
-  either way. On Android, a foreground service with a visible notification keeps the
-  process running while a long vote is proved, if the app wants voting to continue in
-  the background. Otherwise ask the voter to keep the app open until the vote is cast.
+  share timer for each round that needs it. On any other state, abort both, `inactive`
+  included: iOS reports `inactive` just before it moves the app to the background.
+  `advance()` rejects with `ABORTED` at once, and the next resume continues from the last
+  saved step.
+- **Don't start a proof on the way out.** The driver checks for a stop before each
+  proof, so aborting on `inactive` keeps it from starting a proof that the OS would cut
+  off. Don't call `advance()` (or `resume()`) unless `AppState.currentState` is
+  `active`, and not from a background task (see below).
+- **Leaving the foreground mid-proof.** Aborting doesn't wait for the proof in progress:
+  it finishes on the engine's own thread and is saved if the process keeps running long
+  enough. The OS suspends the app within seconds (iOS) or may stop it later (Android).
+  On iOS, `UIApplication.beginBackgroundTask` buys about 30 seconds, and
+  `UIApplication.backgroundTimeRemaining` says how much is left. Both need a small native
+  module; React Native doesn't expose them. If the app has one, start a background task
+  when it aborts, so the proof has time to finish. A stopped run reports no more
+  progress, so end the task after the time a proof takes on that device, or from the
+  task's expiration handler. If the proof doesn't finish, it is proved again on the next
+  resume. Durable state is safe either way.
+- **Gate long runs on time.** Before starting `advance()` where the app may not stay in
+  the foreground (a reminder notification that opens it, say), check that the time left
+  covers a proof on the device: a delegation proof per bundle, then a vote proof per
+  bundle and proposal ([Proof cost](#proof-cost); measure on the phones you support, since
+  phone timings aren't published here). Otherwise ask the voter to keep the app open
+  until the vote is cast. On Android, a foreground service with a visible notification
+  keeps the process running while a long vote is proved, if the app wants voting to
+  continue in the background.
 - **Shares while backgrounded.** Schedule a background task: `BGTaskScheduler`
   (`BGAppRefreshTask`) on iOS and `WorkManager` periodic work on Android, for example
   through Expo's `expo-background-task`. The system picks when it runs (on Android at
@@ -633,20 +710,29 @@ A voting module for a React Native app: secure storage for the hotkey and mnemon
 resuming rounds on start and foreground, progress, share passes, cancellation and
 errors. The UI calls `vote` from a ballot screen and shows `status`.
 
+It runs on the wallet that the [wallet module](react-native-wallet.md#wallet-module)
+(`MobileWallet`) opens, with its storage key and `proving`, and never opens the wallet
+itself: a second open of the same directory fails with `STORAGE_BUSY`. Through
+`MobileWallet.use()` it opens voting after each open of the wallet, and closes voting
+before each close, so voting stops when the app goes to the background and resumes when
+it returns.
+
 ```ts
-import { createLightClient, createWalletClient } from '@zcashlabs/zcash.js';
+import { createLightClient, isZcashError } from '@zcashlabs/zcash.js';
 import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
-import { createVoting } from '@zcashlabs/zcash.js-voting';
+import { createVoting, isVotingError } from '@zcashlabs/zcash.js-voting';
 import type { Choice, RoundEvent, RoundReport, Voting } from '@zcashlabs/zcash.js-voting';
 
-// In the app: `import * as SecureStore from 'expo-secure-store'` and `import { AppState } from 'react-native'`.
+// In the app: `import * as SecureStore from 'expo-secure-store'`.
 declare const SecureStore: {
   getItemAsync(key: string): Promise<string | null>;
   setItemAsync(key: string, value: string, options?: { keychainAccessible?: number }): Promise<void>;
   deleteItemAsync(key: string): Promise<void>;
   AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: number;
 };
-declare const AppState: { addEventListener(type: 'change', listener: (state: string) => void): { remove(): void } };
+// From the wallet module: `import type { MobileWallet, WalletUser } from './wallet'`.
+interface WalletUser { opened(wallet: WalletClient): void; closing(): Promise<void> }
+interface MobileWallet { use(user: WalletUser): () => void }
 
 const CONFIG = 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f';
 const WALLET_ID = 'main';
@@ -654,30 +740,52 @@ const WALLET_ID = 'main';
 const secure = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16));
+/** A run's report with the plan it read (absent for a finalized round, which is not driven). */
+type Planned = RoundReport & { plan?: { hotkey_bound: boolean } };
 
 export class VotingSession {
   private foreground = new AbortController();
   private hotkeys = new Map<string, Promise<Uint8Array>>();
-  private constructor(readonly wallet: WalletClient, readonly light: LightClient, readonly voting: Voting,
-    private readonly status: (text: string) => void) {}
-
-  /** Opens the wallet and voting, then resumes every round in progress while the app is in the foreground. */
-  static async open(endpoint: string, directory: string, storageKey: Uint8Array, status: (text: string) => void) {
-    const wallet = await createWalletClient(endpoint, {
-      network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: storageKey },
-    });
-    const light = await createLightClient(endpoint, { network: 'testnet' });
-    const voting = await createVoting(wallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID });
-    const session = new VotingSession(wallet, light, voting, status);
-    const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') void session.resume();
-      else session.foreground.abort(); // runs stop; the next resume continues from the last saved step
-    });
-    session.close = async () => { subscription.remove(); session.foreground.abort(); await voting.close(); await wallet.close(); };
-    void session.resume();
-    return session;
+  private open: { wallet: WalletClient; voting: Promise<Voting> } | null = null;
+  private readonly release: () => void;
+  private constructor(mobileWallet: MobileWallet, readonly light: LightClient,
+    private readonly status: (text: string) => void) {
+    this.release = mobileWallet.use({ opened: wallet => this.opened(wallet), closing: () => this.closing() });
   }
-  close = async () => {};
+
+  /** Voting on the wallet module's wallet: it follows the wallet's opens and closes. */
+  static async start(mobileWallet: MobileWallet, endpoint: string, status: (text: string) => void) {
+    return new VotingSession(mobileWallet, await createLightClient(endpoint, { network: 'testnet' }), status);
+  }
+
+  async close() {
+    this.release();
+    await this.closing();
+  }
+
+  /** After each open of the wallet (start, return to the foreground): opens voting and resumes every round. */
+  private opened(wallet: WalletClient) {
+    this.foreground = new AbortController();
+    const voting = createVoting(wallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID });
+    voting.catch(error => this.failed(null, error).catch(() => this.status('Voting could not open')));
+    this.open = { wallet, voting };
+    void this.resume();
+  }
+
+  /** Before each close of the wallet (background, stop): stops the runs, then closes voting. */
+  private async closing() {
+    const open = this.open;
+    this.open = null;
+    this.foreground.abort();               // advance() stops; the next resume continues from the last saved step
+    const voting = await open?.voting.catch(() => undefined);
+    await voting?.close();                 // waits for calls in flight, such as a proof
+  }
+
+  private async session() {
+    const open = this.open;
+    if (!open) throw Object.assign(Error('The wallet is closed'), { code: 'CLOSED' });
+    return { wallet: open.wallet, voting: await open.voting };
+  }
 
   /** The wallet's hotkey for the round: stored before first use, loaded on every later run. */
   private hotkey(roundId: string) {
@@ -687,7 +795,14 @@ export class VotingSession {
       hotkey = (async () => {
         const stored = await SecureStore.getItemAsync(key);
         if (stored) return fromHex(stored);
-        const { secret } = await this.voting.generateHotkey();
+        // null: never stored, or (Android) stored but no longer readable. A round already bound to a hotkey
+        // cannot use a new one: its weight stays delegated to the lost one.
+        const { voting } = await this.session();
+        const { quiescence, plan } = await voting.advance(roundId) as Planned; // no hotkey: drives only what needs none
+        if (plan ? plan.hotkey_bound : quiescence.kind !== 'round_closed') {
+          throw Object.assign(Error('The hotkey for this round is lost'), { code: 'HOTKEY_LOST' });
+        }
+        const { secret } = await voting.generateHotkey();
         await SecureStore.setItemAsync(key, toHex(secret), secure);
         return secret;
       })();
@@ -699,11 +814,33 @@ export class VotingSession {
 
   /** Rounds this wallet takes part in, kept so a restart can resume them. */
   private async rounds(): Promise<string[]> {
-    return JSON.parse(await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`) ?? '[]') as string[];
+    const stored = await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`);
+    if (stored !== null) return JSON.parse(stored) as string[];
+    // Never stored, or (Android) stored but no longer readable: rebuilt from the voting database, never
+    // started from [], which remember() would then store over the rounds still in progress.
+    const { voting } = await this.session();
+    const rounds: string[] = [];
+    for (const { roundId } of await voting.openRounds()) {
+      const { quiescence, plan } = await voting.advance(roundId) as Planned; // a ballot, bundles or more
+      if (plan?.hotkey_bound || quiescence.kind !== 'needs_ballot') rounds.push(roundId);
+    }
+    return rounds;
   }
-  private async remember(roundId: string, keep: boolean) {
-    const rounds = (await this.rounds()).filter(id => id !== roundId).concat(keep ? [roundId] : []);
-    await SecureStore.setItemAsync(`voting-rounds.${WALLET_ID}`, JSON.stringify(rounds), secure);
+  private saved: Promise<void> = Promise.resolve();
+  /** Adds or removes a round, one change at a time: concurrent changes would drop each other's. */
+  private remember(roundId: string, keep: boolean) {
+    const change = this.saved.then(async () => {
+      const rounds = (await this.rounds()).filter(id => id !== roundId).concat(keep ? [roundId] : []);
+      await SecureStore.setItemAsync(`voting-rounds.${WALLET_ID}`, JSON.stringify(rounds), secure);
+    });
+    this.saved = change.catch(() => {});
+    return change;
+  }
+  /** Forgets a round that is over for this wallet, with its hotkey. */
+  private async forget(roundId: string) {
+    await this.remember(roundId, false);
+    this.hotkeys.delete(`voting-hotkey.${WALLET_ID}.${roundId}`);
+    await SecureStore.deleteItemAsync(`voting-hotkey.${WALLET_ID}.${roundId}`);
   }
 
   private progress = (event: RoundEvent) => {
@@ -717,36 +854,44 @@ export class VotingSession {
   async vote(roundId: string, choices: readonly Choice[], loadMnemonic: () => Promise<Uint8Array>) {
     const signal = this.foreground.signal;
     try {
-      const round = await this.voting.round(roundId, { signal });
+      const { wallet, voting } = await this.session();
+      const round = await voting.round(roundId, { signal });
       const hotkeySecret = await this.hotkey(roundId);   // stored before anything uses it
       await this.remember(roundId, true);
-      await this.voting.ballot(roundId, choices, { signal });
-      const [account] = await this.wallet.accounts.list();
+      await voting.ballot(roundId, choices, { signal });
+      const [account] = await wallet.accounts.list();
       if (!account) throw Error('The wallet has no account');
       const state = await this.light.getTreeState({ height: round.roundParams.snapshot_height, signal });
-      await this.wallet.sync({ target: state.point });
+      // Waits for a running watchSync pass, then scans to the snapshot in a pass of its own.
+      const synced = await wallet.sync({ target: state.point, signal });
+      if (!synced.targetReached) return this.status('Sync stopped: open the ballot again');
       const input = { accountId: account.id, treeState: state.encoded, signal };
-      if (!(await this.voting.eligibility(roundId, input)).eligible) return this.status('Not eligible in this round');
-      await this.voting.setupBundles(roundId, input);
+      if (!(await voting.eligibility(roundId, input)).eligible) {
+        await this.forget(roundId);                         // nothing was delegated: never resumed
+        return this.status('Not eligible in this round');
+      }
+      await voting.setupBundles(roundId, input);
       const mnemonic = await loadMnemonic();                // signer() needs it after every app start
       let signerToken: number;
-      try { signerToken = await this.voting.signer(account.id, mnemonic); } finally { mnemonic.fill(0); }
-      const report = await this.voting.advance(roundId, { hotkeySecret, signal, onProgress: this.progress,
+      try { signerToken = await voting.signer(account.id, mnemonic); } finally { mnemonic.fill(0); }
+      const report = await voting.advance(roundId, { hotkeySecret, signal, onProgress: this.progress,
         delegation: { accountId: account.id, signerToken, treeState: state.encoded } });
       await this.after(roundId, report);
-    } catch (error) { this.failed(error); }
+    } catch (error) { await this.failed(roundId, error); }
   }
 
   /** On start and on every return to the foreground: drive each round until it needs the voter. */
-  async resume() {
-    this.foreground = new AbortController();
+  private async resume() {
     const signal = this.foreground.signal;
-    for (const roundId of await this.rounds()) {
+    let rounds: string[];
+    try { rounds = await this.rounds(); } catch (error) { return this.failed(null, error); } // a rebuild needs voting
+    for (const roundId of rounds) {
       try {
-        const report = await this.voting.advance(roundId, { hotkeySecret: await this.hotkey(roundId), signal,
+        const { voting } = await this.session();
+        const report = await voting.advance(roundId, { hotkeySecret: await this.hotkey(roundId), signal,
           onProgress: this.progress });
         await this.after(roundId, report);
-      } catch (error) { this.failed(error); }
+      } catch (error) { await this.failed(roundId, error); }
     }
   }
 
@@ -754,8 +899,7 @@ export class VotingSession {
     switch (report.quiescence.kind) {
       case 'background_share_work_only': this.trackShares(roundId); return this.status('Vote cast');
       case 'no_work_left': case 'round_closed':
-        await this.remember(roundId, false);
-        await SecureStore.deleteItemAsync(`voting-hotkey.${WALLET_ID}.${roundId}`);
+        await this.forget(roundId);
         return this.status('Done');
       case 'needs_ballot': case 'needs_bundle_setup': case 'needs_delegation_signatures':
         return this.status('Open the ballot to finish voting');
@@ -769,43 +913,109 @@ export class VotingSession {
     const signal = this.foreground.signal;
     const pass = async () => {
       let delay: number | null = 60;
-      try { delay = (await this.voting.trackShares(roundId, { signal })).next_delay_seconds; } catch { /* retry in a minute */ }
+      try {
+        delay = (await (await this.session()).voting.trackShares(roundId, { signal })).next_delay_seconds;
+      } catch { /* retry in a minute; a close aborts the signal */ }
       if (delay !== null && !signal.aborted) setTimeout(() => void pass(), delay * 1000);
     };
     void pass();
   }
 
-  private failed(error: unknown) {
-    const code = (error as { code?: string }).code;
-    if (code === 'ABORTED' || code === 'CLOSED') return;          // left the foreground, or closing
-    if (code === 'NOT_ELIGIBLE') return this.status('Not eligible in this round');
-    if (code === 'TRANSPORT_ERROR') return this.status('Offline: will retry');
-    this.status(`Voting failed: ${(error as Error).message}`);
+  /** roundId is null when opening voting failed. */
+  private async failed(roundId: string | null, error: unknown) {
+    const code = (error as { code?: unknown }).code;
+    // Left the foreground, or closing: from the wallet, voting, or session() once the wallet closed.
+    if (code === 'ABORTED' || code === 'CLOSED') return;
+    if (isZcashError(error)) return this.status(`Wallet error (${error.code})`);   // sync, tree state
+    if (code === 'HOTKEY_LOST') {                                 // the session's own, from hotkey()
+      return this.status('This round\'s voting key is lost from secure storage: the vote cannot be completed');
+    }
+    if (!isVotingError(error)) throw error;                       // the app's own error, for its caller
+    if (error.code === 'NOT_ELIGIBLE') {                          // from setupBundles: nothing was delegated
+      if (roundId !== null) await this.forget(roundId).catch(() => {});
+      return this.status('Not eligible in this round');
+    }
+    if (error.code === 'TRANSPORT_ERROR') return this.status('Offline: will retry');
+    this.status(`Voting failed (${error.code})`);
+  }
+}
+
+/** The mnemonic as UTF-8 bytes, for vote(), which clears them after signer(). */
+export async function loadMnemonic(): Promise<Uint8Array> {
+  // expo-secure-store returns a string, which cannot be cleared: keep it to this call.
+  const words = await SecureStore.getItemAsync('mnemonic');
+  if (words === null) throw Error('No mnemonic is stored');
+  return new TextEncoder().encode(words);
+}
+```
+
+Start it once the wallet module exists: `await VotingSession.start(mobileWallet, ENDPOINT, setStatus)`.
+
+`SecureStore.getItemAsync` resolving `null` is not proof that an item was never written
+(see [The hotkey](#the-hotkey)), so the session treats it as unknown for both of its items.
+A missing hotkey for a round the engine has already bound to one fails with the session's own
+`HOTKEY_LOST`, never a new hotkey; `failed` checks for it before `isVotingError`, since it is
+not a `VotingError`. `failed` ignores `ABORTED` and `CLOSED` first, from whichever side: the
+wallet module closing the wallet ends the runs that way, as does `session()` between a
+close and the next open. A missing rounds list is rebuilt from the voting
+database: every open round holding a ballot or more. Rounds past `voteEndTime` are left
+out, since `openRounds()` lists only rounds still taking ballots; the app can no longer act
+on those anyway. Each rebuild runs `advance` once per open round, without a hotkey.
+
+`loadMnemonic` stands for the app's own: it reads the mnemonic from secure storage as
+UTF-8 bytes, after asking the voter to unlock it, and refuses a missing one rather than
+passing an empty mnemonic. The session clears the bytes after `signer()`.
+
+`wallet.sync({ target })` scans to the round's snapshot. While `watchSync` (the wallet
+module's) has a pass running, the targeted sync waits for that pass to finish and then runs
+its own; it does not fail with `STORAGE_BUSY`. Its `signal`, or the wallet closing, ends the
+wait with `ABORTED`.
+
+In a background task (see [Delayed share work](#delayed-share-work)), skip the pass while
+the app has the wallet open (`mobileWallet.current !== null`). Otherwise open the wallet as
+the wallet module's [background task](react-native-wallet.md#background-tasks) does, with
+the storage key and `proving`, then open voting on it, call `trackShares` for each stored
+round, and close voting, then the wallet.
+
+## Errors
+
+Every failure from `@zcashlabs/zcash.js-voting` and its engines is a `VotingError`: an
+`Error` with `name` `'VotingError'` and a `code`. The package exports the type, and the
+codes in the table below as the `VotingErrorCode` union for an exhaustive `switch`. Test
+for one with `isVotingError`, as `isZcashError` does for the SDK's errors (an SDK `ZcashError` is not a `VotingError`, and the
+reverse). Like the SDK's, the message is fixed package text: it never contains a URL, a
+path, server or engine text, or a secret, so it can go to telemetry. Text from elsewhere,
+such as the platform's `fetch` error (which may name the URL) or the engine's own message,
+is in `error.cause`, for diagnostics only: keep it out of telemetry. Branch on `code`;
+message wording is not a stable API.
+
+```ts
+import { isVotingError } from '@zcashlabs/zcash.js-voting';
+
+export async function attemptVoting<T>(work: () => Promise<T>) {
+  try {
+    return { ok: true as const, value: await work() };
+  } catch (error) {
+    if (!isVotingError(error)) throw error;
+    return { ok: false as const, code: error.code, engineCode: error.engineCode };
   }
 }
 ```
 
-`loadMnemonic` is the app's own: it reads the mnemonic from secure storage as UTF-8
-bytes, for example `new TextEncoder().encode(await SecureStore.getItemAsync('mnemonic') ?? '')`
-after asking the voter to unlock it; the session clears the bytes after `signer()`. In a background task (see
-[Delayed share work](#delayed-share-work)), open the wallet and voting the same way, call
-`trackShares` for each stored round, and close both.
-
-## Errors
-
-Failures are `Error`s with a `code`:
 
 | Code | Meaning |
 | --- | --- |
 | `INVALID_ARGUMENT` | A bad option or input; the message names the field. |
-| `TRANSPORT_ERROR` | A request failed, was redirected, returned an HTTP error or had no full response within 30 seconds; the message names the URL, with the original error as `cause`. Also the result when every dynamic config mirror fails to fetch. |
-| `CONFIG_INVALID` | A static or dynamic config fails to decode or validate (an empty mirror or vote-server list included), or the static checksum does not match. The message carries the detail. |
+| `TRANSPORT_ERROR` | A request failed, was redirected, returned an HTTP error (its status is `error.status`) or had no full response within 30 seconds. The original error is the `cause`. Also the result when every dynamic config mirror fails to fetch. |
+| `CONFIG_INVALID` | A static or dynamic config fails to decode or validate (an empty mirror or vote-server list included), or the static checksum does not match. The engine's detail is in `error.cause`. |
 | `PROTOCOL_MISMATCH` | A config version this build does not support, or a malformed engine result. From `resolveAnchor`: a PIR fleet that does not serve Ironwood, serves a malformed snapshot, an unsupported dataset version or no valid layout, or a tree state for another height. |
 | `NETWORK_MISMATCH` | `options.network` is not the wallet's network; or, from `resolveAnchor`, the PIR fleet serves another network. |
 | `RUNTIME_UNAVAILABLE` | The wallet does not run on a voting engine, the engine was built without voting, or `options.engine` is missing on Node or in a browser. From `createEngine`: no cross-origin isolation, an unbundled worker, a module that is not the voting engine, or an ABI mismatch. |
-| `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error; the message names the URL and status. |
+| `ASSET_UNAVAILABLE` | From `createEngine`: reading `wasm` failed (Node), or fetching it failed or returned an HTTP error (browsers; the status is `error.status`). |
 | `ABORTED` | A `signal` aborted the call. |
 | `CLOSED` | Voting, the wallet or the engine was closed, including a call that reached the voting database after its wallet closed it. |
+| `SYNC_REQUIRED` | From `eligibility`, `setupBundles` and delegation: the wallet is not scanned to the round's snapshot height. Sync it to the snapshot (`wallet.sync({ target })`, as in the delegation example), then call again. |
+| `RETRY_LATER` | Retryable: the voting database is busy (SQLite busy or locked past its timeout), a bundle is locked by another run, or a PIR server is briefly unavailable. Nothing was lost; call again later. |
 | `NOT_ELIGIBLE` | From `setupBundles`: the account has no spendable notes at the snapshot, or not enough to reach the minimum voting weight. (`eligibility` resolves `{ eligible: false }` instead.) |
 | `STORAGE_ERROR` | The voting database is encrypted with another key than the wallet's. From `createEngine` in a browser: the OPFS directory could not be opened. |
 | `STORAGE_BUSY` | The voting database is open in another owner (another engine or process). |
@@ -813,14 +1023,15 @@ Failures are `Error`s with a `code`:
 | `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked during the call. Later calls on that wallet's runtime fail with `DOMAIN_INVALID`; close voting and the wallet, then open both again. |
 | `DOMAIN_INVALID` | React Native: a call on a runtime that panicked earlier (see `RUNTIME_PANIC`). |
-| `VOTING_FAILED` | Any other engine failure, for example from the voting database or the round driver. The message is the engine's text. |
+| `VOTING_FAILED` | Any other engine failure, for example from the voting database or the round driver. The engine's text is in `error.cause`. |
 
 The codes are the same on every platform. An engine failure with a code of its own that
 is not in this table rejects with the documented code it means (or `VOTING_FAILED`), and
 keeps the engine's code as `error.engineCode`, for diagnostics only.
 
 `signer()` runs on the wallet's key authority, so it can also reject with the wallet's
-own codes (see [Errors and cleanup](errors-lifecycle.md)).
+own codes (see [Errors and cleanup](errors-lifecycle.md)), still as a `VotingError`.
+`resolveAnchor` passes on the light client's `ZcashError` when `light.getTreeState` fails.
 
 Known limitation: a wallet running on a different engine from `options.engine` is not
 detected.
@@ -853,8 +1064,8 @@ dry-run command and never broadcasts.
   independent of one server, compare what several vote servers report.
 - The hotkey secret is application-owned, like a mnemonic. It goes to the engine as bytes,
   and the package clears its own copies after each call; clear yours when done.
-- Requests carry no cookies or referrer. See [Network privacy](#network-privacy) for
-  what servers can still link.
+- Requests carry no cookies or referrer (on React Native, unless a `fetch` you pass adds
+  them). See [Network privacy](#network-privacy) for what servers can still link.
 
 ## Network privacy
 
@@ -864,10 +1075,23 @@ Voting protects what a ballot says, not who sends it:
   host, the vote servers (the round, the round list, chain submissions), the helpers that
   receive vote shares, and the PIR servers. Requests from one address at one time can be
   linked to each other, and to the wallet's lightwalletd traffic from that address.
-- Every request is sent with `credentials: 'omit'` and `referrerPolicy: 'no-referrer'`:
-  no cookies or HTTP authentication are sent or stored, so a cookie jar cannot link a
-  device's helper posts to each other or to its other traffic. A `fetch` you pass must
-  not add them back (on React Native, a client sharing the app's cookie store would).
+- On React Native, without a `fetch` of yours, the engine's own HTTP client performs
+  every request: configs, rounds, the round list and the round driver's. It has no
+  cookie store at all, sends no `Cookie`, `Referer` or `Origin` header, and never
+  follows a redirect, so no cookie can be linked to a device's helper posts.
+- Everywhere else, and with a `fetch` you pass, every request goes through `fetch` with
+  `credentials: 'omit'` and `referrerPolicy: 'no-referrer'`, and is refused once it was
+  redirected. In browsers and on Node that sends and stores no cookies or HTTP
+  authentication. A `fetch` you pass must not add them back. React Native's own `fetch`
+  does: it follows redirects whatever `redirect` says, and on iOS it attaches the app's
+  cookies from the shared cookie store to the redirected request (a 307 or 308 repeats a
+  POST body there too). The package refuses the response only after the request has gone.
+  So on React Native pass a `fetch` that follows no redirects and has no cookie store,
+  or none at all.
+- The staging dynamic config names a single PIR endpoint (`stage.pir.valargroup.org`),
+  so that one server sees every PIR query from every voter (the queries hide which
+  nullifiers are asked about, not who asks or when) and is a single point of failure for
+  delegation. Two vote servers are named.
 - The engine spreads helper shares over time on purpose; they are easier to link by
   timing when sent all at once or right after the vote is cast.
 - To hide the address, pass a `fetch` that goes through Tor or a proxy you trust, and do

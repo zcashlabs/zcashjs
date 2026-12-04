@@ -2,8 +2,9 @@
 // files in the package are exactly the ones its native-build.json lists, by name and
 // SHA-256, from one build of the committed bindings/ with every platform the package
 // ships, in the package's variant, and stripped, with iOS archives that export only the
-// C ABI and hold no LLVM bitcode, and Android libraries that carry a GNU build-id. Six
-// packages, all assembled from packages/react-native by
+// C ABI and hold no LLVM bitcode, Android libraries that carry a GNU build-id, export
+// only the C ABI and align their LOAD segments to 16 KB pages, and no file that names the
+// builder's directories (#390). Six packages, all assembled from packages/react-native by
 // scripts/build-react-native-package.js:
 //
 //   variant  both platforms                     Android only             iOS only
@@ -14,14 +15,19 @@
 // committed sources; the others commit only their package.json and must hold its files
 // unchanged.
 //
-//   node scripts/check-react-native-package.js [--variant voting] [--platform android|ios]
+// With --symbols it checks the variant's symbols package instead,
+// @zcashlabs/zcash.js-native[-voting]-symbols in packages/react-native[-voting]-symbols
+// (#291): the symbol files the same run took from the build-mobile outputs, by SHA-256,
+// each Android one with the GNU build-id of the library the native packages ship.
+//
+//   node scripts/check-react-native-package.js [--variant voting] [--platform android|ios | --symbols]
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { checkCompanionPackages, nativeSource } from './build-native-wallet.js';
+import { assertNoBuildPaths, checkCompanionPackages, nativeSource } from './build-native-wallet.js';
 
 const root = resolve(import.meta.dirname, '..');
 // Where each build-mobile output path lands in the package.
@@ -48,6 +54,18 @@ export function nativePackage(variant = 'wallet', platform = 'all') {
 }
 /** Every native package; the first, packages/react-native, holds the sources. */
 export const NATIVE_PACKAGES = VARIANTS.flatMap(variant => Object.keys(PLATFORM_SETS).map(platform => nativePackage(variant, platform)));
+
+/**
+ * The symbols package of a variant (#291): the symbol files of its native packages'
+ * libraries, for crash reporters. Never a dependency of an app or of another package.
+ */
+export function symbolsPackage(variant = 'wallet') {
+  assert.ok(VARIANTS.includes(variant), `unknown variant ${variant}: use ${VARIANTS.join(' or ')}`);
+  const suffix = `${variant === 'wallet' ? '' : `-${variant}`}-symbols`;
+  return { variant, dir: `packages/react-native${suffix}`, name: `@zcashlabs/zcash.js-native${suffix}`,
+    flags: ` --symbols${variant === 'wallet' ? '' : ` --variant ${variant}`}` };
+}
+export const SYMBOLS_PACKAGES = VARIANTS.map(symbolsPackage);
 
 const files = (dir, base = dir) => readdirSync(dir).flatMap(name => {
   const path = join(dir, name);
@@ -127,6 +145,78 @@ export function elfBuildId(path) {
   }
   return null;
 }
+
+/**
+ * The ELF reader of `elfDynamicExports` and `elfLoadAlignments`: the file's data and
+ * section headers, or undefined when it is not a 64-bit little-endian ELF file or its
+ * section headers are cut short.
+ */
+function elfFile(path) {
+  const data = readFileSync(path);
+  if (data.length < 64 || data.readUInt32BE(0) !== 0x7f454c46 || data[4] !== 2 || data[5] !== 1) return undefined;
+  const offset = Number(data.readBigUInt64LE(0x28)), size = data.readUInt16LE(0x3a), count = data.readUInt16LE(0x3c);
+  if (count && (size < 0x40 || offset + size * count > data.length)) return undefined; // Section headers cut short.
+  const section = index => {
+    const at = offset + index * size;
+    if (index >= count || at + 0x40 > data.length) return undefined;
+    return { type: data.readUInt32LE(at + 4), offset: Number(data.readBigUInt64LE(at + 0x18)),
+      size: Number(data.readBigUInt64LE(at + 0x20)), link: data.readUInt32LE(at + 0x28), entsize: Number(data.readBigUInt64LE(at + 0x38)) };
+  };
+  return { data, count, section };
+}
+
+/**
+ * The symbols an ELF shared library's dynamic symbol table defines with global, weak or
+ * unique binding: what `llvm-nm -D --defined-only` lists. Undefined when the file is not
+ * a 64-bit little-endian ELF file, or its .dynsym is malformed.
+ */
+export function elfDynamicExports(path) {
+  const elf = elfFile(path);
+  if (!elf) return undefined;
+  const { data, count, section } = elf;
+  const symbols = [];
+  for (let index = 0; index < count; index++) {
+    const table = section(index);
+    if (table?.type !== 11 /* SHT_DYNSYM */) continue;
+    const strings = section(table.link), entry = table.entsize || 24;
+    if (!strings || table.offset + table.size > data.length || strings.offset + strings.size > data.length) return undefined;
+    for (let at = table.offset + entry; at + 24 <= table.offset + table.size; at += entry) {
+      const name = data.readUInt32LE(at), binding = data[at + 4] >> 4, shndx = data.readUInt16LE(at + 6);
+      if (shndx === 0 /* SHN_UNDEF */ || ![1, 2, 10].includes(binding) /* GLOBAL, WEAK, GNU_UNIQUE */) continue;
+      if (name >= strings.size) return undefined;
+      const start = strings.offset + name, end = data.indexOf(0, start);
+      symbols.push(data.toString('latin1', start, end < 0 || end > strings.offset + strings.size ? strings.offset + strings.size : end));
+    }
+  }
+  return symbols.sort();
+}
+
+/**
+ * The `p_align` of each LOAD segment of an ELF file, in program-header order: what
+ * `llvm-readelf -l` prints as Align. Undefined when the file is not a 64-bit
+ * little-endian ELF file or its program headers are cut short.
+ */
+export function elfLoadAlignments(path) {
+  const elf = elfFile(path);
+  if (!elf) return undefined;
+  const { data } = elf;
+  const offset = Number(data.readBigUInt64LE(0x20)), size = data.readUInt16LE(0x36), count = data.readUInt16LE(0x38);
+  const alignments = [];
+  for (let index = 0; index < count; index++) {
+    const at = offset + index * size;
+    if (at + 0x38 > data.length) return undefined;
+    if (data.readUInt32LE(at) === 1 /* PT_LOAD */) alignments.push(Number(data.readBigUInt64LE(at + 0x30)));
+  }
+  return alignments;
+}
+
+// What the Android libraries may export: the C ABI of include/zakura_native.h. The JSI
+// module calls only these, and the library has no JNI entry points. `cargo xtask
+// build-mobile` links them with a version script that hides the rest (#345).
+export const ANDROID_EXPORTS = /^zb_\w+$/;
+// The page size the Android libraries' LOAD segments must be aligned to: 16 KB, which
+// devices with 16 KB pages need (and Google Play requires of apps targeting Android 15+).
+export const ANDROID_PAGE_SIZE = 0x4000;
 
 // What the iOS archives may export: the C ABI of include/zakura_native.h (Mach-O names
 // carry a leading underscore). Anything else, such as rusqlite's bundled SQLite, would
@@ -241,6 +331,64 @@ function machoBitcode(object) {
   return false;
 }
 
+/**
+ * What a static archive of 64-bit Mach-O objects takes from outside it, in every
+ * architecture of a universal file: the undefined external symbols (what `nm -u` lists)
+ * and the Objective-C selectors its objects send (their __objc_methname strings).
+ * Undefined when the file is not such an archive.
+ */
+export function machoArchiveImports(path) {
+  const archives = machoArchives(readFileSync(path));
+  if (!archives) return undefined;
+  const imports = new Set(), selectors = new Set();
+  for (const { data } of archives.flat()) {
+    const kind = machoKind(data);
+    if (kind === 'unsupported') return undefined;
+    if (kind !== 'macho') continue;
+    const found = machoUndefined(data);
+    if (!found) return undefined;
+    found.imports.forEach(symbol => imports.add(symbol));
+    found.selectors.forEach(selector => selectors.add(selector));
+  }
+  return { imports: [...imports].sort(), selectors: [...selectors].sort() };
+}
+
+// A 64-bit Mach-O object's undefined external symbols and __objc_methname strings.
+function machoUndefined(object) {
+  if (object.length < 32) return undefined;
+  const imports = [], selectors = [];
+  const name = offset => object.toString('latin1', offset, offset + 16).replace(/\0.*$/s, '');
+  for (let index = 0, command = 32, count = object.readUInt32LE(16); index < count; index++) {
+    if (command + 8 > object.length) return undefined;
+    const type = object.readUInt32LE(command), size = object.readUInt32LE(command + 4);
+    if (size < 8) return undefined;
+    if (type === 0x2 /* LC_SYMTAB */) {
+      if (command + 24 > object.length) return undefined;
+      const [symoff, nsyms, stroff, strsize] = [8, 12, 16, 20].map(field => object.readUInt32LE(command + field));
+      if (symoff + nsyms * 16 > object.length || stroff + strsize > object.length) return undefined;
+      for (let symbol = 0; symbol < nsyms; symbol++) {
+        const entry = symoff + symbol * 16, flags = object[entry + 4];
+        // External (N_EXT), not a debug entry (N_STAB), undefined (N_UNDF) and not common.
+        if ((flags & 0xe0) || !(flags & 0x01) || (flags & 0x0e) || object.readBigUInt64LE(entry + 8) !== 0n) continue;
+        const start = stroff + object.readUInt32LE(entry), end = object.indexOf(0, start);
+        imports.push(object.toString('latin1', start, end < 0 || end > stroff + strsize ? stroff + strsize : end));
+      }
+    }
+    if (type === 0x19 /* LC_SEGMENT_64 */ && command + 72 <= object.length) {
+      for (let section = 0, sections = object.readUInt32LE(command + 64); section < sections; section++) {
+        const at = command + 72 + section * 80;
+        if (at + 80 > object.length) break;
+        if (name(at) !== '__objc_methname') continue;
+        const offset = object.readUInt32LE(at + 48), length = Number(object.readBigUInt64LE(at + 40));
+        if (offset + length > object.length) return undefined;
+        selectors.push(...object.toString('latin1', offset, offset + length).split('\0').filter(Boolean));
+      }
+    }
+    command += size;
+  }
+  return { imports, selectors };
+}
+
 function machoExports(object) {
   if (object.length < 32) return undefined;
   const symbols = [];
@@ -276,12 +424,72 @@ export const PRIVACY_REASONS = {
   NSPrivacyAccessedAPICategoryActiveKeyboards: ['3EC4.1', '54BD.1'],
   NSPrivacyAccessedAPICategoryUserDefaults: ['CA92.1', '1C8F.1', 'C56D.1', 'AC6B.1'],
 };
-// The categories the iOS library uses (#289), all through its bundled SQLite: stat, fstat
-// and lstat (FileTimestamp) on the wallet database and its journals, and statfs and
-// fstatfs (DiskSpace), which SQLite calls to read the database volume's file system type
-// and read-only flag before it writes there. Nothing else in the library or its
-// Objective-C++ glue calls a required-reason API.
-export const PRIVACY_CATEGORIES = ['NSPrivacyAccessedAPICategoryFileTimestamp', 'NSPrivacyAccessedAPICategoryDiskSpace'];
+// Apple's required-reason APIs, by category, as they appear in a binary: C functions (as
+// undefined symbols, `_stat`), Foundation constants and classes (undefined symbols), and
+// Objective-C selectors (in __objc_methname), from "Describing use of required reason API"
+// (https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api).
+// Swift's names reach the binary as these too: URLResourceKey.creationDateKey is
+// NSURLCreationDateKey, ProcessInfo.systemUptime the systemUptime selector, and
+// UserDefaults Foundation's Swift class (`$s10Foundation12UserDefaultsC`).
+export const REQUIRED_REASON_APIS = {
+  NSPrivacyAccessedAPICategoryFileTimestamp: {
+    functions: ['stat', 'fstat', 'fstatat', 'lstat', 'getattrlist', 'getattrlistbulk', 'fgetattrlist', 'getattrlistat'],
+    symbols: ['NSURLCreationDateKey', 'NSURLContentModificationDateKey', 'NSFileCreationDate', 'NSFileModificationDate'],
+    selectors: ['creationDate', 'modificationDate', 'fileModificationDate'],
+  },
+  NSPrivacyAccessedAPICategorySystemBootTime: { functions: ['mach_absolute_time'], selectors: ['systemUptime'] },
+  NSPrivacyAccessedAPICategoryDiskSpace: {
+    functions: ['statfs', 'statvfs', 'fstatfs', 'fstatvfs', 'getattrlist', 'fgetattrlist', 'getattrlistat'],
+    symbols: ['NSURLVolumeAvailableCapacityKey', 'NSURLVolumeAvailableCapacityForImportantUsageKey',
+      'NSURLVolumeAvailableCapacityForOpportunisticUsageKey', 'NSURLVolumeTotalCapacityKey', 'NSFileSystemFreeSize', 'NSFileSystemSize'],
+    selectors: ['volumeAvailableCapacity', 'volumeAvailableCapacityForImportantUsage', 'volumeAvailableCapacityForOpportunisticUsage',
+      'volumeTotalCapacity', 'systemFreeSize', 'systemSize'],
+  },
+  NSPrivacyAccessedAPICategoryActiveKeyboards: { selectors: ['activeInputModes'] },
+  NSPrivacyAccessedAPICategoryUserDefaults: { symbols: ['OBJC_CLASS_$_NSUserDefaults', '$s10Foundation12UserDefaultsC*'] },
+};
+
+/**
+ * The required-reason API categories a binary uses, from its undefined symbols (Mach-O
+ * names, with their leading underscore, as `nm -u` lists them) and its Objective-C
+ * selectors: each category with the APIs found, in a Map.
+ */
+export function requiredReasonCategories({ imports = [], selectors = [] }) {
+  const names = new Set(imports.map(symbol => symbol.replace(/^_/, '').replace(/\$(?:INODE64|DARWIN_EXTSN|UNIX2003|NOCANCEL)+$/, '')));
+  const methods = new Set(selectors);
+  const found = new Map();
+  for (const [category, { functions = [], symbols = [], selectors: messages = [] }] of Object.entries(REQUIRED_REASON_APIS)) {
+    const apis = [
+      ...functions.filter(name => names.has(name)).map(name => `${name}()`),
+      ...symbols.filter(symbol => symbol.endsWith('*') ? [...names].some(name => name.startsWith(symbol.slice(0, -1))) : names.has(symbol)),
+      ...messages.filter(selector => methods.has(selector)).map(selector => `-${selector}`),
+    ];
+    if (apis.length) found.set(category, apis);
+  }
+  return found;
+}
+
+/**
+ * The required-reason APIs the package's own Objective-C++ and C++ glue (what the podspec
+ * compiles into the app with the library) names: each category with the APIs and files,
+ * in a Map. A word match, so a comment naming an API counts too.
+ */
+export function glueRequiredReasonCategories(pkg) {
+  const found = new Map();
+  const sources = ['ios', 'cpp'].flatMap(dir => existsSync(join(pkg, dir)) ? files(join(pkg, dir), pkg) : [])
+    .filter(path => /\.(h|mm|m|cpp|c)$/.test(path)).sort();
+  for (const path of sources) {
+    const text = readFileSync(join(pkg, path), 'utf8');
+    for (const [category, { functions = [], symbols = [], selectors = [] }] of Object.entries(REQUIRED_REASON_APIS)) {
+      const words = [...symbols.map(symbol => symbol.replace(/^OBJC_CLASS_\$_/, '').replace(/^\$s10Foundation12(\w+?)C\*$/, '$1')), ...selectors];
+      const apis = [...functions.filter(name => new RegExp(`\\b${name}\\s*\\(`).test(text)).map(name => `${name}()`),
+        ...words.filter(word => new RegExp(`\\b${word}\\b`).test(text))];
+      if (apis.length) found.set(category, [...found.get(category) ?? [], ...apis.map(api => `${api} in ${path}`)]);
+    }
+  }
+  return found;
+}
+
 export const PRIVACY_MANIFEST = 'ios/PrivacyInfo.xcprivacy';
 
 /**
@@ -343,11 +551,12 @@ export function parsePlist(text) {
 
 /**
  * Checks an iOS package's privacy manifest (#289): a property list that declares no
- * tracking and no collected data, and a valid reason for each required-reason API
- * category the library uses (and only valid reasons), shipped by the podspec as a
- * resource bundle.
+ * tracking and no collected data, valid reasons only, and (given `categories`, a Map of
+ * category to the APIs found, from `requiredReasonCategories`) exactly the
+ * required-reason API categories the library uses, shipped by the podspec as a resource
+ * bundle.
  */
-export function checkPrivacyManifest(pkg, label = pkg) {
+export function checkPrivacyManifest(pkg, label = pkg, categories = undefined) {
   const path = join(pkg, PRIVACY_MANIFEST);
   assert.ok(existsSync(path), `${label} has no ${PRIVACY_MANIFEST}, which App Store review requires of an iOS library that calls required-reason APIs`);
   let manifest;
@@ -371,7 +580,13 @@ export function checkPrivacyManifest(pkg, label = pkg) {
       assert.ok(PRIVACY_REASONS[category].includes(reason), `${where}: ${reason} is not a reason for ${category}`);
     }
   }
-  for (const category of PRIVACY_CATEGORIES) assert.ok(declared.has(category), `${where} does not declare ${category}`);
+  // Exactly the categories the library and its glue use, when they are known (#345).
+  for (const [category, apis] of categories ?? []) {
+    assert.ok(declared.has(category), `${where} does not declare ${category}, which the library uses (${apis.slice(0, 4).join(', ')})`);
+  }
+  for (const category of categories ? declared : []) {
+    assert.ok(categories.has(category), `${where} declares ${category}, which neither the library nor its glue uses`);
+  }
   const podspec = readFileSync(join(pkg, 'ZakuraNative.podspec'), 'utf8');
   assert.match(podspec, /^\s*s\.resource_bundles\s*=\s*\{\s*"ZakuraNativePrivacy"\s*=>\s*\["ios\/PrivacyInfo\.xcprivacy"\]\s*\}/m,
     `${label}/ZakuraNative.podspec does not ship ${PRIVACY_MANIFEST} as the ZakuraNativePrivacy resource bundle`);
@@ -446,8 +661,6 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
   for (const name of receipt.targets ?? []) {
     assert.ok(target.platforms.includes(name), `${dir} ships only ${target.platforms.join(' and ')}, not ${name}; ${hint}`);
   }
-  // An iOS-capable package carries the library's privacy manifest (#289).
-  if (target.platforms.includes('ios')) checkPrivacyManifest(pkg, dir);
   checkNotices(base, pkg, dir);
   const expected = new Map();
   for (const [name, hash] of Object.entries(receipt.artifacts ?? {})) {
@@ -463,6 +676,8 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
     assert.ok(existsSync(join(pkg, path)), `${dir}/${path} is missing; ${hint}`);
     assert.equal(createHash('sha256').update(readFileSync(join(pkg, path))).digest('hex'), hash, `${dir}/${path} checksum`);
   }
+  // No native file names the builder's directories (#390).
+  for (const path of expected.keys()) assertNoBuildPaths(join(pkg, path), `${dir}/${path}`);
   if (receipt.targets?.includes('android')) {
     for (const abi of ANDROID_ABIS) {
       const library = `${PLATFORMS.android.package}${abi}/libzcashjs_bindings_native.so`;
@@ -482,6 +697,20 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
     assert.ok(!bitcode.length, `${dir}/${path} holds LLVM bitcode (__LLVM/__bitcode) in ${bitcode.length} objects, such as `
       + `${bitcode.slice(0, 3).join(', ')}; ${hint} from a build-mobile that builds the iOS libraries with LTO`);
   }
+  // An iOS-capable package carries the library's privacy manifest (#289), declaring the
+  // required-reason API categories that the device library's undefined symbols and
+  // selectors, and the package's glue sources, use: no more, no fewer (#345).
+  if (target.platforms.includes('ios')) {
+    const device = `${PLATFORMS.ios.package}ios-arm64/libzcashjs_bindings_native.a`;
+    let categories;
+    if (expected.has(device)) {
+      const imports = machoArchiveImports(join(pkg, device));
+      assert.ok(imports, `${dir}/${device} is not a static archive of 64-bit Mach-O objects; ${hint}`);
+      categories = requiredReasonCategories(imports);
+      for (const [category, apis] of glueRequiredReasonCategories(pkg)) categories.set(category, [...categories.get(category) ?? [], ...apis]);
+    }
+    checkPrivacyManifest(pkg, dir, categories);
+  }
   // Each Android library has a GNU build-id, so crash reports can be matched to its symbol
   // file, and it is the build-id of the symbol file the receipt names for its ABI (#291).
   for (const path of [...expected.keys()].filter(path => path.startsWith(PLATFORMS.android.package) && path.endsWith('.so'))) {
@@ -490,6 +719,18 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
     assert.ok(id, `${dir}/${path} has no GNU build-id, so its native crashes cannot be symbolicated; ${hint} from a build-mobile that links with --build-id`);
     const symbol = receipt.symbols?.[`symbols/android/${path.slice(PLATFORMS.android.package.length)}`];
     if (symbol) assert.equal(id, symbol.buildId, `${dir}/${path} is not the library of the symbol file its receipt names; ${hint}`);
+    // It exports the C ABI and nothing else, and loads on devices with 16 KB pages (#345).
+    const exports = elfDynamicExports(join(pkg, path));
+    assert.ok(exports, `${dir}/${path} has a malformed dynamic symbol table; ${hint}`);
+    const leaked = exports.filter(name => !ANDROID_EXPORTS.test(name));
+    assert.ok(!leaked.length, `${dir}/${path} exports ${leaked.length} symbols outside the C ABI (zb_*), such as `
+      + `${leaked.slice(0, 3).join(', ')}; ${hint} from a build-mobile that links the Android libraries with its version script`);
+    assert.ok(exports.includes('zb_abi_version'), `${dir}/${path} does not export the C ABI (zb_abi_version); ${hint}`);
+    const alignments = elfLoadAlignments(join(pkg, path));
+    assert.ok(alignments?.length, `${dir}/${path} has no LOAD segments; ${hint}`);
+    const small = alignments.filter(align => align < ANDROID_PAGE_SIZE);
+    assert.ok(!small.length, `${dir}/${path} has LOAD segments aligned to ${small.map(align => `0x${align.toString(16)}`).join(', ')}, `
+      + `below 16 KB pages (0x4000), so it does not load on 16 KB-page devices; ${hint} from a build-mobile that links with -z max-page-size=16384`);
   }
   // Shipped stripped: the receipt names the strip command per platform, and no Android
   // library keeps its symbol table or debug sections.
@@ -516,6 +757,106 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
   return { ...receipt, variant, platform };
 }
 
+/** The README of a symbols package (#291), written beside its files. */
+export function symbolsReadme(variant = 'wallet') {
+  const { name } = symbolsPackage(variant), native = nativePackage(variant).name;
+  return `# ${name}
+
+The symbol files of the native core in \`${native}\`, \`${native}-android\` and
+\`${native}-ios\` of the same version, for symbolicating native crashes. An app never
+installs or depends on this package: fetch the version your app ships, for example with
+\`npm pack ${name}@VERSION\`, and give its files to your crash reporter.
+
+- \`symbols/android/<abi>/libzcashjs_bindings_native.so\`: each Android library as linked,
+  with its symbol table and line tables. It has the GNU build-id of the stripped library
+  the native packages ship, which is how crash reporters match the two.
+- \`symbols/ios/aarch64-apple-ios/libzcashjs_bindings_native.a\`: the iOS device library
+  as built, before its exports are narrowed, with its line tables.
+- \`native-build.json\`: the bindings/ revision they were built from, each symbol file's
+  SHA-256 (and Android build-id), and under \`libraries\` the SHA-256 of each library the
+  native packages ship.
+
+How to upload them, and how to get file and line numbers on iOS:
+https://zcashlabs.github.io/zcashjs/api/platforms.html#native-crash-symbolication
+`;
+}
+
+/**
+ * Checks a variant's symbols package (see symbolsPackage): exactly the symbol files its
+ * native-build.json lists, by SHA-256, from a build of the committed bindings/ with every
+ * platform `require` names (default: both), each Android file with the build-id the
+ * receipt names. Against every native package of the variant assembled from the same
+ * revision (or those of `platforms`, which the packaging script just wrote): the same
+ * symbol entries and libraries for each platform it ships, and each of its Android
+ * libraries has the build-id of its symbol file here.
+ */
+export function checkSymbolsPackage({ base = root, variant = 'wallet', require = PLATFORM_SETS.all,
+  platforms = Object.keys(PLATFORM_SETS) } = {}) {
+  const { dir } = symbolsPackage(variant);
+  const pkg = join(base, dir);
+  const hint = `build it with scripts/build-react-native-package.js${variant === 'wallet' ? '' : ` --variant ${variant}`}`;
+  checkCompanionPackages(base);
+  assert.ok(existsSync(join(pkg, 'native-build.json')), `${dir} has no native-build.json; ${hint}`);
+  const receipt = JSON.parse(readFileSync(join(pkg, 'native-build.json'), 'utf8'));
+  assert.equal(receipt.format, 'zakura-native-build/1', `${dir} receipt format`);
+  const { revision } = nativeSource({ root: base, requireClean: false });
+  assert.equal(receipt.revision, revision, `${dir} holds symbol files from another bindings/ revision; ${hint}`);
+  assert.equal(receipt.variant, variant, `${dir} holds the symbols of a ${receipt.variant} build, not ${variant}; ${hint}`);
+  for (const name of require) assert.ok(receipt.targets?.includes(name), `${dir} has no ${name} symbols; ${hint}`);
+  checkNotices(base, pkg, dir);
+  for (const file of ['LICENSE', 'README.md']) assert.ok(existsSync(join(pkg, file)), `${dir} has no ${file}; ${hint}`);
+  assert.ok(readFileSync(join(pkg, 'LICENSE')).equals(readFileSync(join(base, NATIVE_PACKAGES[0].dir, 'LICENSE'))),
+    `${dir}/LICENSE differs from packages/react-native/LICENSE; ${hint}`);
+  assert.equal(readFileSync(join(pkg, 'README.md'), 'utf8'), symbolsReadme(variant), `${dir}/README.md; ${hint}`);
+  const platformOf = name => Object.keys(PLATFORMS).find(platform => name.startsWith(`symbols/${platform}/`));
+  const symbols = receipt.symbols ?? {};
+  for (const [name, { sha256, buildId }] of Object.entries(symbols)) {
+    assert.ok(platformOf(name) && !name.split('/').includes('..'), `${dir}: unexpected symbol file ${name}`);
+    assert.ok(receipt.targets?.includes(platformOf(name)), `${dir}: ${name} is not of a platform it lists; ${hint}`);
+    assert.ok(existsSync(join(pkg, name)), `${dir}/${name} is missing; ${hint}`);
+    assert.equal(createHash('sha256').update(readFileSync(join(pkg, name))).digest('hex'), sha256, `${dir}/${name} checksum`);
+    if (platformOf(name) === 'android') {
+      const id = elfBuildId(join(pkg, name));
+      if (id !== undefined) assert.equal(id, buildId, `${dir}/${name} does not have the build-id its receipt names; ${hint}`);
+    }
+  }
+  const present = existsSync(join(pkg, 'symbols')) ? files(join(pkg, 'symbols'), pkg) : [];
+  for (const path of present) assert.ok(Object.hasOwn(symbols, path), `${dir}/${path} is not in native-build.json; ${hint}`);
+  for (const platform of receipt.targets ?? []) {
+    assert.ok(Object.keys(symbols).some(name => platformOf(name) === platform), `${dir} has no ${platform} symbol files; ${hint}`);
+  }
+  for (const abi of receipt.targets?.includes('android') ? ANDROID_ABIS : []) {
+    const name = `symbols/android/${abi}/libzcashjs_bindings_native.so`;
+    assert.ok(symbols[name]?.buildId, `${dir} has no ${name} with a build-id; ${hint}`);
+  }
+  // The native packages these symbols are for: every one of the variant assembled from
+  // this revision (one from another revision cannot be packed from this checkout).
+  const natives = platforms.map(platform => nativePackage(variant, platform))
+    .filter(native => existsSync(join(base, native.dir, 'native-build.json')))
+    .map(native => ({ ...native, receipt: JSON.parse(readFileSync(join(base, native.dir, 'native-build.json'), 'utf8')) }))
+    .filter(native => native.receipt.revision === revision);
+  assert.ok(natives.length, `no native package of the ${variant} build holds this revision's libraries; ${hint}`);
+  for (const { dir: native, receipt: shipped } of natives) {
+    for (const platform of shipped.targets ?? []) {
+      const own = entries => Object.fromEntries(Object.entries(entries ?? {}).filter(([name]) => name.startsWith(`symbols/${platform}/`)));
+      assert.ok(receipt.targets?.includes(platform), `${native} ships ${platform} libraries whose symbols are not in ${dir}; ${hint}`);
+      assert.deepEqual(own(symbols), own(shipped.symbols), `${dir} does not hold the ${platform} symbol files of ${native}'s libraries; ${hint}`);
+      const libraries = entries => Object.fromEntries(Object.entries(entries ?? {}).filter(([name]) => name.startsWith(PLATFORMS[platform].output)));
+      assert.deepEqual(libraries(receipt.libraries), libraries(shipped.artifacts), `${dir} lists other ${platform} libraries than ${native} ships; ${hint}`);
+    }
+    // Each shipped Android library has the build-id of its symbol file here.
+    for (const name of Object.keys(shipped.artifacts ?? {}).filter(name => name.startsWith(PLATFORMS.android.output) && name.endsWith('.so'))) {
+      const path = PLATFORMS.android.package + name.slice(PLATFORMS.android.output.length);
+      assert.ok(existsSync(join(base, native, path)), `${native}/${path} is missing; ${hint}`);
+      const id = elfBuildId(join(base, native, path));
+      if (id === undefined) continue; // Not a 64-bit ELF file: no build-id to check.
+      const symbol = symbols[`symbols/android/${name.slice(PLATFORMS.android.output.length)}`];
+      assert.equal(id, symbol?.buildId, `${native}/${path} has build-id ${id}, not the one of its symbol file in ${dir}; ${hint}`);
+    }
+  }
+  return { ...receipt, packages: natives.map(({ dir: native }) => native) };
+}
+
 /** An error as one line for the command line: its message's first line, or its code. */
 export function oneLine(error) {
   return String(error?.message ?? error).split('\n')[0] || String(error?.code ?? error);
@@ -524,11 +865,19 @@ export function oneLine(error) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   let name = NATIVE_PACKAGES[0].name;
   try {
-    const { values: { variant, platform } } = parseArgs({ options: { variant: { type: 'string', default: 'wallet' },
-      platform: { type: 'string', default: 'all' } } });
-    ({ name } = nativePackage(variant, platform));
-    const { revision, targets } = checkReactNativePackage({ variant, platform });
-    console.error(`${name}: packing the ${variant} build of bindings/ ${revision} (${targets.join(' + ')})`);
+    const { values: { variant, platform, symbols } } = parseArgs({ options: { variant: { type: 'string', default: 'wallet' },
+      platform: { type: 'string', default: 'all' }, symbols: { type: 'boolean' } } });
+    if (symbols) {
+      ({ name } = symbolsPackage(variant));
+      assert.equal(platform, 'all', 'a symbols package holds both platforms: no --platform');
+      const { revision, targets, packages } = checkSymbolsPackage({ variant });
+      console.error(`${name}: packing the ${targets.join(' + ')} symbol files of the ${variant} build of bindings/ ${revision}, `
+        + `for ${packages.join(', ')}`);
+    } else {
+      ({ name } = nativePackage(variant, platform));
+      const { revision, targets } = checkReactNativePackage({ variant, platform });
+      console.error(`${name}: packing the ${variant} build of bindings/ ${revision} (${targets.join(' + ')})`);
+    }
   } catch (error) {
     console.error(`${name} cannot be packed: ${oneLine(error)}`);
     process.exitCode = 1;

@@ -7,8 +7,11 @@ mod dispatch;
 pub mod ffi;
 #[cfg(all(feature = "grpc", not(target_family = "wasm")))]
 pub mod grpc;
+#[cfg(all(feature = "voting", not(target_family = "wasm")))]
+mod http;
 mod proving;
 mod runtime;
+mod session;
 #[cfg(feature = "wallet")]
 mod storage;
 #[cfg(feature = "wallet")]
@@ -37,6 +40,9 @@ pub fn identity() -> String {
         "voting": cfg!(feature = "voting"),
         // Native gRPC to lightwalletd (src/grpc.rs), which zcash.js uses on React Native.
         "grpc": cfg!(all(feature = "grpc", not(target_family = "wasm"))),
+        // The voting engine performs the round driver's HTTP itself (src/http.rs), and a
+        // host waits on a run with `voting_wait` instead of polling it (#346).
+        "votingHttp": cfg!(all(feature = "voting", not(target_family = "wasm"))),
     })
     .to_string()
 }

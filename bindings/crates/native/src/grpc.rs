@@ -156,6 +156,8 @@ struct State {
 }
 
 struct Call {
+    /// The session that opened it (#350), whose close cancels it.
+    session: u64,
     kind: u32,
     timeout: Duration,
     state: Mutex<State>,
@@ -226,6 +228,22 @@ fn cancel(id: u32) {
         call.ready.notify_one();
         call.room.notify_one();
     }
+}
+
+/// Cancels the calls `session` opened (#350). After a reload no JavaScript is left to
+/// read or cancel them: a unary call would keep its response, and a stream would fill
+/// its buffer and then hold its connection open forever.
+pub fn release_session(session: u64) {
+    let ids: Vec<u32> = calls()
+        .as_ref()
+        .map(|c| {
+            c.iter()
+                .filter(|(_, call)| call.session == session)
+                .map(|(id, _)| *id)
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.into_iter().for_each(cancel);
 }
 
 // ---- the runtime ------------------------------------------------------------------
@@ -406,7 +424,9 @@ fn open(args: &Args) -> Result<u32, String> {
         },
     };
     let runtime = runtime().ok_or("RUNTIME_UNAVAILABLE")?;
+    let session = crate::session::current();
     let call = Arc::new(Call {
+        session,
         kind,
         timeout: Duration::from_millis(timeout_ms.into()),
         state: Mutex::new(State {
@@ -422,6 +442,10 @@ fn open(args: &Args) -> Result<u32, String> {
     let id = {
         let mut table = calls();
         let table = table.get_or_insert_with(HashMap::new);
+        // Under the table's lock, so `release_session` finds every call it allowed.
+        if !crate::session::is_open(session) {
+            return Err("CLOSED".into());
+        }
         if table.len() >= MAX_CALLS {
             return Err(LIMIT.into());
         }
@@ -1093,6 +1117,7 @@ mod tests {
     #[test]
     fn a_panic_in_the_call_task_ends_its_call() {
         let call = Arc::new(Call {
+            session: 0,
             kind: KIND_UNARY,
             timeout: Duration::from_secs(60),
             state: Mutex::new(State {

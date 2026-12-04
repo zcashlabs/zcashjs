@@ -1,7 +1,7 @@
 import { signalAborted, refuseSignalProxy, waitFor, currentAddListener, currentRemoveListener } from '../abort.js';
 import { bodyReader, refuseRedirect, selectFetch } from './body.js';
-import type { BodyReader } from './body.js';
-import type { LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
+import type { BodyReader, ReadResult } from './body.js';
+import type { FetchLike, FetchLikeResponse, LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
 import { grpcStatusError } from './grpc-status.js';
 const media = 'application/grpc-web-text+proto';
@@ -18,7 +18,7 @@ type Limits = { readonly [K in keyof typeof defaults]: number };
 export interface GrpcWebByteOptions {
   readonly timeoutMs: number;
   readonly headers?: () => Promise<Readonly<Record<string, string>>>;
-  readonly fetch?: typeof fetch;
+  readonly fetch?: FetchLike;
   readonly limits?: Partial<Limits>;
 }
 const aborted = () => failure('ABORTED', 'transport', 'none', 'Request aborted.');
@@ -101,7 +101,7 @@ for (const [index, symbol] of [...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrs
 }
 
 async function* decodeBase64(
-  read: () => Promise<ReadableStreamReadResult<Uint8Array>>,
+  read: () => Promise<ReadResult>,
   limits: Limits,
 ): AsyncGenerator<Uint8Array> {
   const quartet: number[] = [];
@@ -186,12 +186,12 @@ function requestHeaders(supplied: unknown): Headers {
   return headers;
 }
 
-function responseStatus(current: Response, limits: Limits): boolean {
+function responseStatus(current: FetchLikeResponse, limits: Limits): boolean {
   let headerBytes = 0;
-  for (const [name, value] of current.headers) {
+  current.headers.forEach((value, name) => {
     headerBytes += name.length + value.length + 32;
     if (headerBytes > 8192) throw limit();
-  }
+  });
   const declared = current.headers.get('content-length');
   if (declared !== null) {
     if (!/^[0-9]+$/.test(declared)) throw protocol();
@@ -260,7 +260,7 @@ function messages(url: string, args: Args<LightUnaryMethod | LightStreamMethod>,
   const controller = new AbortController();
   let stopped: ZcashError | undefined;
   let reader: BodyReader | undefined;
-  let response: Response | undefined;
+  let response: FetchLikeResponse | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let started = false,
     deadline: number | undefined;
@@ -329,7 +329,7 @@ function messages(url: string, args: Args<LightUnaryMethod | LightStreamMethod>,
       const body = encode(args.request);
       check();
       const fetcher = selectFetch(options.fetch);
-      const current = await bounded(fetcher(endpoint, {
+      const current = await bounded(fetcher(endpoint.href, {
         method: 'POST',
         headers,
         body,
