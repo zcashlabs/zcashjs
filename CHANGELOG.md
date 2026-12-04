@@ -93,6 +93,13 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
   fails with `PROTOCOL_MISMATCH`, detail `NATIVE_GRPC_ENDPOINT`, and a hint, instead of
   `Invalid gRPC-Web response.` (#217).
 
+### Wallet
+- On Node, a process exits by itself once its wallets are closed. A signer returned by
+  `accounts.create`, `import` or `restoreSigner` and not yet disposed kept the wallet
+  worker thread and a MessagePort referenced, so the process never exited. An idle signer
+  no longer holds the process; one with a call in flight still does. Disposing signers
+  is still how their keys are cleared.
+
 ### Documentation
 - A [coin-holder voting](docs/api/voting.md) chapter; `@next` install commands; React
   Native 0.79+ / Expo SDK 53+ minimums; `file://` paths on Expo; building both native
