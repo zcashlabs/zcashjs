@@ -8,7 +8,7 @@ import type {
 import { invalidArgument, failure, isZcashError } from './errors.js';
 
 import { ownBytes } from './clients/owned-plumbing.js';
-import { anySignal, refuseSignalProxy } from './abort.js';
+import { anySignal, refuseSignalProxy, releaseSignal } from './abort.js';
 import { waitFor } from './abort.js';
 import { nativeTransport, platformName, requireReactNativeTransport } from './runtime/platform.js';
 import type { PlatformName } from './runtime/platform.js';
@@ -172,34 +172,42 @@ export function grpcAdapter(transport: GrpcTransport): CustomLightTransport {
     checkpoint(signal);
     return { method: input.method as M, request, signal };
   }
+  async function unary(owned: ReturnType<typeof admit<LightUnaryMethod>>) {
+    const adapter = await wait(load(), owned.signal);
+    const attempts = owned.method === 'SendTransaction' ? 1 : options.readRetry.attempts;
+    for (let attempt = 0; ; attempt++) {
+      checkpoint(owned.signal);
+      try {
+        return await adapter.unary(owned);
+      } catch (error) {
+        if (attempt + 1 >= attempts || !isZcashError(error) || !error.retryable) throw error;
+        let remaining = options.readRetry.delayMs;
+        while (remaining > 0) {
+          const chunk = Math.min(remaining, 2147483647);
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await wait(new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, chunk);
+            }), owned.signal);
+          } finally {
+            clearTimeout(timer);
+          }
+          remaining -= chunk;
+        }
+      }
+    }
+  }
   return Object.freeze<CustomLightTransport>({
     kind: 'custom-lightwallet',
     sourceId: options.sourceId,
     protocolRevision,
     async unary(args) {
       const owned = admit(args);
-      const adapter = await wait(load(), owned.signal);
-      const attempts = owned.method === 'SendTransaction' ? 1 : options.readRetry.attempts;
-      for (let attempt = 0; ; attempt++) {
-        checkpoint(owned.signal);
-        try {
-          return await adapter.unary(owned);
-        } catch (error) {
-          if (attempt + 1 >= attempts || !isZcashError(error) || !error.retryable) throw error;
-          let remaining = options.readRetry.delayMs;
-          while (remaining > 0) {
-            const chunk = Math.min(remaining, 2147483647);
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            try {
-              await wait(new Promise<void>((resolve) => {
-                timer = setTimeout(resolve, chunk);
-              }), owned.signal);
-            } finally {
-              clearTimeout(timer);
-            }
-            remaining -= chunk;
-          }
-        }
+      try {
+        return await unary(owned);
+      } finally {
+        // Stop following the caller's signal now, not when this is collected (#341).
+        releaseSignal(owned.signal);
       }
     },
     stream(args) {
@@ -209,6 +217,11 @@ export function grpcAdapter(transport: GrpcTransport): CustomLightTransport {
       let iterator: AsyncIterator<Uint8Array> | undefined,
         done = false,
         pending: Promise<IteratorResult<Uint8Array>> | undefined;
+      // Once the stream ends, stop following the caller's signal (#341).
+      const release = () => {
+        releaseSignal(signal);
+        releaseSignal(owned.signal);
+      };
       const result: AsyncIterableIterator<Uint8Array> = {
         [Symbol.asyncIterator]() {
           return this;
@@ -228,12 +241,14 @@ export function grpcAdapter(transport: GrpcTransport): CustomLightTransport {
             throw error;
           }).finally(() => {
             pending = undefined;
+            if (done) release();
           });
           return pending;
         },
         async return() {
           done = true;
           stop.abort();
+          release();
           await pending?.catch(() => { });
           await iterator?.return?.();
           return { done: true, value: undefined };

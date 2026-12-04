@@ -1,4 +1,5 @@
 import { invalidArgument } from './errors.js';
+import { nodeBuiltins, reactNative } from './runtime/platform.js';
 
 const NativeController = AbortController;
 const nativeSignal = Object.getOwnPropertyDescriptor(AbortController.prototype, 'signal')!.get!;
@@ -25,11 +26,10 @@ export const currentRemoveListener: EventTarget['removeEventListener'] = functio
   return Reflect.apply(inherited<EventTarget['removeEventListener']>('removeEventListener'), this, args);
 };
 const signalReason = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason')?.get;
-const nodeHost = (globalThis as {
-  process?: { versions?: { node?: string }; getBuiltinModule(name: string): unknown };
-}).process;
-const getBuiltin = nodeHost?.getBuiltinModule?.bind(nodeHost);
-const nodeRuntime = typeof nodeHost?.versions?.node === 'string';
+// Node's builtins, never a React Native `process` shim's (#342).
+const nodeRuntime = nodeBuiltins;
+const nodeHost = (globalThis as { process?: { getBuiltinModule(name: string): unknown } }).process;
+const getBuiltin = nodeRuntime ? nodeHost!.getBuiltinModule.bind(nodeHost) : undefined;
 const describeFunction = Function.prototype.toString;
 /**
  * Whether an `AbortSignal.any` is known to hold its dependent signals weakly, as the DOM
@@ -41,7 +41,7 @@ const describeFunction = Function.prototype.toString;
  */
 function weakAny(any: unknown): any is typeof AbortSignal.any {
   if (typeof any !== 'function') return false;
-  if ((globalThis as { navigator?: { product?: unknown } }).navigator?.product === 'ReactNative') return false;
+  if (reactNative) return false;
   if (nodeRuntime) return true;
   try {
     return /\{\s*\[native code\]\s*\}\s*$/.test(Reflect.apply(describeFunction, any, []) as string);
@@ -53,32 +53,55 @@ const nativeAny = weakAny(AbortSignal.any) ? AbortSignal.any.bind(AbortSignal) :
 const Weak = typeof WeakRef === 'function' ? WeakRef : undefined;
 
 interface Follower { deref(): AbortController | undefined }
+interface Followers { readonly set: Set<Follower>; sweepAt: number }
 // One listener per source; followers are held weakly so abandoned results can be collected.
-const followers = new WeakMap<AbortSignal, Set<Follower>>();
-function follow(source: AbortSignal, controller: AbortController) {
-  let set = followers.get(source);
-  if (!set) {
-    const created = new Set<Follower>();
-    set = created;
+const followers = new WeakMap<AbortSignal, Followers>();
+// Each fallback result's follower and sources, so releaseSignal can unfollow in O(1) (#341).
+const following = new WeakMap<AbortSignal, { follower: Follower; sources: readonly AbortSignal[] }>();
+function follow(source: AbortSignal, follower: Follower) {
+  let entry = followers.get(source);
+  if (!entry) {
+    const created: Followers = { set: new Set(), sweepAt: 64 };
+    entry = created;
     followers.set(source, created);
     nativeAdd.call(source, 'abort', () => {
       followers.delete(source);
       const reason = signalReason?.call(source);
-      for (const follower of created) {
+      for (const follower of created.set) {
         const target = follower.deref();
         if (target) nativeAbort.call(target, reason);
       }
-      created.clear();
+      created.set.clear();
     }, { once: true });
   }
-  // Sweep collected followers so a long-lived source stays bounded.
-  for (const follower of set) if (!follower.deref()) set.delete(follower);
-  set.add(Weak ? new Weak(controller) : { deref: () => controller });
+  const { set } = entry;
+  // Followers that were never released wait for GC, which Hermes defers to old-gen
+  // collections. Sweeping on every follow made each call cost O(live followers), so calls
+  // slowed down as they accumulated (#341). Sweep only when the set has doubled since:
+  // amortized O(1), and a long-lived source still stays bounded.
+  if (set.size >= entry.sweepAt) {
+    for (const held of set) if (!held.deref()) set.delete(held);
+    entry.sweepAt = Math.max(64, set.size * 2);
+  }
+  set.add(follower);
+}
+
+/**
+ * Stop a result of {@link anySignal} from following its sources, in O(1) per source, once
+ * the work it guards has settled. Without it a fallback result stays in each source's
+ * follower set until it is garbage collected (#341). A no-op for anything else.
+ */
+export function releaseSignal(signal: AbortSignal | undefined): void {
+  const entry = signal && following.get(signal);
+  if (!entry) return;
+  following.delete(signal);
+  for (const source of entry.sources) followers.get(source)?.set.delete(entry.follower);
 }
 
 /**
  * AbortSignal.any with a listener-based fallback for engines that lack it, or whose `any`
- * is not known to hold dependents weakly (React Native, #301).
+ * is not known to hold dependents weakly (React Native, #301). Call {@link releaseSignal}
+ * on the result when the work it guards settles.
  */
 export function anySignal(signals: readonly AbortSignal[], options: { fallback?: boolean } = {}): AbortSignal {
   // Resolved at call time like the direct AbortSignal.any calls this replaces.
@@ -92,15 +115,12 @@ export function anySignal(signals: readonly AbortSignal[], options: { fallback?:
       return result;
     }
   }
-  for (const source of signals) follow(source, controller);
+  const sources = [...signals];
+  const follower: Follower = Weak ? new Weak(controller) : { deref: () => controller };
+  for (const source of sources) follow(source, follower);
+  following.set(result, { follower, sources });
   // Drop references once the result settles.
-  nativeAdd.call(result, 'abort', () => {
-    for (const source of signals) {
-      const set = followers.get(source);
-      if (!set) continue;
-      for (const follower of set) if (follower.deref() === controller) set.delete(follower);
-    }
-  }, { once: true });
+  nativeAdd.call(result, 'abort', () => releaseSignal(result), { once: true });
   return result;
 }
 
@@ -199,7 +219,10 @@ export async function bridgeSignal(original?: AbortSignal, protect = false) {
       // Browser dependent signals propagate independently of caller event delivery.
       const dependent = nativeAny ? nativeAny([original]) : anySignal([original]);
       nativeAdd.call(dependent, 'abort', onAbort);
-      dispose = () => nativeRemove.call(dependent, 'abort', onAbort);
+      dispose = () => {
+        nativeRemove.call(dependent, 'abort', onAbort);
+        releaseSignal(dependent);
+      };
     }
     onAbort();
     return {

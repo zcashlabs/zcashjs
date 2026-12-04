@@ -1,4 +1,4 @@
-import { delay, anySignal } from '../abort.js';
+import { delay, anySignal, releaseSignal } from '../abort.js';
 import { observationOptions } from '../options.js';
 import { ObserverBuffer } from '../observer-buffer.js';
 import type { ChainPoint, ErrorInfo, LightClient, ObservationOptions, Op, SyncStatus } from '../types.js';
@@ -306,11 +306,13 @@ export class WalletSync {
     this.reached = false;
     this.lastError = null;
     this.target = target ?? null;
+    let dependent: AbortSignal | undefined;
     try {
       // Host admission validates the caller's native signal before composing dependencies.
       await this.session.scan.state(signal === undefined ? {} : { signal });
       if (!this.light) throw unavailable();
-      const dependent = signal === undefined
+      // Released when the run settles, not left on the caller's signal for GC (#341).
+      dependent = signal === undefined
         ? this.controller!.signal
         : anySignal([signal, this.controller!.signal]);
       if (this.subscribers.size) this.publish(await this.getSyncStatus());
@@ -355,6 +357,8 @@ export class WalletSync {
       this.publish(status);
       if (error.code === 'ABORTED') return status;
       throw failure(error.code, error.stage, error.recovery, error.message, error.retryable, status);
+    } finally {
+      releaseSignal(dependent);
     }
   }
 

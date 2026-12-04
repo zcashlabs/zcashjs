@@ -30,3 +30,13 @@ test('the SDK warns once when imported on Node without the fix', () => {
   assert.equal(fixed.status, 0, fixed.stderr);
   assert.doesNotMatch(fixed.stderr, /ZCASHJS_NODE_SECURITY/);
 });
+
+test('a React Native `process` shim with versions.node gets no Node warning (#342)', () => {
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    Object.defineProperty(globalThis, 'navigator', { value: { product: 'ReactNative' }, configurable: true });
+    Object.defineProperty(process.versions, 'node', { value: '18.0.0' });
+    (await import(${JSON.stringify(resolve(root, 'dist/src/runtime/node-version.js'))})).checkNodeSecurityFloor();`],
+  { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.doesNotMatch(run.stderr, /ZCASHJS_NODE_SECURITY/);
+});

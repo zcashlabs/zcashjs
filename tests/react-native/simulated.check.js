@@ -90,7 +90,21 @@ test('wallet calls stay bounded under React Native 0.88\'s own AbortSignal.any (
   });
   const results = JSON.parse(output.trim().split('\n').at(-1));
   assert.equal(results.bounded, true, `retained bytes per call: ${JSON.stringify(results.retainedBytesPerCall)}`);
+  assert.equal(results.latency.flat, true, `ms per call as calls accumulate (#341): ${JSON.stringify(results.latency)}`);
   assert.equal(results.aborted, true);
+});
+
+test('a `process` shim with versions.node does not make React Native look like Node (#342)', { timeout: 1800000 }, () => {
+  assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
+  const mobile = buildMobileHost();
+  const output = execFileSync(process.execPath, ['--import', './register.mjs', 'process-shim-scenario.mjs'], {
+    cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 300000,
+    env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zcashjs-native-bridge'),
+      ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs') },
+  });
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), {
+    createWalletClient: 'resolved', bare: 'resolved', callerSignal: 'resolved', proxySignal: 'resolved', aborted: 'ABORTED',
+  });
 });
 
 test('the React Native light client reaches a standard gRPC server through the native library (#217)', { timeout: 1800000 }, async t => {
