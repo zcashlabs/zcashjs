@@ -78,7 +78,7 @@ Add the config plugin of the native package you installed to your app config, th
 The plugin checks that the New Architecture is on for each platform the app builds, that the iOS deployment
 target is 15.1 or newer and the Android `minSdkVersion` 24 or newer (when `expo-build-properties` sets them),
 and that no other native package covers the same platform. It limits the Android build to the 64-bit ABIs this
-package ships. Bare React Native apps set
+package ships. The plugin of an `-android` or `-ios` build checks and changes only that platform. Bare React Native apps set
 `reactNativeArchitectures=arm64-v8a,x86_64` in `android/gradle.properties` instead.
 
 ## Use
@@ -90,16 +90,18 @@ OS keeps but never backs up (`Library/Application Support/zcash.js`, excluded wi
 restored onto a new device; the app recovers the account from its mnemonic instead, which brings back funds and
 mined history but not the operation journal or payments still in progress.
 
-```js
+```ts react-native
 import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
 import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
 
-const directory = noBackupDirectory();
-const wallet = await createWalletClient(endpoint, {
-  network: 'testnet',
-  storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
-  proving: nativeProving({ directory: `${directory}/zcash-params` }),
-});
+export async function openWallet(endpoint: string, key: Uint8Array) {
+  const directory = noBackupDirectory();
+  return createWalletClient(endpoint, {
+    network: 'testnet',
+    storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
+    proving: nativeProving({ directory: `${directory}/zcash-params` }),
+  });
+}
 ```
 
 The Expo plugin does not change the app's backup settings (`android:allowBackup` and its backup rules). See
@@ -111,8 +113,45 @@ Hermes has no `crypto.getRandomValues`: generate a new mnemonic from native entr
 `react-native-get-random-values` in a bare app. See
 [Create a new mnemonic account](https://zcashlabs.github.io/zcashjs/api/accounts-signers.html#create-a-new-mnemonic-account).
 
-React Native's default `fetch` cannot stream: light-client block streams need a streaming `fetch` such as
-`expo/fetch`, passed as `transportOptions.fetch`.
+The native library speaks gRPC over HTTP/2, so queries and block streams reach a standard lightwalletd (such as
+`https://testnet.zec.rocks:443`) with no `fetch`: leave `transportOptions.fetch` unset. Supplying
+`transportOptions.fetch` switches the wallet to gRPC-Web, which a standard lightwalletd refuses with
+`PROTOCOL_MISMATCH` (`detail: 'NATIVE_GRPC_ENDPOINT'`).
+
+A streaming `fetch` is needed only in two places. React Native's default `fetch` cannot stream, so give one such
+as `expo/fetch` to `downloadProvingParameters`, which writes the parameter files chunk by chunk. The SDK's `fetch`
+options take `FetchLike`, which `expo/fetch` satisfies:
+
+```ts react-native
+import { downloadProvingParameters } from '@zcashlabs/zcash.js';
+import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
+import { fetch } from 'expo/fetch';
+
+export async function fetchProvingParameters() {
+  await downloadProvingParameters({ directory: `${noBackupDirectory()}/zcash-params`, fetch });
+}
+```
+
+And to reach a gRPC-Web endpoint, pass it as `transportOptions.fetch`: block streams over gRPC-Web need a
+streaming `fetch`:
+
+```ts react-native
+import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
+import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
+import { fetch } from 'expo/fetch';
+
+export async function openOverGrpcWeb(endpoint: string, key: Uint8Array) {
+  const directory = noBackupDirectory();
+  return createWalletClient(endpoint, {
+    network: 'testnet',
+    storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
+    proving: nativeProving({ directory: `${directory}/zcash-params` }),
+    transportOptions: { fetch },
+  });
+}
+```
+
+See [light-client transports](https://zcashlabs.github.io/zcashjs/api/platforms.html#light-client-transports).
 
 With a wallet build, `createVoting` fails with `RUNTIME_UNAVAILABLE`; voting needs a voting build
 (`-native-voting`, `-native-voting-android` or `-native-voting-ios`).
@@ -120,11 +159,13 @@ With a wallet build, `createVoting` fails with `RUNTIME_UNAVAILABLE`; voting nee
 ## Documentation
 
 The developer guide's [React Native section](https://zcashlabs.github.io/zcashjs/api/platforms.html#react-native)
-covers setup, storage paths and backups, proving parameters and streaming `fetch`, the
+covers setup, storage paths and backups, proving parameters and light-client transports, the
 [app lifecycle and background sync](https://zcashlabs.github.io/zcashjs/api/platforms.html#app-lifecycle-and-background-sync)
 (AppState, iOS background tasks, Android background work, first-sync data use), and
 [store submission](https://zcashlabs.github.io/zcashjs/api/platforms.html#store-submission) (export
-compliance, Data safety, store policies, app size), and
+compliance, Data safety, store policies, app size).
+[Upgrading](https://zcashlabs.github.io/zcashjs/api/upgrading.html) covers over-the-air updates, which must not
+change this package's version, and the wallet database across versions.
 [Coin-holder voting](https://zcashlabs.github.io/zcashjs/api/voting.html#react-native) covers voting. The
 [full guide](https://zcashlabs.github.io/zcashjs/) covers the SDK itself.
 

@@ -534,7 +534,10 @@ fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
                     if db.get_account_for_ufvk(&key)?.is_some() { return Err("ACCOUNT_COLLISION".into()); }
                     if db.get_block_hash(birthday.prior_chain_state().block_height())?.is_some_and(|h| h != birthday.prior_chain_state().block_hash()) { return Err("INCOHERENT_BIRTHDAY".into()); }
                     let (default_address,default_index)=key.default_address(UnifiedAddressRequest::AllAvailableKeys).map_err(|_|Failure::from("ADDRESS_UNAVAILABLE"))?;
-                    if default_address.has_transparent() && NonHardenedChildIndex::try_from(default_index).map_or(true,|i|i.index()>=GapLimits::default().external()) {return Err("ADDRESS_GAP_LIMIT".into());}
+                    // Native add_account stores the default address and pre-generates the
+                    // transparent receivers below it, so discovery covers an index past the gap
+                    // limit (#373). Only an index with no non-hardened child is out of reach.
+                    if default_address.has_transparent() && NonHardenedChildIndex::try_from(default_index).is_err() {return Err("ADDRESS_GAP_LIMIT".into());}
                     let account = db.import_account_ufvk(name,&key,&birthday,if view_only { AccountPurpose::ViewOnly } else { AccountPurpose::Spending { derivation:None } },None)?;
                     ext.execute("INSERT INTO ext_viewing_accounts(account_uuid,metadata) VALUES(?1,?2)",rusqlite::params![account.id().expose_uuid(),v.to_string()])?;
                     super::revision::advance(ext)?;
@@ -783,10 +786,10 @@ fn execute_seed(
                     .uivk()
                     .default_address(UnifiedAddressRequest::AllAvailableKeys)
                     .map_err(|_| Failure::from("ADDRESS_UNAVAILABLE"))?;
-                if ua.has_transparent()
-                    && NonHardenedChildIndex::try_from(j)
-                        .map_or(true, |i| i.index() >= GapLimits::default().external())
-                {
+                // Native add_account stored the default address and pre-generated the
+                // transparent receivers 0..j, so discovery polls every index through the
+                // default even past the gap limit (#373), as every librustzcash wallet does.
+                if ua.has_transparent() && NonHardenedChildIndex::try_from(j).is_err() {
                     return Err("ADDRESS_GAP_LIMIT".into());
                 }
                 let metadata =

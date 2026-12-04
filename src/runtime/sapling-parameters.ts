@@ -1,6 +1,6 @@
 // Sapling parameters fetched on first use (#275): one verified, resumable download for
 // React Native and Node, and the opt-in @zcashlabs/zcash.js-sapling-params package.
-import type { LocalProvingOptions } from '../types.js';
+import type { FetchLike, FetchLikeBody, FetchLikeResponse, LocalProvingOptions } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
 import { signalAborted } from '../abort.js';
 import { registerOwnedProving, saplingAssets } from '../wallet/proving-assets.js';
@@ -44,17 +44,17 @@ export interface ParameterFiles {
 }
 
 /** The `Content-Range` of a response resuming `asset` at `offset`: exactly the rest of it. */
-function resumes(response: Response, offset: number, length: number): boolean {
+function resumes(response: FetchLikeResponse, offset: number, length: number): boolean {
   if (response.status !== 206) return false;
-  const range = (response.headers as Headers | undefined)?.get?.('content-range');
+  const range = (response.headers as FetchLikeResponse['headers'] | undefined)?.get?.('content-range');
   const match = typeof range === 'string' ? /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range.trim()) : null;
   return match !== null && Number(match[1]) === offset && Number(match[2]) === length - 1
     && Number(match[3]) === length;
 }
 
-function discard(response: Response) {
+function discard(response: FetchLikeResponse) {
   try {
-    void (response.body as ReadableStream | null | undefined)?.cancel?.().catch(() => { });
+    void response.body?.cancel?.().catch(() => { });
   } catch { /* Nothing to release. */ }
 }
 
@@ -65,7 +65,7 @@ function discard(response: Response) {
 export async function downloadParameters(
   files: ParameterFiles,
   directory: string,
-  options: { fetch: typeof fetch; baseUrl: string; signal?: AbortSignal },
+  options: { fetch: FetchLike; baseUrl: string; signal?: AbortSignal },
   only?: string,
 ): Promise<void> {
   const { fetch: fetcher, baseUrl: base, signal } = options;
@@ -108,7 +108,7 @@ export async function downloadParameters(
       }
       if (!response.ok) throw failed();
       written = offset;
-      const body = response.body as ReadableStream<Uint8Array> | null | undefined;
+      const body: FetchLikeBody | null | undefined = response.body;
       if (body && typeof body.getReader === 'function') {
         const reader = body.getReader();
         try {
@@ -225,7 +225,9 @@ async function readExact(n: Node, path: string, byteLength: number, signal?: Abo
 }
 
 /** Exactly `byteLength` bytes of a response body, into a fresh buffer nobody else holds. */
-async function readResponse(response: Response, byteLength: number, signal?: AbortSignal): Promise<Uint8Array> {
+async function readResponse(
+  response: FetchLikeResponse, byteLength: number, signal?: AbortSignal,
+): Promise<Uint8Array> {
   if (!response.ok || !response.body) {
     discard(response);
     throw unavailable('Proving parameter download failed.');
@@ -294,7 +296,7 @@ function provingFor(loadAsset: LocalProvingOptions['loadAsset']): LocalProvingOp
  *   with these options fails with `ASSET_UNAVAILABLE`.
  */
 export function downloadedProving(
-  options: { directory?: string; baseUrl?: string; fetch?: typeof fetch } = {},
+  options: { directory?: string; baseUrl?: string; fetch?: FetchLike } = {},
 ): LocalProvingOptions {
   if (!options || typeof options !== 'object') throw invalidArgument();
   const { directory, fetch: given } = options;
@@ -304,7 +306,7 @@ export function downloadedProving(
   if (directory !== undefined && (typeof directory !== 'string' || directory.includes('\0') || directory.length > 4096
     || !n?.path.isAbsolute(directory))) throw invalidArgument();
   const fetcher = () => {
-    const value = given ?? (globalThis as { fetch?: typeof fetch }).fetch;
+    const value = given ?? (globalThis as { fetch?: FetchLike }).fetch;
     if (typeof value !== 'function') throw unavailable('No fetch to download proving parameters with.');
     return value;
   };

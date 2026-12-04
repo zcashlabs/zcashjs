@@ -108,3 +108,9 @@ pub fn take(channel: &str) -> Option<String> {
         events.into_iter().collect::<Vec<_>>().join(",")
     ))
 }
+
+/// Forgets `channel` and whatever it keeps: for a run its host has detached from
+/// (#366), whose events nobody will take.
+pub fn forget(channel: &str) {
+    channels().remove(channel);
+}

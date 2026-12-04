@@ -1,6 +1,6 @@
 // Runs inside the simulated React Native environment (see simulated.test.js).
 import './hermes-environment.mjs';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -26,7 +26,27 @@ try {
     try { await promise; } catch (error) { check(error.code === code, `${code}: ${error.code} ${error.message}`); return; }
     throw Error(`expected ${code}`);
   };
-  const memory = await sdk.createWalletClient('http://127.0.0.1:1', { storage: { kind: 'memory' }, network: 'testnet' });
+  // Every React Native wallet names its proving parameter files; none of these proves.
+  const proving = sdk.nativeProving({ directory: join(tmpdir(), 'zcash-rn-unused-params') });
+
+  // Without proving a wallet is refused when it is created, not at its first proof, and
+  // before it opens storage (#330).
+  const required = async (promise, storagePath) => {
+    try { await promise; } catch (error) {
+      return error.code === 'INVALID_ARGUMENT' && error.detail === 'PROVING_REQUIRED'
+        && error.message.includes('nativeProving') && !existsSync(storagePath);
+    }
+    return false;
+  };
+  const refusedRoot = mkdtempSync(join(tmpdir(), 'zcash-rn-refused-'));
+  try {
+    const storage = { kind: 'native-filesystem', path: join(refusedRoot, 'wallet') };
+    results.provingRequired = {
+      endpoint: await required(sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', storage }), storage.path),
+      options: await required(sdk.createWalletClient({ network: await sdk.defineNetwork('testnet'), storage }), storage.path),
+    };
+  } finally { rmSync(refusedRoot, { recursive: true, force: true }); }
+  const memory = await sdk.createWalletClient('http://127.0.0.1:1', { storage: { kind: 'memory' }, network: 'testnet', proving });
   try {
     check(memory.network.identity === 'zcash-testnet', 'testnet preset');
     check((await memory.accounts.list()).length === 0, 'empty memory wallet');
@@ -46,10 +66,10 @@ try {
   const regtest = { identity: 'rn-regtest', genesisHash: '03'.repeat(32), parametersFormat: 'zcash-js-network/1',
     parameters: new TextEncoder().encode(fixture.parameters) };
   const open = encryptionKey => sdk.createWalletClient('http://127.0.0.1:1', {
-    network: regtest, storage: { kind: 'native-filesystem', path, ...(encryptionKey ? { encryptionKey } : {}) },
+    network: regtest, storage: { kind: 'native-filesystem', path, ...(encryptionKey ? { encryptionKey } : {}) }, proving,
   });
   try {
-    await reject(sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', storage: { kind: 'node-filesystem', path } }), 'RUNTIME_UNAVAILABLE');
+    await reject(sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', storage: { kind: 'node-filesystem', path }, proving }), 'RUNTIME_UNAVAILABLE');
     const first = await open(key);
     let imported;
     try {
@@ -70,7 +90,7 @@ try {
     mkdirSync(shared);
     chmodSync(shared, 0o755);
     try {
-      await (await sdk.createWalletClient('http://127.0.0.1:1', { network: regtest, storage: { kind: 'native-filesystem', path: shared } })).close();
+      await (await sdk.createWalletClient('http://127.0.0.1:1', { network: regtest, storage: { kind: 'native-filesystem', path: shared }, proving })).close();
       results.unsafeDirectory = 'opened';
     } catch (error) { results.unsafeDirectory = { code: error.code, detail: error.detail }; }
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -78,7 +98,7 @@ try {
   // Mnemonic signer restoration on the native engine (#110), as on the bundled WASM runtime.
   const restoreRoot = mkdtempSync(join(tmpdir(), 'zcash-rn-restore-'));
   try {
-    const restoreOptions = { network: regtest, storage: { kind: 'native-filesystem', path: join(restoreRoot, 'wallet') } };
+    const restoreOptions = { network: regtest, storage: { kind: 'native-filesystem', path: join(restoreRoot, 'wallet') }, proving };
     // Public BIP39 test vector, never funded.
     const mnemonic = new TextEncoder().encode('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about');
     const passphrase = new TextEncoder().encode('test passphrase');

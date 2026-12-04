@@ -23,6 +23,12 @@ export async function attempt<T>(work: () => Promise<T>) {
 
 These returned details belong in the application's private UI/state, not generic telemetry. `retryable` is not permission to repeat an entire payment workflow.
 
+`@zcashlabs/zcash.js-voting` follows the same contract with its own error type:
+its failures are `VotingError`s, which `isZcashError` does not match, so `attempt` above
+rethrows them. Test for them with the package's `isVotingError`, which works the same
+way: a `code` to branch on and a fixed message without supplied URLs, with any foreign
+text in `cause`. See [Coin-holder voting](voting.md#errors) for its codes.
+
 | Code | Typical response |
 | --- | --- |
 | `INVALID_ARGUMENT` | Correct the supplied value or option |
@@ -32,6 +38,8 @@ These returned details belong in the application's private UI/state, not generic
 | `STALE_PROPOSAL` | Obtain a fresh proposal for review after resolving the retained intent |
 | `SIGNER_REQUIRED` | Attach or supply an appropriate signer |
 | `PROVING_MATERIAL_REQUIRED` | Configure matching local proof assets |
+| `ASSET_UNAVAILABLE` | A proving parameter file could not be read or downloaded: on React Native, run `downloadProvingParameters` for the `nativeProving` directory; otherwise check the network and retry |
+| `ASSET_INTEGRITY` | A proving parameter file has the wrong size or digest and was not used: download it again |
 | `STORAGE_BUSY` | Another connection or owner holds a lock for a moment: retry (`retryable`). If it persists, release the other owner |
 | `TRANSPORT_ERROR` | A server or network outage: retry (`retryable` when it comes from the wallet engine); check the endpoint if it persists |
 | `ACCOUNT_BUSY` | Let the account's unresolved payment complete, or abandon it, then remove the account |
@@ -40,6 +48,51 @@ These returned details belong in the application's private UI/state, not generic
 | `OBSERVATION_UNAVAILABLE` | Follow the recovery action; finite calls may exhaust coherent-read retries. Wallet payment events/wait keep polling through narrowly classified tip lag until cancellation or timeout |
 | `ABORTED`, `TIMEOUT` | Inspect progress and retained payment state before retrying |
 | `RECOVERY_REQUIRED` | Inspect recorded state and the indicated recovery action |
+| `INVALID_MNEMONIC` | Check the mnemonic's words, word count and checksum |
+| `ENTROPY_UNAVAILABLE` | The runtime has no secure randomness: fix the runtime before creating an account or transaction |
+| `PROTOCOL_MISMATCH` | A response or stored operation does not match the expected protocol; check the endpoint, and `detail` for the cause (such as `NATIVE_GRPC_ENDPOINT`) |
+| `UNSUPPORTED_POOL` | Use a pool the authority, signer or network supports |
+| `UNSUPPORTED_VERSION` | Use a data version or format this SDK supports |
+| `TARGET_PINNING_UNSUPPORTED` | The source cannot pin a sync target: use a light client that serves tree states, or sync without a pinned target |
+| `ACCOUNT_NOT_FOUND` | Use an account that exists in this wallet (`accounts.list()`) |
+| `ACCOUNT_KEY_MISMATCH` | Use the signer or mnemonic that belongs to this account |
+| `ACCOUNT_COLLISION` | The account already exists: use the existing account |
+| `FULL_VIEWING_KEY_REQUIRED` | Use a full viewing key or a spending account for this operation |
+| `INCOMING_ONLY_WALLET_UNSUPPORTED` | Import a full viewing key; incoming-only keys cannot create a wallet account |
+| `RECEIVER_UNAVAILABLE` | The authority lacks the requested receiver: request other receivers or another index |
+| `INVALID_DIVERSIFIER` | No Sapling address exists at this index: search with `addresses.find` |
+| `DIVERSIFIER_EXHAUSTED` | The diversifier index range is used up: start from a lower index |
+| `ADDRESS_SEARCH_LIMIT` | No address within `maxAttempts`: widen the search range |
+| `ADDRESS_ALREADY_EXPOSED` | Choose an unused address index |
+| `DISCOVERY_RANGE_UNSAFE` | Request a smaller range, within the supported discovery gap |
+| `SIGNER_CAPABILITY_MISMATCH` | Use a signer that can authorize this account, pool and operation |
+| `SIGNER_REJECTED` | The signer refused or failed: reattach it, then retry the authorization of the same operation |
+| `INVALID_AUTHORIZATION`, `REVIEW_MISMATCH` | Reserved: not currently emitted |
+| `INSUFFICIENT_FUNDS` | Reduce the amount, or wait for more funds to confirm and sync |
+| `NOTHING_TO_SHIELD` | No eligible transparent funds: wait for confirmations, or lower the shielding threshold |
+| `FEE_LIMIT_EXCEEDED` | Review the fee, then raise the configured maximum or reduce the payment |
+| `INPUT_LOCKED` | Another operation reserves an input: resolve that operation first |
+| `IDEMPOTENCY_CONFLICT` | The idempotency key belongs to another intent: use a new key, or the original intent |
+| `PCZT_MULTI_STEP_UNSUPPORTED` | Split the payment, or use the wallet's own send flow, which supports multi-step proposals |
+| `INVALID_PCZT` | Discard the PCZT; create it again from the wallet |
+| `PCZT_ASSOCIATION_MISMATCH` | Combine only PCZTs of the same transaction and wallet operation |
+| `ROLE_PRECONDITION` | Complete the earlier PCZT or payment steps first |
+| `PROOF_FAILED` | Check the transaction and proving parameters; recover the retained operation |
+| `NOT_FINALIZED` | Finalize the transaction before submitting it |
+| `OPERATION_NOT_FOUND` | Use an operation ID from this wallet (`operations.list()`) |
+| `PAYMENT_BLOCKED` | A dependency is not ready: inspect the retained operation and resume it later |
+| `TRANSACTION_EXPIRED` | Reconcile the retained operation before creating a replacement payment |
+| `SUBMISSION_REJECTED` | Inspect the retained operation before any further action; do not blindly resend |
+| `SUBMISSION_UNKNOWN` | Reconcile the same transaction before retrying; it may already be on chain |
+| `STORAGE_ERROR` | Storage failed or is damaged: check its availability; restore or rebuild the wallet if it stays damaged (`detail` names some causes) |
+| `STORAGE_QUOTA` | Free storage space, then reopen |
+| `STORAGE_KEY_MISMATCH` | Open the wallet with the key (or the no-key setting) it was created with |
+| `MIGRATION_REQUIRED` | The wallet was written by a newer schema: use a matching SDK version |
+| `RUNTIME_UNAVAILABLE` | The wallet, codec or native runtime is missing or failed: check its configuration (on React Native, the native package) and follow `recovery` |
+| `WORKER_CRASHED` | The runtime stopped: reopen the wallet; recover any retained operation |
+| `STALE_HANDLE` | Reopen the handle's owner, or obtain a fresh handle |
+| `WRONG_INSTANCE` | Use the proposal or handle with the wallet instance that created it |
+| `CLOSED` | The wallet or handle is closed: open it again |
 
 Setup failures identify endpoint requirements, transport policy fields, supported
 network presets, and canonical custom-network parameter requirements. Messages
@@ -50,13 +103,22 @@ Where one public code groups several causes, `detail` carries the runtime's own 
 for example `SCAN_FAILED` or `CHAIN_MISMATCH` under `PROTOCOL_MISMATCH`, or `SIGNAL_PROXY`
 under `INVALID_ARGUMENT` for an `AbortSignal` wrapped in a `Proxy` on Node. It is a fixed
 vocabulary, never server or file text. Use it for diagnostics and support, and keep
-branching on `code`.
+branching on `code`, except where this guide names a detail for a specific recovery
+(such as `NATIVE_REVISION_MISMATCH` below).
+
+Sync splits a scan batch that exceeds a native budget (blocks, bytes or note commitments)
+and retries it smaller, down to one block. If a single block still exceeds it, which valid
+chain data cannot do, sync fails with `RESOURCE_LIMIT`, `detail: 'SCAN_BATCH_LIMIT'`,
+recovery `none` and `retryable: false`: no option changes that budget.
 
 A gRPC-Web request that a native gRPC server answers (a standard lightwalletd such as
 `testnet.zec.rocks`) fails with `PROTOCOL_MISMATCH` and `detail: 'NATIVE_GRPC_ENDPOINT'`.
 Point that transport at a gRPC-Web endpoint or proxy instead; on React Native, omit
 `transportOptions.fetch` to use native gRPC. A native gRPC request that a gRPC-Web-only
 server answers fails with `detail: 'GRPC_WEB_ENDPOINT'`.
+On React Native, opening a wallet with JavaScript built for another revision of the native
+library (an over-the-air update that changed the SDK) fails with `PROTOCOL_MISMATCH` and
+`detail: 'NATIVE_REVISION_MISMATCH'`; see [upgrading](upgrading.md#over-the-air-updates).
 
 `STORAGE_BUSY` is `retryable` with recovery `none`: another connection holds a lock for a
 moment, so retry the call; there is nothing to reopen. Building a transaction reports
@@ -82,8 +144,9 @@ yet so the SDK creates it with mode `0700`, or restrict the directory to its own
 (see [Platforms](platforms.md#storage-directories-file-protection-and-background-work)).
 Opening a damaged wallet file (truncated, overwritten, or not a database) fails
 closed with `STORAGE_ERROR`: the file is left unchanged, and the fix is to restore it
-from a backup or rebuild the wallet from its seed. `MIGRATION_REQUIRED` means only that
-an intact wallet was written by a newer schema.
+from a backup or rebuild the wallet from its seed. `MIGRATION_REQUIRED` means that an
+intact wallet was written by a newer schema, or that a forward migration failed; see
+[upgrading](upgrading.md#wallet-database-across-sdk-versions).
 `accounts.remove` reports `ACCOUNT_BUSY` while a payment for the account is neither
 complete (every step mined) nor abandoned.
 `INVALID_AUTHORIZATION` and `REVIEW_MISMATCH` remain reserved for

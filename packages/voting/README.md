@@ -34,16 +34,18 @@ native package per platform, never two. With a wallet build, `createVoting` fail
 ## Flow
 
 ```ts
-import { createWalletClient, createLightClient } from '@zcashlabs/zcash.js';
+import { createWalletClient, createLightClient, nativeProving } from '@zcashlabs/zcash.js';
 import { createVoting } from '@zcashlabs/zcash.js-voting';
 
 /** The app's secure storage: Keychain or Keystore on React Native (e.g. expo-secure-store), the OS keychain elsewhere. */
 interface Secrets { get(key: string): Promise<Uint8Array | undefined>; set(key: string, value: Uint8Array): Promise<void> }
 
-export async function vote(endpoint: string, directory: string, key: Uint8Array, mnemonic: string, secrets: Secrets) {
+export async function vote(endpoint: string, directory: string, key: Uint8Array, mnemonic: Uint8Array, secrets: Secrets) {
   // React Native: an absolute path in app storage. On Node and browsers, see "Engines" below.
   const wallet = await createWalletClient(endpoint, {
     network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
+    // React Native wallets name their proving parameter files; elsewhere, leave this out.
+    proving: nativeProving({ directory: `${directory}/zcash-params` }),
   });
   const light = await createLightClient(endpoint, { network: 'testnet' });
   const voting = await createVoting(wallet, {
@@ -65,6 +67,11 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
   const hotkeyKey = `voting-hotkey.main.${roundId}`;
   let hotkeySecret = await secrets.get(hotkeyKey);
   if (!hotkeySecret) {
+    // Nothing read is not proof nothing was stored: on Android, expo-secure-store returns null for an item it can
+    // no longer decrypt. A round the engine already bound to a hotkey cannot use a new one, so ask it first: a run
+    // without a hotkey drives only what needs none, and reports the round's plan.
+    const { plan } = await voting.advance(roundId) as { plan?: { hotkey_bound: boolean } };
+    if (plan?.hotkey_bound !== false) throw Error('The hotkey for this round is lost');
     hotkeySecret = (await voting.generateHotkey()).secret;
     await secrets.set(hotkeyKey, hotkeySecret);
   }
@@ -82,7 +89,9 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
   await wallet.sync({ target: state.point });   // eligibility and setupBundles need the wallet scanned to the snapshot
   const treeState = state.encoded;
 
-  const signerToken = await voting.signer(accountId, mnemonic);   // after every app start: the token is not stored
+  // After every app start: the token is not stored. `mnemonic` is UTF-8 bytes; clear them after.
+  let signerToken: number;
+  try { signerToken = await voting.signer(accountId, mnemonic); } finally { mnemonic.fill(0); }
   await voting.setupBundles(roundId, { accountId, treeState });  // the account's notes at the snapshot, in bundles
   report = await voting.advance(roundId, {
     hotkeySecret,
@@ -97,7 +106,7 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
 A round entry in the config that does not decode, or that no trusted key signed, is left out of `rounds()` and
 listed by `voting.skippedRounds()` as `{ roundId, reason: 'malformed' | 'unauthenticated', detail? }`; the other
 rounds stay usable. A static or dynamic config that fails to decode or validate, including one listing no
-dynamic config URLs or no vote servers, rejects `createVoting` with `CONFIG_INVALID` (the error message says
+dynamic config URLs or no vote servers, rejects `createVoting` with `CONFIG_INVALID` (the error's `cause` says
 why), and one advertising versions this build does not support with `PROTOCOL_MISMATCH`.
 
 `createVoting` tries the dynamic config mirrors in order. When every mirror fails, it rejects with the last
@@ -111,7 +120,8 @@ empty `choices` (skip a proposal with `option: null`) or a closed round. After v
 
 `eligibility` resolves `{ eligible: false }` with zero counts when the account has no spendable notes at the snapshot
 (or too few to reach the minimum weight); `setupBundles` rejects with `NOT_ELIGIBLE` for it.
-`signer(accountId, mnemonic, passphrase?)` takes the mnemonic and passphrase as strings or UTF-8 `Uint8Array`s.
+`signer(accountId, mnemonic, passphrase?)` takes the mnemonic and passphrase as UTF-8 `Uint8Array`s, like the SDK's
+`accounts.import`; clear them after the call. It also accepts strings, which cannot be cleared.
 
 `openRounds({ signal?, nowSeconds? })` fetches the vote chain's round list (`/shielded-vote/v1/rounds`) once and returns
 the rounds open for ballots, `[{ roundId, round }]`, each bound to the signed config; it writes nothing to the voting
@@ -140,25 +150,29 @@ of that work and returns `next_delay_seconds` until the next. The developer guid
 every `quiescence.kind`, proof costs, and how to schedule share passes on React Native (AppState, iOS
 `BGTaskScheduler`, Android `WorkManager`).
 
-`advance(roundId, { signal })` rejects with `ABORTED` once the driver has stopped. `close()` stops running
-`advance()` calls (they reject with `CLOSED`), waits for every call in flight, then closes the voting database;
+`advance(roundId, { signal })` rejects with `ABORTED` at once, even mid-proof: a proof already running finishes
+on its own thread and is kept for the next run. `close()` stops running
+`advance()` calls (they reject with `CLOSED`), waits for every call in flight, then closes the voting database
+(without waiting for a proof in progress);
 calls still waiting when it runs, and later calls, reject with `CLOSED`. The `signal`
 option of `createVoting` covers only its own config fetches. Every call that can wait on the network takes a
 `signal` and rejects with `ABORTED` when it aborts: `round(roundId, { signal })`, `ballot(roundId, choices, { signal })`,
 `input.signal` for `eligibility` and `setupBundles`, `advance(roundId, { signal })` and `resolveAnchor({ …, signal })`.
 Every config, round and PIR request has a fixed 30-second timeout, after which it fails with `TRANSPORT_ERROR`.
 
-Errors carry a `code`:
+Every failure is a `VotingError` (test with `isVotingError`, as `isZcashError` does for the SDK): an `Error` with a
+`code` and a fixed message that never contains a URL, path, server or engine text, or a secret. Such text, when there
+is any, is in `error.cause`, for diagnostics only.
 
 | Code | Meaning |
 | --- | --- |
 | `INVALID_ARGUMENT` | A bad option or input; the message names the field. |
-| `TRANSPORT_ERROR` | A request failed, was redirected, returned an HTTP error or had no full response within 30 s (with the URL, and the original error as `cause`); also every dynamic config mirror failing to fetch. |
+| `TRANSPORT_ERROR` | A request failed, was redirected, returned an HTTP error or had no full response within 30 s (the HTTP status as `error.status`, the original error as `cause`); also every dynamic config mirror failing to fetch. |
 | `CONFIG_INVALID` | A static or dynamic config that fails to decode or validate, or a checksum mismatch. |
 | `PROTOCOL_MISMATCH` | An unsupported config version, a malformed engine result, or (from `resolveAnchor`) a PIR fleet that is not Ironwood or serves a malformed or unsupported snapshot. |
 | `NETWORK_MISMATCH` | `options.network` is not the wallet's network; or, from `resolveAnchor`, the PIR fleet serves another network. |
 | `RUNTIME_UNAVAILABLE` | No voting engine: the wallet is not on one, it was built without voting, or `options.engine` is missing. From `createEngine`: no cross-origin isolation, an unbundled worker, a module that is not the voting engine, or an ABI mismatch. |
-| `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error (the message names the URL and status). |
+| `ASSET_UNAVAILABLE` | From `createEngine`: reading `wasm` failed (Node), or fetching it failed or returned an HTTP error (browsers; the status as `error.status`). |
 | `STORAGE_ERROR` | The voting database is encrypted with another key than the wallet's; from `createEngine` in a browser, the OPFS directory could not be opened. |
 | `STORAGE_BUSY` | The voting database is open in another owner. |
 | `RESOURCE_LIMIT` | Too many engine calls or runtimes open; retry later. |
@@ -168,7 +182,7 @@ Errors carry a `code`:
 | `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked; later calls on that runtime fail with `DOMAIN_INVALID`. |
 | `DOMAIN_INVALID` | React Native: a call on a runtime that panicked earlier. |
-| `VOTING_FAILED` | Any other engine failure; the message is the engine's text. |
+| `VOTING_FAILED` | Any other engine failure; the engine's text is in `error.cause`. |
 
 The codes are the same on every platform. Any other engine code is reported as the documented code it means (or
 `VOTING_FAILED`), with the engine's own as `error.engineCode`. `close()` resolves even when the wallet (which closes its
@@ -200,7 +214,7 @@ elsewhere, for example a CDN; on Node, `wasm` must be a path, `file:` URL or byt
 with `INVALID_ARGUMENT`. The file is also exported as `@zcashlabs/zcash.js-voting/engine.wasm`, and
 `./package.json` is exported too. `./engine` has a `browser` condition, so `--conditions=browser` selects the
 browser engine. `engine.start()` always returns a promise, rejecting with `CLOSED` or `WORKER_CRASHED` on a closed
-or failed engine. A `wasm` that is not WebAssembly at all rejects with the platform's `CompileError`.
+or failed engine. A `wasm` that is not WebAssembly at all rejects with `RUNTIME_UNAVAILABLE`, the platform's `CompileError` as `cause`.
 
 In browsers the engine runs in module workers and imports the bare `@zcashlabs/zcash.js/engine-host`, so it needs
 a bundler: webpack 5 and Vite work without configuration, and emit the default `engine.wasm` as an asset; plain

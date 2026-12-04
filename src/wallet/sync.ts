@@ -344,6 +344,7 @@ export class WalletSync {
           recovery: error.recovery,
           retryable: error.retryable,
           message: error.message,
+          ...(error.detail === undefined ? {} : { detail: error.detail }),
         });
       }
       let status: SyncStatus;
@@ -354,7 +355,8 @@ export class WalletSync {
       }
       this.publish(status);
       if (error.code === 'ABORTED') return status;
-      throw failure(error.code, error.stage, error.recovery, error.message, error.retryable, status);
+      throw failure(error.code, error.stage, error.recovery, error.message, error.retryable, status,
+        undefined, undefined, error.detail);
     }
   }
 
@@ -405,6 +407,16 @@ export async function syncWallet(
   }
 }
 
+/** The runtime's tag for a scan batch over a count, byte or note-commitment budget (#355). */
+const BATCH_LIMIT = 'SCAN_BATCH_LIMIT';
+/**
+ * One valid block is always within the native budgets, so a block that is not is a runtime
+ * defect: no option changes the budget and retrying cannot help.
+ */
+const blockLimit = () => failure('RESOURCE_LIMIT', 'sync', 'none',
+  'A compact block exceeds the native scan budget for one block.', false, undefined, undefined, undefined,
+  BATCH_LIMIT);
+
 /** Private Enhance (#88): a PIR pass over the wallet's protected Ironwood work. */
 export type PrivateEnhance = (signal: AbortSignal | undefined) => Promise<unknown>;
 
@@ -449,11 +461,13 @@ async function syncPass(session: Session, light: LightClient, target: ChainPoint
   }
   if (fork && height === 0) throw recovery();
   const nativeTarget = { height: target.height, hash: reverse(target.hash) };
+  // Blocks per batch: halved when native rejects a batch over budget, regrown by one per batch.
+  let cap = batchSize;
   for (; ;) {
     const plan = await session.scan.plan({ target: nativeTarget, ...op });
     const range = plan.ranges.find(range => range.start <= target.height);
     if (!range) break;
-    const end = Math.min(range.endExclusive - 1, target.height, range.start + batchSize - 1);
+    const end = Math.min(range.endExclusive - 1, target.height, range.start + cap - 1);
     const prior = await light.getTreeState({ height: range.start - 1, ...op });
     if (range.priorState.hash !== null && prior.point.hash !== reverse(range.priorState.hash)) {
       throw sourceChanged('batch predecessor');
@@ -462,27 +476,36 @@ async function syncPass(session: Session, light: LightClient, target: ChainPoint
     let bytes = 0;
     for await (const block of light.streamCompactBlocks({ fromHeight: range.start, toHeight: end, ...op })) {
       if (block.point.height !== range.start + blocks.length) throw mismatch();
-      if (block.encoded.length > 2 * 1024 * 1024) {
-        throw failure(
-          'RESOURCE_LIMIT',
-          'sync',
-          'configure',
-          'Compact block exceeds native scan batch limit.',
-        );
-      }
+      if (block.encoded.length > 2 * 1024 * 1024) throw blockLimit();
       if (bytes + block.encoded.length > 2 * 1024 * 1024) break;
       blocks.push(block.encoded);
       bytes += block.encoded.length;
     }
     if (!blocks.length) throw mismatch();
+    let batch = blocks;
     try {
-      await session.scan.ingest({
-        revision: plan.revision,
-        target: nativeTarget,
-        priorTreeState: prior.encoded,
-        blocks,
-        ...op,
-      });
+      for (; ;) {
+        try {
+          await session.scan.ingest({
+            revision: plan.revision,
+            target: nativeTarget,
+            priorTreeState: prior.encoded,
+            blocks: batch,
+            ...op,
+          });
+          break;
+        } catch (error) {
+          // A budget rejection commits nothing: retry a smaller prefix, down to one block (#355).
+          // Busy blocks (testnet near 4683842 carries ~300 actions each) overrun the native
+          // per-batch commitment budget at 16 blocks, which once stopped sync for good.
+          if (!isZcashError(error) || error.code !== 'RESOURCE_LIMIT' || signal?.aborted
+            || session.completion?.(error)?.completion === 'unknown') throw error;
+          if (batch.length === 1) throw error.detail === BATCH_LIMIT ? blockLimit() : error;
+          batch = batch.slice(0, Math.ceil(batch.length / 2));
+          cap = batch.length;
+        }
+      }
+      if (cap < batchSize) cap++;
     } catch (error) {
       if (isZcashError(error) && error.code === 'PROTOCOL_MISMATCH'
         && session.completion?.(error)?.completion !== 'unknown' && !signal?.aborted) {
