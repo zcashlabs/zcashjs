@@ -179,3 +179,26 @@ test('deriveHotkey() checks its inputs and returns the engine\'s bytes, clearing
   }
   await voting.close();
 });
+
+test('deriveHotkey() keeps the wallet\'s codes, with fixed messages, from a failure frame or a rejecting transport (#347)', async () => {
+  const frame = text => {
+    const bytes = encoder.encode(text), out = new Uint8Array(6 + bytes.length);
+    out[0] = 1; out[1] = 2; new DataView(out.buffer).setUint32(2, bytes.length, true); out.set(bytes, 6);
+    return out;
+  };
+  let reply;
+  const { voting } = await scripted({ engineCalls: { voting_hotkey_derive: () => reply() } });
+  const input = { accountId: 'acc', signerToken: 3 };
+  const fixed = (code, engineText) => error => error.name === 'VotingError' && error.code === code
+    && !error.message.includes('acc-detail') && engineText.test(error.cause?.message);
+  reply = () => frame('SIGNER_REQUIRED: acc-detail');
+  await assert.rejects(voting.deriveHotkey(roundId, input), fixed('SIGNER_REQUIRED', /acc-detail/));
+  reply = () => frame('STALE_HANDLE');
+  await assert.rejects(voting.deriveHotkey(roundId, input), fixed('STALE_HANDLE', /STALE_HANDLE/));
+  // React Native's module rejects with the code as its message: started() makes it a VotingError too.
+  reply = () => Promise.reject(new Error('SIGNER_REQUIRED'));
+  await assert.rejects(voting.deriveHotkey(roundId, input), fixed('SIGNER_REQUIRED', /SIGNER_REQUIRED/));
+  reply = () => Promise.reject(new Error('engine fault acc-detail'));
+  await assert.rejects(voting.deriveHotkey(roundId, input), fixed('VOTING_FAILED', /acc-detail/));
+  await voting.close();
+});
