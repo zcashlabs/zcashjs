@@ -505,14 +505,11 @@ fn track_shares(a: &Args) -> Outcome {
     let database = a.u32(0)?;
     let endpoints = chain_endpoints(source, static_bytes, dynamic_bytes)?;
     let voting_db = session::database(database)?;
-    // Tracking takes no control of its own: cancelling the run cancels its requests.
+    // Cancelling the run (`voting_cancel`) cancels its requests and, through the
+    // control, stops the pass between helpers and shares (#371).
     let (route, net) = route_for(&context)?;
-    let run = reserve(
-        &context.channel,
-        database,
-        &ChainSubmissionControl::new(1),
-        net,
-    )?;
+    let control = ChainSubmissionControl::new(1);
+    let run = reserve(&context.channel, database, &control, net)?;
     let now = context.now_seconds.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -526,8 +523,9 @@ fn track_shares(a: &Args) -> Outcome {
             .enable_time()
             .build()
             .map_err(|e| e.to_string())?;
+        let cancelled = move || control.is_cancelled();
         let report = runtime.block_on(drive::track_shares(
-            voting_db, route, endpoints, &round_id, now, vote_end,
+            voting_db, route, endpoints, &round_id, now, vote_end, &cancelled,
         ))?;
         serde_json::to_string(&ShareTrackingPassReportView::from(report))
             .map(Value::Str)
