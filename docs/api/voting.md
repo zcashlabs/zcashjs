@@ -203,8 +203,10 @@ export async function openVoting(wallet: WalletClient) {
   such as a local test deployment. The static config names the dynamic config and vote
   servers, and the keys that must sign each round's election key.
 
-  The pin above is Valar's staging config. To pin another static config, take the
-  SHA-256 of its exact bytes, after checking its contents:
+  The pin above is Valar's staging config, on testnet. No mainnet config is published
+  yet, so mainnet voting is not available: `network: 'mainnet'` is accepted, but there is
+  no production config to pin until a round operator publishes one. To pin another static
+  config, take the SHA-256 of its exact bytes, after checking its contents:
 
   ```sh
   curl -fsS https://voting.valargroup.dev/stage/static-voting-config.json | sha256sum
@@ -334,7 +336,9 @@ account.
   Keystore key is gone or was replaced (the item is deleted then), or was permanently
   invalidated, and every item of one keychain service shares that key. For a derived
   hotkey that costs only a mnemonic prompt.
-- Keep the copy like a mnemonic. Delete it once `advance` reports `no_work_left`. Do not
+- Keep the copy readable only while the device is unlocked
+  (`WHEN_UNLOCKED_THIS_DEVICE_ONLY`): only the foreground uses it, since share passes
+  (`trackShares`) need no hotkey. Delete it once `advance` reports `no_work_left`. Do not
   delete it on `round_closed` alone: that comes from the vote server's unsigned status or
   the device's clock (see [Trust](#trust)), so a dishonest server or a wrong clock could
   claim an open round is closed. Losing the copy now only costs another mnemonic prompt,
@@ -782,27 +786,33 @@ itself: a second open of the same directory fails with `STORAGE_BUSY`. Through
 before each close, so voting stops when the app goes to the background and resumes when
 it returns.
 
-```ts
+```ts react-native
 import { createLightClient, isZcashError } from '@zcashlabs/zcash.js';
 import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
 import { createVoting, isVotingError } from '@zcashlabs/zcash.js-voting';
 import type { Choice, RoundEvent, RoundReport, Voting } from '@zcashlabs/zcash.js-voting';
 
-// In the app: `import * as SecureStore from 'expo-secure-store'`.
+// In the app: `import * as SecureStore from 'expo-secure-store'`. Hermes provides TextEncoder.
+interface SecureStoreOptions { keychainAccessible?: number; requireAuthentication?: boolean; authenticationPrompt?: string }
 declare const SecureStore: {
-  getItemAsync(key: string, options?: { keychainAccessible?: number }): Promise<string | null>;
-  setItemAsync(key: string, value: string, options?: { keychainAccessible?: number }): Promise<void>;
-  deleteItemAsync(key: string, options?: { keychainAccessible?: number }): Promise<void>;
+  getItemAsync(key: string, options?: SecureStoreOptions): Promise<string | null>;
+  setItemAsync(key: string, value: string, options?: SecureStoreOptions): Promise<void>;
+  deleteItemAsync(key: string, options?: SecureStoreOptions): Promise<void>;
+  canUseBiometricAuthentication(): boolean;
   AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: number;
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: number;
 };
+declare class TextEncoder { encode(input?: string): Uint8Array }
 // From the wallet module: `import type { MobileWallet, WalletUser } from './wallet'`.
 interface WalletUser { opened(wallet: WalletClient): void; closing(): Promise<void> }
 interface MobileWallet { readonly current: WalletClient | null; use(user: WalletUser): () => void }
 
 const CONFIG = 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f';
 const WALLET_ID = 'main';
-// The background share task reads these on a locked phone; WHEN_UNLOCKED items are unreadable there.
-const secure = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
+// The rounds list: the background share task reads it on a locked phone, where WHEN_UNLOCKED items are unreadable.
+const roundsOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
+// Hotkey copies: only the foreground uses them (share passes need no hotkey), so only while unlocked.
+const hotkeyOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 // A round_closed round is forgotten this long after the end time recorded when its vote
 // was cast: a margin for a wrong clock, since the server's status is not signed.
 const FORGET_AFTER_SECONDS = 30 * 24 * 60 * 60;
@@ -911,17 +921,17 @@ export class VotingSession {
    */
   private async hotkey(voting: Voting, roundId: string, accountId: string) {
     const key = `voting-hotkey.${WALLET_ID}.${accountId}.${roundId}`;
-    const cached = await SecureStore.getItemAsync(key, secure);
+    const cached = await SecureStore.getItemAsync(key, hotkeyOptions);
     if (cached) return fromHex(cached);
     const signerToken = await this.signerToken(voting, accountId);
     const { secret } = await voting.deriveHotkey(roundId, { accountId, signerToken });
-    await SecureStore.setItemAsync(key, toHex(secret), secure); // a cache: deriving again gives the same hotkey
+    await SecureStore.setItemAsync(key, toHex(secret), hotkeyOptions); // a cache: deriving again gives the same hotkey
     return secret;
   }
 
   /** Rounds this wallet takes part in, kept so a restart can resume them. */
   private async joined(): Promise<Joined[]> {
-    const stored = await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`, secure);
+    const stored = await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`, roundsOptions);
     if (stored !== null) return JSON.parse(stored) as Joined[];
     // Never stored, or (Android) stored but no longer readable: rebuilt from the voting database, never
     // started from [], which remember() would then store over the rounds still in progress.
@@ -942,7 +952,7 @@ export class VotingSession {
   private change(edit: (rounds: Joined[]) => Joined[]) {
     const change = this.saved.then(async () => {
       const rounds = await this.joined();
-      await SecureStore.setItemAsync(`voting-rounds.${WALLET_ID}`, JSON.stringify(edit(rounds)), secure);
+      await SecureStore.setItemAsync(`voting-rounds.${WALLET_ID}`, JSON.stringify(edit(rounds)), roundsOptions);
       return rounds;
     });
     this.saved = change.catch(() => {});
@@ -955,7 +965,7 @@ export class VotingSession {
   private async forget(roundId: string) {
     const before = await this.change(rounds => rounds.filter(r => r.roundId !== roundId));
     for (const { accountId } of before.filter(r => r.roundId === roundId)) {
-      await SecureStore.deleteItemAsync(`voting-hotkey.${WALLET_ID}.${accountId}.${roundId}`, secure);
+      await SecureStore.deleteItemAsync(`voting-hotkey.${WALLET_ID}.${accountId}.${roundId}`, hotkeyOptions);
     }
   }
 
@@ -1043,7 +1053,7 @@ export class VotingSession {
     this.tracking.add(roundId);
     const signal = this.foreground.signal;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    signal.addEventListener('abort', () => { clearTimeout(timer); this.tracking.delete(roundId); });
+    signal.addEventListener('abort', () => { if (timer !== undefined) clearTimeout(timer); this.tracking.delete(roundId); });
     const pass = async () => {
       let delay: number | null = 60;
       try {
@@ -1074,10 +1084,17 @@ export class VotingSession {
   }
 }
 
-/** The mnemonic as UTF-8 bytes, for signer(), which the session clears after the call. */
+/**
+ * The mnemonic as UTF-8 bytes, for signer(), which the session clears after the call: the phrase the
+ * wallet module stores, under its key and with its options (behind biometrics where the device has them).
+ */
 export async function loadMnemonic(): Promise<Uint8Array> {
   // expo-secure-store returns a string, which cannot be cleared: keep it to this call.
-  const words = await SecureStore.getItemAsync('mnemonic');
+  const words = await SecureStore.getItemAsync('zcash.mnemonic', {
+    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+    requireAuthentication: SecureStore.canUseBiometricAuthentication(),
+    authenticationPrompt: 'Unlock your wallet to vote',
+  });
   if (words === null) throw Error('No mnemonic is stored');
   return new TextEncoder().encode(words);
 }
@@ -1097,7 +1114,7 @@ export async function backgroundShares(mobileWallet: MobileWallet, openWallet: (
     try {
       const voting = await createVoting(taskWallet, { config: CONFIG, network: 'testnet', walletId: WALLET_ID, signal: budget.signal });
       try {
-        const rounds = JSON.parse(await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`, secure) ?? '[]') as Joined[];
+        const rounds = JSON.parse(await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`, roundsOptions) ?? '[]') as Joined[];
         for (const { roundId } of rounds) {
           if (budget.signal.aborted) break;
           try { await voting.trackShares(roundId, { signal: budget.signal }); } catch { /* the next task or the app retries */ }
@@ -1118,9 +1135,10 @@ voting not open yet, is not retried: the voter opens the ballot again once onlin
 holds for the light client's `TRANSPORT_ERROR` too (`getTreeState` offline, a `ZcashError`),
 so `failed` checks the code before it tells wallet errors from voting errors.
 
-`loadMnemonic` stands for the app's own: it reads the mnemonic from secure storage as
-UTF-8 bytes, after asking the voter to unlock it, and refuses a missing one rather than
-passing an empty mnemonic. The session clears the bytes after `signer()`. It calls it only
+`loadMnemonic` reads the mnemonic the wallet module stores (`zcash.mnemonic`, with the
+same options, so behind biometrics where the device has them) as UTF-8 bytes, and refuses
+a missing one rather than passing an empty mnemonic. An app that stores the phrase
+elsewhere passes its own reader to `start`. The session clears the bytes after `signer()`. It calls it only
 when a delegation needs a signer token or a hotkey's cached copy is gone, and at most once
 per open of the wallet: signer tokens end when the wallet closes.
 
@@ -1142,9 +1160,10 @@ The session:
   ballot or more. Rounds past `voteEndTime` are left out, since `openRounds()` lists only
   rounds still taking ballots; the app can no longer act on those anyway. Each rebuild runs
   `advance` once per open round, without a hotkey;
-- stores the round list and hotkey copies with `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`, so a
-  background task on a locked phone can read them; a copy that does not move to a new
-  device is derived again there.
+- stores the round list with `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`, so a background task
+  on a locked phone can read it, and hotkey copies with `WHEN_UNLOCKED_THIS_DEVICE_ONLY`:
+  only the foreground uses them, since share passes need no hotkey. A copy that does not
+  move to a new device is derived again there.
 
 `failed` ignores `ABORTED` and `CLOSED` first, from whichever side: the wallet module
 closing the wallet ends the runs that way, as does `session()` between a close and the next

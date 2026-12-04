@@ -1,9 +1,18 @@
 // Stand-in for the fetch-related globals React Native declares (react-native 0.79.2,
 // src/types/globals.d.ts, MIT, Meta Platforms, Inc. and affiliates), so the type checks
 // see what `types: ["react-native"]` gives an app, without installing react-native.
-// Copied member for member for the declarations the SDK's fetch option touches.
+// Copied member for member for the declarations the SDK's fetch option touches, and the
+// timers the guide's React Native examples use.
 export {};
 declare global {
+  function clearTimeout(handle: number): void;
+  function setTimeout(handler: () => void, timeout: number): number;
+  function setTimeout<Args extends any[]>(
+    handler: (...args: Args) => void,
+    timeout?: number,
+    ...args: Args
+  ): number;
+
   interface Blob { readonly size: number; readonly type: string }
   interface FormData { append(key: string, value: any): void }
 

@@ -66,8 +66,8 @@ The packages share one version, and this package pins `@zcashlabs/zcash.js` to i
   ```
 
 Tested: CI runs the repository's Expo example on an Android API 34 emulator and an iOS simulator with Expo SDK
-53 (React Native 0.79) and Expo SDK 58 (React Native 0.88). Versions in between, bare React Native apps and
-physical devices are not tested.
+53 (React Native 0.79) and Expo SDK 58 (React Native 0.88), and a bare React Native 0.79 app (no Expo) on both.
+Versions in between and physical devices are not tested.
 
 ## Expo
 

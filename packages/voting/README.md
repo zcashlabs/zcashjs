@@ -47,60 +47,66 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
     // React Native wallets name their proving parameter files; elsewhere, leave this out.
     proving: nativeProving({ directory: `${directory}/zcash-params` }),
   });
-  const light = await createLightClient(endpoint, { network: 'testnet' });
-  const voting = await createVoting(wallet, {
-    // A pinned static config: the checksum authenticates it, and it names the keys that sign each round.
-    config: 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f',
-    network: 'testnet',
-    walletId: 'main',
-    // No `path`: the voting database is `voting.db` in the wallet's directory. An encrypted wallet requires
-    // this (its voting data is encrypted with the wallet's key), and refuses a `path` with INVALID_ARGUMENT.
-  });
+  try {
+    const light = await createLightClient(endpoint, { network: 'testnet' });
+    const voting = await createVoting(wallet, {
+      // A pinned static config: the checksum authenticates it, and it names the keys that sign each round.
+      config: 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f',
+      network: 'testnet',
+      walletId: 'main',
+      // No `path`: the voting database is `voting.db` in the wallet's directory. An encrypted wallet requires
+      // this (its voting data is encrypted with the wallet's key), and refuses a `path` with INVALID_ARGUMENT.
+    });
 
-  // An open round: ACTIVE on the vote chain, and its end (Unix seconds) still ahead. One request for the
-  // chain's round list; each round comes bound to the signed config.
-  const [open] = await voting.openRounds();
-  if (!open) throw Error('No open round');
-  const { roundId, round } = open;
-  // The wallet's hotkey for this round: loaded when this flow ran before (an app restart, say), else made and stored
-  // BEFORE first use. Never make a new one for a round already started: the weight is delegated to the first one.
-  const hotkeyKey = `voting-hotkey.main.${roundId}`;
-  let hotkeySecret = await secrets.get(hotkeyKey);
-  if (!hotkeySecret) {
-    // Nothing read is not proof nothing was stored: on Android, expo-secure-store returns null for an item it can
-    // no longer decrypt. A round the engine already bound to a hotkey cannot use a new one, so ask it first: a run
-    // without a hotkey drives only what needs none, and reports the round's plan.
-    const { plan } = await voting.advance(roundId);
-    if (plan?.hotkey_bound !== false) throw Error('The hotkey for this round is lost');
-    hotkeySecret = (await voting.generateHotkey()).secret;
-    await secrets.set(hotkeyKey, hotkeySecret);
+    try {
+      // An open round: ACTIVE on the vote chain, and its end (Unix seconds) still ahead. One request for the
+      // chain's round list; each round comes bound to the signed config.
+      const [open] = await voting.openRounds();
+      if (!open) throw Error('No open round');
+      const { roundId, round } = open;
+
+      // The account to delegate. After every app start, its signer token: the token is not stored. `mnemonic` is
+      // UTF-8 bytes; clear them after.
+      const [account] = await wallet.accounts.list();
+      if (!account) throw Error('The wallet has no account');
+      const accountId = account.id;
+      let signerToken: number;
+      try { signerToken = await voting.signer(accountId, mnemonic); } finally { mnemonic.fill(0); }
+
+      // The round's hotkey, derived from the account's key and the round id: the same mnemonic gives it back on any
+      // device, so a lost copy never loses the round's delegated weight (generateHotkey() is random, and lost with
+      // its copy). The stored copy is a cache: with it, a later run can vote without the mnemonic.
+      const hotkeyKey = `voting-hotkey.main.${accountId}.${roundId}`;
+      let hotkeySecret = await secrets.get(hotkeyKey);
+      if (!hotkeySecret) {
+        hotkeySecret = (await voting.deriveHotkey(roundId, { accountId, signerToken })).secret;
+        await secrets.set(hotkeyKey, hotkeySecret);
+      }
+
+      await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: p.options[0]?.index ?? null })));
+      let report = await voting.advance(roundId, { hotkeySecret });
+      // report.quiescence.kind says what the round needs next, e.g. 'needs_bundle_setup'.
+
+      // The tree state at the round's snapshot height: the SDK TreeState's `.encoded` bytes (the lightwallet
+      // TreeState protobuf), not the TreeState object.
+      const state = await light.getTreeState({ height: round.roundParams.snapshot_height });
+      await wallet.sync({ target: state.point });   // eligibility and setupBundles need the wallet scanned to the snapshot
+      const treeState = state.encoded;
+
+      await voting.setupBundles(roundId, { accountId, treeState });  // the account's notes at the snapshot, in bundles
+      report = await voting.advance(roundId, {
+        hotkeySecret,
+        delegation: { accountId, signerToken, treeState },   // roundName defaults to the round title
+      });
+      await voting.releaseSigner(signerToken);   // the account's spending key leaves the engine
+      return report;
+    } finally {
+      await voting.close();
+    }
+  } finally {
+    // After voting: voting runs on the wallet's engine.
+    await wallet.close();
   }
-
-  await voting.ballot(roundId, round.proposals.map(p => ({ proposalId: p.id, option: p.options[0]?.index ?? null })));
-  let report = await voting.advance(roundId, { hotkeySecret });
-  // report.quiescence.kind says what the round needs next, e.g. 'needs_bundle_setup'.
-
-  // The account to delegate, and the tree state at the round's snapshot height: the SDK TreeState's
-  // `.encoded` bytes (the lightwallet TreeState protobuf), not the TreeState object.
-  const [account] = await wallet.accounts.list();
-  if (!account) throw Error('The wallet has no account');
-  const accountId = account.id;
-  const state = await light.getTreeState({ height: round.roundParams.snapshot_height });
-  await wallet.sync({ target: state.point });   // eligibility and setupBundles need the wallet scanned to the snapshot
-  const treeState = state.encoded;
-
-  // After every app start: the token is not stored. `mnemonic` is UTF-8 bytes; clear them after.
-  let signerToken: number;
-  try { signerToken = await voting.signer(accountId, mnemonic); } finally { mnemonic.fill(0); }
-  await voting.setupBundles(roundId, { accountId, treeState });  // the account's notes at the snapshot, in bundles
-  report = await voting.advance(roundId, {
-    hotkeySecret,
-    delegation: { accountId, signerToken, treeState },   // roundName defaults to the round title
-  });
-  await voting.releaseSigner(signerToken);   // the account's spending key leaves the engine
-
-  await voting.close();
-  return report;
 }
 ```
 
@@ -141,7 +147,9 @@ Byte inputs must be `Uint8Array`s: `hotkeySecret` (64 bytes) and every `treeStat
 `INVALID_ARGUMENT` naming the field. `config` must be an absolute `http(s)` URL pinned with
 `?checksum=sha256:<64 hex digits>`; an unpinned URL fails with `INVALID_ARGUMENT` unless you pass
 `allowUnpinnedConfig: true`, which trusts whatever static config the server returns (use it only for a config you
-control). The Flow above pins Valar's staging config. To pin another, check the static config's contents and take
+control). The Flow above pins Valar's staging config, on testnet. No mainnet config is published yet, so mainnet
+voting is not available: `network: 'mainnet'` is accepted, but there is no production config to pin until a round
+operator publishes one. To pin another, check the static config's contents and take
 the SHA-256 of its exact bytes, for example `curl -fsS <static config URL> | sha256sum`.
 
 `advance(roundId, { nowSeconds })` runs the driver as if the time were `nowSeconds` (Unix seconds) instead of

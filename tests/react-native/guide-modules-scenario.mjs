@@ -1,5 +1,5 @@
 // Runs inside the simulated React Native environment (see guide-modules.check.js): the
-// guide's MobileWallet, VotingSession and ForegroundWallet, compiled from the markdown, with
+// guide's MobileWallet, VotingSession, ForegroundWallet and openWallet, compiled from the markdown, with
 // stand-ins for what the app imports (expo-secure-store, expo-crypto, expo-file-system,
 // react-native's AppState, @scure/bip39, AsyncStorage), and the guide-sdk.mjs seam for send failures.
 import './hermes-environment.mjs';
@@ -69,8 +69,9 @@ const SecureStore = {
   async deleteItemAsync(key) { this.log.push(`delete ${key}`); this.items.delete(key); },
   changeBiometrics() { for (const item of this.items.values()) if (item.options.requireAuthentication) item.valid = false; },
 };
-const keyClass = options => options?.keychainAccessible === SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY
-  ? 'after-first-unlock' : String(options?.keychainAccessible);
+const keyClass = options => ({ [SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY]: 'after-first-unlock',
+  [SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY]: 'when-unlocked' })[options?.keychainAccessible]
+  ?? String(options?.keychainAccessible);
 
 // @react-native-async-storage/async-storage: it outlives the module, as across an app kill.
 const AsyncStorage = {
@@ -397,8 +398,13 @@ try {
       await mobileWallet.start();
       // Voting cannot fetch its configs at first: it says so, and opens once they can be fetched.
       votingOnline = false;
-      // loadMnemonic: asked only when a delegation needs a signer token or the hotkey's cached copy is gone (#347).
-      const session = await VotingSession.start(mobileWallet, OFFLINE, text => statuses.push(text), async () => encode(PHRASE));
+      // The example's own loadMnemonic reads the phrase as MobileWallet stores it (#424): asked only when a
+      // delegation needs a signer token or the hotkey's cached copy is gone (#347).
+      SecureStore.items.delete('zcash.mnemonic');
+      await SecureStore.setItemAsync('zcash.mnemonic', PHRASE,
+        { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY, requireAuthentication: true });
+      const prompts = SecureStore.prompts;
+      const session = await VotingSession.start(mobileWallet, OFFLINE, text => statuses.push(text));
       try {
         const failedOpen = session.open.voting;
         await until(() => statuses.length > 0, 'voting fails to open');
@@ -423,13 +429,15 @@ try {
         const closedWithWallet = session.open === null && mobileWallet.current === null;
         statuses.length = 0;
         AppState.emit('active');
-        await until(() => statuses.length > 0, 'resume');
+        // Progress statuses ('… proposals cast', 'Proving…') can come first: wait for the run's own outcome.
+        const settled = () => statuses.filter(text => !text.endsWith(' proposals cast') && !text.startsWith('Proving'));
+        await until(() => settled().length > 0, 'resume');
         // The resume derived the round's hotkey (deriveHotkey) and cached it, keyed by wallet, account and round.
         const joined = rounds.find(r => r.roundId === ROUND_ID);
         const hotkey = SecureStore.items.get(`voting-hotkey.main.${joined?.accountId}.${ROUND_ID}`);
         results.voting = { openOffline, voteOffline, sharedWallet, hotkeyClass: keyClass(hotkey?.options),
-          hotkeyBytes: hotkey ? hotkey.value.length / 2 : 0,
-          remembered: !!joined && joined.voteEndTime === round.vote_end_time, ballotStatus, closedWithWallet, resumed: statuses.at(-1),
+          hotkeyBytes: hotkey ? hotkey.value.length / 2 : 0, mnemonicPrompts: SecureStore.prompts - prompts,
+          remembered: !!joined && joined.voteEndTime === round.vote_end_time, ballotStatus, closedWithWallet, resumed: settled().at(-1),
           reopenedShared: session.open?.wallet === mobileWallet.current,
           storageBusy: states.filter(state => state.code === 'STORAGE_BUSY').length };
       } finally {
@@ -438,6 +446,24 @@ try {
         globalThis.__guideVotingFetch = undefined;
       }
       results.voting.closed = AppState.listeners.size === 0 && mobileWallet.current === null;
+    }
+
+    // openWallet (upgrading.md): last, since loading the other revision's SDK replaces the
+    // globals this one installed.
+    {
+      const directory = fresh('upgrade'), path = join(directory, 'wallet'), params = join(directory, 'zcash-params');
+      const key = randomBytes(32);
+      const { openWallet } = await load('openWallet');
+      const kind = async (open, at = path) => {
+        const opened = await open(OFFLINE, at, Uint8Array.from(key), params);
+        if (opened.kind === 'open') await opened.wallet.close();
+        return opened.kind;
+      };
+      // An encrypted wallet: upgrade-scenario.mjs covers MIGRATION_REQUIRED on a plain one.
+      const opened = await kind(openWallet);
+      const reopened = await kind(openWallet);
+      const other = await load('openWalletOtherRevision');
+      results.upgrade = { opened, reopened, otherRevision: await kind(other.openWallet, join(directory, 'other')) };
     }
   }
   console.log(JSON.stringify(results));
