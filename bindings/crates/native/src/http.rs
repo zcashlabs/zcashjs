@@ -166,12 +166,10 @@ impl RouteHttp for NativeRoute {
                 RouteError::before_dispatch,
             )
             .await?;
-            // A slot freed by the cancellation itself can be taken in the same poll that
-            // sees it: a cancelled run never sends, so check once more before writing.
+            // Connected: the next step writes the request, unless the run was cancelled since.
             if self.net.is_cancelled() {
                 return Err(RouteError::before_dispatch("the run was cancelled"));
             }
-            // Connected: the next step writes the request.
             on_dispatch();
             let net = Arc::clone(&self.net);
             let max = request.max_response_bytes;
@@ -228,12 +226,14 @@ async fn bounded<T>(
 ) -> Result<T, Stop> {
     let mut work = pin!(work);
     let mut cancelled = pin!(cancelled);
+    // Cancellation first: cancelling frees the slots of requests in flight, and a request
+    // waiting for one must not take it (and go on to send) once the run is cancelled.
     let raced = std::future::poll_fn(|cx| {
-        if let Poll::Ready(value) = work.as_mut().poll(cx) {
-            return Poll::Ready(Ok(value));
-        }
         if cancelled.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Err(Stop::Cancelled));
+        }
+        if let Poll::Ready(value) = work.as_mut().poll(cx) {
+            return Poll::Ready(Ok(value));
         }
         Poll::Pending
     });
