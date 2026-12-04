@@ -40,7 +40,7 @@ test('all malformed and nested amplification cases fail without poisoning WASM',
  assert.throws(()=>codec.decodeItem('GetBlockRange',Uint8Array.from(Array(33332).fill([58,0]).flat())));
  assert.throws(()=>codec.encodeRequest('GetTaddressBalance',JSON.stringify({addresses:Array(8193).fill('a')})));
  assert.throws(()=>codec.decodeResponse('GetLatestBlock',new Uint8Array(4*1024*1024+1)));
- assert.throws(()=>codec.encodeRequest('SendTransaction',JSON.stringify({data:'aa'.repeat(1024*1024+1)})));
+ assert.throws(()=>codec.encodeRequest('SendTransaction',JSON.stringify({data:'aa'.repeat(2000001)})));
  const cyclic={};cyclic.block=cyclic;assert.throws(()=>codec.encodeRequest('GetTransaction',cyclic));
  const sparse=Array(1);assert.throws(()=>codec.encodeRequest('GetTaddressBalance',{addresses:sparse}));
  const named=[];named.extra=1;assert.throws(()=>codec.encodeRequest('GetTaddressBalance',{addresses:named}));

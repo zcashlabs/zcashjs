@@ -17,7 +17,18 @@ use zcash_client_backend::{
 };
 
 // Hex JSON is private transport, not an additional compact-block encoding.
-const MAX_BLOCK_BYTES: usize = 2 * 1024 * 1024;
+/// The largest compact block of a valid block, and so the bytes one batch may carry (#429).
+///
+/// Consensus caps a block at 2,000,000 bytes. Its compact form keeps, at most: per transaction
+/// 56 bytes (framing, index, txid, fee); per transparent input 42 (41 in the block); per
+/// transparent output 13 plus its script (9 plus the script in the block: a value up to
+/// MAX_MONEY takes at most 8 varint bytes); per Sapling spend 36 (352), output 124 (948) and
+/// Orchard or Ironwood action 158 (884); and about 200 bytes of block fields, against a header
+/// of at least 140. A transaction takes at least 60 bytes with its first input and output, so
+/// the densest case, one-input one-output transactions with transparent data, compacts to
+/// 111 / 60 = 1.85 times the block: under 3.7 MB. Twice the block size bounds every valid
+/// block, and is under lightwire's 4 MiB message limit, through which every block arrives.
+const MAX_BLOCK_BYTES: usize = 2 * 2_000_000;
 const MAX_INPUT_BYTES: usize = 2 * MAX_BLOCK_BYTES + 140000;
 /// Note commitments (Sapling outputs, Orchard and Ironwood actions) one batch may carry.
 const MAX_BATCH_COMMITMENTS: usize = 4096;

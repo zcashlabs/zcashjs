@@ -151,7 +151,7 @@ fn hostile_dto_rejected_before_encoding() {
     }
     let many = format!("{{\"addresses\":[{}]}}", vec!["\"a\""; 8193].join(","));
     assert!(encode_request("GetTaddressBalance", &many).is_err());
-    let large = format!("{{\"data\":\"{}\"}}", "aa".repeat(1024 * 1024 + 1));
+    let large = format!("{{\"data\":\"{}\"}}", "aa".repeat(2_000_001));
     assert!(encode_request("SendTransaction", &large).is_err());
     assert!(encode_request("GetTaddressBalanceStream", "{}").is_err());
 }
@@ -426,8 +426,8 @@ fn every_consensus_sized_block_decodes_and_one_more_element_fails() {
     let over = block(1, 0, (0, 0), &[shielded_tx(1, 0, 2_110)]);
     assert!(decode_item("GetBlockRange", &over).is_err());
     // The cheapest valid element is a 9-byte transparent output (value, empty script). One
-    // transaction may fill the block, so its compact form (2 MB, 666,000+ items) exceeds the
-    // 1 MiB byte-field limit and still decodes.
+    // transaction may fill the block, so its compact form (2 MB, 666,000+ items) is a nested
+    // field far over 1 MiB and still decodes.
     let txout = |n: usize| {
         let mut tx = Vec::new();
         nested(2, &[3; 32], &mut tx);
@@ -443,8 +443,37 @@ fn every_consensus_sized_block_decodes_and_one_more_element_fails() {
     assert_eq!(v["vtx"][0]["vout"].as_array().unwrap().len(), 222_205);
     assert!(decode_item("GetBlockRange", &txout(222_206)).is_err());
     // An adversary's cheapest allocation, empty transactions, is bounded the same way above;
-    // byte fields stay capped (a 1 MiB + 1 header fails).
+    // byte fields stay capped at the largest transaction (a 2,000,001-byte header fails).
     let mut header = Vec::new();
-    nested(6, &vec![0; 1024 * 1024 + 1], &mut header);
+    nested(6, &vec![0; 2_000_001], &mut header);
     assert!(decode_item("GetBlockRange", &header).is_err());
+}
+
+#[test]
+fn every_consensus_sized_transaction_round_trips() {
+    use zakura_lightwire::decode_response;
+    // Consensus caps a transaction at 2,000,000 bytes since Sapling. A 1.5 MB one (spam-era
+    // transactions with 1,100+ Sapling outputs pass 1 MiB) and one at the cap are sent and
+    // fetched unchanged; one byte more is no valid transaction and fails cleanly.
+    for size in [1_500_000, 2_000_000] {
+        let hex = "ab".repeat(size);
+        let sent = encode_request("SendTransaction", &format!("{{\"data\":\"{hex}\"}}")).unwrap();
+        let mut wire = Vec::new();
+        nested(1, &vec![0xab; size], &mut wire);
+        scalar(2, 1_800_051, &mut wire);
+        assert_eq!(sent, wire[..sent.len()]);
+        let fetched: serde_json::Value =
+            serde_json::from_str(&decode_response("GetTransaction", &wire).unwrap()).unwrap();
+        assert_eq!(fetched["data"].as_str().unwrap(), hex);
+        assert_eq!(fetched["height"], "1800051");
+    }
+    let over = "ab".repeat(2_000_001);
+    assert!(encode_request("SendTransaction", &format!("{{\"data\":\"{over}\"}}")).is_err());
+    let mut wire = Vec::new();
+    nested(1, &vec![0xab; 2_000_001], &mut wire);
+    assert!(decode_response("GetTransaction", &wire).is_err());
+    // Strings keep their own 1 MiB limit.
+    let mut text = Vec::new();
+    nested(1, &vec![b'a'; 1024 * 1024 + 1], &mut text);
+    assert!(decode_response("GetLightdInfo", &text).is_err());
 }

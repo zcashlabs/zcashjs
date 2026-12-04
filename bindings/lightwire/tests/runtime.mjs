@@ -17,7 +17,7 @@ export function runChecks(codec, vectors, malformed) {
   for(const dto of [null,[],{height:1},{height:'01'},{height:'18446744073709551616'},{hash:'a'},{hash:'AA'},{height:null},{height:'1',bad:true}])rejects(()=>codec.encodeRequest('GetTreeState',JSON.stringify(dto)));
   rejects(()=>codec.encodeRequest('GetTaddressBalance',JSON.stringify({addresses:['\ud800']})));
   rejects(()=>codec.encodeRequest('GetBlockRange',JSON.stringify({start:[]})));
-  rejects(()=>codec.encodeRequest('SendTransaction',JSON.stringify({data:'aa'.repeat(1024*1024+1)})));
+  rejects(()=>codec.encodeRequest('SendTransaction',JSON.stringify({data:'aa'.repeat(2000001)})));
   rejects(()=>codec.decodeResponse('GetLatestBlock',new Uint8Array(4*1024*1024+1)));
   rejects(()=>codec.decodeItem('GetBlockRange',Uint8Array.from(Array(33332).fill([58,0]).flat())));
   rejects(()=>codec.encodeRequest('GetTaddressBalance',JSON.stringify({addresses:Array(8193).fill('a')})));

@@ -433,6 +433,11 @@ export async function syncWallet(
   }
 }
 
+/**
+ * Bytes one scan batch may carry: the largest compact form of a valid 2,000,000-byte block,
+ * which is under twice its size (derivation in bindings/crates/core/src/wallet/scan.rs, #429).
+ */
+const MAX_COMPACT_BLOCK = 2 * 2_000_000;
 /** The runtime's tag for a scan batch over a count, byte or note-commitment budget (#355). */
 const BATCH_LIMIT = 'SCAN_BATCH_LIMIT';
 /**
@@ -502,8 +507,8 @@ async function syncPass(session: Session, light: LightClient, target: ChainPoint
     let bytes = 0;
     for await (const block of light.streamCompactBlocks({ fromHeight: range.start, toHeight: end, ...op })) {
       if (block.point.height !== range.start + blocks.length) throw mismatch();
-      if (block.encoded.length > 2 * 1024 * 1024) throw blockLimit();
-      if (bytes + block.encoded.length > 2 * 1024 * 1024) break;
+      if (block.encoded.length > MAX_COMPACT_BLOCK) throw blockLimit();
+      if (bytes + block.encoded.length > MAX_COMPACT_BLOCK) break;
       blocks.push(block.encoded);
       bytes += block.encoded.length;
     }
