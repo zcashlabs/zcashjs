@@ -1352,6 +1352,7 @@ test('each native package\'s README, CMake, Gradle and podspec name that package
       assert.ok(text.includes(core), name);
       assert.ok(text.includes(`"plugins": ["${packageName}"]`) && text.includes(`from '${packageName}';`), name);
       assert.ok(!text.includes('"plugins": ["@zcashlabs/zcash.js-native"]'), name);
+      assert.ok(!text.includes("from '@zcashlabs/zcash.js-native';"), `${name}: every example imports the package`);
     }
     assert.equal(readme(wallet), readFileSync(join(root, 'packages/react-native/README.md'), 'utf8'));
     assert.equal(nativeReadme(readme(wallet), nativePackage('wallet')), readme(wallet));
@@ -1359,7 +1360,7 @@ test('each native package\'s README, CMake, Gradle and podspec name that package
     writeFileSync(join(dir('react-native-voting-ios'), 'README.md'), readme(wallet));
     assert.throws(() => checkReactNativePackage({ base, variant: 'voting', platform: 'ios' }), /react-native-voting-ios\/README\.md differs/);
     writeFileSync(join(wallet, 'README.md'), readme(wallet).replace('"plugins": ["@zcashlabs/zcash.js-native"]', '"plugins": []'));
-    assert.throws(() => checkReactNativePackage({ base, variant: 'voting' }), /README\.md must hold `"plugins": \["@zcashlabs\/zcash\.js-native"\]` once/);
+    assert.throws(() => checkReactNativePackage({ base, variant: 'voting' }), /README\.md must hold `"plugins": \["@zcashlabs\/zcash\.js-native"\]`, for the other packages' copies/);
   } finally {
     cleanup();
   }

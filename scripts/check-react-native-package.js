@@ -72,8 +72,9 @@ const readmeLines = ({ variant, platform, name }) => [
 export function nativeReadme(text, target) {
   const lines = readmeLines(target);
   for (const [index, line] of readmeLines(NATIVE_PACKAGES[0]).entries()) {
-    assert.equal(text.split(line).length, 2, `packages/react-native/README.md must hold \`${line}\` once, for the other packages' copies`);
-    text = text.replace(line, () => lines[index]);
+    // Every occurrence: each of the README's examples imports the package.
+    assert.ok(text.includes(line), `packages/react-native/README.md must hold \`${line}\`, for the other packages' copies`);
+    text = text.replaceAll(line, () => lines[index]);
   }
   return text;
 }
