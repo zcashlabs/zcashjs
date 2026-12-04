@@ -1,5 +1,5 @@
 // React Native proving parameters: files in an app directory, verified natively.
-import type { LocalProvingOptions, Op } from '../types.js';
+import type { FetchLike, FetchLikeResponse, LocalProvingOptions, Op } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
 import { admitSignal, signalAborted } from '../abort.js';
 import { registerNativeProving, saplingAssets } from '../wallet/proving-assets.js';
@@ -51,17 +51,17 @@ export function nativeProving(options: { directory: string }): LocalProvingOptio
 }
 
 /** The `Content-Range` of a response resuming `asset` at `offset`: exactly the rest of it. */
-function resumes(response: Response, offset: number, length: number): boolean {
+function resumes(response: FetchLikeResponse, offset: number, length: number): boolean {
   if (response.status !== 206) return false;
-  const range = (response.headers as Headers | undefined)?.get?.('content-range');
+  const range = (response.headers as FetchLikeResponse['headers'] | undefined)?.get?.('content-range');
   const match = typeof range === 'string' ? /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range.trim()) : null;
   return match !== null && Number(match[1]) === offset && Number(match[2]) === length - 1
     && Number(match[3]) === length;
 }
 
-function discard(response: Response) {
+function discard(response: FetchLikeResponse) {
   try {
-    void (response.body as ReadableStream | null | undefined)?.cancel?.().catch(() => { });
+    void response.body?.cancel?.().catch(() => { });
   } catch { /* Nothing to release. */ }
 }
 
@@ -73,12 +73,12 @@ function discard(response: Response) {
  * download keeps its `.part` file and resumes from it with an HTTP range request when
  * the server supports one (otherwise it starts over); the whole file is verified. */
 export async function downloadProvingParameters(
-  options: { directory: string; fetch?: typeof fetch; baseUrl?: string } & Op,
+  options: { directory: string; fetch?: FetchLike; baseUrl?: string } & Op,
 ): Promise<void> {
   const directory = directoryPath(options?.directory);
   const signal = options.signal;
   admitSignal(signal);
-  const fetcher = options.fetch ?? (globalThis as { fetch?: typeof fetch }).fetch;
+  const fetcher = options.fetch ?? (globalThis as { fetch?: FetchLike }).fetch;
   if (typeof fetcher !== 'function') throw invalidArgument();
   const base = options.baseUrl ?? 'https://download.z.cash/downloads/';
   if (!/^https:\/\/[^\s?#]+\/$/.test(base)) throw invalidArgument();
