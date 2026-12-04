@@ -1,6 +1,6 @@
 // Runs inside the simulated React Native environment (see simulated.test.js).
 import './hermes-environment.mjs';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -23,7 +23,7 @@ try {
 
   // Wallets: memory and durable, encrypted native storage on an owner thread.
   const reject = async (promise, code) => {
-    try { await promise; } catch (error) { check(error.code === code, `${code}: ${error.code} ${error.message}`); return; }
+    try { await promise; } catch (error) { check(error.code === code, `${code}: ${error.code} ${error.message}`); return error; }
     throw Error(`expected ${code}`);
   };
   // Every React Native wallet names its proving parameter files; none of these proves.
@@ -78,7 +78,8 @@ try {
     const first = await open(key);
     let imported;
     try {
-      await reject(open(key), 'STORAGE_BUSY');
+      const busy = await reject(open(key), 'STORAGE_BUSY');
+      check(busy.retryable === true && busy.recovery === 'none', 'a busy store is retryable (#431)');
       imported = await first.accounts.import({ viewingKey: fixture.ufvk, birthday: 'fullScan' });
     } finally { await first.close(); }
     await reject(open(new Uint8Array(32).fill(8)), 'STORAGE_KEY_MISMATCH');
@@ -98,6 +99,16 @@ try {
       await (await sdk.createWalletClient('http://127.0.0.1:1', { network: regtest, storage: { kind: 'native-filesystem', path: shared }, proving })).close();
       results.unsafeDirectory = 'opened';
     } catch (error) { results.unsafeDirectory = { code: error.code, detail: error.detail }; }
+    // A path whose parent is missing, or is a file, is the caller's mistake, not a storage
+    // fault (#432): the SDK creates only the wallet directory itself.
+    writeFileSync(join(root, 'file'), '');
+    results.missingParent = [];
+    for (const path of [join(root, 'rel/ative'), join(root, 'file/wallet')]) {
+      try {
+        await (await sdk.createWalletClient('http://127.0.0.1:1', { network: regtest, storage: { kind: 'native-filesystem', path }, proving })).close();
+        results.missingParent.push('opened');
+      } catch (error) { results.missingParent.push(error.code); }
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 
   // Mnemonic signer restoration on the native engine (#110), as on the bundled WASM runtime.

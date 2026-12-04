@@ -602,14 +602,16 @@ async function createOwner(
       const detail = typeof data.detail === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(data.detail)
         ? data.detail
         : undefined;
+      // A busy store is another owner's lock, released when it closes: retry (#431).
+      const busy = known === 'STORAGE_BUSY';
       pending.reject(
         known
           ? failure(
               known,
               known.startsWith('STORAGE') || known === 'MIGRATION_REQUIRED' ? 'storage' : 'runtime',
-              'configure',
+              busy ? 'none' : 'configure',
               errorMessage(known),
-              false, undefined, undefined, undefined, detail,
+              busy, undefined, undefined, undefined, detail,
             )
           : unavailable(),
       );

@@ -6,6 +6,8 @@ import { createVoting } from '../../packages/voting/index.js';
 import { driverCalls, hostRequest } from './driver.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+// The rounds the scripted config authenticates: round ids are checked against them before any fetch (#426).
+const AUTHENTICATED = ['aa', 'ab', 'bb'].map(b => ({ round_id: b.repeat(32), ea_pk: '' }));
 // The wallet's network: the SDK's testnet preset, known by its genesis block (#211).
 const TESTNET = { identity: 'zcash-testnet', genesisHash: '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38' };
 // A static config source pinned by its checksum (#189); the scripted engines never check it.
@@ -23,7 +25,7 @@ function scriptedEngine({ advance, detach = false }) {
   const answers = {
     identity: () => ok({ voting: true }),
     voting_config_static: () => ok({ dynamic_config_urls: ['https://config.invalid/dynamic.json'] }),
-    voting_config_resolve: () => ok({ authenticated_rounds: [], vote_servers: [{ url: 'https://vote.invalid' }] }),
+    voting_config_resolve: () => ok({ authenticated_rounds: AUTHENTICATED, vote_servers: [{ url: 'https://vote.invalid' }] }),
     voting_open: () => { const out = Uint8Array.of(0, 1, 1, 0, 0, 0); return out; },
     voting_round_trusted: () => ok({ title: 'round', proposals: [] }),
     voting_round_ensure: () => ok(),
@@ -364,4 +366,37 @@ test('advance() rejects at once when stopped, and close() does not wait, while a
 
   await Promise.all(proofs);
   assert.deepEqual(persisted, ['proof', 'proof'], 'and both finished');
+});
+
+test('whenProofsSaved() resolves once the proofs stopped runs left running are saved, before or after close() (#426)', async () => {
+  const persisted = [];
+  const engine = scriptedEngine({ detach: true, advance: () => new Promise(resolve => setTimeout(() => {
+    persisted.push('proof');
+    resolve(ok({ quiescence: { kind: 'cancelled' } }));
+  }, 400)) });
+  const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
+  const voting = await createVoting({ [ENGINE]: { runtime: 1, generation: 1 }, network: TESTNET }, { engine,
+    config: CONFIG, network: 'testnet', walletId: 'w', fetch });
+  await voting.whenProofsSaved();                       // nothing stopped yet
+
+  const controller = new AbortController();
+  const running = voting.advance('aa'.repeat(32), { signal: controller.signal });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  controller.abort();
+  await assert.rejects(running, { code: 'ABORTED' });
+  assert.deepEqual(persisted, [], 'advance() rejected while the proof ran');
+  const waiting = new AbortController();
+  const stopped = voting.whenProofsSaved({ signal: waiting.signal });
+  waiting.abort();
+  await assert.rejects(stopped, { code: 'ABORTED' });
+  await voting.whenProofsSaved();
+  assert.deepEqual(persisted, ['proof'], 'it resolved once the proof was saved');
+
+  const closing = voting.advance('aa'.repeat(32));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  await voting.close();
+  await assert.rejects(closing, { code: 'CLOSED' });
+  assert.deepEqual(persisted, ['proof'], 'close() did not wait');
+  await voting.whenProofsSaved();
+  assert.deepEqual(persisted, ['proof', 'proof'], 'after close() too');
 });

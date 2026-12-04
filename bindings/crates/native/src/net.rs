@@ -19,10 +19,38 @@ use tokio::time::Instant;
 /// RFC 8305's recommended Connection Attempt Delay.
 pub(crate) const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 
+/// Why [`connect`] failed: the name did not resolve (to any address), or no address
+/// accepted a connection. Callers report the two apart (#431).
+#[derive(Debug)]
+pub(crate) enum Failure {
+    Resolve(io::Error),
+    Connect(io::Error),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Resolve(error) => write!(f, "resolve: {error}"),
+            Failure::Connect(error) => write!(f, "connect: {error}"),
+        }
+    }
+}
+
 /// A TCP connection to `host:port`, racing its resolved addresses (see the module).
-pub(crate) async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
-    let addresses = tokio::net::lookup_host((host, port)).await?.collect();
-    race(interleave(addresses), ATTEMPT_DELAY).await
+pub(crate) async fn connect(host: &str, port: u16) -> Result<TcpStream, Failure> {
+    let addresses: Vec<_> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(Failure::Resolve)?
+        .collect();
+    if addresses.is_empty() {
+        return Err(Failure::Resolve(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the name resolved to no address",
+        )));
+    }
+    race(interleave(addresses), ATTEMPT_DELAY)
+        .await
+        .map_err(Failure::Connect)
 }
 
 /// `addresses` with families alternating, the first address's family first, each
@@ -171,5 +199,19 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         assert!(connect("127.0.0.1", port).await.is_ok());
+    }
+
+    /// A name that does not resolve fails as such, apart from a refused connection (#431).
+    #[tokio::test]
+    async fn a_resolve_failure_is_told_apart_from_a_connect_failure() {
+        let failure = connect("zakura-no-such-host.invalid", 443)
+            .await
+            .unwrap_err();
+        assert!(matches!(failure, Failure::Resolve(_)), "{failure}");
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let failure = connect("127.0.0.1", port).await.unwrap_err();
+        assert!(matches!(failure, Failure::Connect(_)), "{failure}");
     }
 }

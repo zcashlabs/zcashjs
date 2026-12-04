@@ -239,8 +239,10 @@ when it aborts:
 
 For `round`, `ballot`, `eligibility` and `setupBundles`, the signal cancels the wait for
 the round's metadata; calls sharing one fetch keep it until the last of them aborts.
-Every config, round and PIR request also has a fixed 30-second timeout, and fails with
-`TRANSPORT_ERROR` without a full response by then.
+Every config and round request also has a fixed 30-second timeout, and fails with
+`TRANSPORT_ERROR` without a full response by then. The driver's own requests (PIR, the
+vote chain and helpers) each carry the deadline the driver gives them: up to 60 seconds
+for a PIR request (`zcash_voting`'s `PIR_REQUEST_BUDGET`).
 
 A round entry in the config that does not decode, or that no trusted key signed, is left
 out of `rounds()`. `voting.skippedRounds()` lists it as
@@ -395,13 +397,17 @@ export async function hotkeyFor(voting: Voting, store: SecretStore, walletId: st
  * round is not driven (no plan) and takes nothing more.
  */
 export async function hotkeyBound(voting: Voting, roundId: string) {
-  const { quiescence, plan } = await voting.advance(roundId) as RoundReport & { plan?: { hotkey_bound: boolean } };
+  const { quiescence, plan } = await voting.advance(roundId);
   return plan ? plan.hotkey_bound : quiescence.kind !== 'round_closed';
 }
 ```
 
-`signer()` tokens last as long as the wallet is open: after an app restart, delegating
-needs `signer()` again, and so the mnemonic again. Load it from secure storage only when
+`signer()` binds the account's spending key in the engine, where it stays until
+`voting.releaseSigner(token)`, `voting.close()` or the end of the engine. Release the token
+as soon as the delegation's `advance()` has returned, and call `signer()` again when a
+later step needs it (`deriveHotkey()`, or another delegation). Tokens never outlast the
+wallet's open: after an app restart, delegating needs `signer()` again, and so the
+mnemonic again. Load it from secure storage only when
 the round needs a delegation (`needs_bundle_setup` or `needs_delegation_signatures`) or
 the hotkey's cached copy is gone, pass it as bytes, and clear them after the call.
 
@@ -435,20 +441,27 @@ export async function delegate(wallet: WalletClient, light: LightClient, voting:
   try { signerToken = await voting.signer(accountId, mnemonic); } finally { mnemonic.fill(0); }
   // The recoverable hotkey; cache it as "The hotkey" shows, so voting later needs no mnemonic.
   const { secret: hotkeySecret } = await voting.deriveHotkey(roundId, { accountId, signerToken });
-  const eligibility = await voting.eligibility(roundId, { accountId, treeState });
-  if (!eligibility.eligible) return undefined;                   // no eligible notes at the snapshot
-  await voting.setupBundles(roundId, { accountId, treeState }); // the account's notes at the snapshot, in bundles
-  return voting.advance(roundId, {
-    hotkeySecret,
-    delegation: { accountId, signerToken, treeState },
-  });
+  try {
+    const eligibility = await voting.eligibility(roundId, { accountId, treeState });
+    if (!eligibility.eligible) return undefined;                 // no eligible notes at the snapshot
+    await voting.setupBundles(roundId, { accountId, treeState }); // the account's notes at the snapshot, in bundles
+    return await voting.advance(roundId, {
+      hotkeySecret,
+      delegation: { accountId, signerToken, treeState },
+    });
+  } finally {
+    await voting.releaseSigner(signerToken);                     // the spending key leaves the engine
+  }
 }
 ```
 
 Close voting when the app is done with it: `await voting.close()`.
 
-Round ids are 64 hex digits, as `rounds()` returns them. Any other `roundId` fails with
-`INVALID_ARGUMENT` before a request is made.
+Round ids are 64 hex digits, as `rounds()` returns them. Any other `roundId`, and a round
+the config doesn't authenticate (one `skippedRounds()` lists, say), fails with
+`INVALID_ARGUMENT` before a request is made, so no vote server learns of it. A round
+response that fails to bind to the config is not asked of the next vote server either:
+only a failed request moves on to the next one.
 
 `light` is a [light client](light-client.md) on the same network. Pass the `encoded`
 bytes of the SDK's `TreeState`, not the object itself.
@@ -533,13 +546,21 @@ even in the middle of a proof:
   proof is lost and the next run proves it again. Everything saved before it is safe.
 
 Closing the wallet while a run is in progress cancels the driver the same way.
-`wallet.close()` waits for the driver to stop, including any proof in progress: the
-engine writes the encrypted voting database only while the wallet's keys are loaded.
+`wallet.close()` waits at most 10 seconds for the driver to stop. That covers a proof on a
+desktop, but not on a phone, where a proof takes several times longer. A proof still
+running then is not saved on an encrypted wallet (the engine writes the encrypted voting
+database only while the wallet's keys are loaded), and the next run proves it again. To
+keep it, stop the runs and `await voting.whenProofsSaved()` before closing the wallet.
+The wallet's close has to stay short: past 30 seconds it fails with `TIMEOUT`, and after a
+reload the reopened wallet waits only 30 seconds for the old runtime's directory.
 
 `voting.close()` stops every running `advance()`; those calls reject with `CLOSED`. It
-waits for every call in flight to end (a stopped `advance()` ends at once), then closes
-the voting database. It doesn't wait for a proof in progress. The engine keeps the
-database open until that proof is saved, then closes it. Calls still
+waits for every call in flight to end (a stopped `advance()` ends at once), releases the
+`signer()` tokens still held, then closes the voting database. It doesn't wait for a proof
+in progress. The engine keeps the database open until that proof is saved, then closes
+it. `await voting.whenProofsSaved()` resolves once every proof a stopped run left running
+is saved, before or after `close()`; await it before closing the wallet (its `signal`
+stops the wait, not the proof). Calls still
 waiting (on a round fetch, say) when it runs, and later calls, reject with `CLOSED`.
 Calling `close()` again returns the first call's promise. Closing the wallet closes its
 voting database too; `voting.close()` after that (or after the engine closed) still
@@ -717,14 +738,17 @@ On React Native:
   `active`, and not from a background task (see below).
 - **Leaving the foreground mid-proof.** Aborting doesn't wait for the proof in progress:
   it finishes on the engine's own thread and is saved if the process keeps running long
-  enough. The OS suspends the app within seconds (iOS) or may stop it later (Android).
+  enough, and if the wallet is still open (closing it waits only 10 seconds). So close the
+  wallet only after `await voting.whenProofsSaved()`, as the
+  [example](#react-native-example) does. The OS suspends the app within seconds (iOS) or
+  may stop it later (Android). A suspended app's proof and wait go on when it returns,
+  and the wallet closes then.
   On iOS, `UIApplication.beginBackgroundTask` buys about 30 seconds, and
   `UIApplication.backgroundTimeRemaining` says how much is left. Both need a small native
   module; React Native doesn't expose them. If the app has one, start a background task
-  when it aborts, so the proof has time to finish. A stopped run reports no more
-  progress, so end the task after the time a proof takes on that device, or from the
-  task's expiration handler. If the proof doesn't finish, it is proved again on the next
-  resume. Durable state is safe either way.
+  when it aborts, and end it once `whenProofsSaved()` resolves (the wallet has closed), or
+  from the task's expiration handler. If the proof doesn't finish, it is proved again on
+  the next resume. Durable state is safe either way.
 - **Gate long runs on time.** Before starting `advance()` where the app may not stay in
   the foreground (a reminder notification that opens it, say), check that the time left
   covers a proof on the device: a delegation proof per bundle, then a vote proof per
@@ -787,8 +811,6 @@ const secure = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_
 const FORGET_AFTER_SECONDS = 30 * 24 * 60 * 60;
 const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16));
-/** A run's report with the plan it read (absent for a finalized round, which is not driven). */
-type Planned = RoundReport & { plan?: { hotkey_bound: boolean } };
 
 /** A round this wallet takes part in: the account, and the end time it had when the vote was cast. */
 interface Joined { roundId: string; accountId: string; voteEndTime: number }
@@ -798,7 +820,7 @@ export class VotingSession {
   private open: { wallet: WalletClient; voting: Promise<Voting> } | null = null;
   /** The run in progress on each round: a new one waits for it, aborted or not. */
   private runs = new Map<string, Promise<void>>();
-  /** Signer tokens of this open of the wallet: they end when it closes. */
+  /** Signer tokens of this open of the wallet: released after each delegation, and by voting.close(). */
   private signerTokens = new Map<string, Promise<number>>();
   /** Rounds with a share timer running in the foreground: one each. */
   private tracking = new Set<string>();
@@ -842,16 +864,20 @@ export class VotingSession {
   }
 
   /**
-   * Before each close of the wallet (background, stop): stops the runs, then closes voting. The wallet
-   * module closes on `background` only, never on `inactive`, so a Face ID prompt does not stop a vote.
+   * Before each close of the wallet (background, stop): stops the runs, closes voting, and waits for a
+   * proof in progress to be saved, so that the wallet closes only then. The wallet module closes on
+   * `background` only, never on `inactive`, so a Face ID prompt does not stop a vote.
    */
   private async closing() {
     const open = this.open;
     this.open = null;
     this.foreground.abort();               // advance() stops; the next resume continues from the last saved step
-    this.signerTokens.clear();             // they end with this open of the wallet
+    this.signerTokens.clear();             // voting.close() releases them
     const voting = await open?.voting.catch(() => undefined);
-    await voting?.close();                 // waits for calls in flight; a proof in progress is saved by the engine
+    await voting?.close();                 // waits for calls in flight, and releases the signer tokens
+    // A proof the abort left running is saved only while the wallet is open (closing it waits 10 s, less
+    // than a proof on a phone). On iOS the app is suspended meanwhile; the proof and this wait go on on return.
+    await voting?.whenProofsSaved();
   }
 
   private async session() {
@@ -907,7 +933,7 @@ export class VotingSession {
     if (!account) return [];
     const rounds: Joined[] = [];
     for (const { roundId, round } of await voting.openRounds()) {
-      const { quiescence, plan } = await voting.advance(roundId) as Planned; // a ballot, bundles or more
+      const { quiescence, plan } = await voting.advance(roundId); // plan: absent for a finalized round
       if (plan?.hotkey_bound || quiescence.kind !== 'needs_ballot') {
         rounds.push({ roundId, accountId: account.id, voteEndTime: round.voteEndTime });
       }
@@ -966,8 +992,17 @@ export class VotingSession {
       await voting.setupBundles(roundId, input);
       const signerToken = await this.signerToken(voting, accountId); // signer() needs the mnemonic after every open
       const hotkeySecret = await this.hotkey(voting, roundId, accountId);
-      const report = await voting.advance(roundId, { hotkeySecret, signal, onProgress: this.progress,
-        delegation: { accountId, signerToken, treeState: state.encoded } });
+      let report: RoundReport;
+      try {
+        report = await voting.advance(roundId, { hotkeySecret, signal, onProgress: this.progress,
+          delegation: { accountId, signerToken, treeState: state.encoded } });
+      } finally {
+        // The account's spending key leaves the engine once the delegation's run has returned.
+        if (this.signerTokens.get(accountId) !== undefined) {
+          this.signerTokens.delete(accountId);
+          await voting.releaseSigner(signerToken).catch(() => {}); // closed meanwhile: close() released it
+        }
+      }
       await this.after(roundId, report);
     });
   }

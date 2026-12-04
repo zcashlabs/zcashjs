@@ -223,7 +223,7 @@ fn a_silent_stream_fails_when_its_connection_stops_answering_and_a_new_call_reco
     proxy.freeze();
     let frozen = Instant::now();
     // Before: the open stream had no deadline left and hung forever.
-    assert_eq!(wait(ticket), Err("STATUS_14".into()));
+    assert_eq!(wait(ticket), Err("STATUS_14:CONNECTION_LOST".into()));
     let elapsed = frozen.elapsed();
     assert!(elapsed < INTERVAL + TIMEOUT + SLACK, "{elapsed:?}");
     assert!(elapsed >= TIMEOUT, "{elapsed:?}");
@@ -246,7 +246,7 @@ fn a_silent_stream_on_a_live_connection_stays_open_and_pings_thin_out() {
     // the next waits CALM after the last, so a connection that dies now is found then.
     proxy.freeze();
     let frozen = Instant::now();
-    assert_eq!(wait(ticket), Err("STATUS_14".into()));
+    assert_eq!(wait(ticket), Err("STATUS_14:CONNECTION_LOST".into()));
     let elapsed = frozen.elapsed();
     assert!(elapsed > CALM - INTERVAL * 6, "{elapsed:?}");
     assert!(elapsed < CALM + TIMEOUT + SLACK, "{elapsed:?}");
@@ -263,7 +263,7 @@ fn a_call_on_a_dead_connection_fails_in_the_keepalive_timeout_not_its_deadline()
     // The call reuses the pooled connection, whose probe PING goes unanswered: it fails
     // retryably within the keepalive timeout, though its deadline is a minute.
     let started = Instant::now();
-    assert_eq!(unary(&proxy.url), Err("STATUS_14".into()));
+    assert_eq!(unary(&proxy.url), Err("STATUS_14:CONNECTION_LOST".into()));
     let elapsed = started.elapsed();
     assert!(elapsed < TIMEOUT + SLACK, "{elapsed:?}");
     unary(&proxy.url).unwrap();
@@ -290,5 +290,8 @@ fn a_goaway_for_too_many_pings_is_retryable() {
     let url = format!("http://{}", server(true));
     let id = open(&url, "GetMempoolStream", UNTIL_OPEN, 2000);
     // UNAVAILABLE (retryable), not RESOURCE_EXHAUSTED.
-    assert_eq!(wait(start_next(id)), Err("STATUS_14".into()));
+    assert_eq!(
+        wait(start_next(id)),
+        Err("STATUS_14:CONNECTION_LOST".into())
+    );
 }

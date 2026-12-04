@@ -140,13 +140,6 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
             out.extend_from_slice(&address);
             Ok(Value::Bytes(out))
         }),
-        "voting_prepare_delegation" => a.check(3).and_then(|()| {
-            let (bundle, summary) = session::prepare_delegation(a.u32(0)?, a.u32(1)?, a.str(2)?)?;
-            let mut summary: serde_json::Value =
-                serde_json::from_str(&summary).map_err(|e| e.to_string())?;
-            summary["bundle"] = bundle.into();
-            Ok(Value::Str(summary.to_string()))
-        }),
         // (database, network, source, staticConfig, dynamicConfig, roundId, roundResponse, hotkeySecret, contextJson)
         // Starts the driver on its own thread and returns at once; the host then polls
         // `voting_advance_result` with the context's channel (#296).
@@ -688,6 +681,14 @@ fn ready(channel: &str, requests: bool) -> bool {
     ended || progress::has_events(channel) || (requests && route::has_requests(channel))
 }
 
+/// Whether the driver on `channel` has ended, one the host detached from included: its
+/// proof in progress is saved (#426).
+fn finished(channel: &str) -> bool {
+    drives()
+        .get(channel)
+        .is_none_or(|drive| matches!(drive.state, State::Ended(_)))
+}
+
 /// The names [`deferred`] takes: the blocking `zb_call` refuses them (#428).
 pub const DEFERRED: &[&str] = &["voting_fetch", "voting_wait"];
 
@@ -697,7 +698,9 @@ pub const DEFERRED: &[&str] = &["voting_fetch", "voting_wait"];
 /// - `voting_wait(channel, flags)` resolves (with none) once the driver on `channel` has
 ///   something for the host: it ended (or there is no such driver), it reported
 ///   progress, or, with flag 1, it queued a request for the host. At once if it already
-///   has. The host then takes what there is, and waits again.
+///   has. The host then takes what there is, and waits again. With flag 2 it resolves only
+///   once the driver has ended, one the host detached from included (#426): its proof in
+///   progress is saved, so the wallet can close without losing it.
 /// - `voting_fetch(id, url, timeoutMs)` GETs `url` over the engine's own HTTP client and
 ///   resolves with the body of a 2xx response, or fails with `TRANSPORT_ERROR` naming the
 ///   URL; a redirect is refused, never followed, and no cookie is sent (#371).
@@ -720,12 +723,14 @@ pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
         .check(2)
         .and_then(|()| Ok((args.str(0)?.to_owned(), args.u32(1)?)));
     match parsed {
-        Ok((channel, flags)) if flags <= 1 => {
-            let requests = flags == 1;
+        Ok((channel, flags)) if flags <= 2 => {
             let checked = channel.clone();
             wake::wait(
                 &channel,
-                move || ready(&checked, requests),
+                move || match flags {
+                    2 => finished(&checked),
+                    _ => ready(&checked, flags == 1),
+                },
                 Box::new(move || finish(crate::wire::ok(Value::None))),
             );
         }

@@ -112,6 +112,21 @@ test('native error codes become the SDK errors the other transports report', asy
   await expect('GRPC_WEB_ENDPOINT', e => e.code === 'PROTOCOL_MISMATCH' && e.detail === 'GRPC_WEB_ENDPOINT'
     && /transportOptions\.fetch/.test(e.message));
   await expect('TRANSPORT_ERROR', e => e.code === 'TRANSPORT_ERROR' && e.retryable === false);
+  // #431: the cause of a connection or HTTP failure is the error's detail; a status the
+  // server sent has none, and anything outside the fixed vocabulary is dropped.
+  await expect('STATUS_14', e => e.detail === undefined);
+  await expect('STATUS_14:DNS_FAILED', e => e.code === 'TRANSPORT_ERROR' && e.retryable === true
+    && e.detail === 'DNS_FAILED');
+  await expect('STATUS_14:CONNECT_FAILED', e => e.code === 'TRANSPORT_ERROR' && e.detail === 'CONNECT_FAILED');
+  await expect('STATUS_14:CONNECTION_LOST', e => e.code === 'TRANSPORT_ERROR' && e.detail === 'CONNECTION_LOST');
+  await expect('STATUS_14:TLS_FAILED', e => e.code === 'TRANSPORT_ERROR' && e.detail === 'TLS_FAILED');
+  await expect('TRANSPORT_ERROR:TLS_FAILED', e => e.code === 'TRANSPORT_ERROR' && e.retryable === false
+    && e.detail === 'TLS_FAILED');
+  await expect('STATUS_2:HTTP_STATUS', e => e.code === 'TRANSPORT_ERROR' && e.retryable === false
+    && e.detail === 'HTTP_STATUS');
+  await expect('STATUS_12:HTTP_STATUS', e => e.code === 'METHOD_NOT_SUPPORTED' && e.detail === 'HTTP_STATUS');
+  await expect('PROTOCOL_MISMATCH:NOT_GRPC', e => e.code === 'PROTOCOL_MISMATCH' && e.detail === 'NOT_GRPC');
+  await expect('STATUS_14:https://example.com', e => e.code === 'TRANSPORT_ERROR' && e.detail === undefined);
   // A unary call answers exactly one message.
   for (const replies of [[ok()], [batch([1], [2]), ok()]]) {
     const transport = createGrpcNativeTransport(library(replies), 'http://127.0.0.1:1', options());

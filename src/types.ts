@@ -277,7 +277,10 @@ export interface LightClient {
   }>;
   getTreeState(args: BlockSelector & Op): Promise<TreeState>;
   getSubtreeRoots(args: SubtreeRequest & Op): AsyncIterable<SubtreeRoot>;
-  /** Inclusive range; receiving blocks does not scan a wallet. */
+  /**
+   * Inclusive range of at most 1,024 blocks; a longer one fails with INVALID_ARGUMENT,
+   * detail RANGE_TOO_LARGE. Receiving blocks does not scan a wallet.
+   */
   streamCompactBlocks(args: HeightRange & Op): AsyncIterable<CompactBlock>;
   streamAddressTransactions(args: { address: string } & HeightRange & Op): AsyncIterable<PublicTransaction>;
   streamMempool(args?: Op): AsyncIterable<PublicTransaction>;
@@ -897,6 +900,10 @@ export interface WalletBalance {
     readonly transparent: { readonly regular: BalanceBuckets; readonly coinbase: BalanceBuckets };
     readonly sapling: BalanceBuckets;
     readonly ironwood: BalanceBuckets;
+    /**
+     * Legacy Orchard funds, which the SDK cannot spend. For every account, spending or
+     * view-only, their `spendable` and `locked` are 0 and the value is in `pendingSpendability`.
+     */
     readonly unsupportedLegacy: null | { readonly kind: 'legacyOrchard'; readonly balance: BalanceBuckets };
   };
 }

@@ -41,7 +41,7 @@ text in `cause`. See [Coin-holder voting](voting.md#errors) for its codes.
 | `ASSET_UNAVAILABLE` | A proving parameter file could not be read, downloaded or written: retry when `retryable` (no network, a server error); otherwise fix `baseUrl` or the directory (see `detail`). On React Native, run `downloadProvingParameters` for the `nativeProving` directory |
 | `ASSET_INTEGRITY` | A proving parameter file has the wrong size or digest and was not used: download it again. If a fresh download from the same host or package fails this way, use another one; retrying it does not help |
 | `STORAGE_BUSY` | Another connection or owner holds a lock for a moment: retry (`retryable`). If it persists, release the other owner |
-| `TRANSPORT_ERROR` | A server or network outage: retry (`retryable` when it comes from the wallet engine); check the endpoint if it persists |
+| `TRANSPORT_ERROR` | A server or network outage: retry (`retryable` when it comes from the wallet engine); check the endpoint if it persists. On React Native's native gRPC, `detail` names the cause (see below) |
 | `ACCOUNT_BUSY` | Let the account's unresolved payment complete, or abandon it, then remove the account |
 | `RESOURCE_LIMIT` | Reduce concurrent work or adjust the relevant configured budget |
 | `CURSOR_STALE` | For pagination, restart from its first page; during sync, retry a fresh sync after reducing concurrent mutations |
@@ -120,6 +120,28 @@ A gRPC-Web request that a native gRPC server answers (a standard lightwalletd su
 Point that transport at a gRPC-Web endpoint or proxy instead; on React Native, omit
 `transportOptions.fetch` to use native gRPC. A native gRPC request that a gRPC-Web-only
 server answers fails with `detail: 'GRPC_WEB_ENDPOINT'`.
+
+On React Native's native gRPC, a failure of the connection or of the HTTP exchange, rather
+than a status the server sent, names its cause in `detail`, so an app can tell a mistyped
+endpoint from an outage:
+
+- `DNS_FAILED` (`TRANSPORT_ERROR`, `retryable`): the host name did not resolve. Check
+  it, or the device's network.
+- `CONNECT_FAILED` (`TRANSPORT_ERROR`, `retryable`): no connection to the host and port,
+  such as a wrong port or a server that is down.
+- `TLS_FAILED` (`TRANSPORT_ERROR`): the TLS handshake failed, such as a certificate the
+  device does not trust or `https://` to a plaintext port. It is `retryable` only when the
+  connection broke during the handshake.
+- `CONNECTION_LOST` (`TRANSPORT_ERROR`, `retryable`): an open connection closed or
+  stopped answering.
+- `HTTP_STATUS`: the server answered with an HTTP error instead of gRPC, with the code of
+  the gRPC mapping of that status (`METHOD_NOT_SUPPORTED` for 404, `TRANSPORT_ERROR`
+  otherwise). Check the endpoint.
+- `NOT_GRPC` (`PROTOCOL_MISMATCH`): the server does not speak gRPC over HTTP/2, such as
+  a web site or `http://` to a TLS port.
+
+A status the server sent itself, such as UNAVAILABLE, has no `detail`.
+
 On React Native, opening a wallet with JavaScript built for another revision of the native
 library (an over-the-air update that changed the SDK) fails with `PROTOCOL_MISMATCH` and
 `detail: 'NATIVE_REVISION_MISMATCH'`; see [upgrading](upgrading.md#over-the-air-updates).

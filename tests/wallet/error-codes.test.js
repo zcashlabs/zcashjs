@@ -1,6 +1,7 @@
 // #125: distinct native failures keep a distinct, actionable public shape.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { errorInfo } from '../../dist/src/wallet/worker.js';
 
 test('a busy store is retryable with nothing to reopen (#125)', () => {
@@ -9,6 +10,19 @@ test('a busy store is retryable with nothing to reopen (#125)', () => {
   assert.deepEqual([error.code, error.retryable, error.recovery], ['STORAGE_BUSY', true, 'none']);
   const damaged = errorInfo('STORAGE_ERROR', 'payment_get').error;
   assert.deepEqual([damaged.retryable, damaged.recovery], [false, 'reopen']);
+});
+
+test('every STORAGE_BUSY the SDK raises is retryable with nothing to reopen (#431)', () => {
+  const sites = [];
+  for (const file of ['src/wallet/accounts.ts', 'src/wallet/sync.ts', 'src/wallet/host.ts']) {
+    const source = readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+    for (const [, args] of source.matchAll(/failure\(\s*'STORAGE_BUSY',([\s\S]*?)\)\s*;/g)) {
+      const [, recovery, , retryable] = args.split(',').map(arg => arg.trim());
+      sites.push(file);
+      assert.deepEqual([recovery, retryable], ["'none'", 'true'], `${file}: failure('STORAGE_BUSY',${args})`);
+    }
+  }
+  assert.ok(sites.length >= 6, `found ${sites.length} sites`);
 });
 
 test('grouped codes keep the runtime tag as a sanitized detail (#125)', () => {

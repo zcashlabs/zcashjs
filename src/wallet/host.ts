@@ -495,6 +495,7 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
             'submission',
             'none',
             'Submission is already active.',
+            true,
           );
         }
         if (submissions.size >= maxQueuedJobs) throw limitError();

@@ -199,7 +199,7 @@ export class WalletSync {
     if (!input || typeof input !== 'object' || !Number.isInteger(input.height)
       || (input.height as number) < 0 || (input.height as number) >= 0xffffffff) throw invalidArgument();
     if (this.running) {
-      throw failure('STORAGE_BUSY', 'sync', 'sync', 'Wallet sync is running; rewind after it finishes.', true);
+      throw failure('STORAGE_BUSY', 'sync', 'none', 'Wallet sync is running; rewind after it finishes.', true);
     }
     const op = input.signal === undefined ? {} : { signal: input.signal };
     const work = (async () => {
@@ -238,7 +238,7 @@ export class WalletSync {
         lastError: this.lastError,
       };
     }
-    throw failure('STORAGE_BUSY', 'sync', 'none', 'Wallet changed during the status read.');
+    throw failure('STORAGE_BUSY', 'sync', 'none', 'Wallet changed during the status read.', true);
   }
 
   sync(args: { target?: ChainPoint } & Op = {}): Promise<SyncStatus> {
