@@ -15,12 +15,17 @@ extern "C" {
 typedef struct { uint8_t *ptr; size_t len; } ZbBuffer;
 uint32_t zb_abi_version(void);
 uint64_t zb_runtime_create(void);
-/* Queued calls still complete; the runtime then closes its wallets, releasing their
+/* The call the runtime is running finishes; calls still queued complete with a fatal
+ * CLOSED without running. The runtime then closes its wallets, releasing their
  * directories, and its thread exits. */
 void zb_runtime_destroy(uint64_t runtime);
 uint64_t zb_call_start(uint64_t runtime, const uint8_t *name, size_t name_len, const uint8_t *args, size_t args_len);
 ZbBuffer zb_call_wait(uint64_t ticket);
 ZbBuffer zb_call_poll(uint64_t ticket);
+/* Runs a call that completes on the calling thread: a stateless call on runtime 0, other
+ * than network (grpc_next) and file or proving-parameter calls. Any other call would wait
+ * on another thread, so it is refused, unrun, with a fatal METHOD_NOT_SUPPORTED: start it
+ * with zb_call_start or zb_call_start_cb. */
 ZbBuffer zb_call(uint64_t runtime, const uint8_t *name, size_t name_len, const uint8_t *args, size_t args_len);
 /* Wipes the buffer, then frees it: a result can hold keys, PCZTs or a hotkey secret. */
 void zb_buffer_free(ZbBuffer buffer);
@@ -29,7 +34,8 @@ typedef void (*ZbCompletion)(void *context, ZbBuffer result);
 /* Starts a call that completes through `done` instead of a ticket, so no thread waits
  * for it. `done` runs exactly once per call with `context`, on whichever thread
  * finishes it: a runtime's owner thread, a gRPC thread, or the calling thread before
- * zb_call_start_cb returns. It also runs for a call queued before zb_runtime_destroy.
+ * zb_call_start_cb returns. It also runs (with CLOSED) for a call queued before
+ * zb_runtime_destroy.
  * `done` must return promptly and must not wait for another call. A NULL `done`
  * starts nothing. */
 void zb_call_start_cb(uint64_t runtime, const uint8_t *name, size_t name_len, const uint8_t *args, size_t args_len,

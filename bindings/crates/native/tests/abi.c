@@ -59,9 +59,19 @@ int main(void) {
   CHECK(owner.status == 1 && stateless.status == 0, "completion results");
   zb_runtime_destroy(runtime);
   CHECK(atomic_load(&owner.calls) == 1 && atomic_load(&stateless.calls) == 1, "one completion per call");
-  ZbBuffer closed = zb_call(runtime, (const uint8_t *)"storage_binding", 15, (const uint8_t[]){1, 1, 0, 0, 0}, 5);
-  CHECK(closed.ptr[0] == 2, "destroyed runtime refuses calls");
+  ZbBuffer closed = zb_call_wait(zb_call_start(runtime, (const uint8_t *)"storage_binding", 15, (const uint8_t[]){1, 1, 0, 0, 0}, 5));
+  CHECK(closed.ptr[0] == 2 && memmem(closed.ptr, closed.len, "CLOSED", 6) != NULL, "destroyed runtime refuses calls");
   zb_buffer_free(closed);
+  /* The blocking zb_call refuses calls that would wait on another thread. */
+  uint64_t other = zb_runtime_create();
+  ZbBuffer blocking = zb_call(other, (const uint8_t *)"identity", 8, NULL, 0);
+  CHECK(blocking.ptr[0] == 2 && memmem(blocking.ptr, blocking.len, "METHOD_NOT_SUPPORTED", 20) != NULL, "zb_call refuses a runtime");
+  zb_buffer_free(blocking);
+  zb_runtime_destroy(other);
+  const uint8_t next[] = {1, 1, 0, 0, 0};
+  blocking = zb_call(0, (const uint8_t *)"grpc_next", 9, next, sizeof next);
+  CHECK(blocking.ptr[0] == 2 && memmem(blocking.ptr, blocking.len, "METHOD_NOT_SUPPORTED", 20) != NULL, "zb_call refuses grpc_next");
+  zb_buffer_free(blocking);
   puts("abi ok");
   return 0;
 }

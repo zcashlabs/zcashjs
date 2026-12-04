@@ -55,8 +55,8 @@ pub extern "C" fn zb_runtime_create() -> u64 {
     runtime::create().unwrap_or(0)
 }
 
-/// Stop a runtime; queued calls finish, then its databases close and release their
-/// directories.
+/// Stop a runtime: the call it is running finishes, calls still queued fail with CLOSED,
+/// then its databases close and release their directories.
 #[unsafe(no_mangle)]
 pub extern "C" fn zb_runtime_destroy(runtime: u64) {
     runtime::destroy(runtime)
@@ -183,7 +183,11 @@ pub extern "C" fn zb_call_poll(ticket: u64) -> ZbBuffer {
     buffer(runtime::poll(ticket))
 }
 
-/// Start and wait in one step.
+/// Run a call that completes on the calling thread and return its result: a runtime-0
+/// stateless call other than the network and file calls. Anything else (a runtime's
+/// call, `grpc_next`, a file or proving-parameter call) would block the caller on another
+/// thread, so it is refused with a fatal METHOD_NOT_SUPPORTED without running (#376):
+/// start it with `zb_call_start` or `zb_call_start_cb`.
 ///
 /// # Safety
 /// As for `zb_call_start`.
@@ -195,8 +199,11 @@ pub unsafe extern "C" fn zb_call(
     args: *const u8,
     args_len: usize,
 ) -> ZbBuffer {
-    let ticket = unsafe { zb_call_start(runtime, name, name_len, args, args_len) };
-    buffer(runtime::wait(ticket))
+    let (runtime, name, args) = unsafe { request(runtime, name, name_len, args, args_len) };
+    if runtime != 0 || runtime::deferred(&name) {
+        return buffer(wire::fatal("METHOD_NOT_SUPPORTED"));
+    }
+    buffer(runtime::wait(runtime::start(0, name, args)))
 }
 
 #[cfg(test)]
@@ -222,5 +229,63 @@ mod tests {
             assert_eq!(wait(zb_call_start(0, name, 8, null(), 0))[0], wire::OK);
             assert_eq!(wait(zb_call_start(0, null(), 0, null(), 0))[0], wire::FATAL);
         }
+    }
+
+    fn take(result: ZbBuffer) -> Vec<u8> {
+        let bytes = unsafe { slice::from_raw_parts(result.ptr, result.len) }.to_vec();
+        unsafe { zb_buffer_free(result) };
+        bytes
+    }
+
+    /// The blocking `zb_call` runs only calls that finish on the calling thread; one that
+    /// would wait on an owner, the gRPC thread or the file worker is refused unrun (#376).
+    #[test]
+    fn the_blocking_call_refuses_calls_that_finish_elsewhere() {
+        let refused = wire::fatal("METHOD_NOT_SUPPORTED");
+        let call = |runtime: u64, name: &str, args: &[wire::Value]| {
+            let mut bytes = Vec::new();
+            for value in args {
+                wire::encode_value(&mut bytes, value);
+            }
+            take(unsafe {
+                zb_call(
+                    runtime,
+                    name.as_ptr(),
+                    name.len(),
+                    bytes.as_ptr(),
+                    bytes.len(),
+                )
+            })
+        };
+        assert_eq!(call(0, "identity", &[])[0], wire::OK);
+        let path = wire::Value::Str("/nonexistent/zakura/sapling-spend.params".into());
+        for name in ["file_size", "file_sha256", "file_remove"] {
+            assert_eq!(
+                call(0, name, std::slice::from_ref(&path)),
+                refused,
+                "{name}"
+            );
+        }
+        assert_eq!(call(0, "grpc_next", &[wire::Value::U32(1)]), refused);
+        let runtime = runtime::create().unwrap();
+        assert_eq!(call(runtime, "identity", &[]), refused);
+        // Started rather than called, the same calls run.
+        assert_eq!(
+            runtime::wait(runtime::start(
+                runtime,
+                "identity".into(),
+                wire::Args(vec![])
+            ))[0],
+            wire::OK
+        );
+        assert_eq!(
+            runtime::wait(runtime::start(
+                0,
+                "file_size".into(),
+                wire::Args(vec![path])
+            )),
+            wire::ok(wire::Value::None)
+        );
+        runtime::destroy(runtime);
     }
 }

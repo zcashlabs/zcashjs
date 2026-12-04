@@ -221,6 +221,9 @@ pub fn stateless(name: &str, args: &Args) -> Option<Vec<u8>> {
     })
 }
 
+/// The names [`deferred`] takes.
+pub const DEFERRED: &[&str] = &["grpc_next"];
+
 /// Asynchronous entries (`grpc_next`): run on the gRPC thread and `finish` the ticket
 /// there, so the calling (JavaScript) thread never blocks on the network. Returns
 /// `finish` back for other names.
@@ -234,7 +237,7 @@ pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
         Ok(()) => return Ok(()),
         Err(finish) => finish,
     };
-    if name != "grpc_next" {
+    if !DEFERRED.contains(&name) {
         return Err(finish);
     }
     let id = match args.check(1).and_then(|()| args.u32(0)) {
