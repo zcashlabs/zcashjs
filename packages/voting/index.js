@@ -3,6 +3,10 @@
 // The engine opens no connections: every request it makes is performed here
 // with fetch, on this thread, while the round driver runs on a thread of its own.
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+// Every error voting rejects with is a VotingError made here or by the engine entries (#332).
+import { engineError, isVotingError } from './engine/failure.js';
+
+export { isVotingError };
 // Made on first use, not at import: on React Native the SDK installs TextEncoder, and an
 // app may import this package before the SDK (#300).
 let encoder, decoder;
@@ -15,7 +19,7 @@ function encodeArgs(args) {
   args.forEach((v, i) => {
     if (v === undefined || v === null) chunks.push(Uint8Array.of(0));
     else if (typeof v === 'number') {
-      if (!Number.isInteger(v) || v < 0 || v > 0xffffffff) throw failure('INVALID_ARGUMENT', `Engine argument ${i} is not a u32: ${v}.`);
+      if (!Number.isInteger(v) || v < 0 || v > 0xffffffff) throw failure('INVALID_ARGUMENT', `Engine argument ${i} is not a u32.`);
       u32(1, v);
     } else if (typeof v === 'string') { const s = utf8(v); u32(2, s.length); chunks.push(s); }
     else if (v instanceof Uint8Array) { u32(3, v.length); chunks.push(v); } // concat copies it
@@ -51,11 +55,12 @@ function decodeResult(bytes, passthrough = false) {
   throw engineFailure(typeof value === 'string' ? value : 'RUNTIME_PANIC', passthrough);
 }
 
-// A code, `CODE: detail` (as the engine reports CONFIG_INVALID), or VOTING_FAILED with the text.
-function failure(code, message = code, cause) {
-  const [, known, detail] = /^([A-Z_]+)(?:: ([\s\S]*))?$/.exec(code) ?? [];
-  return Object.assign(new Error(known ? detail ?? message : code, cause === undefined ? undefined : { cause }),
-    { code: known ?? 'VOTING_FAILED' });
+/**
+ * A VotingError with `code`. `message` is fixed package text: never a supplied URL, server or
+ * engine text, or a secret (#332). Such text, when there is any, is in `cause`.
+ */
+function failure(code, message, cause, extra) {
+  return engineError(code, message, cause, extra);
 }
 // The codes voting rejects with (docs/api/voting.md#errors), the same on every platform (#300).
 const CODES = new Set(['INVALID_ARGUMENT', 'TRANSPORT_ERROR', 'CONFIG_INVALID', 'PROTOCOL_MISMATCH', 'NETWORK_MISMATCH',
@@ -68,18 +73,49 @@ const ALIASES = {
   // The voting database is encrypted with another key than the wallet's.
   KEY_MISMATCH: 'STORAGE_ERROR',
 };
+// Fixed messages for failures the engine reports; its own text is the error's `cause` (#332).
+const ENGINE_MESSAGES = {
+  INVALID_ARGUMENT: 'The voting engine refused an argument.',
+  CONFIG_INVALID: 'The voting config failed to decode or validate.',
+  PROTOCOL_MISMATCH: 'The voting engine reported a protocol mismatch.',
+  NETWORK_MISMATCH: 'The voting data is for another network.',
+  RUNTIME_UNAVAILABLE: 'The voting engine is unavailable.',
+  TRANSPORT_ERROR: 'A voting request failed.',
+  STORAGE_ERROR: 'The voting database could not be opened or written.',
+  STORAGE_BUSY: 'The voting database is open in another owner.',
+  RESOURCE_LIMIT: 'The voting engine has too many calls or runtimes open.',
+  ABORTED: 'The voting call was aborted.',
+  CLOSED: 'Voting, the wallet or the engine is closed.',
+  WORKER_CRASHED: 'The voting engine crashed: close it and create a new one.',
+  RUNTIME_PANIC: 'The native voting engine panicked: close voting and the wallet, then open both again.',
+  DOMAIN_INVALID: 'The wallet runtime panicked earlier: close voting and the wallet, then open both again.',
+  NOT_ELIGIBLE: 'The account has no eligible notes at the snapshot.',
+  VOTING_FAILED: 'The voting engine failed.',
+};
 /**
- * An engine failure as a documented code. Any other engine code becomes VOTING_FAILED, the engine's
- * own code kept as `engineCode` and in the message. `passthrough` keeps the wallet's codes (signer()).
+ * An engine failure (`CODE`, `CODE: detail` or plain text) as a documented code, with a fixed
+ * message and the engine's text as `cause`. Any other engine code becomes VOTING_FAILED (or the
+ * documented code it means), the engine's own code kept as `engineCode`. `passthrough` keeps the
+ * wallet's codes (signer()).
  */
-function engineFailure(text, passthrough = false) {
-  const error = failure(text);
-  if (passthrough || CODES.has(error.code)) return error;
-  const engineCode = /^[A-Z_]+$/.test(text.split(':')[0]) ? error.code : undefined;
-  if (engineCode && ALIASES[engineCode]) return Object.assign(error, { code: ALIASES[engineCode], engineCode });
-  if (!engineCode) return error;
-  return Object.assign(error, { code: 'VOTING_FAILED', engineCode,
-    message: error.message === engineCode ? engineCode : `${engineCode}: ${error.message}` });
+function engineFailure(text, passthrough = false, cause = new Error(text)) {
+  const [, tag] = /^([A-Z_]+)(?::|$)/.exec(text) ?? [];
+  const code = tag && (passthrough || CODES.has(tag)) ? tag : ALIASES[tag] ?? 'VOTING_FAILED';
+  const message = ENGINE_MESSAGES[code] ?? 'The wallet refused the signer call.';
+  return failure(code, message, cause, tag && tag !== code ? { engineCode: tag } : undefined);
+}
+/** The bytes `start()` (a `transport.start` call) resolves, decoded; a rejection that is not a VotingError becomes one. */
+async function started(start, passthrough = false) {
+  let bytes;
+  try { bytes = await start(); } catch (error) {
+    if (isVotingError(error)) throw error;
+    // A transport error with a documented `code`, or (React Native's) the code as its message.
+    // Read without invoking getters: it is a foreign value.
+    const own = key => { try { return Object.getOwnPropertyDescriptor(error, key)?.value; } catch { return undefined; } };
+    const tag = [own('code'), own('message')].find(value => typeof value === 'string' && /^[A-Z_]+$/.test(value));
+    throw engineFailure(tag ?? 'VOTING_FAILED', passthrough, error);
+  }
+  return decodeResult(bytes, passthrough);
 }
 const invalid = message => failure('INVALID_ARGUMENT', message);
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
@@ -168,16 +204,17 @@ async function bytesFrom(fetchImpl, url, signal) {
   else signal?.addEventListener('abort', abort);
   const aborted = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(new Error('aborted'))));
   aborted.catch(() => {});
-  const failed = error => timedOut ? failure('TRANSPORT_ERROR', `${url}: no response within ${FETCH_TIMEOUT_MS} ms.`, error)
-    : signal?.aborted ? failure('ABORTED', `${url}: request aborted.`, error)
-      : failure('TRANSPORT_ERROR', `${url}: ${error?.message ?? error}`, error);
+  // No URL in the messages (#332): the platform's own error is the `cause`.
+  const failed = error => timedOut ? failure('TRANSPORT_ERROR', `A voting request had no response within ${FETCH_TIMEOUT_MS / 1000} seconds.`, error)
+    : signal?.aborted ? failure('ABORTED', 'A voting request was aborted.', error)
+      : failure('TRANSPORT_ERROR', 'A voting request failed.', error);
   try {
     let response;
     try {
       response = await Promise.race([fetchImpl(url, { ...PRIVATE, signal: controller.signal, redirect: 'error' }), aborted]);
     } catch (error) { throw failed(error); }
-    if (redirected(response, url)) throw failure('TRANSPORT_ERROR', `${url}: redirected.`);
-    if (!response.ok) throw failure('TRANSPORT_ERROR', `${url}: HTTP ${response.status}`);
+    if (redirected(response, url)) throw failure('TRANSPORT_ERROR', 'A voting request was redirected.');
+    if (!response.ok) throw failure('TRANSPORT_ERROR', 'A voting request returned an HTTP error.', undefined, { status: response.status });
     try {
       return new Uint8Array(await Promise.race([response.arrayBuffer(), aborted]));
     } catch (error) { throw failed(error); }
@@ -398,7 +435,7 @@ function checkNetwork(wallet, network) {
   const walletNetwork = GENESIS[genesis];
   if (walletNetwork ? walletNetwork !== network : network === 'mainnet') {
     throw failure('NETWORK_MISMATCH', `options.network is ${network}, but the wallet is on `
-      + `${walletNetwork ?? `a custom network (${wallet.network.identity})`}.`);
+      + `${walletNetwork ?? 'a custom network'}.`);
   }
 }
 
@@ -435,7 +472,7 @@ export async function createVoting(wallet, options) {
   }
   checkNetwork(wallet, network);
   // Every call is asynchronous: in browsers the engine lives in a worker.
-  const call = async (name, args) => decodeResult(await transport.start(0, name, encodeArgs(args)));
+  const call = (name, args) => started(() => transport.start(0, name, encodeArgs(args)));
   const identity = json(await call('identity', []));
   if (identity.voting !== true) {
     throw failure('RUNTIME_UNAVAILABLE', 'The native engine was built without voting. On React Native, install '
@@ -451,7 +488,7 @@ export async function createVoting(wallet, options) {
     open();
     const encoded = encodeArgs(args);
     // Cleared once the call is over: arguments may carry a hotkey secret, mnemonic or passphrase (#300).
-    try { return decodeResult(await transport.start(engine.runtime, name, encoded), wallet); } finally { encoded.fill(0); }
+    try { return await started(() => transport.start(engine.runtime, name, encoded), wallet); } finally { encoded.fill(0); }
   };
   // Authenticating the config and binding rounds to it are pure, but the first takes about
   // a second for a large config (#298). They run on a runtime of their own, off the
@@ -459,7 +496,7 @@ export async function createVoting(wallet, options) {
   // runtime 0 where the engine has no runtimes to give (browsers, whose engine is a worker).
   let verifier = 0;
   try { verifier = transport.createRuntime?.() ?? 0; } catch { verifier = 0; }
-  const verify = async (name, args) => decodeResult(await transport.start(verifier, name, encodeArgs(args)));
+  const verify = (name, args) => started(() => transport.start(verifier, name, encodeArgs(args)));
   const release = () => { if (verifier) transport.destroyRuntime?.(verifier); verifier = 0; };
 
   // Static config (pinned by its source), then the first dynamic mirror that resolves.
@@ -490,12 +527,11 @@ export async function createVoting(wallet, options) {
   const database = await owned('voting_open', [path ?? '', walletId, engine.generation]).catch(error => {
     release();
     if (error.code !== 'INVALID_ARGUMENT') throw error;
-    // The engine's own reason, when it gives one, follows the hint; the error is the cause.
-    const detail = error.message && error.message !== 'INVALID_ARGUMENT' ? ` (engine: ${error.message})` : '';
+    // The engine's own reason, when it gives one, is in the cause's cause (#332).
     throw failure('INVALID_ARGUMENT', (path === undefined
       ? 'The wallet has no directory for voting.db: pass options.path.'
       : 'options.path was refused: it must be an absolute path, and an encrypted wallet keeps its voting data '
-        + 'in its own directory (omit options.path).') + detail, error);
+        + 'in its own directory (omit options.path).'), error);
   });
   const rounds = new Map();
   // Running advance() calls, by their halt(): close() stops each.
@@ -803,7 +839,7 @@ export async function createVoting(wallet, options) {
       for (const halt of runs) halt(failure('CLOSED', 'Voting closed during advance().'));
       await Promise.all(inFlight);
       try {
-        decodeResult(await transport.start(engine.runtime, 'voting_close', encodeArgs([database])));
+        await started(() => transport.start(engine.runtime, 'voting_close', encodeArgs([database])));
       } catch (error) {
         // Closing the wallet (or the engine) closed the voting database with it: closed either way (#300).
         if (error?.code !== 'CLOSED') throw error;
@@ -821,7 +857,7 @@ export function createRoundBuilder(options) {
   const { engine, fetch: fetchImpl = globalThis.fetch } = optionsOf('options', options);
   const transport = engine ?? globalThis.__zakuraNative;
   if (typeof transport?.start !== 'function') throw failure('RUNTIME_UNAVAILABLE', 'Round building needs the voting engine.');
-  const call = async (name, args) => decodeResult(await transport.start(0, name, encodeArgs(args)));
+  const call = (name, args) => started(() => transport.start(0, name, encodeArgs(args)));
   const networks = { mainnet: 'main', testnet: 'test', regtest: 'test' };
   return Object.freeze({
     /**
@@ -838,7 +874,7 @@ export function createRoundBuilder(options) {
       const root = json(new TextDecoder().decode(await bytesFrom(fetchImpl, `${pir.replace(/\/+$/, '')}/root`, signal)),
         'PIR snapshot (/root)');
       if (root.zcash_network !== networks[network]) {
-        throw failure('NETWORK_MISMATCH', `The PIR fleet serves the ${root.zcash_network} network.`);
+        throw failure('NETWORK_MISMATCH', 'The PIR fleet serves another network.');
       }
       if (root.nullifier_pool !== 'ironwood') throw failure('PROTOCOL_MISMATCH', 'The PIR fleet does not serve Ironwood nullifiers.');
       if (!Number.isSafeInteger(root.height) || !/^[0-9a-f]{64}$/.test(root.circuit_root ?? '')) {

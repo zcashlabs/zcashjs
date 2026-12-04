@@ -44,7 +44,7 @@ test('a driver failure between host requests rejects advance (#101)', async () =
     const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
     const voting = await createVoting(wallet, { engine, config: CONFIG, network: 'testnet',
       walletId: 'w', fetch });
-    await assert.rejects(voting.advance('aa'.repeat(32)), /INVALID_ARGUMENT/);
+    await assert.rejects(voting.advance('aa'.repeat(32)), { code: 'INVALID_ARGUMENT' });
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(unhandled, []);
   } finally {

@@ -49,7 +49,7 @@ SHA-256 and the `bindings/` revision it was built from.
 ```ts
 import { createWalletClient } from '@zcashlabs/zcash.js';
 import { createEngine } from '@zcashlabs/zcash.js-voting/engine';
-import { createVoting } from '@zcashlabs/zcash.js-voting';
+import { createVoting, isVotingError } from '@zcashlabs/zcash.js-voting';
 
 export async function openOnNode(endpoint: string, key: Uint8Array, config: string) {
   const engine = await createEngine({
@@ -138,12 +138,13 @@ one; wallet and voting databases are intact and reopen.
 - `RUNTIME_UNAVAILABLE`: no cross-origin isolation in a browser, a worker script that did
   not load (an unbundled engine), a `wasm` that is a WebAssembly module but not the
   voting engine, or an engine with another ABI version.
-- `ASSET_UNAVAILABLE` (browsers): fetching `wasm` failed or returned an HTTP error; the message
-  names the URL and status.
+- `ASSET_UNAVAILABLE`: reading `wasm` failed (Node), or fetching it failed or returned an
+  HTTP error (browsers; the status is `error.status`).
 - `STORAGE_ERROR`: the OPFS directory could not be opened.
 - `WORKER_CRASHED`: an engine thread crashed during startup.
 
-A `wasm` that is not WebAssembly at all rejects with the platform's `CompileError`.
+A `wasm` that is not WebAssembly at all rejects with `RUNTIME_UNAVAILABLE`, with the
+platform's `CompileError` as `cause`.
 
 `engine.start()` always returns a promise; on a closed or crashed engine it rejects with
 `CLOSED` or `WORKER_CRASHED`.
@@ -172,7 +173,7 @@ To build `-native-voting` from source, see [Build from source](building-locally.
 
 ```ts
 import type { WalletClient } from '@zcashlabs/zcash.js';
-import { createVoting } from '@zcashlabs/zcash.js-voting';
+import { createVoting, isVotingError } from '@zcashlabs/zcash.js-voting';
 
 export async function openVoting(wallet: WalletClient) {
   return createVoting(wallet, {
@@ -233,7 +234,7 @@ out of `rounds()`. `voting.skippedRounds()` lists it as
 `{ roundId, reason: 'malformed' | 'unauthenticated', detail? }`, and the other rounds stay
 usable. A static or dynamic config that fails to decode or validate, including one that
 lists no dynamic config URLs or no vote servers, rejects `createVoting` with
-`CONFIG_INVALID` (the message says why). One advertising versions this build does not
+`CONFIG_INVALID` (`error.cause` says why). One advertising versions this build does not
 support rejects with `PROTOCOL_MISMATCH`.
 
 `createVoting` tries the dynamic config mirrors in order and uses the first that fetches
@@ -344,8 +345,8 @@ instead) or a round that no longer takes ballots.
 
 Delegating the account's notes needs the account's ID, a signer token from its mnemonic,
 and the tree state at the round's snapshot height. The wallet must be synced at least to
-that height first: `eligibility` and `setupBundles` fail with `VOTING_FAILED` ("wallet is
-not synced to voting snapshot height") otherwise.
+that height first: `eligibility` and `setupBundles` fail with `VOTING_FAILED` otherwise
+(the engine's text, in `error.cause`, is "wallet is not synced to voting snapshot height").
 
 ```ts
 import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
@@ -638,7 +639,7 @@ errors. The UI calls `vote` from a ballot screen and shows `status`.
 ```ts
 import { createLightClient, createWalletClient } from '@zcashlabs/zcash.js';
 import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
-import { createVoting } from '@zcashlabs/zcash.js-voting';
+import { createVoting, isVotingError } from '@zcashlabs/zcash.js-voting';
 import type { Choice, RoundEvent, RoundReport, Voting } from '@zcashlabs/zcash.js-voting';
 
 // In the app: `import * as SecureStore from 'expo-secure-store'` and `import { AppState } from 'react-native'`.
@@ -778,11 +779,12 @@ export class VotingSession {
   }
 
   private failed(error: unknown) {
-    const code = (error as { code?: string }).code;
+    if (!isVotingError(error)) throw error;                       // the app's own bug
+    const { code } = error;
     if (code === 'ABORTED' || code === 'CLOSED') return;          // left the foreground, or closing
     if (code === 'NOT_ELIGIBLE') return this.status('Not eligible in this round');
     if (code === 'TRANSPORT_ERROR') return this.status('Offline: will retry');
-    this.status(`Voting failed: ${(error as Error).message}`);
+    this.status(`Voting failed (${code})`);
   }
 }
 ```
@@ -795,17 +797,38 @@ after asking the voter to unlock it; the session clears the bytes after `signer(
 
 ## Errors
 
-Failures are `Error`s with a `code`:
+Every failure from `@zcashlabs/zcash.js-voting` and its engines is a `VotingError`: an
+`Error` with `name` `'VotingError'` and a `code`. Test for one with `isVotingError`, as
+`isZcashError` does for the SDK's errors (an SDK `ZcashError` is not a `VotingError`, and the
+reverse). Like the SDK's, the message is fixed package text: it never contains a URL, a
+path, server or engine text, or a secret, so it can go to telemetry. Text from elsewhere,
+such as the platform's `fetch` error (which may name the URL) or the engine's own message,
+is in `error.cause`, for diagnostics only: keep it out of telemetry. Branch on `code`;
+message wording is not a stable API.
+
+```ts
+import { isVotingError } from '@zcashlabs/zcash.js-voting';
+
+export async function attemptVoting<T>(work: () => Promise<T>) {
+  try {
+    return { ok: true as const, value: await work() };
+  } catch (error) {
+    if (!isVotingError(error)) throw error;
+    return { ok: false as const, code: error.code, engineCode: error.engineCode };
+  }
+}
+```
+
 
 | Code | Meaning |
 | --- | --- |
 | `INVALID_ARGUMENT` | A bad option or input; the message names the field. |
-| `TRANSPORT_ERROR` | A request failed, was redirected, returned an HTTP error or had no full response within 30 seconds; the message names the URL, with the original error as `cause`. Also the result when every dynamic config mirror fails to fetch. |
-| `CONFIG_INVALID` | A static or dynamic config fails to decode or validate (an empty mirror or vote-server list included), or the static checksum does not match. The message carries the detail. |
+| `TRANSPORT_ERROR` | A request failed, was redirected, returned an HTTP error (its status is `error.status`) or had no full response within 30 seconds. The original error is the `cause`. Also the result when every dynamic config mirror fails to fetch. |
+| `CONFIG_INVALID` | A static or dynamic config fails to decode or validate (an empty mirror or vote-server list included), or the static checksum does not match. The engine's detail is in `error.cause`. |
 | `PROTOCOL_MISMATCH` | A config version this build does not support, or a malformed engine result. From `resolveAnchor`: a PIR fleet that does not serve Ironwood, serves a malformed snapshot, an unsupported dataset version or no valid layout, or a tree state for another height. |
 | `NETWORK_MISMATCH` | `options.network` is not the wallet's network; or, from `resolveAnchor`, the PIR fleet serves another network. |
 | `RUNTIME_UNAVAILABLE` | The wallet does not run on a voting engine, the engine was built without voting, or `options.engine` is missing on Node or in a browser. From `createEngine`: no cross-origin isolation, an unbundled worker, a module that is not the voting engine, or an ABI mismatch. |
-| `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error; the message names the URL and status. |
+| `ASSET_UNAVAILABLE` | From `createEngine`: reading `wasm` failed (Node), or fetching it failed or returned an HTTP error (browsers; the status is `error.status`). |
 | `ABORTED` | A `signal` aborted the call. |
 | `CLOSED` | Voting, the wallet or the engine was closed, including a call that reached the voting database after its wallet closed it. |
 | `NOT_ELIGIBLE` | From `setupBundles`: the account has no spendable notes at the snapshot, or not enough to reach the minimum voting weight. (`eligibility` resolves `{ eligible: false }` instead.) |
@@ -815,14 +838,15 @@ Failures are `Error`s with a `code`:
 | `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked during the call. Later calls on that wallet's runtime fail with `DOMAIN_INVALID`; close voting and the wallet, then open both again. |
 | `DOMAIN_INVALID` | React Native: a call on a runtime that panicked earlier (see `RUNTIME_PANIC`). |
-| `VOTING_FAILED` | Any other engine failure, for example from the voting database or the round driver. The message is the engine's text. |
+| `VOTING_FAILED` | Any other engine failure, for example from the voting database or the round driver. The engine's text is in `error.cause`. |
 
 The codes are the same on every platform. An engine failure with a code of its own that
 is not in this table rejects with the documented code it means (or `VOTING_FAILED`), and
 keeps the engine's code as `error.engineCode`, for diagnostics only.
 
 `signer()` runs on the wallet's key authority, so it can also reject with the wallet's
-own codes (see [Errors and cleanup](errors-lifecycle.md)).
+own codes (see [Errors and cleanup](errors-lifecycle.md)), still as a `VotingError`.
+`resolveAnchor` passes on the light client's `ZcashError` when `light.getTreeState` fails.
 
 Known limitation: a wallet running on a different engine from `options.engine` is not
 detected.

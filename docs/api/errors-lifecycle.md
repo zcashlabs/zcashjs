@@ -23,6 +23,12 @@ export async function attempt<T>(work: () => Promise<T>) {
 
 These returned details belong in the application's private UI/state, not generic telemetry. `retryable` is not permission to repeat an entire payment workflow.
 
+`@zcashlabs/zcash.js-voting` follows the same contract with its own error type:
+its failures are `VotingError`s, which `isZcashError` does not match, so `attempt` above
+rethrows them. Test for them with the package's `isVotingError`, which works the same
+way: a `code` to branch on and a fixed message without supplied URLs, with any foreign
+text in `cause`. See [Coin-holder voting](voting.md#errors) for its codes.
+
 | Code | Typical response |
 | --- | --- |
 | `INVALID_ARGUMENT` | Correct the supplied value or option |

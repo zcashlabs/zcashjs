@@ -97,7 +97,7 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
 A round entry in the config that does not decode, or that no trusted key signed, is left out of `rounds()` and
 listed by `voting.skippedRounds()` as `{ roundId, reason: 'malformed' | 'unauthenticated', detail? }`; the other
 rounds stay usable. A static or dynamic config that fails to decode or validate, including one listing no
-dynamic config URLs or no vote servers, rejects `createVoting` with `CONFIG_INVALID` (the error message says
+dynamic config URLs or no vote servers, rejects `createVoting` with `CONFIG_INVALID` (the error's `cause` says
 why), and one advertising versions this build does not support with `PROTOCOL_MISMATCH`.
 
 `createVoting` tries the dynamic config mirrors in order. When every mirror fails, it rejects with the last
@@ -149,17 +149,19 @@ option of `createVoting` covers only its own config fetches. Every call that can
 `input.signal` for `eligibility` and `setupBundles`, `advance(roundId, { signal })` and `resolveAnchor({ …, signal })`.
 Every config, round and PIR request has a fixed 30-second timeout, after which it fails with `TRANSPORT_ERROR`.
 
-Errors carry a `code`:
+Every failure is a `VotingError` (test with `isVotingError`, as `isZcashError` does for the SDK): an `Error` with a
+`code` and a fixed message that never contains a URL, path, server or engine text, or a secret. Such text, when there
+is any, is in `error.cause`, for diagnostics only.
 
 | Code | Meaning |
 | --- | --- |
 | `INVALID_ARGUMENT` | A bad option or input; the message names the field. |
-| `TRANSPORT_ERROR` | A request failed, was redirected, returned an HTTP error or had no full response within 30 s (with the URL, and the original error as `cause`); also every dynamic config mirror failing to fetch. |
+| `TRANSPORT_ERROR` | A request failed, was redirected, returned an HTTP error or had no full response within 30 s (the HTTP status as `error.status`, the original error as `cause`); also every dynamic config mirror failing to fetch. |
 | `CONFIG_INVALID` | A static or dynamic config that fails to decode or validate, or a checksum mismatch. |
 | `PROTOCOL_MISMATCH` | An unsupported config version, a malformed engine result, or (from `resolveAnchor`) a PIR fleet that is not Ironwood or serves a malformed or unsupported snapshot. |
 | `NETWORK_MISMATCH` | `options.network` is not the wallet's network; or, from `resolveAnchor`, the PIR fleet serves another network. |
 | `RUNTIME_UNAVAILABLE` | No voting engine: the wallet is not on one, it was built without voting, or `options.engine` is missing. From `createEngine`: no cross-origin isolation, an unbundled worker, a module that is not the voting engine, or an ABI mismatch. |
-| `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error (the message names the URL and status). |
+| `ASSET_UNAVAILABLE` | From `createEngine`: reading `wasm` failed (Node), or fetching it failed or returned an HTTP error (browsers; the status as `error.status`). |
 | `STORAGE_ERROR` | The voting database is encrypted with another key than the wallet's; from `createEngine` in a browser, the OPFS directory could not be opened. |
 | `STORAGE_BUSY` | The voting database is open in another owner. |
 | `RESOURCE_LIMIT` | Too many engine calls or runtimes open; retry later. |
@@ -169,7 +171,7 @@ Errors carry a `code`:
 | `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked; later calls on that runtime fail with `DOMAIN_INVALID`. |
 | `DOMAIN_INVALID` | React Native: a call on a runtime that panicked earlier. |
-| `VOTING_FAILED` | Any other engine failure; the message is the engine's text. |
+| `VOTING_FAILED` | Any other engine failure; the engine's text is in `error.cause`. |
 
 The codes are the same on every platform. Any other engine code is reported as the documented code it means (or
 `VOTING_FAILED`), with the engine's own as `error.engineCode`. `close()` resolves even when the wallet (which closes its
@@ -201,7 +203,7 @@ elsewhere, for example a CDN; on Node, `wasm` must be a path, `file:` URL or byt
 with `INVALID_ARGUMENT`. The file is also exported as `@zcashlabs/zcash.js-voting/engine.wasm`, and
 `./package.json` is exported too. `./engine` has a `browser` condition, so `--conditions=browser` selects the
 browser engine. `engine.start()` always returns a promise, rejecting with `CLOSED` or `WORKER_CRASHED` on a closed
-or failed engine. A `wasm` that is not WebAssembly at all rejects with the platform's `CompileError`.
+or failed engine. A `wasm` that is not WebAssembly at all rejects with `RUNTIME_UNAVAILABLE`, the platform's `CompileError` as `cause`.
 
 In browsers the engine runs in module workers and imports the bare `@zcashlabs/zcash.js/engine-host`, so it needs
 a bundler: webpack 5 and Vite work without configuration, and emit the default `engine.wasm` as an asset; plain
