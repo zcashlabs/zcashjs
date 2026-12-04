@@ -5,7 +5,7 @@ import {
 } from "@zcashlabs/zcash.js";
 import type {
   ErrorCode, LocalProvingOptions, MemorySigner, NetworkDefinition, PaymentState,
-  Proposal, SecretInput, SignerBinding, WalletOptions,
+  Proposal, SecretInput, SignerBinding, TransactionPolicy, WalletOptions,
 } from "@zcashlabs/zcash.js";
 
 // Compile-only: the application supplies validated network/proof data and private inputs.
@@ -14,7 +14,9 @@ declare const appProving: LocalProvingOptions;
 declare const mnemonic: SecretInput; // application BIP39 tooling owns generation and backup
 declare const recipient: string;
 declare const amountInput: string; // decimal ZEC from the payment form, e.g. "0.00125"
-declare function showBalance(totalZec: string): void; // private application UI
+// Private application UI. spendableZec is what a send can use now; legacyOrchard means part of
+// the total is legacy Orchard, which this SDK can never spend: warn on it.
+declare function showBalance(totalZec: string, spendableZec: string, legacyOrchard: boolean): void;
 declare function review(proposal: Proposal): Promise<boolean>;
 declare function showOperation(state: PaymentState): void;
 declare function showRecovery(code: ErrorCode, state: PaymentState | undefined): void;
@@ -26,6 +28,12 @@ const appTransportOptions = {
 };
 const appObservation = { pollIntervalMs: 5_000, maxBufferedUpdates: 32 };
 const confirmations = { trusted: 3, untrusted: 3, allowZeroConfirmationShielding: false };
+const appTransactionPolicy: TransactionPolicy = {
+  spendPools: ['sapling', 'ironwood'], transparent: 'disallow', changePool: 'ironwood',
+  feeRule: 'zip317-standard', confirmations, expiry: { kind: 'offset', blocks: 40 },
+  lockExpiryBlocks: 20, shieldingThreshold: 100_000n,
+  freshness: { mode: 'require-synced', maxLagBlocks: 0 },
+};
 const appWalletConfiguration: Pick<WalletOptions,
   'proving' | 'confirmations' | 'observation' | 'runtime' | 'transactionPolicy'> = {
   proving: appProving, confirmations, observation: appObservation,
@@ -38,12 +46,7 @@ const appWalletConfiguration: Pick<WalletOptions,
     maxQueuedBytes: 16 * 1024 * 1024, maxQueuedJobs: 8,
     scanBatchSize: 100, maxPcztBytes: 4 * 1024 * 1024,
   },
-  transactionPolicy: {
-    spendPools: ['sapling', 'ironwood'], transparent: 'disallow', changePool: 'ironwood',
-    feeRule: 'zip317-standard', confirmations, expiry: { kind: 'offset', blocks: 40 },
-    lockExpiryBlocks: 20, shieldingThreshold: 100_000n,
-    freshness: { mode: 'require-synced', maxLagBlocks: 0 },
-  },
+  transactionPolicy: appTransactionPolicy,
 };
 
 // #region setup
@@ -91,7 +94,15 @@ try {
   const history = await wallet.getHistory({ accountId, limit: 50 });
   // Display balance/history privately; unavailable amounts are different from zero.
   if (balance.amounts === null || !balance.scan.scanComplete) throw new Error('Balance is not ready');
-  showBalance(formatZec(balance.amounts.total));
+  // Spendable under the policy: each spend pool's spendable funds (queries.md); here Sapling and
+  // Ironwood. Transparent would count only with transparent: 'allow-owned', regular UTXOs only.
+  const { amounts } = balance;
+  let spendable = 0n;
+  for (const pool of appTransactionPolicy.spendPools) {
+    if (pool !== 'transparent') spendable += amounts[pool].spendable;
+    else if (appTransactionPolicy.transparent === 'allow-owned') spendable += amounts.transparent.regular.spendable;
+  }
+  showBalance(formatZec(amounts.total), formatZec(spendable), amounts.unsupportedLegacy !== null);
   // Rust proposal selection determines sufficient funds and eligibility.
   // #endregion receive
 

@@ -75,6 +75,13 @@ impl Variant {
     }
 }
 
+/// The bundled SQLite of every mobile library keeps temporary data in memory whatever
+/// a connection asks (#427): temporary files bypass the encryption VFS, so an encrypted
+/// wallet or voting database must never spill to them. The connections also set
+/// `temp_store=MEMORY`; this covers any that runs SQL before that (zcash_voting's
+/// migrations). Android's SQLite already defaults to it, as the WASM SDK's does.
+const SQLITE_FLAGS: &str = "-DSQLITE_TEMP_STORE=3";
+
 pub fn build(
     root: &Path,
     output: &Path,
@@ -101,6 +108,7 @@ pub fn build(
     run.set("RUSTUP_TOOLCHAIN", channel);
     run.set("CARGO_TARGET_DIR", cache.join(variant.target_dir()));
     run.set("ZAKURA_NATIVE_REVISION", &revision);
+    run.set("LIBSQLITE3_FLAGS", SQLITE_FLAGS);
     // Cargo's default home, as the Runner drops CARGO_HOME.
     let cargo_home = PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?).join(".cargo");
     let mut extra = vec![(cache.as_path(), "/cache")];
@@ -227,6 +235,7 @@ pub fn build(
                     // The variant's own target directory, as built() reads it (#106).
                     android.set("CARGO_TARGET_DIR", cache.join(variant.target_dir()));
                     android.set("ZAKURA_NATIVE_REVISION", &revision);
+                    android.set("LIBSQLITE3_FLAGS", SQLITE_FLAGS);
                     android.set("ZAKURA_NATIVE_GRAPH_SHA256", &graph_sha);
                     let cc = bin.join(format!("{clang}{ANDROID_API}-clang"));
                     let env_triple = triple.replace('-', "_");
@@ -422,6 +431,7 @@ pub fn build(
                 wasi.set("RUSTC_BOOTSTRAP", "1");
                 wasi.set("CARGO_TARGET_DIR", cache.join(variant.target_dir()));
                 wasi.set("ZAKURA_NATIVE_REVISION", &revision);
+                wasi.set("LIBSQLITE3_FLAGS", SQLITE_FLAGS);
                 wasi.set("ZAKURA_NATIVE_GRAPH_SHA256", &graph_sha);
                 wasi.set("CC_wasm32_wasip1_threads", sdk.join("bin/clang"));
                 wasi.set("AR_wasm32_wasip1_threads", sdk.join("bin/llvm-ar"));

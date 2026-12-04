@@ -541,7 +541,7 @@ test('configured scan batches retain the aggregate native byte ceiling', async (
   const light = {
     async getTreeState({ height }) { return { point: { height, hash }, encoded: new Uint8Array() }; },
     async *streamCompactBlocks({ fromHeight, toHeight }) {
-      for (let height = fromHeight; height <= toHeight; height++) yield { point: { height, hash }, encoded: new Uint8Array(1024 * 1024 + 1) };
+      for (let height = fromHeight; height <= toHeight; height++) yield { point: { height, hash }, encoded: new Uint8Array(2_000_001) };
     },
   };
   await syncWallet(session, light, target, undefined, 8);

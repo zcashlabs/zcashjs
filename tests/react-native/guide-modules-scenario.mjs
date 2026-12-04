@@ -1,7 +1,7 @@
 // Runs inside the simulated React Native environment (see guide-modules.check.js): the
 // guide's MobileWallet, VotingSession and ForegroundWallet, compiled from the markdown, with
 // stand-ins for what the app imports (expo-secure-store, expo-crypto, expo-file-system,
-// react-native's AppState, @scure/bip39), and the guide-sdk.mjs seam for send failures.
+// react-native's AppState, @scure/bip39, AsyncStorage), and the guide-sdk.mjs seam for send failures.
 import './hermes-environment.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
@@ -72,6 +72,14 @@ const SecureStore = {
 const keyClass = options => options?.keychainAccessible === SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY
   ? 'after-first-unlock' : String(options?.keychainAccessible);
 
+// @react-native-async-storage/async-storage: it outlives the module, as across an app kill.
+const AsyncStorage = {
+  items: new Map(),
+  async getItem(key) { return this.items.get(key) ?? null; },
+  async setItem(key, value) { check(typeof value === 'string', 'AsyncStorage stores strings'); this.items.set(key, value); },
+};
+const storedSends = () => JSON.parse(AsyncStorage.items.get('zcash.pending-sends') ?? '{}');
+
 // react-native's AppState, driven by the scenario.
 const AppState = {
   currentState: 'active', listeners: new Set(),
@@ -120,7 +128,7 @@ const votingFetch = async url => {
 };
 
 Object.assign(globalThis, {
-  SecureStore, AppState, Directory, File,
+  SecureStore, AsyncStorage, AppState, Directory, File,
   Crypto: { getRandomBytes: count => new Uint8Array(randomBytes(count)) },
   // @scure/bip39: the created account's phrase is a fixed test vector here.
   entropyToMnemonic: entropy => { check(entropy.length === 32, '256 bits of entropy'); return CREATED; },
@@ -239,12 +247,16 @@ try {
       await locked.stop();
 
       // The key is lost (say, the app's data came back without its Keychain): the wallet is set aside.
+      // A send stored for it belongs to a wallet that is gone: listed as lost, cleared, never resumed.
       SecureStore.items.delete('zcash.storage-key');
+      AsyncStorage.items.set('zcash.pending-sends', JSON.stringify({ 'payment-0': { requestId: 'payment-0', to: TESTNET_TADDR, zec: '0.001' } }));
       from = states.length;
       const recovery = new MobileWallet(directory, report);
       await recovery.start();
       const setAside = existsSync(aside) ? readdirSync(aside) : [];
       first.lost = { states: kinds(from), setAside: setAside.length,
+        lostSends: recovery.inFlight?.lost.map(send => send.requestId), resumable: recovery.inFlight?.sends.length,
+        storedAfter: Object.keys(storedSends()).length,
         journalKept: setAside.length === 1 && existsSync(join(aside, setAside[0], 'wallet.db')),
         newWallet: existsSync(join(path, 'wallet.db')),
         newKey: SecureStore.items.get('zcash.storage-key')?.value !== stored.value };
@@ -315,14 +327,26 @@ try {
       account.sendAfterRelink = outcome(await wallet.send(address, '0.001', 'payment-1'));
       account.promptsAfterRelink = SecureStore.prompts - prompts;
 
+      // Final results (cancelled, failed before signing) left nothing stored.
+      account.storedAfterFinal = Object.keys(storedSends()).length;
+      // The wallet's record of payments by idempotencyKey, as wallet.send keeps it: the same key is
+      // the same operation, never a second payment. `storedFirst`: the send was stored before the call.
+      const payments = new Map(), storedFirst = [];
+      const pay = confirm => async input => {
+        storedFirst.push(storedSends()[input.idempotencyKey]?.to === input.to);
+        if (!payments.has(input.idempotencyKey)) payments.set(input.idempotencyKey, `op-${payments.size + 1}`);
+        return { operationId: payments.get(input.idempotencyKey), wait: async () => {
+          if (!confirm) throw Object.assign(Error('wait timed out'), { code: 'TIMEOUT' });
+          return { transactions: [{ txid: 'tx-1' }] };
+        } };
+      };
       // Signed and handed to the wallet, then the wait for confirmation gives up: pending, never failed.
       let sent;
-      globalThis.__guideSendFaults.push(async input => {
-        sent = input;
-        return { operationId: 'op-1', wait: async () => { throw Object.assign(Error('wait timed out'), { code: 'TIMEOUT' }); } };
-      });
+      globalThis.__guideSendFaults.push(input => { sent = input; return pay(false)(input); });
       account.pending = await wallet.send(address, '0.001', 'payment-2');
       account.pendingKey = sent?.idempotencyKey;
+      const { to: storedTo, ...pendingEntry } = storedSends()['payment-2'] ?? {};
+      account.pendingStored = { ...pendingEntry, sameTo: storedTo === address };
       // A wallet invalidated under the module (every call then fails CLOSED): reopened once per foreground.
       const opened = wallet.current;
       from = states.length;
@@ -340,6 +364,25 @@ try {
       account.stopped = states.at(-1).kind;
       account.storageBusy = states.filter(state => state.code === 'STORAGE_BUSY').length;
       results.wallet.account = account;
+
+      // The app is killed and launched again: a new module, the same wallet and AsyncStorage. The open
+      // finds the pending and paused sends, and the wallet's unresolved operations (none: the
+      // seam's payments are not in the wallet). Finishing one with its requestId pays once.
+      const relaunched = new MobileWallet(directory, report);
+      await relaunched.start();
+      const found = relaunched.inFlight;
+      const resumable = found?.sends.find(send => send.requestId === 'payment-2');
+      const relaunch = { sends: found?.sends.map(send => send.requestId).sort(), operations: found?.operations.length,
+        lost: found?.lost.length, operationId: resumable?.operationId };
+      globalThis.__guideSendFaults.push(pay(true));
+      relaunch.resumed = await relaunched.send(resumable.to, resumable.zec, resumable.requestId);
+      relaunch.payments = payments.size;
+      relaunch.storedFirst = storedFirst;
+      relaunch.storedAfter = Object.keys(storedSends()).sort();
+      relaunch.sendsAfter = relaunched.inFlight?.sends.map(send => send.requestId);
+      await relaunched.stop();
+      results.wallet.relaunch = relaunch;
+      AsyncStorage.items.clear();
       globalThis.__guideSendFaults = undefined;
     }
 

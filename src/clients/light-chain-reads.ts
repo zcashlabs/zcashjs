@@ -152,6 +152,8 @@ export async function getTip(codec: Lightwire, transport: CustomLightTransport, 
   }
 }
 const resourceLimit = () => failure('RESOURCE_LIMIT', 'query', 'configure', 'Light-chain byte limit exceeded.');
+/** The most blocks one streamCompactBlocks call covers, both endpoints included. */
+const MAX_COMPACT_BLOCK_RANGE = 1024;
 
 /** Internal finite range; successful exhaustion is required for complete coverage. */
 export function streamCompactBlocks(codec: Lightwire, transport: CustomLightTransport,
@@ -159,7 +161,9 @@ export function streamCompactBlocks(codec: Lightwire, transport: CustomLightTran
   const sourceId = admit(transport, args, ['fromHeight', 'toHeight', 'signal']);
   const { fromHeight, toHeight, signal } = args;
   if (!Number.isInteger(fromHeight) || !Number.isInteger(toHeight) || fromHeight < 0
-    || toHeight > 0xffff_ffff || toHeight < fromHeight || toHeight - fromHeight >= 1024) throw invalidArgument();
+    || toHeight > 0xffff_ffff || toHeight < fromHeight) throw invalidArgument();
+  // A well-formed range longer than one call takes: the caller splits it (#432).
+  if (toHeight - fromHeight >= MAX_COMPACT_BLOCK_RANGE) throw invalidArgument('RANGE_TOO_LARGE');
   let iterator: AsyncIterator<Uint8Array> | undefined;
   let iterable: (AsyncIterable<Uint8Array> & Partial<AsyncIterator<Uint8Array>>) | undefined;
   let pending: ReturnType<typeof operation> | undefined;
