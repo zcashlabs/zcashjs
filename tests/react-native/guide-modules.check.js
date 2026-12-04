@@ -78,7 +78,10 @@ test('the guide\'s React Native modules run against the native library', { timeo
       discarded: true },
   });
   assert.deepEqual(results.wallet.account, {
-    opened: true, receive: 'SYNC_REQUIRED', balance: null, cancelled: { kind: 'cancelled' },
+    opened: true, receive: 'SYNC_REQUIRED', balance: null,
+    balances: [{ total: '0.0225', spendable: '0.002', legacyOrchard: true },
+      { total: '0.00375', spendable: '0.002', legacyOrchard: false }],
+    cancelled: { kind: 'cancelled' },
     send: { kind: 'failed', code: 'SYNC_REQUIRED' }, paramsDownloaded: false, prompts: 2,
     inactiveKeptOpen: true, closedInBackground: true, filesReleased: true, reopenedWithAccount: true,
     afterBiometricChange: { kind: 'needs-mnemonic' }, relinkWrong: 'ACCOUNT_KEY_MISMATCH',
@@ -104,7 +107,7 @@ test('live: MobileWallet restores and creates accounts on testnet', {
   for (const kind of ['restored', 'created']) {
     assert.equal(live[kind].synced, true, kind);
     assert.ok(live[kind].address.startsWith('utest1'), kind);
-    assert.equal(live[kind].balance, '0', kind);
+    assert.deepEqual(live[kind].balance, { total: '0', spendable: '0', legacyOrchard: false }, kind);
   }
   assert.deepEqual(live.restored.send, { kind: 'failed', code: 'INSUFFICIENT_FUNDS' });
 });
