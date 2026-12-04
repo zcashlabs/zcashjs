@@ -85,3 +85,7 @@ required-features = ["voting"]
 [[test]]
 name = "grpc"
 required-features = ["grpc"]
+
+[[test]]
+name = "session"
+required-features = ["grpc"]

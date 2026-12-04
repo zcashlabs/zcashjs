@@ -93,10 +93,27 @@ function discard(response: FetchLikeResponse) {
   } catch { /* Nothing to release. */ }
 }
 
+// One download per file and directory at a time in this process: two at once would
+// interleave their appends to one `.part` file (#350). The second then finds the
+// committed file valid and downloads nothing.
+const downloads = new Map<string, Promise<unknown>>();
+async function serialized<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const previous = downloads.get(key) ?? Promise.resolve();
+  const result = previous.then(run, run);
+  const tail = result.catch(() => { });
+  downloads.set(key, tail);
+  try {
+    return await result;
+  } finally {
+    if (downloads.get(key) === tail) downloads.delete(key);
+  }
+}
+
 /** Download missing or invalid Sapling parameters (`only` one of them, if given) into
  * `directory`, verifying each before an atomic rename. An interrupted download keeps its
  * `.part` file and resumes from it with an HTTP range request when the server supports
- * one (otherwise it starts over); the whole file is verified. */
+ * one (otherwise it starts over); the whole file is verified. Concurrent downloads of a
+ * file into one directory run one after the other. */
 export async function downloadParameters(
   files: ParameterFiles,
   directory: string,
@@ -109,72 +126,75 @@ export async function downloadParameters(
     if (only !== undefined && asset.assetId !== only) continue;
     checkpoint(signal);
     const target = `${directory}/${asset.assetId}`;
-    const partial = `${target}.part`;
-    if (await store.size(target) === asset.byteLength && await store.sha256(target) === asset.sha256) continue;
-    const get = (offset: number) => fetcher(base + asset.assetId, {
-      credentials: 'omit',
-      redirect: 'follow',
-      ...(offset ? { headers: { range: `bytes=${offset}-` } } : {}),
-      ...(signal ? { signal } : {}),
-    });
-    let written = 0;
-    const write = async (chunk: Uint8Array) => {
-      written += chunk.length;
-      if (written > asset.byteLength) throw integrity('Proving parameter size mismatch.');
-      await store.append(partial, chunk);
-    };
-    try {
-      // Resume an interrupted download (#285); anything that is not a strict prefix goes.
-      let offset = await store.size(partial) ?? 0;
-      if (offset >= asset.byteLength) {
-        await store.remove(partial);
-        offset = 0;
-      }
-      let response = await get(offset);
-      const failed = () => httpFailure(response.status);
-      if (offset && !resumes(response, offset, asset.byteLength)) {
-        if (!response.ok && response.status !== 416) throw failed();
-        // The server ignored or refused the range: start over, from this body if it is whole.
-        await store.remove(partial);
-        offset = 0;
-        if (response.status !== 200) {
-          discard(response);
-          response = await get(0);
-        }
-      }
-      if (!response.ok) throw failed();
-      written = offset;
-      const body: FetchLikeBody | null | undefined = response.body;
-      if (body && typeof body.getReader === 'function') {
-        const reader = body.getReader();
-        try {
-          for (;;) {
-            checkpoint(signal);
-            const { done, value } = await reader.read();
-            if (done) break;
-            await write(value);
-          }
-        } finally {
-          void reader.cancel().catch(() => { });
-        }
-      } else {
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        for (let at = 0; at < bytes.length; at += 1 << 20) await write(bytes.subarray(at, at + (1 << 20)));
-      }
-      if (written !== asset.byteLength || await store.sha256(partial) !== asset.sha256) {
-        throw integrity('Proving parameter integrity check failed.',
-          written === asset.byteLength ? 'DIGEST_MISMATCH' : 'SIZE_MISMATCH');
-      }
-      await store.commit(partial, target);
-    } catch (error) {
-      // Bytes that failed verification never stay; an interrupted transfer stays to resume.
-      if (isZcashError(error) && error.code === 'ASSET_INTEGRITY') {
-        try {
+    await serialized(target, async () => {
+      checkpoint(signal);
+      const partial = `${target}.part`;
+      if (await store.size(target) === asset.byteLength && await store.sha256(target) === asset.sha256) return;
+      const get = (offset: number) => fetcher(base + asset.assetId, {
+        credentials: 'omit',
+        redirect: 'follow',
+        ...(offset ? { headers: { range: `bytes=${offset}-` } } : {}),
+        ...(signal ? { signal } : {}),
+      });
+      let written = 0;
+      const write = async (chunk: Uint8Array) => {
+        written += chunk.length;
+        if (written > asset.byteLength) throw integrity('Proving parameter size mismatch.');
+        await store.append(partial, chunk);
+      };
+      try {
+        // Resume an interrupted download (#285); anything that is not a strict prefix goes.
+        let offset = await store.size(partial) ?? 0;
+        if (offset >= asset.byteLength) {
           await store.remove(partial);
-        } catch { /* Report the download failure. */ }
+          offset = 0;
+        }
+        let response = await get(offset);
+        const failed = () => httpFailure(response.status);
+        if (offset && !resumes(response, offset, asset.byteLength)) {
+          if (!response.ok && response.status !== 416) throw failed();
+          // The server ignored or refused the range: start over, from this body if it is whole.
+          await store.remove(partial);
+          offset = 0;
+          if (response.status !== 200) {
+            discard(response);
+            response = await get(0);
+          }
+        }
+        if (!response.ok) throw failed();
+        written = offset;
+        const body: FetchLikeBody | null | undefined = response.body;
+        if (body && typeof body.getReader === 'function') {
+          const reader = body.getReader();
+          try {
+            for (;;) {
+              checkpoint(signal);
+              const { done, value } = await reader.read();
+              if (done) break;
+              await write(value);
+            }
+          } finally {
+            void reader.cancel().catch(() => { });
+          }
+        } else {
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          for (let at = 0; at < bytes.length; at += 1 << 20) await write(bytes.subarray(at, at + (1 << 20)));
+        }
+        if (written !== asset.byteLength || await store.sha256(partial) !== asset.sha256) {
+          throw integrity('Proving parameter integrity check failed.',
+            written === asset.byteLength ? 'DIGEST_MISMATCH' : 'SIZE_MISMATCH');
+        }
+        await store.commit(partial, target);
+      } catch (error) {
+        // Bytes that failed verification never stay; an interrupted transfer stays to resume.
+        if (isZcashError(error) && error.code === 'ASSET_INTEGRITY') {
+          try {
+            await store.remove(partial);
+          } catch { /* Report the download failure. */ }
+        }
+        throw abortedOr(downloadFailure(error), signal);
       }
-      throw abortedOr(downloadFailure(error), signal);
-    }
+    });
   }
 }
 
@@ -290,21 +310,6 @@ async function readResponse(
   }
 }
 
-// One download per file and directory at a time in this process; each caller then
-// verifies the committed file (a second caller finds it valid and downloads nothing).
-const downloads = new Map<string, Promise<unknown>>();
-async function serialized<T>(key: string, run: () => Promise<T>): Promise<T> {
-  const previous = downloads.get(key) ?? Promise.resolve();
-  const result = previous.then(run, run);
-  const tail = result.catch(() => { });
-  downloads.set(key, tail);
-  try {
-    return await result;
-  } finally {
-    if (downloads.get(key) === tail) downloads.delete(key);
-  }
-}
-
 function provingFor(loadAsset: LocalProvingOptions['loadAsset']): LocalProvingOptions {
   return registerOwnedProving(Object.freeze({
     kind: 'local' as const,
@@ -364,8 +369,8 @@ export function downloadedProving(
       }
       const folder = n.path.resolve(directory ?? defaultParametersDirectory(n));
       const target = n.path.join(folder, asset.assetId);
-      await serialized(target, () => downloadParameters(nodeFiles(n), folder,
-        { fetch: fetcher(), baseUrl, ...(signal ? { signal } : {}) }, asset.assetId));
+      await downloadParameters(nodeFiles(n), folder,
+        { fetch: fetcher(), baseUrl, ...(signal ? { signal } : {}) }, asset.assetId);
       return await readExact(n, target, asset.byteLength, signal);
     } catch (error) {
       // A browser fetch that rejects or breaks mid-body is a network failure (#378).

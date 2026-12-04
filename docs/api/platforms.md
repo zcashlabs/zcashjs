@@ -297,8 +297,15 @@ errors and storage behavior match the other platforms, and a native/WebAssembly 
 suite checks this. Wallet calls (storage, scanning, proving, signers) run on the
 wallet's native thread, and proving-parameter file reads and checks on a native file
 thread, so none of them blocks the JavaScript thread; a call made while a scan or proof
-runs waits for it asynchronously. Short stateless calls (codecs, address and key
-parsing, hashing small inputs) run on the JavaScript thread.
+runs waits for it asynchronously. Network calls finish on a native network thread, and
+releasing the proving parameters runs on the file thread. The other stateless calls run
+on the JavaScript thread, because the binding API they share with the WebAssembly build
+is synchronous: on another thread the JavaScript thread would still wait for them. Most
+are short (address and key parsing, hashing small inputs, starting a network call).
+Some grow with their input: decoding a light-server message (up to its message limit,
+4 MiB at most), opening a viewing key, and parsing, combining or redacting a PCZT (up to
+the size the app allows). A large PCZT can take noticeable time on a low-end Android
+device, so avoid handling one during an animation.
 
 Storage is a directory in app storage, given as an absolute path:
 `{ kind: 'native-filesystem', path, encryptionKey? }`. Paths for storage and proving
@@ -419,7 +426,13 @@ or an over-the-air update) destroys the native runtimes the old JavaScript runti
 Each closes its wallets, releasing their directories, as soon as the call it is running
 finishes; results still on their way are dropped. The reloaded app then reopens the same
 wallet. If the old runtime is still in a long call, such as a proof, opening waits for it,
-up to 30 seconds, before failing with `STORAGE_BUSY`.
+up to 30 seconds, before failing with `STORAGE_BUSY`. A voting proof still running when its
+wallet closes does not hold the wallet that long: closing waits up to 10 seconds for it,
+then leaves it to end on its own, unable to read or write an encrypted wallet's files, and
+drops its result. The
+reload also releases what the old JavaScript held natively and can no longer release
+itself: its gRPC calls and streams are cancelled, its viewing-key and PCZT handles are
+freed, and its voting drivers are cancelled and their results dropped.
 
 Cancellation works with React Native's own `AbortController` and `AbortSignal` (checked on
 React Native 0.88). On Node, an `AbortSignal` wrapped in a `Proxy` is refused with

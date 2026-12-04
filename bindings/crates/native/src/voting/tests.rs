@@ -197,7 +197,7 @@ fn cancelling_during_a_real_proof_rejects_at_once_and_the_next_run_resumes_from_
         );
     }
     let asked = Instant::now();
-    stop_drives(&[DATABASE], false);
+    stop_drives(&[DATABASE], None);
     assert_eq!(advance_result("cancel-366-b"), Err("ABORTED".into()));
     let rejected = asked.elapsed();
     eprintln!("ZKP2: close detached {rejected:?} after it was asked");
@@ -216,4 +216,109 @@ fn cancelling_during_a_real_proof_rejects_at_once_and_the_next_run_resumes_from_
     let (zkp2, instance) = store.zkp2.as_ref().expect("ZKP2 was persisted");
     voting_circuits::vote_proof::verify_vote_proof(zkp2, instance).expect("the kept ZKP2 verifies");
     assert!(started.try_recv().is_err(), "no proof started after ZKP2");
+}
+
+/// A driver on `channel` over `database` that runs until the sender drops, as one
+/// mid-proof runs until its proof ends whatever cancels it.
+fn stuck(channel: &str, database: u32) -> (mpsc::Sender<()>, Arc<Stop>) {
+    let (tx, rx) = mpsc::channel::<()>();
+    let stop = Stop::new(ChainSubmissionControl::new(1));
+    let run = reserve(channel, database, Arc::clone(&stop), None).unwrap();
+    start(run, database, move || {
+        let _ = rx.recv();
+        Ok(Value::None)
+    })
+    .unwrap();
+    (tx, stop)
+}
+
+fn until(condition: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !condition() {
+        assert!(Instant::now() < deadline, "condition not reached");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn ended(channel: &str) -> bool {
+    drives()
+        .get(channel)
+        .is_some_and(|d| matches!(d.state, State::Ended(_)))
+}
+
+fn detached(channel: &str) -> bool {
+    drives()
+        .get(channel)
+        .is_some_and(|d| matches!(d.state, State::Detached))
+}
+
+/// Closing a wallet waits for its drivers only until its deadline (#350): one that is
+/// still running then (mid-proof, say) stays detached, and the wallet closes anyway.
+#[test]
+fn a_stuck_driver_is_left_detached_once_the_wait_is_over() {
+    let (release, stop) = stuck("test-stuck", 9001);
+    let asked = Instant::now();
+    stop_drives(&[9001], Some(Instant::now() + Duration::from_millis(100)));
+    let waited = asked.elapsed();
+    assert!(
+        waited >= Duration::from_millis(100) && waited < Duration::from_secs(5),
+        "{waited:?}"
+    );
+    assert!(stop.stopped());
+    assert!(detached("test-stuck"));
+    assert_eq!(advance_result("test-stuck"), Err("ABORTED".into()));
+    // When it ends, its outcome is dropped and the channel is free again.
+    drop(release);
+    until(|| !registered("test-stuck"));
+    assert_eq!(advance_result("test-stuck"), Err("STALE_HANDLE".into()));
+    let (release, _) = stuck("test-stuck", 9001);
+    drop(release);
+    until(|| ended("test-stuck"));
+    assert_eq!(advance_result("test-stuck"), Ok(Value::None));
+}
+
+#[test]
+fn a_wallet_close_waits_for_a_driver_that_stops_in_time() {
+    let (release, _) = stuck("test-prompt", 9002);
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        drop(release);
+    });
+    stop_drives(&[9002], Some(Instant::now() + Duration::from_secs(5)));
+    // It returned because the driver ended, not because the deadline passed.
+    assert!(!registered("test-prompt"));
+    stopper.join().unwrap();
+}
+
+#[test]
+fn closing_a_session_cancels_its_drivers_and_drops_their_outcomes() {
+    let session = crate::session::open().unwrap();
+    let (release, stop) = crate::session::enter(session, || {
+        let (done, _) = stuck("test-session-ended", 9003);
+        drop(done);
+        stuck("test-session-running", 9003)
+    });
+    let (theirs, _) = stuck("test-session-other", 9003);
+    until(|| ended("test-session-ended"));
+    crate::session::close(session);
+    assert!(!registered("test-session-ended"));
+    assert!(stop.stopped());
+    assert!(detached("test-session-running"));
+    assert!(drives()["test-session-other"].running());
+    drop(release);
+    until(|| !registered("test-session-running"));
+    // A closed session starts no driver.
+    let refused = crate::session::enter(session, || {
+        reserve(
+            "test-session-late",
+            9003,
+            Stop::new(ChainSubmissionControl::new(1)),
+            None,
+        )
+        .err()
+    });
+    assert_eq!(refused, Some("CLOSED".into()));
+    drop(theirs);
+    until(|| ended("test-session-other"));
+    assert_eq!(advance_result("test-session-other"), Ok(Value::None));
 }

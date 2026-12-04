@@ -565,8 +565,11 @@ export async function createVoting(wallet, options) {
   const owned = async (name, args, wallet = false) => {
     open();
     const encoded = encodeArgs(args);
-    // Cleared once the call is over: arguments may carry a hotkey secret, mnemonic or passphrase (#300).
-    try { return await started(() => transport.start(engine.runtime, name, encoded), wallet); } finally { encoded.fill(0); }
+    // Cleared once start() returns, which has copied them: arguments may carry a hotkey secret, mnemonic or
+    // passphrase (#300), and a call whose session closes (a reload) never settles (#350).
+    return started(() => {
+      try { return transport.start(engine.runtime, name, encoded); } finally { encoded.fill(0); }
+    }, wallet);
   };
   // Authenticating the config and binding rounds to it are pure, but the first takes about
   // a second for a large config (#298). They run on a runtime of their own, off the

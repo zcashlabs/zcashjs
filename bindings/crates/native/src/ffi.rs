@@ -62,6 +62,30 @@ pub extern "C" fn zb_runtime_destroy(runtime: u64) {
     runtime::destroy(runtime)
 }
 
+/// Open a session (#350): one per JavaScript runtime that uses this library. 0 when
+/// too many are open. Calls started for it, the runtimes it creates and the state they
+/// leave (gRPC calls, native objects, voting drivers) are released by
+/// `zb_session_close`, which the React Native host calls when its JS runtime goes away
+/// (a bundle reload), since that JavaScript never releases them itself.
+#[unsafe(no_mangle)]
+pub extern "C" fn zb_session_open() -> u64 {
+    crate::session::open().unwrap_or(0)
+}
+
+/// Close a session: destroy its runtimes (as `zb_runtime_destroy`), cancel its gRPC
+/// calls, free its native objects, cancel its voting drivers and drop their outcomes.
+/// Its later calls fail with CLOSED. Idempotent; 0 is ignored.
+#[unsafe(no_mangle)]
+pub extern "C" fn zb_session_close(session: u64) {
+    crate::session::close(session)
+}
+
+/// `zb_runtime_create` for `session`: closing the session destroys the runtime.
+#[unsafe(no_mangle)]
+pub extern "C" fn zb_session_runtime_create(session: u64) -> u64 {
+    runtime::create_in(session).unwrap_or(0)
+}
+
 /// The bytes at `ptr`, or None for a pointer `slice::from_raw_parts` must not take:
 /// null (or misaligned, impossible for bytes) with a nonzero length, or a length past
 /// `isize::MAX`. An empty input may be null (#285).
@@ -135,6 +159,49 @@ pub unsafe extern "C" fn zb_call_start_cb(
         Box::new(move |bytes| unsafe { done(context.get(), buffer(bytes)) });
     let (runtime, name, args) = unsafe { request(runtime, name, name_len, args, args_len) };
     runtime::start_with(runtime, name, args, Some(completion));
+}
+
+/// `zb_call_start_cb` as a call of `session` (#350): on runtime 0, what the call leaves
+/// belongs to the session. A closed session's call completes with CLOSED.
+///
+/// # Safety
+/// As for `zb_call_start_cb`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn zb_session_call_start_cb(
+    session: u64,
+    runtime: u64,
+    name: *const u8,
+    name_len: usize,
+    args: *const u8,
+    args_len: usize,
+    done: Option<ZbCompletion>,
+    context: *mut c_void,
+) {
+    let Some(done) = done else { return };
+    let context = Context(context);
+    let completion: runtime::Completion =
+        Box::new(move |bytes| unsafe { done(context.get(), buffer(bytes)) });
+    let (runtime, name, args) = unsafe { request(runtime, name, name_len, args, args_len) };
+    runtime::start_in(session, runtime, name, args, Some(completion));
+}
+
+/// `zb_call` as a call of `session` (#350).
+///
+/// # Safety
+/// As for `zb_call_start`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zb_session_call(
+    session: u64,
+    runtime: u64,
+    name: *const u8,
+    name_len: usize,
+    args: *const u8,
+    args_len: usize,
+) -> ZbBuffer {
+    let (runtime, name, args) = unsafe { request(runtime, name, name_len, args, args_len) };
+    let ticket = runtime::start_in(session, runtime, name, args, None);
+    buffer(runtime::wait(ticket))
 }
 
 /// Decode a call request. A null or oversized pointer, a bad name or a bad argument
