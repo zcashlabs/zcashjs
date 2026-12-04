@@ -1,4 +1,4 @@
-import { admitSignal, signalAborted as nativeAborted, anySignal, releaseSignal } from '../abort.js';
+import { admitSignal, signalAborted as nativeAborted, anySignal, releaseSignal, OwnAbortController } from '../abort.js';
 import type { CustomLightTransport, LightClient, Op, NonEmpty } from '../types.js';
 import { txId } from '../primitives.js';
 import { ownBytes, copyRecord } from './owned-plumbing.js';
@@ -77,7 +77,7 @@ async function read<T>(
   const input = copyRecord(args, ['addresses', 'signal']),
     original = input.signal;
   admitSignal(original);
-  const controller = new AbortController();
+  const controller = new OwnAbortController();
   const dependent = original === undefined ? undefined : anySignal([original]);
   let reject!: (error: unknown) => void;
   const interruption = new Promise<never>((_, fail) => {

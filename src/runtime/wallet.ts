@@ -7,7 +7,7 @@ import type { RuntimeWorker } from './worker-platform.js';
 import type { NetworkDefinition, Op, RuntimeOptions, WalletStorage, WasmArtifact, ZcashError } from '../types.js';
 import { errorMessage, failure, invalidArgument, isZcashError } from '../errors.js';
 import { bindNetworkDefinition } from '../network-parameters.js';
-import { admitSignal } from '../abort.js';
+import { admitSignal, OwnAbortController } from '../abort.js';
 import { copyRecord } from '../clients/owned-plumbing.js';
 import { operation } from '../clients/light-chain-reads.js';
 import type { WalletQueueBudget } from '../wallet/host.js';
@@ -299,7 +299,7 @@ export async function openWalletRuntime(
   );
   let entry = owners.get(key);
   if (!entry) {
-    const controller = new AbortController();
+    const controller = new OwnAbortController();
     entry = { refs: 0, wallets: 0, controller, ready: undefined! };
     const created = entry;
     const forget = () => {

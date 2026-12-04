@@ -87,9 +87,48 @@ const directory = globalThis.__hostScratch;
   // A native call that never settles does not wedge the wallet, and native faults are the
   // engine's, not the caller's input or the wallet's storage (#381).
   results.stalledNative = await stalledNativeChecks(sdk);
+  // An AbortController (and AbortSignal) installed after the SDK loads, as a polyfill imported
+  // later does: HTTP calls still work, on the SDK's own controllers (#434).
+  results.lateAbortController = await lateAbortController(sdk);
   console.log(JSON.stringify(results));
   globalThis.__hostDone = true;
 })().catch(error => {
   globalThis.__hostError = `${error?.code ?? ''} ${error?.message ?? error}\n${error?.stack ?? ''}`;
   globalThis.__hostDone = false;
 });
+
+async function lateAbortController(sdk) {
+  class PolyfillSignal {
+    constructor() { this.aborted = false; this.listeners = new Set(); }
+    addEventListener(_type, listener) { this.listeners.add(listener); }
+    removeEventListener(_type, listener) { this.listeners.delete(listener); }
+  }
+  class PolyfillController {
+    constructor() { this.signal = new PolyfillSignal(); }
+    abort() {
+      if (this.signal.aborted) return;
+      this.signal.aborted = true;
+      for (const listener of this.signal.listeners) listener();
+    }
+  }
+  const hash = '00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08';
+  const encoded = text => { const bytes = new TextEncoder().encode(text); return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength); };
+  const fetch = async (url, init) => {
+    const { id } = JSON.parse(init.body);
+    return { ok: true, status: 200, url, redirected: false, headers: { get: () => null },
+      arrayBuffer: async () => encoded(JSON.stringify({ jsonrpc: '2.0', id, result: hash })) };
+  };
+  const transport = () => sdk.httpTransport('https://rpc.example:8232/', { fetch, readRetry: { attempts: 2, delayMs: 1 } });
+  const { AbortController: controller, AbortSignal: signal } = globalThis;
+  const outcome = run => run().then(value => value === hash ? 'hash' : String(value), error => error?.code ?? String(error));
+  try {
+    globalThis.AbortController = PolyfillController;
+    const late = [await outcome(() => sdk.readGenesisHash(transport()))];
+    globalThis.AbortSignal = PolyfillSignal;
+    late.push(await outcome(() => sdk.readGenesisHash(transport())));
+    return late;
+  } finally {
+    globalThis.AbortController = controller;
+    globalThis.AbortSignal = signal;
+  }
+}

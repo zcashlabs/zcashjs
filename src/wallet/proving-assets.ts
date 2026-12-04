@@ -4,6 +4,7 @@ import { errorMessage, failure, invalidArgument, isZcashError } from '../errors.
 import { composedOperation, operation } from '../clients/light-chain-reads.js';
 import { sha256Hex } from '../hash.js';
 import { webPlatforms } from '../runtime/build-flavor.js';
+import { OwnAbortController } from '../abort.js';
 const fail = (code: 'ASSET_UNAVAILABLE' | 'ASSET_INTEGRITY' | 'RESOURCE_LIMIT') => failure(
   code,
   'proving',
@@ -165,7 +166,7 @@ export class ProvingAssets {
   private readonly cache: LocalProvingOptions['cache'];
   private readonly memory = new Map<string, Uint8Array>();
   private closed = false;
-  private readonly abort = new AbortController();
+  private readonly abort = new OwnAbortController();
   private running: Promise<{ spend: Uint8Array; output: Uint8Array }> | undefined;
   private readonly nativeDirectory: string | undefined;
   private nativeHeld = 0;

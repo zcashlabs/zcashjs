@@ -1,4 +1,4 @@
-import { admitSignal, delay, schedule as timeout } from '../abort.js';
+import { admitSignal, delay, schedule as timeout, OwnAbortController } from '../abort.js';
 import { observationOptions, recoveryPolicy } from '../options.js';
 import { ObserverBuffer } from '../observer-buffer.js';
 import type { PaymentState, AccountId } from '../types.js';
@@ -88,7 +88,7 @@ export class WalletPayments {
   private readonly broadcaster: PaymentSource | undefined;
   private readonly observation: ObservationOptions;
   private readonly policy: RecoveryPolicy;
-  private readonly stopped = new AbortController();
+  private readonly stopped = new OwnAbortController();
   private readonly active = new Set<Promise<unknown>>();
   private readonly starts = new Map<string, { at: number; release: () => void }>();
   private readonly opened = performance.now();
@@ -633,7 +633,7 @@ export class WalletPayments {
     admission.close();
     this.check();
     const buffer = new ObserverBuffer<PaymentState>(this.observation.maxBufferedUpdates, resource);
-    const controller = new AbortController();
+    const controller = new OwnAbortController();
     let running: Promise<void> | undefined;
     const run = () => this.run(
       input.signal,
@@ -701,7 +701,7 @@ export class WalletPayments {
       confirmations = positive(input.confirmations ?? 1);
     if (input.timeoutMs !== undefined) positive(input.timeoutMs);
     const caller = operation(input.signal),
-      timer = new AbortController(),
+      timer = new OwnAbortController(),
       dependent = composedOperation([caller.signal, timer.signal, this.stopped.signal]);
     const stop = input.timeoutMs === undefined ? () => { } : timeout(() => timer.abort(), input.timeoutMs);
     let iterator: AsyncIterableIterator<PaymentState> | undefined,
@@ -845,7 +845,7 @@ export class WalletPayments {
     let observed = 0,
       lastError: ErrorInfo | null = null;
     if (this.policy.mode !== 'online') return { observed, lastError };
-    const timer = new AbortController();
+    const timer = new OwnAbortController();
     const pending = composedOperation([signal, timer.signal]);
     const stop = timeout(() => timer.abort(), this.policy.timeoutMs);
     try {

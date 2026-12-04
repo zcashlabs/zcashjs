@@ -2,6 +2,16 @@ import { invalidArgument } from './errors.js';
 import { nodeBuiltins, reactNative } from './runtime/platform.js';
 
 const NativeController = AbortController;
+/**
+ * The AbortController installed when the SDK loaded (on React Native, its own). The SDK's
+ * own controllers use it: their signals go through the AbortSignal methods captured below,
+ * which reject the signals of a polyfill installed later (abortcontroller-polyfill,
+ * react-native-polyfill-globals), and every call failed with TRANSPORT_ERROR (#434).
+ */
+export const OwnAbortController: typeof AbortController = NativeController;
+/** The AbortSignal of {@link OwnAbortController}: test `instanceof` against this one. */
+export const OwnAbortSignal: typeof AbortSignal = AbortSignal;
+const NativeSignalPrototype: object = AbortSignal.prototype;
 const nativeSignal = Object.getOwnPropertyDescriptor(AbortController.prototype, 'signal')!.get!;
 export const signalAborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted')!.get!;
 const nativeAbort = AbortController.prototype.abort;
@@ -126,7 +136,7 @@ export function anySignal(signals: readonly AbortSignal[], options: { fallback?:
 
 /** AbortSignal.timeout with a timer-based fallback. */
 export function timeoutSignal(ms: number): AbortSignal {
-  if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms);
+  if (typeof OwnAbortSignal.timeout === 'function') return OwnAbortSignal.timeout(ms);
   const controller = new NativeController();
   const reason = typeof DOMException === 'function'
     ? new DOMException('The operation timed out.', 'TimeoutError')
@@ -169,7 +179,7 @@ export function admitSignal(signal: unknown): asserts signal is AbortSignal | un
   refuseSignalProxy(signal);
   try {
     if (typeof signal !== 'object' || signal === null
-      || Object.getPrototypeOf(signal) !== AbortSignal.prototype
+      || Object.getPrototypeOf(signal) !== NativeSignalPrototype
       || Object.hasOwn(signal, 'aborted') || Object.hasOwn(signal, 'reason')) throw invalidArgument();
     signalAborted.call(signal);
   } catch {

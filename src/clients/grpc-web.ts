@@ -1,4 +1,4 @@
-import { signalAborted, refuseSignalProxy, waitFor, currentAddListener, currentRemoveListener } from '../abort.js';
+import { signalAborted, refuseSignalProxy, waitFor, currentAddListener, currentRemoveListener, OwnAbortController } from '../abort.js';
 import { bodyReader, refuseRedirect, selectFetch } from './body.js';
 import type { BodyReader, ReadResult } from './body.js';
 import type { FetchLike, FetchLikeResponse, LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
@@ -257,7 +257,7 @@ async function* decodeFrames(
 
 function messages(url: string, args: Args<LightUnaryMethod | LightStreamMethod>, limits: Limits,
   options: GrpcWebByteOptions): AsyncIterableIterator<Uint8Array> {
-  const controller = new AbortController();
+  const controller = new OwnAbortController();
   let stopped: ZcashError | undefined;
   let reader: BodyReader | undefined;
   let response: FetchLikeResponse | undefined;

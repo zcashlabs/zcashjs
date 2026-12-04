@@ -10,7 +10,7 @@ import type { LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.j
 import type { NativeTransport } from '../runtime/platform.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
 import { grpcStatusError } from './grpc-status.js';
-import { currentAddListener, currentRemoveListener, signalAborted, waitFor } from '../abort.js';
+import { currentAddListener, currentRemoveListener, signalAborted, waitFor, OwnAbortController } from '../abort.js';
 
 export interface GrpcNativeOptions {
   readonly timeoutMs: number;
@@ -161,7 +161,7 @@ const KIND_UNTIL_OPEN = 2;
 function messages(transport: NativeTransport, url: string, args: Args<string>, kind: number,
   options: GrpcNativeOptions): AsyncIterableIterator<Uint8Array> {
   // Rejects pending waits (the headers callback, a native next) as soon as the call stops.
-  const controller = new AbortController();
+  const controller = new OwnAbortController();
   let call: number | undefined;
   let stopped: ZcashError | undefined;
   let started = false,

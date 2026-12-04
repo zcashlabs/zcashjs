@@ -134,6 +134,7 @@ try {
     console.error(`stalled native: abort settled in ${abortMs} ms, close in ${closeMs} ms`);
     assert.deepEqual(stalled, expectedStalledNative, '#381');
   }
+  assert.deepEqual(results.lateAbortController, ['hash', 'hash'], '#434');
   // Only the last fake view (6 bytes at offset 2 of 8) is whole and in bounds.
   assert.deepEqual(results.fakeViews, [...Array(8).fill('INVALID_ARGUMENT'), 'called']);
   writeFileSync(join(out, 'results.json'), JSON.stringify(results, null, 2));

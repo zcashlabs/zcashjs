@@ -1,4 +1,4 @@
-import { waitFor, addListener, removeListener } from '../abort.js';
+import { waitFor, addListener, removeListener, OwnAbortController, OwnAbortSignal } from '../abort.js';
 /* eslint-disable no-control-regex -- Canonical encoding and URL validation intentionally match ASCII control characters. */
 import type { ArtifactFile, ArtifactManifest, WasmArtifact, ZcashError } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
@@ -217,13 +217,13 @@ export async function acquireArtifacts(
     ] as const) positive(policy[key]);
     canonical(policy.schemas);
     if (caller !== undefined) {
-      if (!(caller instanceof AbortSignal)) throw invalidArgument();
+      if (!(caller instanceof OwnAbortSignal)) throw invalidArgument();
       signalAborted.call(caller); // Native brand validation before starting any timer.
     }
   } catch {
     throw invalidArgument();
   }
-  const controller = new AbortController();
+  const controller = new OwnAbortController();
   let stopped: ZcashError | undefined;
   const stop = (error: ZcashError) => {
     if (!stopped) {

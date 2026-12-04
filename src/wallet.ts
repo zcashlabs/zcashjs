@@ -1,4 +1,4 @@
-import { admitSignal } from './abort.js';
+import { admitSignal, OwnAbortController } from './abort.js';
 import { addressInput, broadcastInput } from './clients/request-inputs.js';
 import { confirmationsPolicy, observationOptions, pirOptions, recoveryPolicy } from './options.js';
 import { runEnhancePass, runPirTask, runReceiverRound } from './wallet/pir.js';
@@ -295,7 +295,7 @@ export async function createWalletClient(
       accountOwner = accounts,
       syncOwner = sync,
       paymentOwner = payments;
-    const stopped = new AbortController(),
+    const stopped = new OwnAbortController(),
       active = new Set<Promise<unknown>>();
     let closing: Promise<void> | undefined;
     const check = () => {
