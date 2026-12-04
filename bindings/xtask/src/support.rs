@@ -106,6 +106,7 @@ pub fn absolute(path: &Path) -> Result<PathBuf> {
     }
 }
 
+#[derive(Clone)]
 pub struct Runner {
     env: BTreeMap<OsString, OsString>,
 }

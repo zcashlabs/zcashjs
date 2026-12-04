@@ -30,7 +30,7 @@ attach a signer, scan the chain, or send a payment. See
 | --- | --- |
 | Network | Mainnet; use `network: 'testnet'` for testnet |
 | Connection | The supplied endpoint, used for scanning and explicit submission |
-| Runtime and proving | Bundled engine and workers; Sapling parameters downloaded on first use and checked against pinned SHA-256s ([details](platforms.md#proving-parameters)) |
+| Runtime and proving | Bundled engine and workers; Sapling parameters downloaded on first use and checked against pinned SHA-256s ([details](platforms.md#proving-parameters)). React Native has no default: pass `proving: nativeProving(...)` (see [React Native](#react-native)) |
 | Confirmations | 3 trusted and 3 untrusted; no zero-confirmation shielding |
 | Observation | Poll every 5 seconds; buffer up to 16 updates |
 | Spending and change | Ironwood only; transparent inputs disallowed |
@@ -125,6 +125,12 @@ absolute paths starting with `/`, in a directory the OS does not back up, such a
 directories (`Paths.cache.uri` in current `expo-file-system`) are `file://` URIs: strip
 the scheme first, or the path is refused with `INVALID_ARGUMENT`.
 
+Every React Native wallet needs `proving: nativeProving({ directory })`, because the app
+bundle carries no proving parameters. Without it, `createWalletClient` rejects with
+`INVALID_ARGUMENT` (`detail: 'PROVING_REQUIRED'`) before it opens storage, rather than
+the first send failing. A wallet that never proves, such as a view-only one, still passes
+it; the files are read only when a proof needs them.
+
 ```ts
 import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
 
@@ -147,10 +153,11 @@ each file natively and renames it into place, and resumes an interrupted downloa
 that are already present and valid are skipped (see
 [proving parameters](platforms.md#proving-parameters) for errors and first-run advice):
 
-```ts
+```ts react-native
 import { downloadProvingParameters } from '@zcashlabs/zcash.js';
+import type { FetchLike } from '@zcashlabs/zcash.js';
 
-export async function prepareProving(directory: string, streamingFetch: typeof fetch) {
+export async function prepareProving(directory: string, streamingFetch: FetchLike) {
   await downloadProvingParameters({ directory: `${directory}/zcash-params`, fetch: streamingFetch });
 }
 ```

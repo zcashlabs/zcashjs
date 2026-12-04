@@ -51,7 +51,7 @@ export function walletAccounts(wallet: Wallet, network: Network) {
       kind === 'restore'
         ? ['mnemonic', 'passphrase', 'accountId', 'signal']
         : kind === 'create'
-          ? ['mnemonic', 'passphrase', 'name', 'signal']
+          ? ['mnemonic', 'passphrase', 'name', 'birthday', 'signal']
           : ['mnemonic', 'passphrase', 'name', 'accountIndex', 'birthday', 'signal'],
     );
     const pending = operation(input.signal);

@@ -56,7 +56,7 @@ start scanning.
 
 `getSyncStatus()` reads local status without starting network work. Use `scan.fullyScannedHeight`, `scan.scanComplete`, and enhancement progress rather than treating `maxScannedHeight` as complete coverage. A source error, reorganization, or unresolved transaction enhancement can leave useful partial progress.
 
-Only one finite sync runs at a time; a `sync()` without a target while another pass runs joins that pass. For a UI, keep a controller for the active task, cancel it when the user leaves, and close any iterator you create manually.
+Only one finite sync runs at a time. A `sync()` without a target while another pass runs (a `watchSync` pass, say) joins that pass. A `sync({ target })` cannot share another pass: it waits for the running pass to settle, whatever its outcome, and then runs its own pass to `target`. Its `signal`, or closing the wallet, ends that wait with `ABORTED` without starting the pass. For a UI, keep a controller for the active task, cancel it when the user leaves, and close any iterator you create manually.
 
 ## Reorganizations and rollbacks
 

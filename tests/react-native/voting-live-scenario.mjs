@@ -46,6 +46,7 @@ try {
     sdk, createVoting, inputs, platform: 'react-native', accountIndex: Number(accountIndex), stateDir, fetchImpl: reactNativeFetch,
     open: name => sdk.createWalletClient(inputs.endpoint, {
       network: inputs.network, storage: { kind: 'native-filesystem', path: join(stateDir, name) },
+      proving: sdk.nativeProving({ directory: join(stateDir, 'zcash-params') }),
     }),
   });
   console.log(JSON.stringify(results));

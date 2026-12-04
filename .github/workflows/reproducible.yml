@@ -1,7 +1,9 @@
 name: Reproducible build
 
 # Two clean builds of the same commit, from different paths, must produce byte-identical
-# outputs: every file, including receipts and build.json (#78, #118).
+# outputs: every file, including receipts and build.json (#78, #118). For the native
+# React Native libraries that includes their GNU build-ids, which crash reports match to
+# the symbol files (#291).
 on:
   schedule:
     - cron: '17 4 * * 1'
@@ -43,3 +45,105 @@ jobs:
           grep -q '\.wasm$' a.sha256 || { echo "no WebAssembly built"; exit 1; }
           cat a.sha256
           diff a.sha256 b.sha256
+
+  # The Android libraries of both build-mobile variants and their symbol files (#291): the
+  # stripped jniLibs, the unstripped symbols/ and the receipt, each library with the GNU
+  # build-id of its symbol file and the same build-id from either path. The receipt's
+  # dependency graph digest is path-independent (#363).
+  android:
+    name: Android (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [wallet, voting]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    defaults:
+      run:
+        working-directory: bindings
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The runner image provides ANDROID_NDK_LATEST_HOME as a shell variable.
+      - name: First build
+        run: ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-}" cargo xtask build-mobile --targets android --variant ${{ matrix.variant }} --output "$RUNNER_TEMP/a" --cache "$RUNNER_TEMP/cache-a"
+      - name: Second build, from another path
+        run: |
+          cp -a "$GITHUB_WORKSPACE" "$RUNNER_TEMP/elsewhere"
+          cd "$RUNNER_TEMP/elsewhere/bindings"
+          ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-}" cargo xtask build-mobile --targets android --variant ${{ matrix.variant }} --output "$RUNNER_TEMP/b" --cache "$RUNNER_TEMP/cache-b"
+      - name: Compare every built file and the build-ids
+        run: |
+          cd "$RUNNER_TEMP"
+          list() { (cd "$1" && find . -type f ! -name '*.log' -print0 | sort -z | xargs -0 -r sha256sum); }
+          list a > a.sha256
+          list b > b.sha256
+          # An empty build must fail, not compare equal to another empty build.
+          for abi in arm64-v8a x86_64; do
+            for dir in android/jniLibs symbols/android; do
+              grep -q " ./$dir/$abi/libzcashjs_bindings_native.so$" a.sha256 || { echo "no $dir/$abi library built"; exit 1; }
+            done
+          done
+          # Each library's build-id, which must be its symbol file's.
+          ids() {
+            (cd "$1" && for abi in arm64-v8a x86_64; do
+              for dir in android/jniLibs symbols/android; do
+                id=$(readelf -n "$dir/$abi/libzcashjs_bindings_native.so" | sed -n 's/^ *Build ID: //p')
+                test -n "$id" || { echo "$1/$dir/$abi has no GNU build-id" >&2; exit 1; }
+                echo "$abi $id $dir"
+              done
+            done)
+          }
+          ids a > a.ids
+          ids b > b.ids
+          cat a.sha256 a.ids
+          test "$(cut -d' ' -f1,2 a.ids | sort -u | wc -l)" -eq 2 || { echo "a library and its symbol file have different build-ids"; exit 1; }
+          diff a.ids b.ids
+          diff a.sha256 b.sha256
+
+  # The iOS libraries of both variants (#291). The prelinked XCFramework archives keep a
+  # debug map that names their objects in the build cache (for a dSYM on the Mac that
+  # built them), so they are compared as the packages ship them, after llvm-strip
+  # --strip-debug; the receipt is compared without their unstripped hashes. Everything
+  # else, the symbol archive included, must be byte-identical.
+  ios:
+    name: iOS (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [wallet, voting]
+    runs-on: macos-15
+    timeout-minutes: 240
+    defaults:
+      run:
+        working-directory: bindings
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: First build
+        run: cargo xtask build-mobile --targets ios --variant ${{ matrix.variant }} --output "$RUNNER_TEMP/a" --cache "$RUNNER_TEMP/cache-a"
+      - name: Second build, from another path
+        run: |
+          cp -a "$GITHUB_WORKSPACE" "$RUNNER_TEMP/elsewhere"
+          cd "$RUNNER_TEMP/elsewhere/bindings"
+          cargo xtask build-mobile --targets ios --variant ${{ matrix.variant }} --output "$RUNNER_TEMP/b" --cache "$RUNNER_TEMP/cache-b"
+      - name: Compare every built file, the libraries as packed
+        run: |
+          # The pinned toolchain's llvm-strip, which build-mobile installed.
+          strip=$(echo "$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-strip)
+          cd "$RUNNER_TEMP"
+          for side in a b; do
+            find "$side/ios/ZakuraNative.xcframework" -name '*.a' -exec "$strip" --strip-debug {} \;
+            jq '.artifacts |= with_entries(select(.key | endswith(".a") | not))' \
+              "$side/native-build.json" > "$side.receipt.json"
+            rm "$side/native-build.json"
+          done
+          list() { (cd "$1" && find . -type f ! -name '*.log' -print0 | sort -z | xargs -0 -r shasum -a 256); }
+          list a > a.sha256
+          list b > b.sha256
+          # An empty build must fail, not compare equal to another empty build.
+          for path in ios/ZakuraNative.xcframework/ios-arm64/libzcashjs_bindings_native.a \
+            symbols/ios/aarch64-apple-ios/libzcashjs_bindings_native.a; do
+            grep -q " ./$path$" a.sha256 || { echo "no $path built"; exit 1; }
+          done
+          cat a.sha256
+          diff a.sha256 b.sha256
+          diff a.receipt.json b.receipt.json
