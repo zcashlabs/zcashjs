@@ -188,6 +188,51 @@ fn bind_network(conn: &mut Connection, bytes: &[u8], genesis: &[u8]) -> Result<(
     tx.commit().map_err(|_| "STORAGE_INIT_FAILED".into())
 }
 
+/// Takes the file's exclusive lock and keeps it until [`release`], once the extension tables
+/// exist, so initialization runs alone (#411). Its steps are separate transactions, several of them check-then-create:
+/// a second connection initializing the same file between them failed with
+/// STORAGE_INIT_FAILED, MIGRATION_REQUIRED or a misreported schema. Now it waits briefly
+/// for the holder and otherwise reports STORAGE_BUSY, the code for a wallet in use. Apps
+/// never reach this, since their hosts lease a wallet directory to one owner first; the
+/// core API and its tests do. Any failure but contention is left to validation, which
+/// reports damaged files (#97).
+fn claim(conn: &Connection) -> Result<(), String> {
+    conn.busy_timeout(CLAIM_WAIT)
+        .map_err(|_| "STORAGE_INIT_FAILED")?;
+    // Exclusive mode is set only once the lock is held. Set first, it would also keep the
+    // shared lock a waiting claimant takes, and waiting claimants would block each other.
+    let claimed = conn.execute_batch("BEGIN EXCLUSIVE; PRAGMA locking_mode=EXCLUSIVE; COMMIT;");
+    // Wallet calls report contention at once; only the claim waits.
+    conn.busy_timeout(std::time::Duration::ZERO)
+        .map_err(|_| "STORAGE_INIT_FAILED")?;
+    match claimed {
+        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
+            Err("STORAGE_BUSY".into())
+        }
+        Err(_) if !conn.is_autocommit() => {
+            conn.execute_batch("ROLLBACK")
+                .map_err(|_| "STORAGE_INIT_FAILED")?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// How long [`claim`] waits for another initializer of the same file to finish.
+const CLAIM_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Returns the file to normal locking: SQLite drops the exclusive lock at the next access.
+fn release(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("PRAGMA locking_mode=NORMAL")
+        .and_then(|()| {
+            conn.query_row("SELECT count(*) FROM sqlite_schema", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        })
+        .map(|_| ())
+        .map_err(|_| "STORAGE_INIT_FAILED".into())
+}
+
 fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<u32, String> {
     if genesis.len() != 32 {
         return Err("INVALID_ARGUMENT".into());
@@ -207,8 +252,9 @@ fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<
         let mut owned = OwnedConnection { connection: Some(conn), receipt: receipt.clone() };
         let prepared = (|| -> Result<(), String> {
             let conn = std::borrow::BorrowMut::<Connection>::borrow_mut(&mut owned);
-            validate_schema(conn, bytes, genesis)?;
             let memory = path == ":memory:";
+            if !memory { claim(conn)?; }
+            validate_schema(conn, bytes, genesis)?;
             conn.execute_batch(if memory { "PRAGMA journal_mode=MEMORY; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON;" } else { "PRAGMA journal_mode=TRUNCATE; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON;" }).map_err(|_| "STORAGE_POLICY_FAILED")?;
             let journal: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).map_err(|_| "STORAGE_POLICY_FAILED")?;
             let synchronous: u32 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0)).map_err(|_| "STORAGE_POLICY_FAILED")?;
@@ -234,6 +280,7 @@ fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<
             pczt_import::initialize(conn)?;
             pczt_finalize::initialize(conn)?;
             payment::initialize(conn)?;
+            if !memory { release(conn)?; }
             Ok(())
         })();
         if let Err(error) = prepared {
@@ -259,10 +306,12 @@ fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<
             }
             Ok(())
         });
-        if migrated.is_err() {
+        if let Err(failure) = migrated {
             drop(wallet);
             if receipt.borrow().error.is_some() { domain.failed = Some(receipt); return Err("STORAGE_CLOSE_FAILED".into()); }
-            return Err("VIEWING_SCHEMA_REQUIRED".into());
+            // This step runs after the claim is released, as one transaction: another
+            // initializer of the file can only make it busy (#411).
+            return Err(if failure.0 == "STORAGE_BUSY" { failure.0 } else { "VIEWING_SCHEMA_REQUIRED".into() });
         }
         domain.generation = generation;
         domain.active.push(Active { transparent_checks:Default::default(), scan_plan:None, wallet, bytes: bytes.to_vec(), generation, receipt, #[cfg(feature = "voting")] path: path.to_string() });

@@ -119,6 +119,17 @@ test('native error codes become the SDK errors the other transports report', asy
   }
 });
 
+test('a mempool stream whose connection dies ends with a retryable error (#375)', async () => {
+  // The native keepalive closes a connection whose PING goes unanswered: an open stream's
+  // pending next resolves with STATUS_14 (UNAVAILABLE) instead of waiting forever.
+  const native = library([batch([1]), error('STATUS_14')]);
+  const stream = createGrpcNativeTransport(native, 'http://127.0.0.1:1', options())
+    .stream({ method: 'GetMempoolStream', request: new Uint8Array() });
+  assert.deepEqual([...(await stream.next()).value], [1]);
+  await assert.rejects(stream.next(), e => e.code === 'TRANSPORT_ERROR' && e.retryable === true);
+  assert.deepEqual(await stream.next(), { value: undefined, done: true });
+});
+
 test('abort and early return cancel the native call, including a pending next', async () => {
   let resolveNext;
   const native = library([new Promise(resolve => { resolveNext = resolve; })]);
@@ -166,12 +177,13 @@ test('invalid metadata and methods are refused before anything opens', async () 
   await assert.rejects(transport.unary({ method: 'GetLatestBlock', request: new Uint8Array(2048) }), { code: 'RESOURCE_LIMIT' });
 });
 
-// Hermes has no FinalizationRegistry: a stream nobody pulls from is cancelled once it has
-// gone unread for STREAM_IDLE_MS, so its native call and HTTP/2 stream close (#303).
-test('without FinalizationRegistry an unread stream is cancelled after the idle cap', async () => {
+// A stream nobody pulls from is cancelled once it has gone unread for STREAM_IDLE_MS, so its
+// native call and HTTP/2 stream close: on legacy Hermes, which has no FinalizationRegistry
+// (#303), and where it has one (Hermes V1) but collects the dropped iterator late (#343).
+for (const registry of [false, true]) test(`an unread stream is cancelled after the idle cap ${registry ? 'with' : 'without'} FinalizationRegistry`, async () => {
   const { spawnSync } = await import('node:child_process');
   const script = `
-    delete globalThis.FinalizationRegistry;
+    ${registry ? '' : 'delete globalThis.FinalizationRegistry;'}
     const timers = new Map();
     let nextTimer = 1;
     globalThis.setTimeout = (callback, ms) => { const id = nextTimer++; timers.set(id, { callback, ms }); return id; };

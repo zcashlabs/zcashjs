@@ -5,9 +5,12 @@ set(CMAKE_CXX_STANDARD 20)
 
 set(ZAKURA_ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
 
-# The native library ships 64-bit Android ABIs only.
+# The native library ships 64-bit Android ABIs only. The message names the package from
+# its package.json: every native package ships this file unchanged (#391).
 if(NOT ANDROID_ABI MATCHES "^(arm64-v8a|x86_64)$")
-  message(FATAL_ERROR "The Zakura native module (@zcashlabs/zcash.js-native) supports arm64-v8a and x86_64 only (building ${ANDROID_ABI}). "
+  file(READ "${ZAKURA_ROOT}/package.json" ZAKURA_PACKAGE_JSON)
+  string(REGEX MATCH "\"name\": *\"([^\"]+)\"" ZAKURA_PACKAGE_NAME "${ZAKURA_PACKAGE_JSON}")
+  message(FATAL_ERROR "The Zakura native module (${CMAKE_MATCH_1}) supports arm64-v8a and x86_64 only (building ${ANDROID_ABI}). "
     "Set reactNativeArchitectures=arm64-v8a,x86_64 in android/gradle.properties, or use the Expo config plugin.")
 endif()
 

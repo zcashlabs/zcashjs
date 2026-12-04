@@ -4,16 +4,25 @@ fn document() -> Vec<u8> {
     br#"{"encoding":"regtest","Overwinter":10,"Sapling":20,"Blossom":30,"Heartwood":40,"Canopy":50,"Nu5":60,"Nu6":70,"Nu6_1":80,"Nu6_2":90,"Nu6_3":100}"#.to_vec()
 }
 
-// R1: each alteration starts from a separately created real backend database.
-// Check bytes even when admission incorrectly succeeds, retaining both failures.
-fn rejects_schema_change(sql: &str) {
+/// A path no test has used. Tests run in parallel, and the clock alone is not unique:
+/// macOS reports microseconds, so two tests could share a stamp and race on one file (#411).
+fn fresh_path(kind: &str) -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let root = std::env::var("WALLET_TEST_ROOT").expect("fresh owned scratch required");
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let path = format!("{root}/schema-{}-{stamp}.db", std::process::id());
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = format!("{root}/{kind}-{}-{stamp}-{next}.db", std::process::id());
     assert!(!std::path::Path::new(&path).exists());
+    path
+}
+
+// R1: each alteration starts from a separately created real backend database.
+// Check bytes even when admission incorrectly succeeds, retaining both failures.
+fn rejects_schema_change(sql: &str) {
+    let path = fresh_path("schema");
     let params = document();
     let generation =
         wallet::initialize_path(&path, "zcash-js-network/1", &params, &[3; 32]).unwrap();
@@ -119,16 +128,7 @@ fn schema_marker_extra_row() {
 // This checks producer parameters; it is not a complete schema contract.
 #[test]
 fn schema_host_view_parameters_match_binding() {
-    let root = std::env::var("WALLET_TEST_ROOT").expect("fresh owned scratch required");
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = format!(
-        "{root}/host-view-parameters-{}-{stamp}.db",
-        std::process::id()
-    );
-    assert!(!std::path::Path::new(&path).exists());
+    let path = fresh_path("host-view-parameters");
     let generation =
         wallet::initialize_path(&path, "zcash-js-network/1", &document(), &[3; 32]).unwrap();
     wallet::storage_close(generation).unwrap();
@@ -159,13 +159,7 @@ fn schema_mixed_network_producer_is_not_host_history() {
     // Reproduce the retained prefix generator's parameters exactly. Its marker
     // says regtest, while its backend uses TestNetwork. A source-derived host
     // contract must reject this even though the old recovery test accepts it.
-    let root = std::env::var("WALLET_TEST_ROOT").expect("fresh owned scratch required");
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = format!("{root}/mixed-network-{}-{stamp}.db", std::process::id());
-    assert!(!std::path::Path::new(&path).exists());
+    let path = fresh_path("mixed-network");
     let mut db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("CREATE TABLE ext_wallet_storage(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, parameters BLOB NOT NULL, genesis BLOB NOT NULL CHECK(length(genesis)=32));
         CREATE TABLE schemer_migrations(id blob PRIMARY KEY);").unwrap();
@@ -218,13 +212,7 @@ fn schema_mixed_network_producer_is_not_host_history() {
 
 #[test]
 fn real_owned_wallet_migrates_closes_and_reopens() {
-    let root = std::env::var("WALLET_TEST_ROOT").expect("fresh owned scratch required");
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = format!("{root}/native-{}-{stamp}.db", std::process::id());
-    assert!(!std::path::Path::new(&path).exists());
+    let path = fresh_path("native");
     let params = document();
     let generation =
         wallet::initialize_path(&path, "zcash-js-network/1", &params, &[3; 32]).unwrap();
@@ -292,4 +280,63 @@ fn real_owned_wallet_migrates_closes_and_reopens() {
         before,
         "unknown schema unchanged"
     );
+}
+
+// #411: wallets on distinct paths initialize concurrently, each thread its own domain.
+#[test]
+fn parallel_fresh_paths_initialize() {
+    let params = document();
+    let threads: Vec<_> = (0..16)
+        .map(|_| {
+            let path = fresh_path("parallel");
+            let params = params.clone();
+            std::thread::spawn(move || {
+                let generation =
+                    wallet::initialize_path(&path, "zcash-js-network/1", &params, &[3; 32]);
+                let generation = generation.unwrap_or_else(|e| panic!("{path}: {e}"));
+                wallet::storage_close(generation).unwrap();
+                wallet::initialize_path(&path, "zcash-js-network/1", &params, &[3; 32])
+                    .and_then(wallet::storage_close)
+                    .unwrap_or_else(|e| panic!("reopen {path}: {e}"));
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+// #411: concurrent initializers of one fresh file never see each other's partial work.
+// Each one opens the wallet or reports it in use, and the file is a whole wallet after.
+#[test]
+fn parallel_same_path_initializes_or_reports_busy() {
+    for _ in 0..4 {
+        let path = fresh_path("same-path");
+        let params = document();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let (path, params, start) = (path.clone(), params.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    let result =
+                        wallet::initialize_path(&path, "zcash-js-network/1", &params, &[3; 32]);
+                    // Close before the rest finish: an open wallet holds no lock between calls.
+                    result.and_then(wallet::storage_close)
+                })
+            })
+            .collect();
+        let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        eprintln!("#411 same path results={results:?} path={path}");
+        assert!(
+            results
+                .iter()
+                .all(|r| matches!(r, Err(e) if e == "STORAGE_BUSY") || r.is_ok()),
+            "{results:?}"
+        );
+        assert!(results.iter().any(Result::is_ok), "{results:?}");
+        let generation =
+            wallet::initialize_path(&path, "zcash-js-network/1", &params, &[3; 32]).unwrap();
+        wallet::storage_close(generation).unwrap();
+    }
 }

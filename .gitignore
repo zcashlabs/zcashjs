@@ -79,14 +79,15 @@ docs/.vitepress/dist/
 __pycache__/
 *.pyc
 
-# The voting engine scripts/build-voting-package.js copies into packages/voting at
-# prepack: packed, never committed.
-/packages/voting/engine/engine.wasm
-/packages/voting/engine/build.json
-/packages/voting/licenses/
+# The voting engine and its notices scripts/build-voting-package.js copies into
+# packages/voting-engine: packed, never committed.
+/packages/voting-engine/engine.wasm
+/packages/voting-engine/build.json
+/packages/voting-engine/licenses/
 
 # The native packages other than @zcashlabs/zcash.js-native (its -android and -ios builds,
-# and the voting build's three) are assembled from packages/react-native by
+# and the voting build's three) are assembled from packages/react-native, and each
+# variant's -symbols package from the build-mobile outputs, by
 # scripts/build-react-native-package.js: only their package.json is committed.
 /packages/react-native-*/*
 !/packages/react-native-*/package.json

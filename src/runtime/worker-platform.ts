@@ -7,6 +7,8 @@ export interface RuntimeWorker {
   postMessage(value: unknown, transfer: Transferable[]): void;
   terminate(): unknown;
   removeEvents(): void;
+  /** Node only: whether this thread alone keeps the process alive. */
+  hold?(keep: boolean): void;
 }
 interface WorkerEvents {
   message(value: unknown): void;
@@ -66,6 +68,7 @@ export async function stageWalletWorkers(copyFile: (name: string) => Uint8Array,
             await worker.terminate();
             await exited;
           },
+          hold: keep => (keep ? worker.ref() : worker.unref()),
           removeEvents() {
             worker.off('message', events.message);
             worker.off('error', events.error);

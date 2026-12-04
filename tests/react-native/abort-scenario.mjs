@@ -19,7 +19,9 @@ const settle = async () => {
   return process.memoryUsage().heapUsed;
 };
 try {
-  const wallet = await sdk.createWalletClient('http://127.0.0.1:1', { storage: { kind: 'memory' }, network: 'testnet' });
+  const wallet = await sdk.createWalletClient('http://127.0.0.1:1', {
+    storage: { kind: 'memory' }, network: 'testnet', proving: sdk.nativeProving({ directory: '/nonexistent/zcash-params' }),
+  });
   try {
     // A long-lived caller signal, and React Native 0.88's signals (plain JS, state on a
     // symbol) wrapped in a Proxy, are admitted (#216).

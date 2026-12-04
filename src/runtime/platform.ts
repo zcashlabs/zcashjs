@@ -41,3 +41,12 @@ export function nativeTransport(): NativeTransport {
   }
   return transport;
 }
+
+/**
+ * On React Native, fail with nativeTransport()'s RUNTIME_UNAVAILABLE before validating
+ * caller input: without the native package the companion's URL setup is missing too, and
+ * React Native 0.79's partial URL would make a valid endpoint look invalid (#343).
+ */
+export function requireReactNativeTransport(): void {
+  if (reactNative) nativeTransport();
+}

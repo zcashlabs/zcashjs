@@ -1,12 +1,13 @@
 import { bridgeSignal, delay as sharedDelay, schedule as scheduleTimer, waitFor } from './abort.js';
-import type { BlockHash, HttpTransport, Op, TransportOptions, ZcashError } from './types.js';
+import type { BlockHash, FetchLikeResponse, HttpTransport, Op, TransportOptions, ZcashError } from './types.js';
 import { failure, invalidArgument, isZcashError } from './errors.js';
 import { JsonNumber, parseJson, protocolError } from './json.js';
 import type { Json } from './json.js';
 import { blockHash } from './primitives.js';
 import { copyRecord } from './clients/owned-plumbing.js';
 import { bodyReader, refuseRedirect, selectFetch } from './clients/body.js';
-import type { BodyReader } from './clients/body.js';
+import type { BodyReader, ReadResult } from './clients/body.js';
+import { requireReactNativeTransport } from './runtime/platform.js';
 
 interface State {
   readonly url: string;
@@ -45,6 +46,7 @@ function integer(value: unknown, minimum: number): asserts value is number {
 }
 
 export function httpTransport(url: string, options: Partial<TransportOptions> = {}): HttpTransport {
+  requireReactNativeTransport();
   let endpoint: URL;
   let message = 'HTTP endpoint must be an absolute HTTP(S) URL without credentials or a fragment.';
   try {
@@ -124,7 +126,7 @@ function requestHeaders(supplied: unknown): Headers {
   return headers;
 }
 
-function responseStatus(response: Response, maximum: number): ZcashError | undefined {
+function responseStatus(response: FetchLikeResponse, maximum: number): ZcashError | undefined {
   const httpError = response.ok
     ? undefined
     : transportError([408, 429, 500, 502, 503, 504].includes(response.status));
@@ -137,7 +139,7 @@ function responseStatus(response: Response, maximum: number): ZcashError | undef
 }
 
 /** Decode actual stream bytes; the request owner bounds reads and releases the reader. */
-async function readText(read: () => Promise<ReadableStreamReadResult<Uint8Array>>, maximum: number): Promise<string> {
+async function readText(read: () => Promise<ReadResult>, maximum: number): Promise<string> {
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const chunks: string[] = [];
   let bytes = 0;
@@ -195,7 +197,7 @@ async function attempt(
   const cancelTimer = schedule(state.options.timeoutMs, () => stop(timeout()));
   const started = performance.now();
   let reader: BodyReader | undefined;
-  let response: Response | undefined;
+  let response: FetchLikeResponse | undefined;
   const bounded = <T>(promise: Promise<T>) => waitFor(promise, controller.signal, () => stopped);
   try {
     let headers: Headers;

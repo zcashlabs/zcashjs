@@ -1,4 +1,5 @@
 import type {
+  FetchLike,
   GrpcTransport,
   TransportOptions,
   CustomLightTransport,
@@ -10,7 +11,7 @@ import { invalidArgument, failure, isZcashError } from './errors.js';
 import { ownBytes } from './clients/owned-plumbing.js';
 import { anySignal, refuseSignalProxy, releaseSignal } from './abort.js';
 import { waitFor } from './abort.js';
-import { nativeTransport, platformName } from './runtime/platform.js';
+import { nativeTransport, platformName, requireReactNativeTransport } from './runtime/platform.js';
 import type { PlatformName } from './runtime/platform.js';
 
 const transports = new WeakMap<GrpcTransport, Readonly<{ url: string; options: TransportOptions }>>();
@@ -37,6 +38,7 @@ function integer(value: unknown, minimum: number, maximum = Number.MAX_SAFE_INTE
 
 /** Opaque configuration only; platform loading and connections are lazy. */
 export function grpc(url: string, options: TransportOptions): GrpcTransport {
+  requireReactNativeTransport();
   let message = 'gRPC endpoint must be an HTTP(S) origin without credentials, path, query or fragment.';
   try {
     if (typeof url !== 'string' || /[\s\\?#]/.test(url) || !/^https?:\/\//.test(url)) throw invalidArgument();
@@ -57,7 +59,7 @@ export function grpc(url: string, options: TransportOptions): GrpcTransport {
       maxResponseBytes: integer(input.maxResponseBytes, 1),
       readRetry: Object.freeze({ attempts: integer(retry.attempts, 1), delayMs: integer(retry.delayMs, 0) }),
       ...(input.headers === undefined ? {} : { headers: input.headers as NonNullable<TransportOptions['headers']> }),
-      ...(input.fetch === undefined ? {} : { fetch: input.fetch as typeof fetch }),
+      ...(input.fetch === undefined ? {} : { fetch: input.fetch as FetchLike }),
     });
     const transport = Object.freeze({}) as GrpcTransport;
     // Preserve the explicit authority/port; URL normalization drops default ports.

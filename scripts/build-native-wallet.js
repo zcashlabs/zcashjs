@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acquireLock } from './build-lock.js';
@@ -108,6 +108,41 @@ export function verifyMobileBuild(output, { revision, variant }) {
   return receipt;
 }
 
+// What marks a builder's directory in a shipped file: a home directory on Linux or macOS,
+// or Cargo's or rustup's default home anywhere. build-mobile maps them to fixed names
+// (/source, /cargo, /rustup, ~), so none is left in what the packages ship (#390).
+export const BUILD_PATH_MARKERS = ['/home/', '/Users/', '.cargo/', '.rustup/'];
+
+/**
+ * The builder's directories a shipped file names (#390): each BUILD_PATH_MARKERS entry
+ * found in `bytes`, with its count and the first string that holds it. Empty when none.
+ */
+export function buildPaths(bytes) {
+  const found = [];
+  for (const marker of BUILD_PATH_MARKERS) {
+    let count = 0, first = -1;
+    for (let at = bytes.indexOf(marker); at !== -1; at = bytes.indexOf(marker, at + 1)) {
+      if (first === -1) first = at;
+      count++;
+    }
+    if (!count) continue;
+    const printable = byte => byte > 0x20 && byte < 0x7f;
+    let start = first, end = first;
+    while (start > 0 && printable(bytes[start - 1])) start--;
+    while (end < bytes.length && printable(bytes[end]) && end - start < 160) end++;
+    found.push({ marker, count, example: bytes.subarray(start, end).toString('latin1') });
+  }
+  return found;
+}
+
+/** Fails when the shipped file at `path` names the builder's directories (#390). */
+export function assertNoBuildPaths(path, label = path) {
+  const found = buildPaths(readFileSync(path));
+  assert.ok(!found.length, `${label} names the build machine's directories, which every app that ships it would leak (#390): `
+    + found.map(({ marker, count, example }) => `${count} × "${marker}" (such as ${example})`).join('; ')
+    + '; rebuild it with a build-mobile that maps them to fixed names');
+}
+
 // The other platform's glue that a package for one platform leaves out of
 // packages/react-native's `files` (#292): Android's Gradle and CMake builds and Java
 // module, or iOS's podspec and Objective-C++ (with the privacy manifest). cpp/,
@@ -133,8 +168,9 @@ export function platformManifest(manifest, platform = 'all') {
 
 /**
  * The companion packages publish in lockstep with the SDK: same version, registry and
- * tag, and exact peer pins on it; the SDK's optional peers on the native packages pin
- * the same version. The six native packages (the wallet and its voting build, each for
+ * tag, and exact peer pins on it; the SDK's optional peers on the native packages, and
+ * the voting package's on the voting builds, pin the same version, as does the voting
+ * package's dependency on its engine. The six native packages (the wallet and its voting build, each for
  * both platforms or for one: packages/react-native[-voting][-android|-ios]) are
  * assembled from packages/react-native's sources: everything but their name,
  * description, repository directory and prepack flags matches, except that a package for
@@ -149,8 +185,14 @@ export function checkCompanionPackages(base = root) {
     flags: `${variant && ' --variant voting'}${platform && ` --platform ${platform.slice(1)}`}`, platform: platform.slice(1) || 'all',
   })));
   const votingNatives = natives.filter(({ name }) => name.includes('-voting')).map(({ name }) => name);
+  // The voting engine for Node and browsers: a dependency of the voting package at the
+  // same version, so every install has it (#391).
+  assert.equal(read('packages/voting-engine').name, '@zcashlabs/zcash.js-voting-engine', 'packages/voting-engine name');
+  assert.deepEqual(read('packages/voting').dependencies, { '@zcashlabs/zcash.js-voting-engine': sdk.version },
+    'packages/voting depends on exactly @zcashlabs/zcash.js-voting-engine, at its own version');
   for (const [path, peers] of [...natives.map(({ dir }) => [dir, ['@zcashlabs/zcash.js']]),
-    ['packages/voting', ['@zcashlabs/zcash.js', ...votingNatives]], ['packages/sapling-params', ['@zcashlabs/zcash.js']]]) {
+    ['packages/voting', ['@zcashlabs/zcash.js', ...votingNatives]], ['packages/voting-engine', []],
+    ['packages/sapling-params', ['@zcashlabs/zcash.js']]]) {
     const companion = read(path);
     assert.equal(companion.version, sdk.version, `${path} version must match the SDK`);
     assert.deepEqual(companion.publishConfig, sdk.publishConfig, `${path} publishConfig must match the SDK`);
@@ -175,6 +217,30 @@ export function checkCompanionPackages(base = root) {
     assert.deepEqual(manifest.repository, { ...source[1].repository, directory: dir }, `${dir} repository`);
     assert.deepEqual(manifest.scripts, { ...source[1].scripts, prepack: `${source[1].scripts.prepack}${flags}` }, `${dir} prepack`);
   }
+  // Each variant's symbols package (#291): in lockstep, with packages/react-native's
+  // license and prepack launcher, and no dependency on or from anything.
+  const symbols = ['', '-voting'].map(variant => ({ dir: `packages/react-native${variant}-symbols`,
+    name: `@zcashlabs/zcash.js-native${variant}-symbols`, flags: ` --symbols${variant && ' --variant voting'}` }));
+  const [symbolsSource] = symbols.map(({ dir }) => read(dir));
+  for (const { dir, name, flags } of symbols) {
+    const manifest = read(dir);
+    assert.equal(manifest.name, name, `${dir} name`);
+    assert.equal(manifest.version, sdk.version, `${dir} version must match the SDK`);
+    assert.deepEqual(manifest.publishConfig, sdk.publishConfig, `${dir} publishConfig must match the SDK`);
+    assert.equal(manifest.license, source[1].license, `${dir} license must match packages/react-native`);
+    assert.deepEqual(manifest.repository, { ...source[1].repository, directory: dir }, `${dir} repository`);
+    assert.deepEqual(manifest.scripts, { prepack: `${source[1].scripts.prepack}${flags}` }, `${dir} prepack`);
+    for (const key of ['dependencies', 'peerDependencies', 'optionalDependencies', 'main', 'react-native']) {
+      assert.ok(!Object.hasOwn(manifest, key), `${dir} must not have ${key}: an app never installs it`);
+    }
+    assert.deepEqual(shared(manifest), shared(symbolsSource), `${dir}/package.json must match packages/react-native-symbols`);
+  }
+  for (const [dir, manifest] of [['.', sdk], ...natives.map(({ dir }) => [dir, read(dir)]), ['packages/voting', read('packages/voting')],
+    ['packages/voting-engine', read('packages/voting-engine')]]) {
+    for (const key of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
+      for (const { name } of symbols) assert.ok(!manifest[key]?.[name], `${dir} must not depend on ${name}`);
+    }
+  }
   return sdk.version;
 }
 
@@ -196,6 +262,30 @@ export function buildMobileHost({ voting = false } = {}) {
 }
 
 /**
+ * The lines of a `cargo tree --prefix none -f {p}` listing that `cargo xtask build-mobile`
+ * digests into `dependencyGraphSha256` (`graph_digest` in bindings/xtask/src/mobile.rs):
+ * sorted, unique, without the `(*)` repeat marks, and with a path crate's absolute
+ * directory under `source` (bindings/) made relative to it, so a build verifies from any
+ * checkout of the same source (#363).
+ */
+export function dependencyGraphLines(tree, source) {
+  const roots = [...new Set([source, ...(existsSync(source) ? [realpathSync(source)] : [])])];
+  return [...new Set(tree.replace(/\n$/, '').split('\n').map(line => roots.reduce((line, dir) =>
+    line.replaceAll(`(${dir}/`, '(').replaceAll(`(${dir})`, '(.)'), line.replace(/( \(\*\))+$/, ''))))].sort();
+}
+
+/** A `cargo tree -f {p}` origin naming a path crate rather than a registry or git package. */
+const isPathCrate = origin => origin !== '' && origin !== 'proc-macro' && !origin.includes('://');
+
+/** The native library's dependency graph from `source` (bindings/), as dependencyGraphLines has it. */
+export function dependencyGraph(source, { voting = false } = {}) {
+  const tree = execFileSync('cargo', ['tree', '--locked', '-p', 'zcashjs-bindings-native', '-e', 'normal,build',
+    '--target', 'all', '--prefix', 'none', '-f', '{p}', ...(voting ? ['--features', 'voting'] : [])],
+  { cwd: source, encoding: 'utf8', stdio: ['ignore', 'pipe', 2] });
+  return dependencyGraphLines(tree, source);
+}
+
+/**
  * Every third-party package of a mobile build's dependency graph has notices in
  * licenses/native-sources.json from the same source: the registry archive's checksum, or
  * for a git dependency its locked revision. The graph is the one `cargo xtask
@@ -205,10 +295,7 @@ export function buildMobileHost({ voting = false } = {}) {
  */
 export function checkMobileNotices({ source }, receipt, { voting = false, base = root } = {}) {
   const variant = voting ? 'voting' : 'wallet';
-  const tree = execFileSync('cargo', ['tree', '--locked', '-p', 'zcashjs-bindings-native', '-e', 'normal,build',
-    '--target', 'all', '--prefix', 'none', '-f', '{p}', ...(voting ? ['--features', 'voting'] : [])],
-  { cwd: source, encoding: 'utf8', stdio: ['ignore', 'pipe', 2] });
-  const lines = [...new Set(tree.replace(/\n$/, '').split('\n').map(line => line.replace(/( \(\*\))+$/, '')))].sort();
+  const lines = dependencyGraph(source, { voting });
   assert.equal(sha(lines.join('\n')), receipt.dependencyGraphSha256, `${variant} dependency graph is not the one the build receipt names`);
   const lock = readFileSync(join(source, 'Cargo.lock'), 'utf8').split('[[package]]').slice(1).map(block =>
     Object.fromEntries([...block.matchAll(/^(name|version|source|checksum) = "([^"]*)"$/gm)].map(([, key, value]) => [key, value])));
@@ -219,7 +306,7 @@ export function checkMobileNotices({ source }, receipt, { voting = false, base =
   const notices = JSON.parse(readFileSync(join(source, 'licenses/native-sources.json'), 'utf8')).packages;
   for (const line of lines) {
     const [, name, version, origin = ''] = line.match(/^(\S+) v(\S+)(?: \(([^)]*)\))?/);
-    if (origin.startsWith('/')) continue; // a workspace crate: this repository's own source
+    if (isPathCrate(origin)) continue; // this repository's own source (a workspace or path crate)
     const locked = lock.find(item => item.name === name && item.version === version && item.source);
     assert.ok(locked, `${name}@${version} is not in Cargo.lock`);
     const notice = notices.find(item => item.name === name && item.version === version);

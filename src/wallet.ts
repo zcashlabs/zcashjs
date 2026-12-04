@@ -19,7 +19,7 @@ import type {
 } from './types.js';
 import { clearStorageKey, openWalletRuntime, runtimeOptions, walletStorage } from './runtime/wallet.js';
 import type { WalletStorage } from './types.js';
-import { reactNative } from './runtime/platform.js';
+import { nativeTransport, reactNative } from './runtime/platform.js';
 import { networkBinding } from './network.js';
 import { createLightClient, lightClientBinding } from './light.js';
 import { publicClientBinding } from './public.js';
@@ -147,6 +147,17 @@ function capture<T extends LightClient | PublicClient>(client: T, network: Netwo
   }
   return Object.freeze(copy) as unknown as T;
 }
+/** React Native bundles no proving parameters, so the package default could never prove:
+ * a wallet there must name its parameter files with `nativeProving` (#330). A missing
+ * native package still reports RUNTIME_UNAVAILABLE first (#302). */
+function requireNativeProving(proving: unknown): void {
+  if (!reactNative || proving !== undefined) return;
+  nativeTransport();
+  throw failure('INVALID_ARGUMENT', 'validation', 'correct-input',
+    'React Native wallets need proving: nativeProving({ directory }), with the parameter files '
+    + 'from downloadProvingParameters.', false, undefined, undefined, undefined, 'PROVING_REQUIRED');
+}
+
 /** Own the configured components and their lifetime; native code owns wallet state. */
 export function createWalletClient(endpoint: string, options: WalletEndpointOptions): Promise<WalletClient>;
 export function createWalletClient(args: WalletOptions): Promise<WalletClient>;
@@ -180,6 +191,7 @@ export async function createWalletClient(
     payments: WalletPayments | undefined;
   try {
     pending.check();
+    requireNativeProving(input.proving);
     const bound = networkBinding(input.network);
     const runtime = runtimeOptions(input.runtime);
     const storage = walletStorage(input.storage, reactNative || runtime.engine !== undefined);
@@ -486,6 +498,7 @@ async function walletFromEndpoint(endpoint: string, options: WalletEndpointOptio
   const runtime = runtimeOptions(input.runtime);
   const storage = walletStorage(input.storage, reactNative || runtime.engine !== undefined);
   try {
+    requireNativeProving(input.proving);
     return await walletFromEndpointWith(endpoint, input, runtime, storage);
   } finally {
     clearStorageKey(storage);

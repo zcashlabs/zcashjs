@@ -3,7 +3,9 @@
 // messages; the native library (bindings/crates/native/src/grpc.rs) carries their bytes
 // and owns the deadlines, which follow the gRPC-Web transport's: one per unary call,
 // one per wait for the server's next stream message, and the mempool stream only until
-// it opens. An abort cancels the native call, which resets its HTTP/2 stream.
+// it opens. An abort cancels the native call, which resets its HTTP/2 stream. HTTP/2
+// keepalive PINGs find a connection a network change left dead (#375): its calls, an
+// open mempool stream too, fail with STATUS_14, a retryable TRANSPORT_ERROR here.
 import type { LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
 import type { NativeTransport } from '../runtime/platform.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
@@ -132,15 +134,17 @@ function metadata(supplied: unknown): string | undefined {
   return Object.keys(fields).length ? JSON.stringify(fields) : undefined;
 }
 
-/** Releases streams their callers dropped; absent on runtimes without the API. */
+/** Releases streams their callers dropped, sooner than the idle cap; absent on runtimes without the API. */
 const abandoned = typeof FinalizationRegistry === 'function'
   ? new FinalizationRegistry<() => void>(release => release())
   : undefined;
 /**
- * Without FinalizationRegistry (Hermes), a stream its caller stops pulling is cancelled once
- * it has gone unread this long. The native deadlines time only waits for the server (and
- * the mempool stream only until it opens), so a dropped iterator would otherwise keep its
- * call and HTTP/2 stream open until the server ends it (#303).
+ * A stream its caller stops pulling is cancelled once it has gone unread this long. The
+ * native deadlines time only waits for the server (and the mempool stream only until it
+ * opens), so a dropped iterator would otherwise keep its call and HTTP/2 stream open until
+ * the server ends it (#303). Applied with FinalizationRegistry too (Hermes V1, React Native
+ * 0.84+): a finalizer runs only once a collection finds the iterator, which on Hermes can
+ * take an old-generation collection, and never if something still references it (#343).
  */
 export const STREAM_IDLE_MS = 5 * 60 * 1000;
 const idle = () => failure('TIMEOUT', 'transport', 'none', 'Stream cancelled after 5 minutes unread.', true);
@@ -166,7 +170,7 @@ function messages(transport: NativeTransport, url: string, args: Args<string>, k
     idleTimer = undefined;
   }
   function arm() {
-    if (abandoned || kind === KIND_UNARY || finished || stopped) return;
+    if (kind === KIND_UNARY || finished || stopped) return;
     idleTimer = setTimeout(() => {
       idleTimer = undefined;
       stop(idle());

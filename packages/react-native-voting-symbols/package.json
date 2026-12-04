@@ -1,0 +1,25 @@
+{
+  "name": "@zcashlabs/zcash.js-native-voting-symbols",
+  "version": "1.0.0-rc.2",
+  "publishConfig": {
+    "access": "public",
+    "tag": "next",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "description": "The symbol files of @zcashlabs/zcash.js-native-voting, @zcashlabs/zcash.js-native-voting-android and @zcashlabs/zcash.js-native-voting-ios (the voting build): the unstripped Android libraries, matched by GNU build-id, and the iOS device library with its line tables, for symbolicating native crashes. Never installed in an app.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zcashlabs/zcashjs.git",
+    "directory": "packages/react-native-voting-symbols"
+  },
+  "license": "MIT AND Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND CDLA-Permissive-2.0 AND ISC AND Unicode-3.0 AND Zlib AND blessing AND Apache-2.0 WITH LLVM-exception",
+  "scripts": {
+    "prepack": "node -e \"const s='../../scripts/check-react-native-package.js';if(require('fs').existsSync(s))process.exitCode=require('child_process').spawnSync(process.execPath,[s,...process.argv.slice(1)],{stdio:'inherit'}).status??1;else console.error('Not checked: no '+s+' outside the zcash.js repository')\" -- --symbols --variant voting"
+  },
+  "files": [
+    "symbols",
+    "native-build.json",
+    "README.md",
+    "licenses"
+  ]
+}

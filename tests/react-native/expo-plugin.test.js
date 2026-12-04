@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -68,6 +68,16 @@ test('the Expo plugin refuses an Android minSdkVersion below 24', () => {
   assert.doesNotThrow(() => withZakuraNative({ platforms: ['ios'], ...minSdk(21) }));
 });
 
+test('without expo-build-properties the plugin checks the app config\'s android.minSdkVersion', () => {
+  assert.throws(() => withZakuraNative({ android: { minSdkVersion: 23 } }), /Android API 24 or newer; the app's minSdkVersion is 23/);
+  assert.throws(() => withZakuraNative({ plugins: ['expo-build-properties'], android: { minSdkVersion: 21 } }), /Android API 24/);
+  assert.doesNotThrow(() => withZakuraNative({ android: { minSdkVersion: 24 } }));
+  // expo-build-properties overrides the app config, as prebuild applies it last.
+  assert.throws(() => withZakuraNative({ android: { minSdkVersion: 26 }, plugins: [['expo-build-properties', { android: { minSdkVersion: 23 } }]] }), /is 23/);
+  assert.doesNotThrow(() => withZakuraNative({ android: { minSdkVersion: 21 }, plugins: [['expo-build-properties', { android: { minSdkVersion: 24 } }]] }));
+  assert.doesNotThrow(() => withZakuraNative({ platforms: ['ios'], android: { minSdkVersion: 21 } }));
+});
+
 test('the Expo plugin refuses an app with both -native and -native-voting installed', () => {
   const project = mkdtempSync(join(tmpdir(), 'zcash-expo-project-'));
   try {
@@ -101,5 +111,49 @@ test('the Expo plugin refuses an app with both -native and -native-voting instal
     assert.doesNotThrow(() => withZakuraNative({}));
   } finally {
     rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('each check and mod is for a platform the package ships (#345)', () => {
+  // The plugin as the -android and -ios builds carry it: the same file, their package.json.
+  const copies = mkdtempSync(join(tmpdir(), 'zcash-expo-copies-'));
+  try {
+    const plugin = name => {
+      const dir = join(copies, name.replace('@zcashlabs/', ''));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name }));
+      writeFileSync(join(dir, 'app.plugin.js'), readFileSync(resolve(import.meta.dirname, '../../packages/react-native/app.plugin.js')));
+      return createRequire(import.meta.url)(join(dir, 'app.plugin.js'));
+    };
+    const old = { newArchEnabled: true, plugins: [['expo-build-properties', { ios: { deploymentTarget: '13.4' }, android: { minSdkVersion: 21 } }]] };
+    for (const name of ['@zcashlabs/zcash.js-native-android', '@zcashlabs/zcash.js-native-voting-android']) {
+      const android = plugin(name);
+      // No iOS check: it ships no iOS library.
+      assert.doesNotThrow(() => android({ ios: { deploymentTarget: '13.4' }, plugins: [['expo-build-properties', { ios: { deploymentTarget: '13.4' } }]] }), name);
+      assert.doesNotThrow(() => android({ ios: { newArchEnabled: false } }), name);
+      assert.throws(() => android(old), new RegExp(`${name.replace(/[.]/g, '\\.')} requires Android API 24`), name);
+      assert.throws(() => android({ android: { newArchEnabled: false } }), /on Android \(/, name);
+      assert.deepEqual(android({}).gradle, [{ type: 'property', key: 'reactNativeArchitectures', value: 'arm64-v8a,x86_64' }], name);
+    }
+    for (const name of ['@zcashlabs/zcash.js-native-ios', '@zcashlabs/zcash.js-native-voting-ios']) {
+      const ios = plugin(name);
+      // No Android check, and the app's Android ABIs are left alone.
+      assert.doesNotThrow(() => ios({ plugins: [['expo-build-properties', { android: { minSdkVersion: 21 } }]] }), name);
+      assert.doesNotThrow(() => ios({ android: { newArchEnabled: false } }), name);
+      assert.equal(ios({}).gradle, undefined, name);
+      assert.throws(() => ios(old), /requires iOS 15\.1 or newer; the app's iOS deployment target is 13\.4/, name);
+      assert.throws(() => ios({ ios: { newArchEnabled: false } }), /on iOS \(/, name);
+    }
+    // The packages for both platforms check both.
+    for (const name of ['@zcashlabs/zcash.js-native', '@zcashlabs/zcash.js-native-voting']) {
+      const both = plugin(name);
+      assert.throws(() => both({ ...old, plugins: [['expo-build-properties', { ios: { deploymentTarget: '13.4' } }]] }), /iOS 15\.1/, name);
+      assert.throws(() => both({ plugins: [['expo-build-properties', { android: { minSdkVersion: 21 } }]] }), /Android API 24/, name);
+      assert.equal(both({}).gradle.length, 1, name);
+      // An app that builds only iOS gets no Android mod.
+      assert.equal(both({ platforms: ['ios'] }).gradle, undefined, name);
+    }
+  } finally {
+    rmSync(copies, { recursive: true, force: true });
   }
 });
