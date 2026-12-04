@@ -69,7 +69,9 @@ const CODES = new Set(['INVALID_ARGUMENT', 'TRANSPORT_ERROR', 'CONFIG_INVALID', 
   'RUNTIME_UNAVAILABLE', 'ASSET_UNAVAILABLE', 'STORAGE_ERROR', 'STORAGE_BUSY', 'RESOURCE_LIMIT', 'ABORTED', 'CLOSED',
   'WORKER_CRASHED', 'RUNTIME_PANIC', 'DOMAIN_INVALID', 'NOT_ELIGIBLE', 'VOTING_FAILED',
   // The wallet is not scanned to the round's snapshot; a busy database or a briefly unavailable server (#348).
-  'SYNC_REQUIRED', 'RETRY_LATER']);
+  'SYNC_REQUIRED', 'RETRY_LATER',
+  // The vote servers that answered describe a round's proposals differently (#425).
+  'SERVERS_DISAGREE']);
 // Engine codes with a documented meaning under another name.
 const ALIASES = {
   // A handle the engine closed: the voting database, closed with its wallet, or the wallet itself.
@@ -97,6 +99,7 @@ const ENGINE_MESSAGES = {
   VOTING_FAILED: 'The voting engine failed.',
   SYNC_REQUIRED: 'The wallet is not synced to the round\'s snapshot height: sync it, then call again.',
   RETRY_LATER: 'The voting database or a server is briefly unavailable: call again later.',
+  SERVERS_DISAGREE: 'The vote servers describe the round\'s proposals differently.',
   // The wallet's own codes, which signer() and deriveHotkey() pass through (#347).
   SIGNER_REQUIRED: 'The signer token is not bound to this account: call signer() for it first.',
   STALE_HANDLE: 'The signer token or the wallet is closed: open the wallet and call signer() again.',
@@ -127,6 +130,10 @@ async function started(start, passthrough = false) {
   return decodeResult(bytes, passthrough);
 }
 const invalid = message => failure('INVALID_ARGUMENT', message);
+// What a voter sees of a bound round's proposals, in order, as one comparable string (#425): each
+// proposal's id and title, and its options' indexes, labels and descriptions (so their count too).
+const proposalsKey = round => JSON.stringify((round?.proposals ?? []).map(p => [p?.id, p?.title,
+  (p?.options ?? []).map(o => [o?.index, o?.label, o?.description ?? ''])]));
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 /** Hex of a byte input, refusing anything but a Uint8Array (of `length` bytes, when given). */
 function hexOf(field, value, length) {
@@ -689,21 +696,32 @@ export async function createVoting(wallet, options) {
       shared.promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
     });
   }
+  // The round from every configured vote server at once, each answer bound to the signed config.
+  // The config signs a round's election key but not its proposals (#425): every server that
+  // answers must describe them the same way, or the round fails with SERVERS_DISAGREE, so one
+  // dishonest server cannot relabel, reorder, add or drop the options a ballot's indexes pick.
+  // A server that fails or is refused is left out; the first answer in config order is used.
   async function fetchRound(roundId, signal) {
-    let lastFailure;
-    for (const server of config.vote_servers) {
+    const answers = await Promise.all(config.vote_servers.map(async server => {
       try {
         const response = await get(`${server.url.replace(/\/$/, '')}/shielded-vote/v1/round/${encodeURIComponent(roundId)}`, signal);
         const round = json(await verify('voting_round_trusted', [source, staticBytes, dynamicBytes, roundId, response]));
-        await owned('voting_round_ensure', [database, network, source, staticBytes, dynamicBytes, roundId, response, round.title || roundId]);
-        return { response, round };
-      } catch (error) {
-        open();
-        if (signal.aborted) throw error;
-        lastFailure = error;
-      }
+        return { server, response, round, proposals: proposalsKey(round) };
+      } catch (error) { return { server, error }; }
+    }));
+    open();
+    checkAborted(signal, 'The round fetch');
+    const bound = answers.filter(answer => !answer.error);
+    if (!bound.length) throw answers.at(-1).error;
+    const [first] = bound;
+    const other = bound.find(answer => answer.proposals !== first.proposals);
+    if (other) {
+      throw failure('SERVERS_DISAGREE', 'The vote servers describe the round\'s proposals differently.',
+        new Error(`${first.server.url} and ${other.server.url} disagree on round ${roundId}'s proposals`));
     }
-    throw lastFailure;
+    const { response, round } = first;
+    await owned('voting_round_ensure', [database, network, source, staticBytes, dynamicBytes, roundId, response, round.title || roundId]);
+    return { response, round };
   }
   // The delegation pipeline's request: the account, at the round's snapshot.
   const pipelineArgs = async (roundId, input) => {
