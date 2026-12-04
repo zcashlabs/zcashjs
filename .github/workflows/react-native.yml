@@ -294,6 +294,11 @@ jobs:
             os: ubuntu-24.04
           - target: ios
             os: macos-15
+          # React Native 0.88 builds with Xcode 26, the macos-26 image's default (macos-15
+          # defaults to Xcode 16.4).
+          - target: ios
+            expo: '58'
+            os: macos-26
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
