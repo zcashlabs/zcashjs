@@ -6,12 +6,7 @@
 //! advertising a different key is refused rather than ignored.
 
 use serde::Deserialize;
-use zcash_voting::{
-    config::{
-        resolve_dynamic_voting_config, resolve_static_voting_config, ResolveVotingConfigOptions,
-    },
-    ProposalRosterEntry, RoundBinding,
-};
+use zcash_voting::{config::ResolveVotingConfigOptions, ProposalRosterEntry, RoundBinding};
 
 #[derive(Deserialize)]
 struct Response {
@@ -41,13 +36,27 @@ struct Round {
     proposals: Vec<Proposal>,
 }
 
+// The vote server writes proto3 JSON, which leaves out zero values: proposal
+// `id` 0, option `index` 0 (every proposal's first option) and empty strings.
+// Defaulting them here gives the host every field its types promise.
 #[derive(Deserialize, serde::Serialize)]
 struct Proposal {
+    #[serde(default)]
     id: u32,
     #[serde(default)]
     title: String,
     #[serde(default)]
-    options: Vec<serde_json::Value>,
+    options: Vec<ProposalOption>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct ProposalOption {
+    #[serde(default)]
+    index: u32,
+    #[serde(default)]
+    label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    description: String,
 }
 
 mod base64_bytes {
@@ -71,28 +80,13 @@ pub struct TrustedRound {
     pub status: u32,
 }
 
-/// Binds the vote chain's `round_json` for `round_id` to the config
-/// authenticated from `source` and its documents. Fails if the round is not
-/// authenticated by the config, the response is for another round, or the
-/// server's election key differs from the signed one.
-pub fn trusted_round(
-    source: &str,
-    static_bytes: &[u8],
-    dynamic_bytes: &[u8],
+/// Binds `round`, as the vote chain describes it, to the authenticated
+/// `config` as round `round_id`.
+fn bind(
+    config: &zcash_voting::config::ResolvedVotingConfig,
     round_id: &str,
-    round_json: &[u8],
+    round: &Round,
 ) -> Result<TrustedRound, String> {
-    let resolved_static =
-        resolve_static_voting_config(source, static_bytes).map_err(|e| e.to_string())?;
-    let config = resolve_dynamic_voting_config(
-        resolved_static,
-        dynamic_bytes,
-        ResolveVotingConfigOptions::default(),
-    )
-    .map_err(|e| e.to_string())?;
-    let round = serde_json::from_slice::<Response>(round_json)
-        .map_err(|e| format!("invalid round response: {e}"))?
-        .round;
     if hex::encode(&round.vote_round_id) != round_id {
         return Err("round response is for another round".into());
     }
@@ -108,8 +102,8 @@ pub fn trusted_round(
         .trusted_voting_round_params(
             round_id.to_string(),
             round.snapshot_height,
-            round.nc_root,
-            round.nullifier_imt_root,
+            round.nc_root.clone(),
+            round.nullifier_imt_root.clone(),
         )
         .map_err(|e| e.to_string())?;
     let roster = round
@@ -129,8 +123,54 @@ pub fn trusted_round(
     })
 }
 
-/// The JSON view of [`trusted_round`] for the host: round params, proposals
-/// (with their option lists, for display), timing and status.
+fn resolved(
+    source: &str,
+    static_bytes: &[u8],
+    dynamic_bytes: &[u8],
+) -> Result<crate::config::Resolved, String> {
+    crate::config::resolve(
+        source,
+        static_bytes,
+        dynamic_bytes,
+        ResolveVotingConfigOptions::default(),
+    )
+}
+
+fn response(round_json: &[u8]) -> Result<Round, String> {
+    Ok(serde_json::from_slice::<Response>(round_json)
+        .map_err(|e| format!("invalid round response: {e}"))?
+        .round)
+}
+
+/// Binds the vote chain's `round_json` for `round_id` to the config
+/// authenticated from `source` and its documents. Fails if the round is not
+/// authenticated by the config, the response is for another round, or the
+/// server's election key differs from the signed one.
+pub fn trusted_round(
+    source: &str,
+    static_bytes: &[u8],
+    dynamic_bytes: &[u8],
+    round_id: &str,
+    round_json: &[u8],
+) -> Result<TrustedRound, String> {
+    let config = resolved(source, static_bytes, dynamic_bytes)?;
+    bind(&config.0, round_id, &response(round_json)?)
+}
+
+/// The host's view of a bound round: round params, proposals (with their
+/// option lists, for display), timing and status.
+fn view(trusted: &TrustedRound, round: &Round) -> serde_json::Value {
+    serde_json::json!({
+        "roundParams": trusted.params,
+        "title": round.title,
+        "proposals": round.proposals,
+        "voteEndTime": trusted.vote_end_time,
+        "ceremonyPhaseStart": trusted.ceremony_phase_start,
+        "status": trusted.status,
+    })
+}
+
+/// The JSON view of [`trusted_round`] for the host.
 pub fn trusted_round_json(
     source: &str,
     static_bytes: &[u8],
@@ -138,22 +178,69 @@ pub fn trusted_round_json(
     round_id: &str,
     round_json: &[u8],
 ) -> Result<String, String> {
-    let trusted = trusted_round(source, static_bytes, dynamic_bytes, round_id, round_json)?;
-    let proposals: serde_json::Value = serde_json::from_slice::<Response>(round_json)
-        .map(|r| serde_json::to_value(&r.round.proposals).unwrap_or_default())
-        .unwrap_or_default();
-    let title = serde_json::from_slice::<Response>(round_json)
-        .map(|r| r.round.title)
-        .unwrap_or_default();
-    Ok(serde_json::json!({
-        "roundParams": trusted.params,
-        "title": title,
-        "proposals": proposals,
-        "voteEndTime": trusted.vote_end_time,
-        "ceremonyPhaseStart": trusted.ceremony_phase_start,
-        "status": trusted.status,
-    })
-    .to_string())
+    let config = resolved(source, static_bytes, dynamic_bytes)?;
+    let round = response(round_json)?;
+    let trusted = bind(&config.0, round_id, &round)?;
+    Ok(view(&trusted, &round).to_string())
+}
+
+/// `SessionStatus` ACTIVE: the round takes ballots.
+const ACTIVE: u32 = 1;
+
+/// The rounds still open at `now_seconds` (Unix seconds) among the vote chain's
+/// round list (`GET {vote_server}/shielded-vote/v1/rounds`, `{ "rounds": [...] }`),
+/// as `[{ roundId, round }]` with `round` as [`trusted_round_json`] gives it.
+///
+/// Open is what the host would conclude from each round's own response: status
+/// ACTIVE and its vote end (when it has one) still ahead. Only rounds the config
+/// authenticates are kept, each bound to it like [`trusted_round`]; an entry the
+/// config does not authenticate, or that fails to bind, is left out. Status and
+/// end time are the vote server's own, unsigned (#300).
+///
+/// The list carries every round the chain has seen, so each entry is first read
+/// only for its id, status and end time; the few that pass are decoded whole.
+pub fn open_rounds_json(
+    source: &str,
+    static_bytes: &[u8],
+    dynamic_bytes: &[u8],
+    list_json: &[u8],
+    now_seconds: u64,
+) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct List<'a> {
+        #[serde(borrow, default)]
+        rounds: Vec<&'a serde_json::value::RawValue>,
+    }
+    #[derive(Deserialize)]
+    struct Summary {
+        #[serde(default)]
+        status: u32,
+        #[serde(default)]
+        vote_end_time: u64,
+    }
+    let config = resolved(source, static_bytes, dynamic_bytes)?;
+    let list: List =
+        serde_json::from_slice(list_json).map_err(|e| format!("invalid round list: {e}"))?;
+    let mut open = Vec::new();
+    for entry in list.rounds {
+        // An entry this build cannot read is a round it could not take part in either.
+        let Ok(summary) = serde_json::from_str::<Summary>(entry.get()) else {
+            continue;
+        };
+        if summary.status != ACTIVE
+            || (summary.vote_end_time > 0 && now_seconds >= summary.vote_end_time)
+        {
+            continue;
+        }
+        let Ok(round) = serde_json::from_str::<Round>(entry.get()) else {
+            continue;
+        };
+        let round_id = hex::encode(&round.vote_round_id);
+        if let Ok(trusted) = bind(&config.0, &round_id, &round) {
+            open.push(serde_json::json!({ "roundId": round_id, "round": view(&trusted, &round) }));
+        }
+    }
+    Ok(serde_json::Value::Array(open).to_string())
 }
 
 /// The round driver's binding: the authenticated roster and, when votes may
@@ -161,13 +248,14 @@ pub fn trusted_round_json(
 pub fn binding(
     trusted: &TrustedRound,
     network: zcash_voting::Network,
-    hotkey_secret: Option<Vec<u8>>,
+    hotkey_secret: Option<&[u8]>,
 ) -> RoundBinding {
     RoundBinding {
         round_id: trusted.params.vote_round_id.clone(),
         network,
         proposals: trusted.roster.clone(),
-        hotkey_secret: hotkey_secret.map(zeroize::Zeroizing::new),
+        // Copied straight into memory that is zeroed when the binding drops (#300).
+        hotkey_secret: hotkey_secret.map(|secret| zeroize::Zeroizing::new(secret.to_vec())),
     }
 }
 

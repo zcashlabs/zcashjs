@@ -5,7 +5,7 @@ import { JsonNumber, parseJson, protocolError } from './json.js';
 import type { Json } from './json.js';
 import { blockHash } from './primitives.js';
 import { copyRecord } from './clients/owned-plumbing.js';
-import { bodyReader, selectFetch } from './clients/body.js';
+import { bodyReader, refuseRedirect, selectFetch } from './clients/body.js';
 import type { BodyReader } from './clients/body.js';
 
 interface State {
@@ -228,6 +228,7 @@ async function attempt(
       return value;
     });
     response = await bounded(fetching);
+    refuseRedirect(response, state.url);
     const httpError = responseStatus(response, state.options.maxResponseBytes);
     reader = bodyReader(response, false, state.options.maxResponseBytes);
     if (!reader) throw httpError ?? protocolError();

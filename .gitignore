@@ -22,8 +22,6 @@ pnpm-debug.log*
 /wasm-pkg/
 /pkg/
 *.wasm.map
-/packages/voting/engine/engine.wasm
-/packages/voting/engine/build.json
 
 # Local environment and secret material; examples must contain placeholders only
 .env
@@ -80,3 +78,15 @@ docs/.vitepress/dist/
 /src/runtime/bundled-assets.mjs
 __pycache__/
 *.pyc
+
+# The voting engine scripts/build-voting-package.js copies into packages/voting at
+# prepack: packed, never committed.
+/packages/voting/engine/engine.wasm
+/packages/voting/engine/build.json
+/packages/voting/licenses/
+
+# The native packages other than @zcashlabs/zcash.js-native (its -android and -ios builds,
+# and the voting build's three) are assembled from packages/react-native by
+# scripts/build-react-native-package.js: only their package.json is committed.
+/packages/react-native-*/*
+!/packages/react-native-*/package.json

@@ -7,9 +7,9 @@ export interface NativeOpenedStorage { readonly generation: number; readonly ins
 export interface NativeWalletRuntime {
   readonly invalid: boolean;
   readonly signers: InitializedSigners;
-  openMemory(format: string, parameters: Uint8Array, genesis: Uint8Array): NativeOpenedStorage;
+  openMemory(format: string, parameters: Uint8Array, genesis: Uint8Array): Promise<NativeOpenedStorage>;
   openPath(directory: string, format: string, parameters: Uint8Array, genesis: Uint8Array,
-    key?: Uint8Array): NativeOpenedStorage;
+    key?: Uint8Array): Promise<NativeOpenedStorage>;
 }
 export interface NativeIdentity {
   readonly format: 'zakura-native/1';
@@ -24,8 +24,9 @@ export function createStatelessBindings(transport: NativeTransport): {
   sha256(bytes: Uint8Array): Uint8Array;
   random_bytes(length: number): Uint8Array;
   identity(): NativeIdentity;
-  proving_load(path: string, sha256: string, length: number): Uint8Array;
-  file_sha256(path: string): string;
+  proving_load(path: string, sha256: string, length: number): Promise<Uint8Array>;
+  proving_unload(): void;
+  file_sha256(path: string): Promise<string>;
 };
 export function initializeNativeWalletRuntime(bindings: unknown): NativeWalletRuntime;
 export function viewsForStorage(storage: NativeOpenedStorage): InitializedViews;

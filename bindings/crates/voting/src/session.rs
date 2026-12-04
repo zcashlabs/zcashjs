@@ -18,7 +18,7 @@ use zcash_voting::{
         prepare_delegation_bundle, recoverable_bundle_policy_v1, PrepareDelegationBundleParams,
         PreparedDelegationBundle, VotingDb,
     },
-    Network, VotingError, VotingHotkey, VotingRoundParams,
+    Network, VotingError, VotingErrorKind, VotingHotkey, VotingRoundParams,
 };
 
 #[derive(Default)]
@@ -271,11 +271,24 @@ fn pipeline(
     )
 }
 
+/// A pipeline failure as the host's error: `NOT_ELIGIBLE: <detail>` for an
+/// account with no spendable notes at the snapshot, or whose notes do not reach
+/// the minimum voting weight, so the host need not match message text (#213,
+/// #300); the engine's text otherwise.
+fn coded(error: VotingError) -> String {
+    match error.kind() {
+        VotingErrorKind::NoSpendableNotes | VotingErrorKind::InsufficientEligibility => {
+            format!("NOT_ELIGIBLE: {error}")
+        }
+        _ => error.to_string(),
+    }
+}
+
 /// Whether the account can vote in the round, without persisting anything.
 pub fn eligibility(generation: u32, database: u32, request: &str) -> Result<String, String> {
     let report = pipeline(generation, database, request)?
         .eligibility()
-        .map_err(|e| e.to_string())?;
+        .map_err(coded)?;
     Ok(serde_json::json!({
         "distinctNotes": report.eligibility.distinct_note_count,
         "eligibleWeightZatoshi": report.eligibility.eligible_weight,
@@ -292,7 +305,7 @@ pub fn eligibility(generation: u32, database: u32, request: &str) -> Result<Stri
 pub fn setup_bundles(generation: u32, database: u32, request: &str) -> Result<String, String> {
     let layout = pipeline(generation, database, request)?
         .setup_bundles()
-        .map_err(|e| e.to_string())?;
+        .map_err(coded)?;
     serde_json::to_string(&layout).map_err(|e| e.to_string())
 }
 
@@ -349,4 +362,29 @@ pub fn delegation_step_inputs<R: zcash_voting::RouteHttp>(
         )?,
         pir: Arc::new(crate::route::pir_fleet(config, route).map_err(|e| e.to_string())?),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_that_cannot_vote_is_not_eligible_by_code() {
+        assert_eq!(
+            coded(VotingError::NoSpendableNotes { snapshot_height: 7 }),
+            "NOT_ELIGIBLE: no spendable voting notes at snapshot height 7"
+        );
+        let short = VotingError::InsufficientEligibility {
+            required_weight_zatoshi: 12_500_000,
+            selected_weight_zatoshi: 30,
+            snapshot_height: Some(7),
+            bundle_note_slots: 5,
+            selected_notes: 2,
+        };
+        assert!(coded(short).starts_with("NOT_ELIGIBLE: minimum voting eligibility"));
+        let other = VotingError::Internal {
+            message: "boom".into(),
+        };
+        assert_eq!(coded(other), "Internal error: boom");
+    }
 }

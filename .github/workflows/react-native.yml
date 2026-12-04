@@ -29,7 +29,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ -z "$BASE" ] || git diff --name-only "$BASE" HEAD | grep -qE \
-            '^(bindings/crates/|bindings/xtask/|bindings/Cargo\.lock$|packages/react-native/|src/runtime/|examples/react-native/|scripts/build-react-native|\.github/workflows/react-native\.yml$)'; then
+            '^(bindings/crates/|bindings/xtask/|bindings/Cargo\.lock$|packages/react-native|src/runtime/|examples/react-native/|scripts/build-react-native|scripts/check-react-native-package\.js$|scripts/example-from-packs\.js$|licenses/|\.github/workflows/react-native\.yml$)'; then
             echo device=true >> "$GITHUB_OUTPUT"
           else
             echo device=false >> "$GITHUB_OUTPUT"
@@ -58,8 +58,12 @@ jobs:
       - run: npm run build
       - run: node --test tests/runtime/text-decoder.test.js tests/runtime/local-channel.test.js
       - run: npm run test:react-native
-      - name: Native module compiles against React Native headers
-        run: scripts/check-react-native-cpp.sh
+      # The oldest React Native the native packages accept (their peer range) and a
+      # current release; the default (the example app's) is checked by test:hermes.
+      - name: Native module compiles against React Native headers (minimum, 0.79)
+        run: RN_VERSION=0.79.0 scripts/check-react-native-cpp.sh
+      - name: Native module compiles against React Native headers (current, 0.88)
+        run: RN_VERSION=0.88.1 scripts/check-react-native-cpp.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sdk-dist
@@ -104,9 +108,41 @@ jobs:
           path: .cache/native
       - run: npm run test:hermes
 
-  # Native libraries built from bindings/.
+  # The same run on a current React Native: Hermes V1 (.hermesv1version, React Native
+  # 0.84+) and React Native's own AbortController/AbortSignal (0.87+, #301).
+  hermes-v1:
+    needs: simulate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            build/hermes-check
+            build/rn-abort-api
+          key: rn-hermes-v1-${{ runner.os }}-${{ hashFiles('scripts/test-hermes.sh', 'tests/react-native/rn-abort-api.mjs') }}
+          restore-keys: rn-hermes-v1-${{ runner.os }}-
+      - run: sudo apt-get update && sudo apt-get install -y cmake libicu-dev
+      - run: npm ci
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sdk-dist
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-host
+          path: .cache/native
+      - run: npm run test:hermes -- --rn 0.88.1
+
+  # Native libraries built from bindings/: the wallet build (@zcashlabs/zcash.js-native)
+  # and the voting build (@zcashlabs/zcash.js-native-voting, `--variant voting`).
   mobile:
-    name: Native ${{ matrix.target }}
+    name: Native ${{ matrix.target }}${{ matrix.variant == 'voting' && ' (voting)' || '' }}
     needs: [simulate, changes]
     if: needs.changes.outputs.device == 'true'
     strategy:
@@ -115,8 +151,16 @@ jobs:
         include:
           - target: android
             os: ubuntu-24.04
+            variant: wallet
           - target: ios
             os: macos-15
+            variant: wallet
+          - target: android
+            os: ubuntu-24.04
+            variant: voting
+          - target: ios
+            os: macos-15
+            variant: voting
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -126,9 +170,19 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci --ignore-scripts
+      # Crate sources only (the registry and git checkouts, zcash_voting's among them),
+      # shared by every variant on an OS; the build itself starts clean.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: rn-cargo-${{ runner.os }}-${{ hashFiles('bindings/Cargo.lock') }}
+          restore-keys: rn-cargo-${{ runner.os }}-
       - name: Build
         # The runner image provides ANDROID_NDK_LATEST_HOME as a shell variable.
-        run: ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-}" cargo xtask build-mobile --targets ${{ matrix.target }} --output "$RUNNER_TEMP/native" --cache "$RUNNER_TEMP/cache"
+        run: ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-}" cargo xtask build-mobile --targets ${{ matrix.target }} --variant ${{ matrix.variant }} --output "$RUNNER_TEMP/native" --cache "$RUNNER_TEMP/cache"
         working-directory: bindings
       - name: Size report
         run: |
@@ -142,23 +196,109 @@ jobs:
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: native-${{ matrix.target }}
+          name: native-${{ matrix.target }}${{ matrix.variant == 'voting' && '-voting' || '' }}
           path: ${{ runner.temp }}/native
           retention-days: 3
 
+  # The packages an app installs: the native packages assembled from both platforms'
+  # libraries and packed with their prepack checks (the two-platform package, and the
+  # -android and -ios builds as a dry run), and the SDK packed from the simulate job's
+  # build (its prepack would only build it again).
+  package:
+    needs: [simulate, mobile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sdk-dist
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-android
+          path: native-android
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-ios
+          path: native-ios
+      # The runner image provides ANDROID_NDK_LATEST_HOME, whose llvm-strip strips both platforms.
+      - run: node scripts/build-react-native-package.js --require android,ios native-android native-ios
+      - name: Pack
+        run: |
+          mkdir -p "$RUNNER_TEMP/packs"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/packs"
+          (cd packages/react-native && npm pack --pack-destination "$RUNNER_TEMP/packs")
+          for platform in android ios; do (cd "packages/react-native-$platform" && npm pack --dry-run > /dev/null); done
+          ls -l "$RUNNER_TEMP/packs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rn-packs
+          path: ${{ runner.temp }}/packs
+          retention-days: 3
+
+  # The voting build's packages, @zcashlabs/zcash.js-native-voting and its -android and
+  # -ios packages, assembled from both voting builds (stripped, receipts merged) and
+  # checked by each package's prepack guard.
+  voting-package:
+    name: Native voting packages
+    needs: [simulate, mobile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sdk-dist
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-android-voting
+          path: native-android
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-ios-voting
+          path: native-ios
+      # The runner image provides ANDROID_NDK_LATEST_HOME, whose llvm-strip strips both platforms.
+      - run: node scripts/build-react-native-package.js --variant voting --require android,ios native-android native-ios
+      - name: Prepack guards
+        run: |
+          for package in react-native-voting react-native-voting-android react-native-voting-ios; do
+            (cd "packages/$package" && npm run prepack)
+          done
+
   # The example app on an emulator/simulator: offline checks, memory and encrypted
-  # durable wallets with reopen, through the packaged native module.
+  # durable wallets with reopen. It installs the packed SDK and native package from their
+  # .tgz files, as an app installs them from npm, on the Expo SDK it pins (53, React
+  # Native 0.79, the packages' minimum) and on a current one (58, React Native 0.88).
   e2e:
-    name: Example app (${{ matrix.target }})
-    needs: mobile
+    name: Example app (${{ matrix.target }}, Expo ${{ matrix.expo }})
+    needs: package
     strategy:
       fail-fast: false
       matrix:
+        target: [android, ios]
+        expo: ['53', '58']
         include:
           - target: android
             os: ubuntu-24.04
           - target: ios
             os: macos-15
+          # React Native 0.88 builds with Xcode 26, the macos-26 image's default (macos-15
+          # defaults to Xcode 16.4).
+          - target: ios
+            expo: '58'
+            os: macos-26
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -166,17 +306,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
-          cache: npm
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: sdk-dist
-          path: dist
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: native-${{ matrix.target }}
-          path: native
-      - run: npm ci --ignore-scripts
-      - run: node scripts/build-react-native-package.js native
+          name: rn-packs
+          path: ${{ runner.temp }}/packs
       - name: Install Maestro
         # A pinned release checked against its SHA-256, not a piped installer script (#119).
         env:
@@ -190,7 +323,20 @@ jobs:
           echo "$HOME/.maestro-dist/maestro/bin" >> "$GITHUB_PATH"
       - name: Prepare example
         working-directory: examples/react-native
-        run: npm run setup
+        env:
+          EXPO: ${{ matrix.expo }}
+        # The pinned SDK as `npm run setup` installs it; a newer one moved to with
+        # `expo install --fix`, which aligns React Native and the expo-* modules with it.
+        run: |
+          if [ "$EXPO" = 53 ]; then
+            node ../../scripts/example-from-packs.js "$RUNNER_TEMP/packs"
+            npm install --no-audit --no-fund
+          else
+            node ../../scripts/example-from-packs.js "$RUNNER_TEMP/packs" --expo "$EXPO"
+            npm install --no-audit --no-fund
+            npx expo install --fix
+          fi
+          npx expo prebuild --clean
       - if: matrix.target == 'android'
         name: Enable KVM
         run: |
@@ -210,6 +356,6 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: maestro-${{ matrix.target }}
+          name: maestro-${{ matrix.target }}-expo${{ matrix.expo }}
           path: ~/.maestro/tests
           retention-days: 7

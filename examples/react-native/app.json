@@ -8,7 +8,13 @@
     "android": { "package": "com.zcashlabs.zcashjs.example" },
     "plugins": [
       "@zcashlabs/zcash.js-native",
-      ["expo-build-properties", { "ios": { "deploymentTarget": "15.1" }, "android": { "minSdkVersion": 24 } }]
-    ]
+      ["expo-build-properties", { "android": { "minSdkVersion": 24 } }]
+    ],
+    "extra": {
+      "voting": {
+        "config": "https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f",
+        "lightwalletd": "https://testnet.zec.rocks:443"
+      }
+    }
   }
 }

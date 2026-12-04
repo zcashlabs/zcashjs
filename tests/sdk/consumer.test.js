@@ -72,7 +72,9 @@ test('packed release imports and typechecks in an isolated Node consumer', async
   // A prerelease must never become the default install.
   const tag = manifest.version.includes('-') ? 'next' : 'latest';
   assert.deepEqual(manifest.publishConfig, { access: 'public', tag, registry: 'https://registry.npmjs.org/' });
-  assert.deepEqual(manifest.dependencies, { '@grpc/grpc-js': '1.14.7' });
+  // Node's gRPC transport is the only dependency, and optional: React Native never loads it.
+  assert.equal(manifest.dependencies, undefined);
+  assert.deepEqual(manifest.optionalDependencies, { '@grpc/grpc-js': '1.14.7' });
   for (const hook of ['preinstall', 'install', 'postinstall']) assert.equal(manifest.scripts[hook], undefined);
   const assetPrefix = 'dist/src/runtime/assets/';
   const inventory = JSON.parse(await readFile(join(installed, assetPrefix, 'inventory.json'), 'utf8'));
@@ -145,10 +147,8 @@ test('packed release imports and typechecks in an isolated Node consumer', async
     let stats;try{stats=await new Promise((resolve,reject)=>compiler.run((error,result)=>error?reject(error):resolve(result)));}finally{await new Promise((resolve,reject)=>compiler.close(error=>error?reject(error):resolve()));}
     assert.equal(stats.hasErrors(),false,stats.toString({all:false,errors:true}));
     const details=stats.toJson({all:false,warnings:true,modules:true});
-    // Variable imports are confined to Node-only branches; never execute in this web target.
-    assert.deepEqual(details.warnings.map(warning=>({module:warning.moduleName,message:warning.message})),queryOnly?[]:[
-      'grpc.js','wallet/host.js','wallet/host.js'
-    ].map(name=>({module:'./node_modules/@zcashlabs/zcash.js/dist/src/'+name,message:'Critical dependency: the request of a dependency is an expression'})));
+    // Node-only variable imports carry webpackIgnore, so the web build is warning-free (#215).
+    assert.deepEqual(details.warnings.map(warning=>({module:warning.moduleName,message:warning.message})),[]);
     const code=await readFile(join(consumer,'webpack/bundle.js'),'utf8');
     if(walletOnly){
       const output=resolve(process.env.WALLET_WEBPACK_OUTPUT);await mkdir(output,{recursive:true});

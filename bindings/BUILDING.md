@@ -57,9 +57,12 @@ cargo xtask build --output build/sdk-next
 
 Use `--cache /absolute/path` to select another dedicated cache, including an empty
 one for clean-cache verification. Output directories must be new and separate
-from the cache. Failed builds do not receive a successful root `build.json`;
-choose a new output path when retrying. Do not run two builds against the same
-checkout/cache concurrently. Both default output and cache directories are ignored.
+from the cache. The build fills a hidden directory beside the output and renames
+it into place when complete, so a failed build leaves no output; if the output
+appears meanwhile, another build owns it and this one fails naming the path.
+`npm run build` serializes builds of one revision; do not otherwise run two
+builds against the same checkout/cache concurrently. Both default output and cache
+directories are ignored.
 Commit source changes before building so the receipt identifies their exact revision.
 
 The build verifies native unit tests, primitive JS tests, codec source/graph checks
@@ -87,7 +90,7 @@ cargo xtask deps
 | --- | --- |
 | `crates/core` | `zcashjs-bindings-core`: all wallet and codec logic, target-neutral. `api.rs` lists the exported surface; `host.rs` is what a front-end supplies (clock, SQLite open/policy, thread-pool readiness). |
 | `crates/wasm` | `zcashjs-bindings-wasm`: `#[wasm_bindgen]` wrappers with the generated `bindings.js` names, the SQLite VFS adapter (`wallet-host/adapter.c`) and the WASM thread pool. |
-| `crates/native` | `zcashjs-bindings-native`: a C ABI (`include/zakura_native.h`) for iOS, Android and host tests, with owner-thread runtimes, native storage (owner lock, `zakura-enc` encryption VFS) and natively verified proving parameters. `js/bindings.mjs` presents the `bindings.js` interface over it. |
+| `crates/native` | `zcashjs-bindings-native`: a C ABI (`include/zakura_native.h`) for iOS, Android and host tests, with owner-thread runtimes (a call completes through a ticket, `zb_call_wait`/`zb_call_poll`, or a completion callback, `zb_call_start_cb`, which the React Native module uses so no thread waits per call), native storage (owner lock, `zakura-enc` encryption VFS), natively verified proving parameters and native HTTP/2 gRPC to lightwalletd (`src/grpc.rs`, feature `grpc`, native targets only). `js/bindings.mjs` presents the `bindings.js` interface over it. |
 | `lightwire`, `transparent-address` | Separately locked codec crates for the WASM codec builds. |
 | `*.mjs`, `wallet-host/*.mjs` | JS glue shared by both front-ends. |
 
@@ -99,11 +102,52 @@ cargo xtask build-mobile --targets ios --output build/native-ios   # macOS with 
 cargo xtask build-mobile --targets host --output build/native-host # host library + test bridge
 ```
 
+`--targets` takes a comma-separated list of `android`, `ios`, `host` and `wasi` (default
+`android,ios`, which needs macOS with Xcode and the NDK). Each `--output` must not exist yet.
+
 Outputs: `android/jniLibs/<abi>/libzcashjs_bindings_native.so` (arm64-v8a, x86_64),
 `ios/ZakuraNative.xcframework`, `include/`, `js/` and `native-build.json`, which records
-artifact hashes, the source revision, the dependency-graph digest and toolchains.
-The libraries report the same revision and digest at runtime (`identity()`). zcash.js
-packages them as `@zcashlabs/zcash.js-native`.
+artifact hashes, the source revision, the variant, the dependency-graph digest and
+toolchains. The libraries report the same revision and digest at runtime (`identity()`).
+`symbols/` keeps the unstripped Android libraries (linked with a GNU build-id) and the
+iOS device library with its line tables, for symbolicating native crashes;
+`native-build.json` lists them under `symbols`, and the packages never ship them (see
+[native crash symbolication](../docs/api/platforms.md#native-crash-symbolication)).
+
+The mobile libraries are built with `cargo rustc --crate-type cdylib` (Android) and
+`--crate-type staticlib` (iOS) rather than `cargo build`: the crate also declares `rlib`
+for its tests and the bridge binary, and Cargo skips the `mobile` profile's fat LTO for
+a library with `rlib` among its crate types, leaving LLVM bitcode in every object of
+the static library.
+
+Each iOS library is prelinked (`ld -r -exported_symbols_list`) into one object that
+exports only the C ABI (`_zb_*`), then archived: the static library would otherwise export
+rusqlite's bundled SQLite, secp256k1 and the rest, which clash with, or bind to, an app's
+own SQLite (expo-sqlite, op-sqlite, `-lsqlite3`). The build fails if `nm -g` shows any other
+symbol. `cargo xtask prelink-apple --target TRIPLE LIBRARY OUTPUT` runs the same step on
+any Apple staticlib, for example an `aarch64-apple-darwin` one on a Mac without the iOS SDK.
+zcash.js packages the Android and iOS outputs as `@zcashlabs/zcash.js-native` with
+`scripts/build-react-native-package.js --require android,ios ANDROID_OUTPUT IOS_OUTPUT`;
+see [Build from source](../docs/api/building-locally.md#react-native).
+
+### Voting variant
+
+`--variant voting` (default `wallet`) builds the same library with Valar Group's
+`zcash_voting` added (the voting calls), for `@zcashlabs/zcash.js-voting`. It has the same
+output layout and library names, and caches apart from the wallet build
+(`target/native-voting`).
+
+```sh
+cargo xtask build-mobile --targets wasi --variant voting --output build/voting-wasi       # Node and browsers
+cargo xtask build-mobile --targets android,ios --variant voting --output build/native-voting # React Native
+cargo xtask build-mobile --targets host --variant voting --output build/native-voting-host  # host tests
+```
+
+The `wasi` target builds `wasi/engine.wasm` for `wasm32-wasip1-threads`, which
+`@zcashlabs/zcash.js-voting/engine` hosts on Node and in browsers. zcash.js ships it in
+`@zcashlabs/zcash.js-voting` with `scripts/build-voting-package.js build/voting-wasi`. The
+React Native voting build is not packaged: `scripts/build-react-native-package.js` takes
+only wallet builds.
 
 Native checks:
 
@@ -118,3 +162,10 @@ cc crates/native/tests/abi.c -Icrates/native/include -Lbuild/native-host/host -l
 
 The parity suite runs the same inputs through the WASM bindings and the native ABI and
 requires identical results and thrown values.
+
+`tests/grpc.rs` runs the gRPC transport against local servers. A read-only check against a
+live lightwalletd:
+
+```sh
+ZAKURA_GRPC_LIVE=https://testnet.zec.rocks:443 cargo test --locked -p zcashjs-bindings-native --test grpc live -- --ignored
+```

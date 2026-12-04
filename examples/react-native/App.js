@@ -2,20 +2,25 @@
 // browsers, with the Zakura core running natively (no WebAssembly).
 import { useEffect, useState } from 'react';
 import { ScrollView, Text } from 'react-native';
-import * as FileSystem from 'expo-file-system';
+// The wallet database and proving parameters go in a directory the OS keeps out of
+// iCloud, device and Android Auto Backup (Library/Application Support/zcash.js, excluded
+// from backup, on iOS; noBackupFilesDir/zcash.js on Android), not in Documents.
+import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
 import * as zcash from '@zcashlabs/zcash.js';
 import { checks } from './checks';
+import { votingPackage } from './voting';
+import VotingScreen from './VotingScreen';
 
 export default function App() {
   const [lines, setLines] = useState(['Running…']);
   const [result, setResult] = useState(undefined);
   useEffect(() => {
-    const directory = decodeURI(FileSystem.documentDirectory.replace(/^file:\/\//, '')).replace(/\/$/, '');
     const add = line => {
       console.log(`[zcash-example] ${line}`);
       setLines(previous => [...previous, line]);
     };
-    checks(zcash, directory, add)
+    // In the chain, so that a failure to prepare the directory is reported like the others.
+    Promise.resolve().then(() => checks(zcash, noBackupDirectory(), add))
       .then(() => setResult('All checks passed'))
       .catch(error => {
         const text = `FAILED: ${error?.code ?? ''} ${error?.message ?? error}`;
@@ -27,6 +32,8 @@ export default function App() {
     <ScrollView contentContainerStyle={{ padding: 24, paddingTop: 64 }}>
       {lines.map((line, index) => <Text key={index}>{line}</Text>)}
       {result && <Text testID="result">{result}</Text>}
+      {/* With the voting build of the native core (npm run setup:voting). */}
+      {result && votingPackage() && <VotingScreen zcash={zcash} directory={noBackupDirectory()} />}
     </ScrollView>
   );
 }

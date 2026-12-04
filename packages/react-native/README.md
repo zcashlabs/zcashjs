@@ -1,0 +1,114 @@
+# zcash.js native core for React Native
+
+The native Zakura core for [`@zcashlabs/zcash.js`](https://github.com/zcashlabs/zcashjs) on React Native
+(iOS and Android). It holds the prebuilt Rust core (an iOS XCFramework and Android libraries for `arm64-v8a`
+and `x86_64`) and a C++ TurboModule. Your app uses the SDK through `@zcashlabs/zcash.js`; on React Native it runs on this
+package instead of WebAssembly, with the same results, errors and storage format. From this package the app
+imports only `noBackupDirectory()`, for where to keep the wallet (see [Use](#use)).
+
+It comes as six packages, all built from the same source:
+
+| | Android and iOS | Android only | iOS only |
+| --- | --- | --- | --- |
+| Wallets | `@zcashlabs/zcash.js-native` | `@zcashlabs/zcash.js-native-android` | `@zcashlabs/zcash.js-native-ios` |
+| Wallets plus [voting](https://zcashlabs.github.io/zcashjs/api/voting.html) | `@zcashlabs/zcash.js-native-voting` | `@zcashlabs/zcash.js-native-voting-android` | `@zcashlabs/zcash.js-native-voting-ios` |
+
+Install exactly one package per platform: the two-platform package, or the Android and/or iOS package.
+Never install two for the same platform; the Expo plugin and the package's JavaScript refuse that. The
+single-platform packages leave out the other platform's libraries. Everything below applies to each of them;
+use the name of the one you install.
+
+This package is experimental.
+
+## Install
+
+Install from the `next` tag. A wallet app on both platforms:
+
+```sh
+npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
+```
+
+An app that also votes (with `@zcashlabs/zcash.js-voting`):
+
+```sh
+npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native-voting@next @zcashlabs/zcash.js-voting@next
+```
+
+For one platform, install its package instead, for example `@zcashlabs/zcash.js-native-android@next`. After
+changing which native package the app has, rebuild the native app.
+
+The packages share one version, and this package pins `@zcashlabs/zcash.js` to its exact version. A bare
+`@zcashlabs/zcash.js` resolves an older version without React Native support, which then fails that pin.
+
+## Requirements
+
+- React Native 0.79 or newer, with the New Architecture and Hermes. Older versions cannot register the iOS
+  module. The legacy (bridge) architecture is not supported.
+- iOS 15.1 or newer; Android API 24 or newer on a 64-bit device (`arm64-v8a` or `x86_64`).
+- With Expo: SDK 53 or newer (React Native 0.79) and a development build. SDK 52 ships React Native 0.76.
+  Expo Go cannot load native modules.
+
+## Expo
+
+Add the config plugin of the native package you installed to your app config, then make a development build
+(`npx expo prebuild` or `eas build`):
+
+```json
+{
+  "expo": {
+    "plugins": ["@zcashlabs/zcash.js-native"]
+  }
+}
+```
+
+The plugin checks that the New Architecture is on for each platform the app builds, that the iOS deployment
+target is 15.1 or newer and the Android `minSdkVersion` 24 or newer (when `expo-build-properties` sets them),
+and that no other native package covers the same platform. It limits the Android build to the 64-bit ABIs this
+package ships. Bare React Native apps set
+`reactNativeArchitectures=arm64-v8a,x86_64` in `android/gradle.properties` instead.
+
+## Use
+
+Storage and proving parameters live in app directories, given as absolute paths starting with `/`. Keep them
+out of the documents directory, which iOS and Android back up: `noBackupDirectory()` returns a directory the
+OS keeps but never backs up (`Library/Application Support/zcash.js`, excluded with
+`NSURLIsExcludedFromBackupKey`, on iOS; `zcash.js` in `noBackupFilesDir` on Android). A wallet is then not
+restored onto a new device; the app recovers the account from its mnemonic instead.
+
+```js
+import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
+import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
+
+const directory = noBackupDirectory();
+const wallet = await createWalletClient(endpoint, {
+  network: 'testnet',
+  storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
+  proving: nativeProving({ directory: `${directory}/zcash-params` }),
+});
+```
+
+The Expo plugin does not change the app's backup settings (`android:allowBackup` and its backup rules). See
+[storage and backups](https://zcashlabs.github.io/zcashjs/api/platforms.html#react-native) for the reasons, for
+other locations such as Expo's `Paths.cache`, and for `file://` URIs.
+
+Hermes has no `crypto.getRandomValues`: generate a new mnemonic from native entropy, for example
+`entropyToMnemonic(Crypto.getRandomBytes(32), wordlist)` with `expo-crypto` and `@scure/bip39`, or install
+`react-native-get-random-values` in a bare app. See
+[Create a new mnemonic account](https://zcashlabs.github.io/zcashjs/api/accounts-signers.html#create-a-new-mnemonic-account).
+
+React Native's default `fetch` cannot stream: light-client block streams need a streaming `fetch` such as
+`expo/fetch`, passed as `transportOptions.fetch`.
+
+With a wallet build, `createVoting` fails with `RUNTIME_UNAVAILABLE`; voting needs a voting build
+(`-native-voting`, `-native-voting-android` or `-native-voting-ios`).
+
+## Documentation
+
+The developer guide's [React Native section](https://zcashlabs.github.io/zcashjs/api/platforms.html#react-native)
+covers setup, storage paths and backups, proving parameters and streaming `fetch`, and
+[Coin-holder voting](https://zcashlabs.github.io/zcashjs/api/voting.html#react-native) covers voting. The
+[full guide](https://zcashlabs.github.io/zcashjs/) covers the SDK itself.
+
+## License
+
+MIT. The native libraries include third-party code under the licenses in `licenses/`.

@@ -12,9 +12,10 @@ use std::sync::Arc;
 
 use zcash_voting::{
     prelude::{
-        ChainSubmissionClientConfig, ChainSubmissionControl, HelperClient, HelperHealth,
-        NoopRoundDriveReporter, RoundBinding, RoundDrivePolicy, RoundDriver, RoundExecutor,
-        RoundHostContext, RoundHostSourceBridge, RoundRunReport, VotingDb,
+        track_pending_shares, ChainSubmissionClientConfig, ChainSubmissionControl, HelperClient,
+        HelperHealth, RoundBinding, RoundDrivePolicy, RoundDriveReporter, RoundDriver,
+        RoundExecutor, RoundHostContext, RoundHostSourceBridge, RoundRunReport, ShareTimingPolicy,
+        ShareTrackingParams, ShareTrackingReport, VotingDb,
     },
     session::Decision,
     vote_work::BallotIntent,
@@ -48,7 +49,8 @@ fn executor<R: RouteHttp>(
 /// Runs `binding`'s round on `voting_db` until only the host can make progress.
 /// `host` is asked for fresh context (time, helpers, delegation inputs) on each
 /// dispatch. Steps that fail during the run are isolated in the report, not
-/// returned as errors; an error here means the run could not start.
+/// returned as errors; an error here means the run could not start. `events`
+/// observes the run as it goes (#295).
 #[allow(clippy::too_many_arguments)]
 pub async fn advance_round<R: RouteHttp>(
     voting_db: Arc<VotingDb>,
@@ -60,6 +62,7 @@ pub async fn advance_round<R: RouteHttp>(
     host: impl Fn() -> RoundHostContext + Send + Sync,
     policy: RoundDrivePolicy,
     control: &ChainSubmissionControl,
+    events: &dyn RoundDriveReporter,
 ) -> Result<RoundRunReport, String> {
     let executor = executor(
         voting_db,
@@ -71,12 +74,36 @@ pub async fn advance_round<R: RouteHttp>(
     )?;
     Ok(RoundDriver::new(&executor)
         .with_policy(policy)
-        .run(
-            &RoundHostSourceBridge::new(host),
-            control,
-            &NoopRoundDriveReporter {},
-        )
+        .run(&RoundHostSourceBridge::new(host), control, events)
         .await)
+}
+
+/// One pass over the round's unconfirmed helper shares (#295): polls the
+/// helpers for each share's confirmation, resubmits what is overdue before
+/// vote end, and records what it learned. The round driver leaves these
+/// shares to the host's background timer (`background_share_work_only`);
+/// the report's `next_delay_seconds` is when to run the next pass, `None`
+/// when nothing is pending.
+pub async fn track_shares<R: RouteHttp>(
+    voting_db: Arc<VotingDb>,
+    route: Arc<R>,
+    helper_urls: Vec<String>,
+    round_id: &str,
+    now_seconds: u64,
+    vote_end_time_seconds: Option<u64>,
+) -> Result<ShareTrackingReport, String> {
+    let transport: Arc<dyn HelperTransport> = Arc::new(HyperTransport::with_shared_route(route));
+    let client = HelperClient::new(transport, HelperHealth::default());
+    let params = ShareTrackingParams {
+        round_id,
+        configured_server_urls: &helper_urls,
+        now_seconds,
+        vote_end_time_seconds,
+        policy: ShareTimingPolicy::default(),
+    };
+    track_pending_shares(&voting_db, &params, &client, &|| false)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// One ballot decision from the host: a 0-based option index, or `null` to skip.

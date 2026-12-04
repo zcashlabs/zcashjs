@@ -16,6 +16,8 @@ import { walletProfile } from './wallet-profile.js';
 const knownFailures = new Set(['STORAGE_KEY_MISMATCH', 'STORAGE_BUSY', 'STORAGE_QUOTA', 'STORAGE_ERROR',
   'INVALID_ARGUMENT', 'PROTOCOL_MISMATCH', 'RESOURCE_LIMIT', 'NETWORK_MISMATCH', 'SCHEMA_MISMATCH',
   'VIEWING_SCHEMA_REQUIRED', 'MIGRATION_REQUIRED']);
+// Native tags reported as a public code with the tag as its `detail` (#285).
+const detailedFailures: Record<string, string> = { STORAGE_DIRECTORY_UNSAFE: 'STORAGE_ERROR' };
 
 /** Runtime identity reported to the host; native code is identified, not hash-checked. */
 export function nativeRuntimeIdentity(transport: NativeTransport) {
@@ -37,9 +39,9 @@ export function startNativeWorker(control: LocalPort | MessagePort, transport: N
   let runtime: NativeWalletRuntime | undefined;
   let signerPort = false;
   const post = (value: Record<string, unknown>) => control.postMessage(value);
-  const fail = (id: unknown, code: string, fatal: boolean) => {
+  const fail = (id: unknown, code: string, fatal: boolean, detail?: string) => {
     if (fatal) phase = 'failed';
-    post({ type: 'failure', code, id, fatal });
+    post({ type: 'failure', code, id, fatal, ...(detail ? { detail } : {}) });
   };
   // In-process ports, or real ones when the engine lives in a worker (browsers).
   const isPort = (value: unknown): value is MessagePort => value instanceof LocalPort
@@ -60,7 +62,7 @@ export function startNativeWorker(control: LocalPort | MessagePort, transport: N
     post({ type: 'ready', identity, id: data.id });
   }
 
-  function open(data: Record<string, unknown>) {
+  async function open(data: Record<string, unknown>) {
     let owner: InitializedViews | undefined;
     let fallback = 'RUNTIME_UNAVAILABLE';
     const storage = data.storage as Record<string, unknown> | undefined;
@@ -74,22 +76,30 @@ export function startNativeWorker(control: LocalPort | MessagePort, transport: N
       consensusContext(parametersFormat, parameters, 0);
       fallback = 'STORAGE_ERROR';
       let opened;
+      // On the owner thread, behind any call already running there (#281).
       if (storage?.kind === 'memory') opened = runtime.openMemory(parametersFormat, parameters, genesis);
       else if (storage?.kind === 'native-filesystem' && typeof storage.path === 'string') {
         if (key !== undefined && !(key instanceof Uint8Array && key.length === 32)) throw Error('INVALID_ARGUMENT');
         opened = runtime.openPath(storage.path, parametersFormat, parameters, genesis, key as Uint8Array | undefined);
       } else throw Error('INVALID_ARGUMENT');
+      // The native call has its own copy of the key: clear ours before waiting.
+      if (key instanceof Uint8Array) key.fill(0);
+      opened = await opened;
+      // Torn down while the open waited: the runtime's thread closes the database.
+      if (!runtimeId) throw Error('PROTOCOL_MISMATCH');
       owner = viewsForStorage(opened);
       installWalletWorker(owner, data.port as MessagePort, () => runtime!.invalid);
       // The engine's runtime and wallet generation, for @zcashlabs/zcash.js-voting (internal).
       post({ type: 'opened', id: data.id, engine: { runtime: runtimeId, generation: owner.generation } });
     } catch (error) {
       const tag = errorTag(error);
+      const detailed = typeof tag === 'string' && Object.hasOwn(detailedFailures, tag) ? tag : undefined;
       const known = typeof tag === 'string' && knownFailures.has(tag);
       try {
-        if (owner) owner.close(owner.generation, owner.instance);
+        if (owner) await owner.close(owner.generation, owner.instance);
       } catch { /* Report the original failure. */ }
-      fail(data.id, known ? tag : fallback, runtime?.invalid === true || (!known && fallback !== 'STORAGE_ERROR'));
+      if (detailed) fail(data.id, detailedFailures[detailed]!, runtime?.invalid === true, detailed);
+      else fail(data.id, known ? tag : fallback, runtime?.invalid === true || (!known && fallback !== 'STORAGE_ERROR'));
     } finally {
       if (key instanceof Uint8Array) key.fill(0);
     }

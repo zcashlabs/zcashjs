@@ -1,6 +1,6 @@
 // downloadProvingParameters on the React Native build against the native host
-// library: verified cold downloads, bundled parameters, and every failure leaving
-// no partial or unverified file behind (#67).
+// library: verified cold downloads, bundled parameters, every failure leaving no
+// unverified file behind (#67), and interrupted downloads resuming (#285).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -26,7 +26,15 @@ test('React Native proving parameters download verified and fail closed', { time
   assert.deepEqual(results.bundled, { requests: 0 });
   for (const kind of ['corrupt', 'truncated', 'oversized']) assert.deepEqual(results[kind], { failure: 'ASSET_INTEGRITY', files: 0 }, kind);
   assert.deepEqual(results.http, { failure: 'ASSET_UNAVAILABLE', files: 0 });
-  assert.equal(results.cancelled.files, 0);
-  assert.match(results.cancelled.failure, /AbortError|ABORTED/);
+  assert.deepEqual(results.cancelled.files, ['sapling-spend.params.part']);
+  assert.equal(results.cancelled.part, 1 << 20);
+  assert.equal(results.cancelled.failure, 'ABORTED');
+  assert.deepEqual(results.fetchAborted, { failure: 'ABORTED', files: 0 });
+  assert.equal(results.badSignal, 'INVALID_ARGUMENT');
+  // Resumed from the .part with a range request; a server ignoring Range starts over (#285).
+  assert.deepEqual(results.resumed, { requests: 2, ranges: [`sapling-spend.params ${1 << 20}`], valid: true, parts: 0 });
+  assert.deepEqual(results.rangeIgnored, { requests: 2, ranges: 1, valid: true, parts: 0 });
+  assert.deepEqual(results.stalePart, { failure: 'ASSET_INTEGRITY', files: 0 });
   assert.deepEqual(results.repaired, { requests: 2, valid: true });
+  assert.deepEqual(results.memoryWarning, { hook: 'function', unloads: 1 });
 });

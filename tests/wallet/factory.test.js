@@ -59,10 +59,15 @@ test('public wallet factory admission, ownership, recovery and close',async()=>{
     await wallet.accounts.list();await wallet.getHistory({accountId:'account'});
     for(const method of ['send','shield','propose','build','prove','sign','finalize','broadcast','getBalance','getHistory','getTransaction','listNotes','listUtxos','sync','watchSync','getSyncStatus','close'])assert.equal(typeof wallet[method],'function',method);
     await assert.rejects(wallet.propose({accountId:'account',to:'x',amount:1n}),{code:'INVALID_ARGUMENT'});
+    // Promise-returning methods reject rather than throw synchronously, and a pre-aborted
+    // call names the wallet operation (#303).
+    let early;assert.doesNotThrow(()=>{early=wallet.accounts.list({signal:AbortSignal.abort()});});
+    await assert.rejects(early,error=>error.code==='ABORTED'&&error.message==='Wallet operation aborted.');
+    assert.doesNotThrow(()=>{early=wallet.getBalance({accountId:'account',signal:{}});});await assert.rejects(early,{code:'INVALID_ARGUMENT'});
     const combined=createZcashClient({wallet,light,public:light});assert.equal(combined.wallet,wallet);assert.equal(combined.light,light);assert.equal(combined.public,light);
     assert.throws(()=>createZcashClient({wallet,light:{network:foreign},public:light}),{code:'NETWORK_MISMATCH'});
     onAbort=()=>{reentrant=wallet.close();};const running=wallet.sync();await new Promise(resolve=>setTimeout(resolve,10));assert.equal(callbacks,1);
-    const closing=wallet.close();assert.equal(wallet.close(),closing);assert.throws(()=>wallet.accounts.list(),{code:'CLOSED'});
+    const closing=wallet.close();assert.equal(wallet.close(),closing);let closedCall;assert.doesNotThrow(()=>{closedCall=wallet.accounts.list();});await assert.rejects(closedCall,{code:'CLOSED'});
     await running;await closing;assert.equal(reentrant,closing);assert.equal(closed,1);
     assert.throws(()=>wallet.watchSync(),{code:'CLOSED'});
     const aborted=new AbortController();gate=new Promise(resolve=>{releaseOpen=resolve;});const opening=createWalletClient({...defaults(),signal:aborted.signal});aborted.abort();releaseOpen();await assert.rejects(opening,{code:'ABORTED'});assert.equal(closed,2);

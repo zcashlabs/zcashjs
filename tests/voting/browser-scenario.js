@@ -1,5 +1,5 @@
 // Runs in the page (see browser.check.js): the SDK's browser build with the wallet on
-// the voting engine in workers and OPFS, and fetch serving Valar's staging fixtures.
+// the voting engine (bundled by rolldown, served at /engine/) in workers and OPFS, and fetch serving Valar's staging fixtures.
 const check = (ok, label) => { if (!ok) throw Error(label); };
 const SOURCE = 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f';
 const ROUND_ID = 'feb05137d34830ee7af826965b187bab1ee427f1db7af99df9bfade66331a72d';
@@ -9,14 +9,20 @@ export async function run() {
   const requests = [];
   const fetchStub = async url => {
     requests.push(url);
+    if (url.endsWith(`/shielded-vote/v1/round/${ROUND_ID}`)) {
+      // The staging round has been tallied; served as still open (the chain's status and end time
+      // are not signed), so the flow can record a ballot (#212).
+      const response = await (await fetch(`${FIXTURES}stage-round.json`)).json();
+      Object.assign(response.round, { status: 1, vote_end_time: 4102444800 });
+      return new Response(JSON.stringify(response));
+    }
     const name = url.endsWith('/static-voting-config.json') ? 'stage-static-voting-config.json'
-      : url.endsWith('/dynamic-voting-config.json') ? 'stage-dynamic-voting-config.json'
-        : url.endsWith(`/shielded-vote/v1/round/${ROUND_ID}`) ? 'stage-round.json' : undefined;
+      : url.endsWith('/dynamic-voting-config.json') ? 'stage-dynamic-voting-config.json' : undefined;
     return name ? fetch(FIXTURES + name) : new Response('not found', { status: 404 });
   };
   const sdk = await import('/dist/src/index.js');
   const { createVoting } = await import('/packages/voting/index.js');
-  const { createEngine } = await import('/packages/voting/engine/browser.js');
+  const { createEngine } = await import('/engine/entry.js');
   const directory = `voting-test-${crypto.randomUUID()}`;
   const results = { crossOriginIsolated };
   const engine = await createEngine({ wasm: '/engine.wasm', directory });
@@ -45,7 +51,7 @@ export async function run() {
       } finally { await voting.close(); }
     } finally { await wallet.close(); }
   } finally {
-    engine.close();
+    await engine.close();
     const root = await navigator.storage.getDirectory();
     const dir = await root.getDirectoryHandle(directory);
     results.files = [];

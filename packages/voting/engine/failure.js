@@ -22,3 +22,8 @@ export function failureLatch() {
     get failure() { return failure; },
   };
 }
+
+/** An engine error carrying `code`, as the SDK's errors do. */
+export function engineError(code, message) {
+  return Object.assign(new Error(message), { code });
+}

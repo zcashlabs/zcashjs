@@ -75,6 +75,64 @@ WebAssembly, workers, WebCrypto, `structuredClone`, `TextDecoder`, `AbortSignal.
 and `JSON.parse` source text removed. It also opens an encrypted Node wallet natively
 and back (`tests/react-native/*.check.js`).
 
+`npm run test:hermes` runs `dist/react-native` on the Hermes engine React Native pins,
+through the real JSI module and React Native's Babel preset. It needs `npm run build`,
+the Rust toolchain (it builds the native host library, as `test:react-native` does),
+cmake, make, g++, git, ICU (`libicu-dev`) and network access; the first run clones and
+builds Hermes under `build/hermes-check/` and reuses it later.
+
+## Voting checks
+
+`npm run test:voting` (after `npm run build`) runs `@zcashlabs/zcash.js-voting` against
+fixtures of Valar's staging config and round: on the React Native build with the host
+voting library (`tests/react-native/voting.check.js`), on Node with the WASI voting engine
+(`tests/voting/node.check.js`), and in headless Firefox (`tests/voting/browser.check.js`).
+It builds the host and WASI voting engines from `bindings/` on first use, so it needs the
+Rust toolchain and a C compiler, plus Firefox and a compatible geckodriver on PATH (or
+`GECKODRIVER`). The unit tests in `tests/voting/*.test.js` run with `npm test`.
+
+Those checks stop where the round needs the wallet's notes (`needs_bundle_setup`): the rest
+of the pipeline needs notes at a snapshot, a PIR fleet over the chain's nullifiers and a vote
+chain. Without them, `cargo test --release -p zcashjs-bindings-voting --test proofs` (in
+`bindings/`) proves a delegation (ZKP1) for a real note, appends its vote authority note to
+a vote commitment tree and proves a vote (ZKP2) from it, with the circuits the engine proves
+with, and checks both against their verifiers and pinned public inputs.
+
+### Live voting run (opt-in)
+
+`npm run test:voting:live` (after `npm run build`) runs the whole flow through the public
+API against a live stack: it imports a funded account, syncs it to an open round's snapshot,
+delegates its notes (ZKP1, with private PIR queries), votes the round's first proposal (ZKP2,
+the others skipped), casts on the vote chain and runs the round until at least one share is
+delivered to a helper. It runs on Node with the WASI voting engine and in the simulated React
+Native environment with the voting host library (built on first use, as `test:voting` does).
+Every test is skipped unless these are set:
+
+| Variable | Value |
+| --- | --- |
+| `ZCASHJS_VOTING_LIVE_CONFIG` | The static voting config URL, pinned with `?checksum=sha256:...`. Its dynamic config must authenticate an open round. |
+| `ZCASHJS_VOTING_LIVE_LIGHTWALLETD` | A lightwalletd endpoint for the round's network, such as `https://testnet.zec.rocks:443`. |
+| `ZCASHJS_VOTING_LIVE_MNEMONIC_FILE` | A file holding the funded wallet's mnemonic. It is read, never printed. |
+| `ZCASHJS_VOTING_LIVE_BIRTHDAY` | A height at or before the account's first funding. |
+
+Optional: `ZCASHJS_VOTING_LIVE_NETWORK` (`testnet` by default), `ZCASHJS_VOTING_LIVE_ROUND`
+(a round id; by default the first `ACTIVE` round the config authenticates),
+`ZCASHJS_VOTING_LIVE_PLATFORMS` (`node,react-native` by default) and
+`ZCASHJS_VOTING_LIVE_ACCOUNTS` (the account index each platform uses, in the same order;
+`0,1` by default). Each account must hold notes at the snapshot and must not have delegated
+in the round yet, because a note's weight is delegated once per round.
+`ZCASHJS_VOTING_LIVE_STATE_DIR` keeps the wallets and voting hotkeys between runs (a rerun
+then resumes the round with the same hotkey instead of syncing again); by default each run
+uses a temporary directory and removes it. `ZCASHJS_VOTING_LIVE_BUDGET_SECONDS` bounds the
+round passes (1800 by default). For a vote chain or PIR server behind a locally trusted
+certificate, pass it with `NODE_EXTRA_CA_CERTS`.
+
+The run asserts that the account was eligible, that its delegation fetched nullifier proofs
+from the PIR server, that a delegation and vote were cast (`delegate-and-cast-vote-batch` or
+the separate delegation and cast routes), that at least one share reached a helper, and that
+the round ended with nothing left to do but delayed share work. Delayed shares are released
+by one more pass with `nowSeconds` near the round's end.
+
 ## Optional browser and TLS tests
 
 The Node suite includes mocked browser-runner lifecycle checks and a VM bundle
@@ -116,7 +174,8 @@ PCZT_PROVING_PARAMETERS="$PWD/.cache/proving" node --test tests/wallet/proving.t
 ```
 
 Documentation checks remain available as `npm run docs:typecheck`,
-`npm run docs:check-recovery`, and `npm run docs:build`.
+`npm run docs:check-recovery`, `npm run docs:build` and `npm run docs:validate`. Run
+`docs:validate` after `docs:build`: it checks the existing `docs/.vitepress/dist`.
 
 Advanced wallet runtime runners accept explicitly supplied runtime packages and proving
 parameters through `WALLET_*` variables. Those optional runs are separate from the

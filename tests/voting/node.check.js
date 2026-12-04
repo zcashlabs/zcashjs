@@ -15,7 +15,7 @@ test('voting runs on Node in the voting engine with JavaScript serving its netwo
   const [{ files }] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'],
     { cwd: join(root, 'packages/voting'), encoding: 'utf8' }));
   const packed = new Set(files.map(file => file.path));
-  assert.ok(packed.has('engine/engine.wasm') && packed.has('engine/build.json'), 'the package ships its engine');
+  for (const file of ['engine/engine.wasm', 'engine/build.json', 'licenses/NATIVE.txt']) assert.ok(packed.has(file), `the package ships ${file}`);
   const output = execFileSync(process.execPath, ['node-scenario.mjs'], {
     cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 600000,
   });

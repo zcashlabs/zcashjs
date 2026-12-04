@@ -1,6 +1,6 @@
 # Query and stream lightwallet data
 
-`createLightClient` combines the network codecs with a lightwallet transport. `grpc` selects native gRPC on Node and gRPC-Web in browsers. The endpoint must serve the corresponding protocol.
+`createLightClient` combines the network codecs with a lightwallet transport. `grpc` selects native gRPC on Node and React Native, and gRPC-Web in browsers or whenever `transportOptions.fetch` is supplied. The endpoint must serve the corresponding protocol. Native gRPC on Node uses `@grpc/grpc-js`, an optional dependency that npm installs by default; if it is missing (for example after `npm install --omit=optional`), the Node gRPC transport fails with `RUNTIME_UNAVAILABLE`.
 
 ```ts
 import { createLightClient } from '@zcashlabs/zcash.js';

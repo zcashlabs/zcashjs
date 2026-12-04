@@ -47,9 +47,16 @@ contain fixed SDK guidance, not supplied URLs, credentials, or secret values.
 Branch on `code`; message wording is diagnostic text, not a stable API.
 
 Where one public code groups several causes, `detail` carries the runtime's own tag:
-for example `SCAN_FAILED` or `CHAIN_MISMATCH` under `PROTOCOL_MISMATCH`. It is a fixed
+for example `SCAN_FAILED` or `CHAIN_MISMATCH` under `PROTOCOL_MISMATCH`, or `SIGNAL_PROXY`
+under `INVALID_ARGUMENT` for an `AbortSignal` wrapped in a `Proxy` on Node. It is a fixed
 vocabulary, never server or file text. Use it for diagnostics and support, and keep
 branching on `code`.
+
+A gRPC-Web request that a native gRPC server answers (a standard lightwalletd such as
+`testnet.zec.rocks`) fails with `PROTOCOL_MISMATCH` and `detail: 'NATIVE_GRPC_ENDPOINT'`.
+Point that transport at a gRPC-Web endpoint or proxy instead; on React Native, omit
+`transportOptions.fetch` to use native gRPC. A native gRPC request that a gRPC-Web-only
+server answers fails with `detail: 'GRPC_WEB_ENDPOINT'`.
 
 `STORAGE_BUSY` is `retryable` with recovery `none`: another connection holds a lock for a
 moment, so retry the call; there is nothing to reopen. Building a transaction reports
@@ -62,11 +69,17 @@ failures. Some causes share a code: check the alternatives named in the message.
 
 Known wallet, PCZT and startup failures also provide fixed diagnostic guidance.
 A specific code does not guarantee the wallet remains open: follow `recovery`
-and inspect retained operation state. Node and gRPC-Web use `ABORTED`, `TIMEOUT`
+and inspect retained operation state. Node, gRPC-Web and React Native use `ABORTED`, `TIMEOUT`
 and `RESOURCE_LIMIT` for server cancellation, deadline and resource exhaustion.
 
 `STORAGE_QUOTA` identifies capacity failures recognized during storage acquisition;
 later native database writes may report `STORAGE_ERROR` instead.
+On React Native, opening a wallet in an existing directory that is a symlink, belongs to
+another user, or is open to group or other users (any of the mode bits `0o077`, such as a
+`0755` directory created by `NSFileManager` or `expo-file-system`) fails with
+`STORAGE_ERROR` and `detail: 'STORAGE_DIRECTORY_UNSAFE'`. Pass a path that does not exist
+yet so the SDK creates it with mode `0700`, or restrict the directory to its owner first
+(see [Platforms](platforms.md#storage-directories-file-protection-and-background-work)).
 Opening a damaged wallet file (truncated, overwritten, or not a database) fails
 closed with `STORAGE_ERROR`: the file is left unchanged, and the fix is to restore it
 from a backup or rebuild the wallet from its seed. `MIGRATION_REQUIRED` means only that

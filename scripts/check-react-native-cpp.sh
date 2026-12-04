@@ -3,21 +3,23 @@
 # headers: the JSI/TurboModule/bridging headers from the react-native package, the
 # codegen output for src/NativeZakura.ts, and the Folly/fmt/Boost/double-conversion
 # versions React Native pins. A syntax/type check; device builds link the real libraries.
+# RN_VERSION picks the React Native release (default: the example app's); each version
+# has its own cache, build/rn-cpp-check/RN_VERSION, which test-hermes.sh shares.
 set -euo pipefail
 RN_VERSION="${RN_VERSION:-0.79.2}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
-work="$root/build/rn-cpp-check"
+work="$root/build/rn-cpp-check/$RN_VERSION"
 mkdir -p "$work" && cd "$work"
 if [ ! -d rn ]; then
   npm pack "react-native@$RN_VERSION" --silent >/dev/null && mkdir rn && tar -xzf "react-native-$RN_VERSION.tgz" -C rn --strip-components=1
 fi
 versions="rn/gradle/libs.versions.toml"
 version() { sed -n "s/^$1=\"\(.*\)\"/\1/p" "$versions"; }
-[ -d folly ] || git clone -q --depth 1 --branch "v$(version folly)" https://github.com/facebook/folly.git folly
-[ -d fmt ] || git clone -q --depth 1 --branch "$(sed -n 's/.*:tag => "\(.*\)".*/\1/p' rn/third-party-podspecs/fmt.podspec)" https://github.com/fmtlib/fmt.git fmt
-[ -d boost-preprocessor ] || git clone -q --depth 1 --branch boost-1.84.0 https://github.com/boostorg/preprocessor.git boost-preprocessor
+[ -d folly ] || git -c advice.detachedHead=false clone -q --depth 1 --branch "v$(version folly)" https://github.com/facebook/folly.git folly
+[ -d fmt ] || git -c advice.detachedHead=false clone -q --depth 1 --branch "$(sed -n 's/.*:tag => "\(.*\)".*/\1/p' rn/third-party-podspecs/fmt.podspec)" https://github.com/fmtlib/fmt.git fmt
+[ -d boost-preprocessor ] || git -c advice.detachedHead=false clone -q --depth 1 --branch boost-1.84.0 https://github.com/boostorg/preprocessor.git boost-preprocessor
 if [ ! -d double-conversion ]; then
-  git clone -q --depth 1 --branch "v$(version doubleconversion)" https://github.com/google/double-conversion.git dc-src
+  git -c advice.detachedHead=false clone -q --depth 1 --branch "v$(version doubleconversion)" https://github.com/google/double-conversion.git dc-src
   mkdir -p double-conversion/double-conversion && cp dc-src/src/*.h double-conversion/double-conversion/
 fi
 if [ ! -f codegen/ZakuraNativeSpecJSI.h ]; then
@@ -43,5 +45,14 @@ flags=(-std=c++20 -fsyntax-only -Wall -Wextra -Werror=return-type
   -isystem codegen -I "$root/packages/react-native/include" -I "$root/packages/react-native/cpp")
 for source in "$root"/packages/react-native/cpp/*.cpp; do
   "${CXX:-g++}" "${flags[@]}" "$source"
-  echo "ok: ${source#"$root"/}"
+  echo "ok: ${source#"$root"/} (React Native $RN_VERSION)"
 done
+# iOS registers the module through codegenConfig.ios.modulesProvider and
+# ios/ZakuraModuleProvider (an RCTModuleProvider), both new in React Native 0.79: the
+# headers and codegen of this version must have them (the Objective-C++ itself compiles
+# only on macOS).
+grep -q '@protocol RCTModuleProvider' "$R/react/nativemodule/core/platform/ios/ReactCommon/RCTTurboModule.h" \
+  || { echo "React Native $RN_VERSION has no RCTModuleProvider; @zcashlabs/zcash.js-native needs 0.79 or newer" >&2; exit 1; }
+grep -rqs modulesProvider rn/scripts/codegen \
+  || { echo "React Native $RN_VERSION codegen ignores codegenConfig.ios.modulesProvider; @zcashlabs/zcash.js-native needs 0.79 or newer" >&2; exit 1; }
+echo "ok: iOS module provider (React Native $RN_VERSION)"

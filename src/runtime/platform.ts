@@ -30,7 +30,8 @@ export function nativeTransport(): NativeTransport {
   if (!transport || typeof transport.call !== 'function' || typeof transport.start !== 'function'
     || typeof transport.createRuntime !== 'function' || typeof transport.destroyRuntime !== 'function') {
     throw failure('RUNTIME_UNAVAILABLE', 'runtime', 'configure',
-      'The Zakura native module is not installed. Add @zcashlabs/zcash.js-native to the React Native app.');
+      'The Zakura native module is not installed for this platform. Add @zcashlabs/zcash.js-native (or, for '
+      + 'voting, @zcashlabs/zcash.js-native-voting), or its -android or -ios build, to the React Native app.');
   }
   return transport;
 }

@@ -12,6 +12,7 @@ npm run check
 npm run docs:typecheck
 npm run docs:check-recovery
 npm run docs:build
+npm run docs:validate   # after docs:build
 ```
 
 Run checks relevant to the change. [tests/README.md](https://github.com/zcashlabs/zcashjs/blob/main/tests/README.md) explains native fixtures, actual browser runners, and optional runtime/proving workloads. Keep experiments and logs in ignored scratch directories. Do not use real funds or live private wallet data as test fixtures.
@@ -29,7 +30,7 @@ CI runs by path:
 | --- | --- | --- |
 | `sdk.yml` | everything except `docs/**` | lint, build, Node tests; Node storage on macOS and Windows |
 | `bindings.yml` | `bindings/**` | xtask tests, codec generation, one Zakura version, cargo-deny (licenses, advisories, sources), core and native tests, C ABI, native/WebAssembly parity, owner lease on Linux, macOS and Windows |
-| `react-native.yml` | everything except `docs/**` | Hermes-like simulation and the real Hermes run; native builds and example apps only for changes that can reach a device (`bindings/` crates, xtask or lockfile, `packages/react-native`, `src/runtime`, the example app, React Native build scripts) |
+| `react-native.yml` | everything except `docs/**` | Hermes-like simulation and the real Hermes run; the C++ module compiled against React Native 0.79 (the minimum) and 0.88 headers; native builds and example apps only for changes that can reach a device (`bindings/` crates, xtask or lockfile, every `packages/react-native*` package, `src/runtime`, the example app, React Native build scripts) |
 | `reproducible.yml` | weekly and on demand | two clean builds produce byte-identical WebAssembly |
 | `docs.yml` | every pull request | guide typecheck, build and link validation |
 

@@ -12,7 +12,7 @@ self.onmessage = ({ data }) => {
       initialize(x);
       abi = bindAbi(x, data.memory);
       self.postMessage({ type: 'ready' });
-    } catch (error) { self.postMessage({ type: 'failed', message: String(error?.message ?? error) }); }
+    } catch (error) { self.postMessage({ type: 'failed', message: String(error?.message ?? error), code: error?.code }); }
   } else if (data.type === 'start') {
     abi.start(data.runtime, data.name, data.args).then(
       bytes => self.postMessage({ type: 'result', id: data.id, bytes }, [bytes.buffer]),

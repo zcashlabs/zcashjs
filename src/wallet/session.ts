@@ -19,13 +19,15 @@ export interface InitializedViews {
     passphrase?: Uint8Array
   ): unknown;
 
-  bindSigner?(token: number, accountId: string): 'ready' | 'recovery-required';
+  // Native owners answer asynchronously; WASM owners synchronously.
+  bindSigner?(token: number, accountId: string): MaybePromise<'ready' | 'recovery-required'>;
 
-  unbindSigner?(token: number, accountId: string): void;
+  unbindSigner?(token: number, accountId: string): MaybePromise<void>;
 
-  close(generation: number, instance: string): void;
+  close(generation: number, instance: string): MaybePromise<void>;
 
 }
+type MaybePromise<T> = T | Promise<T>;
 export interface NativeSignerDescription {
   readonly parameters: string;
   readonly genesis: string;
@@ -48,11 +50,11 @@ export interface NativeSignerAuthorization {
 }
 export interface InitializedSigners {
 
-  describe(token: number): NativeSignerDescription;
+  describe(token: number): MaybePromise<NativeSignerDescription>;
 
-  release(token: number): void;
+  release(token: number): MaybePromise<void>;
 
-  capabilities(token: number): NativeSignerCapabilities;
+  capabilities(token: number): MaybePromise<NativeSignerCapabilities>;
 
   authorize(
     token: number,
@@ -63,7 +65,7 @@ export interface InitializedSigners {
     branch: number,
     bytes: Uint8Array,
     maximum: number
-  ): Uint8Array;
+  ): MaybePromise<Uint8Array>;
 
 }
 export interface MnemonicAccountInput {
@@ -186,7 +188,9 @@ export class WalletSession {
               'Native signer binding unavailable.',
             );
           }
-          return Reflect.apply(method, this.owner, [input.token, input.accountId]) as ReturnType<NativeWalletCalls[C]>;
+          // Awaited, so a native rejection is recorded below.
+          const bound: unknown = await Reflect.apply(method, this.owner, [input.token, input.accountId]);
+          return bound as ReturnType<NativeWalletCalls[C]>;
         }
         if (operation === 'account_import_mnemonic_signer' || operation === 'account_create_mnemonic_signer'
           || operation === 'account_restore_mnemonic_signer') {

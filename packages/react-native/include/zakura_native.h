@@ -1,5 +1,10 @@
 /* zcashjs-bindings-native C ABI (version 1). See crates/native/src/wire.rs for the
- * argument/result encoding. Every ZbBuffer returned must be passed to zb_buffer_free. */
+ * argument/result encoding. Every ZbBuffer returned must be passed to zb_buffer_free.
+ *
+ * Pointer arguments: `name` and `args` must point to `name_len` and `args_len` readable
+ * bytes, and may be NULL only with a zero length. A NULL pointer with a nonzero length
+ * (or a length over PTRDIFF_MAX) is refused: the call completes with an INVALID_ARGUMENT
+ * error. A non-NULL pointer is not checked further, so it must be valid. */
 #ifndef ZAKURA_NATIVE_H
 #define ZAKURA_NATIVE_H
 #include <stddef.h>
@@ -10,12 +15,24 @@ extern "C" {
 typedef struct { uint8_t *ptr; size_t len; } ZbBuffer;
 uint32_t zb_abi_version(void);
 uint64_t zb_runtime_create(void);
+/* Queued calls still complete; the runtime then closes its wallets, releasing their
+ * directories, and its thread exits. */
 void zb_runtime_destroy(uint64_t runtime);
 uint64_t zb_call_start(uint64_t runtime, const uint8_t *name, size_t name_len, const uint8_t *args, size_t args_len);
 ZbBuffer zb_call_wait(uint64_t ticket);
 ZbBuffer zb_call_poll(uint64_t ticket);
 ZbBuffer zb_call(uint64_t runtime, const uint8_t *name, size_t name_len, const uint8_t *args, size_t args_len);
 void zb_buffer_free(ZbBuffer buffer);
+/* Receives a zb_call_start_cb result; the callee owns `result` and frees it. */
+typedef void (*ZbCompletion)(void *context, ZbBuffer result);
+/* Starts a call that completes through `done` instead of a ticket, so no thread waits
+ * for it. `done` runs exactly once per call with `context`, on whichever thread
+ * finishes it: a runtime's owner thread, a gRPC thread, or the calling thread before
+ * zb_call_start_cb returns. It also runs for a call queued before zb_runtime_destroy.
+ * `done` must return promptly and must not wait for another call. A NULL `done`
+ * starts nothing. */
+void zb_call_start_cb(uint64_t runtime, const uint8_t *name, size_t name_len, const uint8_t *args, size_t args_len,
+                      ZbCompletion done, void *context);
 #ifdef __cplusplus
 }
 #endif

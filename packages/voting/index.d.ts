@@ -2,8 +2,22 @@ import type { EngineTransport } from '@zcashlabs/zcash.js';
 import type { WalletClient } from '@zcashlabs/zcash.js';
 
 export interface VotingOptions {
-  /** Pinned static config source, e.g. `https://…/static-voting-config.json?checksum=sha256:<hex>`. */
+  /**
+   * Pinned static config source, e.g. `https://…/static-voting-config.json?checksum=sha256:<hex>`.
+   * It must carry `checksum=sha256:<64 lowercase hex>`, or createVoting rejects with
+   * `INVALID_ARGUMENT` naming `config`, unless `allowUnpinnedConfig` is `true`.
+   */
   config: string;
+  /**
+   * Accepts a `config` without a checksum. The static config is the trust root (it names the
+   * keys that sign each round), so an unpinned one trusts whatever the server serves.
+   * For development only. Default `false`.
+   */
+  allowUnpinnedConfig?: boolean;
+  /**
+   * The wallet's network: createVoting rejects with `NETWORK_MISMATCH` when the wallet is on
+   * another one (a custom wallet network is never `mainnet`).
+   */
   network: 'mainnet' | 'testnet' | 'regtest';
   /**
    * Voting database file. Defaults to `voting.db` in the wallet's directory, which
@@ -13,36 +27,208 @@ export interface VotingOptions {
   /** Scopes this wallet's voting state within the database. */
   walletId: string;
   fetch?: typeof fetch;
+  /**
+   * Cancels createVoting's own config fetches (`ABORTED`); later calls take their own signal.
+   * Each config, round or PIR request fails with `TRANSPORT_ERROR` after 30 s without a full response.
+   */
   signal?: AbortSignal;
   /** The engine the wallet runs on, on Node and browsers (`createEngine` from `@zcashlabs/zcash.js-voting/engine`). */
   engine?: Pick<EngineTransport, 'start'>;
+  /**
+   * How many of the round driver's network requests advance() performs at once, 1 to 256
+   * (default 16). The driver sends a vote's helper shares in parallel, each with its own deadline.
+   */
+  maxConcurrentRequests?: number;
 }
 
-export interface Proposal { id: number; title: string; options: readonly unknown[] }
+export interface ProposalOption { index: number; label: string; description?: string }
+export interface Proposal { id: number; title: string; options: readonly ProposalOption[] }
+/** The round's parameters from the vote chain, bound to the signed config (zcash_voting's VotingRoundParams). */
+export interface RoundParams {
+  /** The round id, 64 lowercase hex characters. */
+  vote_round_id: string;
+  /** The snapshot height: fetch the tree state there for `eligibility`, `setupBundles` and delegation. */
+  snapshot_height: number;
+  /** The election public key the config signed, as byte values. */
+  ea_pk: readonly number[];
+  /** The note commitment tree root at the snapshot, as byte values. */
+  nc_root: readonly number[];
+  /** The nullifier IMT root at the snapshot, as byte values. */
+  nullifier_imt_root: readonly number[];
+}
+/**
+ * A round's status on the vote chain (its SessionStatus): `PENDING` (4) while the key ceremony
+ * runs, `ACTIVE` (1) while voting is open, `TALLYING` (2) after `voteEndTime` (only share reveals),
+ * `FINALIZED` (3) once tallied, and `CEREMONY_FAILED` (5). Ballots are accepted only while open.
+ */
+export declare const RoundStatus: {
+  readonly ACTIVE: 1; readonly TALLYING: 2; readonly FINALIZED: 3; readonly PENDING: 4; readonly CEREMONY_FAILED: 5;
+};
+export type RoundStatus = (typeof RoundStatus)[keyof typeof RoundStatus];
 export interface Round {
-  roundParams: unknown;
+  roundParams: RoundParams;
   title: string;
   proposals: readonly Proposal[];
+  /** When voting ends, in Unix seconds. */
   voteEndTime: number;
   ceremonyPhaseStart: number;
-  status: number;
+  status: RoundStatus;
 }
 export interface Choice { proposalId: number; option: number | null }
 export interface Delegation { accountId: string; signerToken: number; treeState: Uint8Array; roundName?: string }
-export interface RoundReport { quiescence: { kind: string; [key: string]: unknown }; [key: string]: unknown }
+/**
+ * Why a round run stopped: what the app does next (zcash_voting's RoundQuiescenceKind).
+ * `round_closed`: voting has ended (status past `ACTIVE`, or `voteEndTime` reached), so the app
+ * cannot act; `quiescence.status` is the round's status, and `quiescence.unmet` what the driver
+ * would otherwise have asked for. A finalized or failed round is not driven at all.
+ */
+export type QuiescenceKind =
+  | 'round_closed' | 'no_work_left' | 'needs_bundle_setup' | 'persisted_chain_terminal' | 'needs_ballot'
+  | 'needs_delegation_signatures' | 'background_share_work_only' | 'cancelled' | 'chain_terminal'
+  | 'chain_recovery_stalled' | 'failures' | 'pass_budget_exhausted';
+export interface RoundReport { quiescence: { kind: QuiescenceKind; [key: string]: unknown }; [key: string]: unknown }
+/** A step of the round driver (zcash_voting's NextStepView). */
+export interface RoundStep {
+  kind: 'delegate' | 'advance_delegation' | 'advance_imported_delegation' | 'cast_vote' | 'advance_vote'
+    | 'advance_vote_batch' | 'submit_shares' | 'confirm_share';
+  bundle_index: number; proposal_id: number; choice: number; share_index: number;
+}
+/**
+ * What `advance()`'s `onProgress` receives (#295): the driver's own events (zcash_voting's
+ * RoundDriveEventView) while it runs, `events_dropped` when the app read too slowly to see them all
+ * (the engine keeps the latest 256), and `quiescence` once, last, with the run's outcome.
+ *
+ * Proofs show in `step_progress` events: `progress.kind` `delegation` with `delegation_progress`
+ * `proof_starting` … `proof_complete` (ZKP1, one per bundle), and `vote_commit` with
+ * `vote_commit_stage` `proof_starting`, `proof_progress` (`proof_progress` 0 to 1) and then
+ * `share_payloads_building` once the vote proof (ZKP2, one per bundle and proposal) is done.
+ */
+export type RoundEvent =
+  | { kind: 'plan_refreshed'; plan: Record<string, unknown>; tally: { completed_proposals: number; total_proposals: number; remaining_obligations: number } }
+  | { kind: 'step_selected' | 'step_finished' | 'awaiting_repoll' | 'step_failed'; step: RoundStep | null; [key: string]: unknown }
+  | { kind: 'step_progress'; step: RoundStep | null; progress: { kind: string; bundle_index?: number | null; proposal_id?: number | null;
+      delegation_progress?: string | null; vote_commit_stage?: string | null; proof_progress?: number | null; [key: string]: unknown } }
+  | { kind: 'bundle_skipped'; bundle_index: number; step: RoundStep | null }
+  | { kind: 'events_dropped'; count: number }
+  | { kind: 'quiescence'; quiescence: RoundReport['quiescence'] };
+/** One share-tracking pass (zcash_voting's ShareTrackingPassReportView). */
+export interface ShareTrackingPass {
+  /** Unconfirmed shares when the pass began; `null` when it failed before it could look. */
+  unconfirmed_at_entry: number | null;
+  confirmed: readonly { bundle_index: number; proposal_id: number; share_index: number }[];
+  resubmitted: readonly unknown[];
+  ambiguous: readonly unknown[];
+  /** Shares whose recovery material is missing: retrying cannot repair them. */
+  unrecoverable: readonly { bundle_index: number; proposal_id: number; share_index: number }[];
+  cancelled: boolean;
+  /** Seconds until the next pass should run; `null` when nothing is pending. */
+  next_delay_seconds: number | null;
+}
+/**
+ * The account at the round's snapshot. `generation` overrides the wallet's engine generation.
+ * `signal` cancels the wait for the round's metadata (`ABORTED`), before the engine call.
+ */
+export interface PipelineInput { accountId: string; treeState: Uint8Array; generation?: number; signal?: AbortSignal }
+/**
+ * `signal` cancels the wait for the round's metadata from the vote server: the call rejects with
+ * `ABORTED`. Calls sharing one fetch keep it until the last of them aborts.
+ */
+export interface CallOptions { signal?: AbortSignal }
+export interface Eligibility {
+  distinctNotes: number;
+  eligibleWeightZatoshi: number;
+  eligible: boolean;
+  /** Trailing bundles a persisted earlier layout leaves out of this round. */
+  skippedSuffixBundles: number;
+  skippedSuffixNotes: number;
+  skippedSuffixValueZatoshi: number;
+}
+/** The round's delegation bundles (zcash_voting's BundleLayout). */
+export interface BundleLayout {
+  bundle_count: number;
+  eligible_weight_zatoshi: number;
+  dropped_count: number;
+  privacy_trim_dropped_bundles: number;
+  privacy_trim_dropped_notes: number;
+  privacy_trim_dropped_value_zatoshi: number;
+  skipped_suffix_bundles: number;
+  skipped_suffix_notes: number;
+  skipped_suffix_value_zatoshi: number;
+}
 
+/**
+ * Every call that takes a `roundId` requires 64 lowercase hex characters (a `roundId` from
+ * `rounds()`), and rejects anything else with `INVALID_ARGUMENT` before any request.
+ */
 export interface Voting {
   rounds(): readonly { roundId: string; eaPk: string }[];
-  round(roundId: string): Promise<Round>;
+  /** Rounds the config lists but leaves out: entries that do not decode (`malformed`) or that no trusted key signed (`unauthenticated`). */
+  skippedRounds(): readonly { roundId: string; reason: 'malformed' | 'unauthenticated'; detail?: string }[];
+  /**
+   * Fetches the vote chain's metadata for one round, binds it to the signed config, registers the
+   * round in the voting database and returns it. Refetched on every call.
+   */
+  round(roundId: string, options?: CallOptions): Promise<Round>;
+  /**
+   * The rounds open for ballots (status `ACTIVE` and `voteEndTime` still ahead of `nowSeconds`,
+   * default now), from one request for the vote chain's round list. Each is bound to the signed
+   * config as `round()` binds it; rounds the config does not authenticate are left out. Nothing is
+   * written to the voting database. Tries the vote servers in order, like `round()`.
+   */
+  openRounds(options?: CallOptions & { nowSeconds?: number }): Promise<readonly { roundId: string; round: Round }[]>;
+  /**
+   * Fetches the dynamic config again (the first mirror that validates), so `rounds()`,
+   * `skippedRounds()` and `openRounds()` see rounds published since `createVoting()`.
+   * The static config stays the one `createVoting()` pinned. Rejects as `createVoting()` does.
+   */
+  refresh(options?: CallOptions): Promise<void>;
+  /**
+   * A new voting hotkey. The engine never stores it: store `secret` (like a mnemonic) per wallet and round
+   * before its first use, and load it on every later run. A hotkey made again for a round already started
+   * cannot vote with the weight delegated to the first.
+   */
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
-  ballot(roundId: string, choices: readonly Choice[]): Promise<void>;
-  /** Splits the account's eligible notes at the snapshot into the round's bundles; the driver then delegates them. */
-  setupBundles(roundId: string, input: { accountId: string; treeState: Uint8Array }): Promise<unknown>;
-  eligibility(roundId: string, input: { accountId: string; treeState: Uint8Array }): Promise<{
-    distinctNotes: number; eligibleWeightZatoshi: number; eligible: boolean;
-  }>;
-  signer(accountId: string, mnemonic: string, passphrase?: string): Promise<number>;
-  advance(roundId: string, input?: { hotkeySecret?: Uint8Array; delegation?: Delegation; nowSeconds?: number }): Promise<RoundReport>;
+  /**
+   * Rejects with `INVALID_ARGUMENT` for an empty `choices` (skip a proposal with `option: null`) or
+   * a round that no longer takes ballots (status past `ACTIVE`, or `voteEndTime` reached).
+   */
+  ballot(roundId: string, choices: readonly Choice[], options?: CallOptions): Promise<void>;
+  /**
+   * Splits the account's eligible notes at the snapshot into the round's bundles; the driver then delegates them.
+   * Rejects with `NOT_ELIGIBLE` for an account with no spendable notes there, or too few for the minimum weight.
+   */
+  setupBundles(roundId: string, input: PipelineInput): Promise<BundleLayout>;
+  /** An account `setupBundles` would refuse with `NOT_ELIGIBLE` resolves `{ eligible: false }` with zero counts. */
+  eligibility(roundId: string, input: PipelineInput): Promise<Eligibility>;
+  /**
+   * The signer token for `accountId`. `mnemonic` and `passphrase` are strings or UTF-8 bytes (as the
+   * SDK's `accounts.import` takes them); any other type rejects with `INVALID_ARGUMENT` naming it.
+   */
+  signer(accountId: string, mnemonic: string | Uint8Array, passphrase?: string | Uint8Array): Promise<number>;
+  /**
+   * Rejects with `ABORTED` when `signal` aborts (or `CLOSED` when close() is called),
+   * once the round driver has stopped. The driver stops at its next checkpoint: a proof
+   * already running completes first.
+   */
+  advance(roundId: string, input?: {
+    hotkeySecret?: Uint8Array; delegation?: Delegation; nowSeconds?: number; signal?: AbortSignal;
+    /** Called with each driver event as the run goes, then with its end (#295). A callback that throws does not stop the run. */
+    onProgress?: (event: RoundEvent) => void;
+    /** Vote proofs proved at once, 1 to 15 (default 1). Each takes about 220 MB at its peak. */
+    maxProofConcurrency?: number;
+  }): Promise<RoundReport>;
+  /**
+   * One pass over the round's helper shares that only background tracking finishes (what
+   * `background_share_work_only` lists): polls helpers for confirmation and resubmits what is
+   * overdue before vote end. Run the next pass after `next_delay_seconds`. Rejects like `advance()`.
+   */
+  trackShares(roundId: string, options?: { signal?: AbortSignal; nowSeconds?: number }): Promise<ShareTrackingPass>;
+  /**
+   * Stops any running advance(), waits for every call in flight to end, then closes the voting
+   * database. Calls waiting when close() runs, and later calls, reject with `CLOSED`.
+   * Every close() returns the first one's promise. Resolves also when the wallet or engine
+   * closed first (closing the wallet closes its voting database).
+   */
   close(): Promise<void>;
 }
 
@@ -64,13 +250,28 @@ export interface BallotProposal {
   description?: string;
   options: { index: number; label: string; description?: string }[];
 }
+/** The round description `svoted tx vote create-voting-session` consumes. */
+export interface RoundDescription {
+  readonly snapshot_height: number;
+  readonly snapshot_blockhash: string;
+  readonly proposals_hash: string;
+  readonly vote_end_time: number;
+  readonly nullifier_imt_root: string;
+  readonly nc_root: string;
+  readonly proposals: readonly BallotProposal[];
+}
 /** Building a round (#95): everything short of the coordinator-approved chain write. */
 export interface RoundBuilder {
   resolveAnchor(args: { pir: string; light: { getTreeState(args: { height: number; signal?: AbortSignal }): Promise<{ encoded: Uint8Array }> };
     network: 'mainnet' | 'testnet' | 'regtest'; signal?: AbortSignal }): Promise<RoundAnchor>;
-  describeRound(args: { anchor: RoundAnchor; proposals: BallotProposal[]; voteEndTime: number }): Promise<Record<string, unknown>>;
+  /** `voteEndTime` is in Unix seconds and in the future; milliseconds or a past time reject with `INVALID_ARGUMENT`. */
+  describeRound(args: { anchor: RoundAnchor; proposals: BallotProposal[]; voteEndTime: number }): Promise<RoundDescription>;
   proposeCommand(args: { descriptionPath: string; node: string; chainId: string; from: string }): string[];
-  attestRound(args: { roundId: string; eaPk: Uint8Array; layout: PirLayout; keyId: string; secret: Uint8Array }):
+  /**
+   * `eaPk`: the round's 32-byte election key, as bytes or as the base64 `rounds()` lists.
+   * `secret`: the 32-byte ed25519 signing key named `keyId` (1 to 128 characters) in the static config.
+   */
+  attestRound(args: { roundId: string; eaPk: Uint8Array | string; layout: PirLayout; keyId: string; secret: Uint8Array }):
     Promise<{ entry: { auth_version: number; ea_pk: string; signatures: { key_id: string; alg: string; sig: string }[] }; publicKey: string }>;
 }
-export function createRoundBuilder(options?: { engine?: unknown; fetch?: typeof fetch }): RoundBuilder;
+export function createRoundBuilder(options?: { engine?: Pick<EngineTransport, 'start'>; fetch?: typeof fetch }): RoundBuilder;

@@ -315,9 +315,10 @@ export function viewsForStorage(storage) {
     bindSigner: storage.bindSigner, unbindSigner: storage.unbindSigner,
     call(token,owner,operation,args={},seed,mnemonic,passphrase) {
       if(poisoned)throw Error('DOMAIN_INVALID');
-      let signal,input,ownedPczt,pcztOperationId,pcztMaximum,proof;
+      let signal,input,ownedPczt,pcztOperationId,pcztMaximum,proof,bound;
       try {
-        storage.binding(token,owner); // actual Rust generation + owned JS instance
+        bound=storage.binding(token,owner); // actual Rust generation + owned JS instance
+        if(bound&&typeof bound.then==='function')bound.catch(()=>{}); // Handled below, or moot after a throw.
         if(!operations.has(operation)&&!scans.has(operation))throw TypeError('INVALID_ARGUMENT');
         const descriptor=Object.getOwnPropertyDescriptor(args,'signal');
         if(descriptor&&!('value' in descriptor))throw TypeError('INVALID_ARGUMENT');
@@ -329,8 +330,7 @@ export function viewsForStorage(storage) {
         input=JSON.stringify(lowered);
         abort(signal,'none');
       } catch(error) {
-        if(scans.has(operation))throw Object.assign(error instanceof Error?error:Error('INVALID_ARGUMENT'),{commit:'none'});
-        throw error;
+        refused(error);
       }
       let result;
       let ownedSeed,ownedMnemonic,ownedPassphrase;
@@ -358,9 +358,19 @@ export function viewsForStorage(storage) {
         failed(error);
       }
       finally {ownedSeed?.fill(0);ownedMnemonic?.fill(0);ownedPassphrase?.fill(0);}
-      // Native owner threads answer asynchronously; WASM answers synchronously.
+      // Native owner threads answer asynchronously; WASM answers synchronously. The
+      // owner thread runs the binding check before the call, so its failure comes first.
+      if(bound&&typeof bound.then==='function'){
+        const call=Promise.resolve(result);
+        call.catch(()=>{});
+        return bound.then(()=>call.then(finish,failed),refused);
+      }
       if(result&&typeof result.then==='function')return result.then(finish,failed);
       return finish(result);
+      function refused(error) {
+        if(scans.has(operation))throw Object.assign(error instanceof Error?error:Error('INVALID_ARGUMENT'),{commit:'none'});
+        throw error;
+      }
       function failed(error) {
         // Infallible upstream entropy/clock paths can trap. Never reuse that owner.
         if(typeof error!=='string'){poisoned=true;throw Error('DOMAIN_INVALID');}
@@ -370,8 +380,10 @@ export function viewsForStorage(storage) {
       const value=lift(JSON.parse(result));
       if (operation==='account_import_mnemonic_signer'||operation==='account_create_mnemonic_signer'||operation==='account_restore_mnemonic_signer') {
         if(signal!==undefined&&aborted.call(signal)) {
-          storage.run(()=>binding.signer_release(value.signerToken));
-          throw Object.assign(Error('ABORTED'),{commit:operation==='account_restore_mnemonic_signer'?'none':'committed',account:value.account});
+          const released=storage.run(()=>binding.signer_release(value.signerToken));
+          const abandon=()=>{throw Object.assign(Error('ABORTED'),{commit:operation==='account_restore_mnemonic_signer'?'none':'committed',account:value.account});};
+          if(released&&typeof released.then==='function')return released.then(abandon);
+          abandon();
         }
       }
       abort(signal,writes.has(operation)?'committed':'none');
@@ -405,7 +417,7 @@ export function viewsForStorage(storage) {
     },
     close(token,owner) {
       if(poisoned)throw Error('DOMAIN_INVALID');
-      storage.close(token,owner);
+      return storage.close(token,owner);
     },
   });
 }

@@ -10,12 +10,26 @@ const fixtures = new URL('../../bindings/crates/voting/tests/fixtures/', import.
 const fixture = name => new Uint8Array(readFileSync(new URL(name, fixtures)));
 const SOURCE = 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f';
 const ROUND_ID = 'feb05137d34830ee7af826965b187bab1ee427f1db7af99df9bfade66331a72d';
+// The staging round has been tallied; served as still open (the chain's status and end time are not
+// signed), so the flow can record a ballot (#212).
+const openRound = () => {
+  const response = JSON.parse(new TextDecoder().decode(fixture('stage-round.json')));
+  Object.assign(response.round, { status: 1, vote_end_time: 4102444800 });
+  return new TextEncoder().encode(JSON.stringify(response));
+};
+// The vote chain's round list: the open round between a tallied copy and one the config never signed (#298).
+const roundList = () => {
+  const open = JSON.parse(new TextDecoder().decode(openRound())).round;
+  const unsigned = { ...open, vote_round_id: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=' };
+  return new TextEncoder().encode(JSON.stringify({ rounds: [{ ...open, status: 3 }, unsigned, open] }));
+};
 const requests = [];
 const fetchStub = async url => {
   requests.push(url);
   const body = url.endsWith('/static-voting-config.json') ? fixture('stage-static-voting-config.json')
     : url.endsWith('/dynamic-voting-config.json') ? fixture('stage-dynamic-voting-config.json')
-      : url.endsWith(`/shielded-vote/v1/round/${ROUND_ID}`) ? fixture('stage-round.json') : undefined;
+      : url.endsWith(`/shielded-vote/v1/round/${ROUND_ID}`) ? openRound()
+        : url.endsWith('/shielded-vote/v1/rounds') ? roundList() : undefined;
   return body ? new Response(body, { status: 200 }) : new Response('not found', { status: 404 });
 };
 
@@ -24,7 +38,7 @@ const { createVoting } = await import('../../packages/voting/index.js');
 const { createEngine } = await import('../../packages/voting/engine/node.js');
 const root = mkdtempSync(join(tmpdir(), 'zcash-node-voting-'));
 const outside = mkdtempSync(join(tmpdir(), 'zcash-node-voting-outside-'));
-const engine = createEngine({ root });
+const engine = await createEngine({ root });
 const results = {};
 try {
   const wallet = await sdk.createWalletClient('http://127.0.0.1:1', {
@@ -42,6 +56,9 @@ try {
       check(voting.rounds().some(r => r.roundId === ROUND_ID), 'signed round listed');
       const round = await voting.round(ROUND_ID);
       check(round.proposals.length > 0 && round.roundParams.vote_round_id === ROUND_ID, 'round metadata');
+      const open = await voting.openRounds();
+      check(open.length === 1 && open[0].roundId === ROUND_ID && open[0].round.proposals.length === round.proposals.length,
+        'openRounds() lists the open signed round');
       check((await voting.generateHotkey()).secret.length === 64, 'hotkey secret');
       await voting.ballot(ROUND_ID, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
       const before = requests.length;
@@ -67,7 +84,7 @@ try {
   } finally { await wallet.close(); }
   // A second engine is a second owner: its wallet opens in its own root (#103).
   const root2 = mkdtempSync(join(tmpdir(), 'zcash-node-voting-2-'));
-  const engine2 = createEngine({ root: root2 });
+  const engine2 = await createEngine({ root: root2 });
   try {
     const other = await sdk.createWalletClient('http://127.0.0.1:1', {
       network: 'testnet', runtime: { engine: engine2 }, storage: { kind: 'native-filesystem', path: '/second' },

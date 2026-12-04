@@ -8,8 +8,10 @@ import type {
 import { invalidArgument, failure, isZcashError } from './errors.js';
 
 import { ownBytes } from './clients/owned-plumbing.js';
-import { anySignal } from './abort.js';
+import { anySignal, refuseSignalProxy } from './abort.js';
 import { waitFor } from './abort.js';
+import { nativeTransport, platformName } from './runtime/platform.js';
+import type { PlatformName } from './runtime/platform.js';
 
 const transports = new WeakMap<GrpcTransport, Readonly<{ url: string; options: TransportOptions }>>();
 
@@ -72,12 +74,6 @@ export function grpcBinding(transport: GrpcTransport) {
   return binding;
 }
 
-const nodeProcess = (globalThis as {
-  process?: {
-    versions?: { node?: string };
-    getBuiltinModule?(name: string): { types: { isProxy(value: unknown): boolean } };
-  };
-}).process;
 const protocolRevision = 'lightwire:80575dbe59a9bf2e6b79e2391eb78679c453f1a0477292eb97ea3b58bb6c8b10:d8d0c8aaa5ceec7d5dcc188ef25b04011df2ec0254901620fce982fc13aeb32d';
 const aborted = () => failure('ABORTED', 'transport', 'none', 'Request aborted.');
 const limited = () => failure('RESOURCE_LIMIT', 'transport', 'configure', 'gRPC byte limit exceeded.');
@@ -90,6 +86,18 @@ function wait<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return waitFor(promise, signal, aborted); // the shared, listener-safe wait (#124)
 }
 
+/**
+ * The wire a gRPC descriptor uses. An explicitly supplied fetch selects gRPC-Web on every
+ * platform. Otherwise Node uses native gRPC, React Native the native library's HTTP/2
+ * gRPC when it carries one (#217), and browsers (or an older native library) gRPC-Web.
+ */
+export function grpcWire(platform: PlatformName, fetchSupplied: boolean,
+  nativeGrpc: () => boolean): 'node' | 'native' | 'grpc-web' {
+  if (fetchSupplied) return 'grpc-web';
+  if (platform === 'node') return 'node';
+  return platform === 'react-native' && nativeGrpc() ? 'native' : 'grpc-web';
+}
+
 /** Internal lazy platform bridge. Only unary reads are eligible for configured retries. */
 export function grpcAdapter(transport: GrpcTransport): CustomLightTransport {
   const { url, options } = grpcBinding(transport);
@@ -100,13 +108,27 @@ export function grpcAdapter(transport: GrpcTransport): CustomLightTransport {
       timeoutMs: options.timeoutMs,
       ...(options.headers === undefined ? {} : { headers: options.headers }),
     };
-    // An explicitly supplied fetch selects gRPC-Web on every platform.
-    if (nodeProcess?.versions?.node && options.fetch === undefined) {
+    const native = platformName === 'react-native' && options.fetch === undefined
+      ? await import('./clients/grpc-native.js')
+      : undefined;
+    const wire = grpcWire(platformName, options.fetch !== undefined, () => {
+      try {
+        return native!.nativeGrpcAvailable(nativeTransport());
+      } catch {
+        return false; // No native module: gRPC-Web over the platform fetch, as before.
+      }
+    });
+    if (wire === 'native') {
+      return native!.createGrpcNativeTransport(nativeTransport(), url, {
+        ...common,
+        limits: { ...limits, totalBytes: Math.min(options.maxResponseBytes, 64 * 1024 * 1024) },
+      });
+    }
+    if (wire === 'node') {
       // Keep the Node-only dependency out of browser bundles.
       const path = './clients/grpc-node.js';
-      const { createGrpcNodeTransport } = await import(/* @vite-ignore */ path) as typeof import(
-        './clients/grpc-node.js'
-      );
+      const { createGrpcNodeTransport } = await import(/* webpackIgnore: true */ /* @vite-ignore */ path) as
+        typeof import('./clients/grpc-node.js');
       return createGrpcNodeTransport(
         url,
         {
@@ -137,10 +159,9 @@ export function grpcAdapter(transport: GrpcTransport): CustomLightTransport {
     if (typeof input.method !== 'string') throw invalidArgument();
     const request = ownBytes(input.request as Uint8Array, invalidArgument, limited);
     let signal: AbortSignal;
+    if (input.signal !== undefined) refuseSignalProxy(input.signal);
     try {
       if (input.signal !== undefined) {
-        if (nodeProcess?.versions?.node
-          && nodeProcess.getBuiltinModule?.('node:util').types.isProxy(input.signal)) throw invalidArgument();
         signalAborted.call(input.signal);
       }
       signal = anySignal(input.signal === undefined ? [] : [input.signal as AbortSignal]);

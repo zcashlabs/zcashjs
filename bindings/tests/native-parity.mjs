@@ -137,7 +137,8 @@ const runtimes = {
   wasm: initializeWalletRuntime(readFileSync(join(sdk, 'bundle/bindings_bg.wasm'))),
   native: initializeNativeWalletRuntime(createRuntimeBindings(transport, runtimeId)),
 };
-const views = Object.fromEntries(Object.entries(runtimes).map(([name, rt]) => [name, viewsForStorage(rt.openMemory('zcash-js-network/1', params, genesis))]));
+// Native owner calls answer with a Promise; the WASM runtime answers synchronously.
+const views = Object.fromEntries(await Promise.all(Object.entries(runtimes).map(async ([name, rt]) => [name, viewsForStorage(await rt.openMemory('zcash-js-network/1', params, genesis))])));
 // Normalize identifiers and revisions, which are random per wallet.
 const scrub = value => JSON.parse(JSON.stringify(value, (key, v) => typeof v === 'bigint' ? `${v}n` : v)
   .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<uuid>')
@@ -160,7 +161,7 @@ await walletCompare('payment_list', 'payment_list', { afterSequence: '0', limit:
 await walletCompare('invalid op', 'nope', {});
 for (const [name, rt] of Object.entries(runtimes)) {
   const view = views[name];
-  view.close(view.generation, view.instance);
+  await view.close(view.generation, view.instance);
   void rt;
 }
 transport.destroyRuntime(runtimeId);

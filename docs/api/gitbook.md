@@ -8,6 +8,8 @@ GitHub Pages uses **GitHub Actions** as its publishing source. The **Documentati
 
 These checks build the documentation and typecheck its examples; SDK/native builds and tests are separate contributor checks.
 
+Run `docs:validate` after `docs:build`: it validates whatever is in `docs/.vitepress/dist`, so run against a stale build it reports on old output (for example `Excluded output: research/…`).
+
 To check the production build locally, run `npm run docs:build -- --base /zcashjs/`, `npm run docs:validate -- --base /zcashjs/`, then `npm run docs:preview -- --base /zcashjs/` and open `http://127.0.0.1:4173/zcashjs/`. An ordinary local build or dev server still uses `/`.
 
 ## Edit and check

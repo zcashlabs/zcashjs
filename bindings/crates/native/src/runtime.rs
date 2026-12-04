@@ -6,27 +6,54 @@
 //! DOMAIN_INVALID), matching a trapped WASM instance.
 //!
 //! Every call returns a ticket. `wait` blocks until its result; `poll` does not.
+//! A call started with a completion (`start_with`) has no ticket to wait on: its
+//! completion runs exactly once with the result, on the thread that finishes it.
+//! Runtime 0 runs stateless functions on the calling thread, except network calls
+//! (the gRPC thread) and file and proving-parameter calls ([`OFF_THREAD`], one shared
+//! worker thread), so the caller (the JavaScript thread on React Native) never waits
+//! on the network or on disk (#281).
 use crate::wire::{self, Args, Value};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// Receives the result of a call started with `start_with` (#284).
+pub type Completion = Box<dyn FnOnce(Vec<u8>) + Send>;
 
 pub struct Ticket {
     result: Mutex<Option<Vec<u8>>>,
     ready: Condvar,
+    /// A completion call: `finish` hands the result to it instead of storing it.
+    done: Mutex<Option<Completion>>,
 }
 impl Ticket {
-    fn new() -> Arc<Self> {
+    fn new(done: Option<Completion>) -> Arc<Self> {
         Arc::new(Self {
             result: Mutex::new(None),
             ready: Condvar::new(),
+            done: Mutex::new(done),
         })
     }
     fn finish(&self, bytes: Vec<u8>) {
+        let done = self.done.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(done) = done {
+            COMPLETIONS.fetch_sub(1, Ordering::AcqRel);
+            done(bytes);
+            return;
+        }
         *self.result.lock().unwrap_or_else(|p| p.into_inner()) = Some(bytes);
         self.ready.notify_all();
+    }
+}
+impl Drop for Ticket {
+    // A completion call whose work was dropped unfinished still completes, once.
+    fn drop(&mut self) {
+        if self.done.get_mut().is_ok_and(|done| done.is_some()) {
+            self.finish(wire::fatal("RUNTIME_PANIC"));
+        }
     }
 }
 
@@ -43,6 +70,11 @@ struct Runtime {
 static RUNTIMES: Mutex<Option<HashMap<u64, Arc<Runtime>>>> = Mutex::new(None);
 static TICKETS: Mutex<Option<HashMap<u64, Arc<Ticket>>>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
+/// Completion calls not finished yet; they count against MAX_TICKETS with the tickets.
+static COMPLETIONS: AtomicUsize = AtomicUsize::new(0);
+/// Destroyed runtimes whose owner thread is still finishing its queued calls (#279).
+static DRAINING: Mutex<usize> = Mutex::new(0);
+static DRAINED: Condvar = Condvar::new();
 const MAX_RUNTIMES: usize = 64;
 const MAX_TICKETS: usize = 4096;
 /// The ticket of a call refused because the ticket table is full: it never ran, and
@@ -56,8 +88,84 @@ fn panic_message(_payload: &(dyn std::any::Any + Send)) -> String {
     "RUNTIME_PANIC".into()
 }
 
+/// Stateless calls that read or write files: `proving_load` reads and hashes about
+/// 50 MB, `file_sha256` a whole parameter file. `start` runs them in order on one
+/// worker thread, shared by every caller, instead of on the calling thread.
+const OFF_THREAD: &[&str] = &[
+    "proving_load",
+    "file_sha256",
+    "file_append",
+    "file_size",
+    "file_remove",
+    "file_commit",
+];
+struct FileJob {
+    name: String,
+    args: Args,
+    finish: Box<dyn FnOnce(Vec<u8>) + Send>,
+}
+static FILES: Mutex<Option<Sender<FileJob>>> = Mutex::new(None);
+
+/// Queue `job` on the file worker, starting it on first use. Returns the job if
+/// the worker is unavailable, for the caller to run it in place.
+fn offload(job: FileJob) -> Result<(), FileJob> {
+    let mut files = FILES.lock().unwrap_or_else(|p| p.into_inner());
+    if files.is_none() {
+        let (tx, rx) = channel::<FileJob>();
+        let spawned = std::thread::Builder::new()
+            .name("zakura-files".into())
+            .spawn(move || {
+                for FileJob { name, args, finish } in rx {
+                    let result = run_stateless(&name, &args);
+                    drop(args);
+                    finish(result);
+                }
+            });
+        if spawned.is_err() {
+            return Err(job);
+        }
+        *files = Some(tx);
+    }
+    let Some(tx) = files.as_ref() else {
+        return Err(job);
+    };
+    match tx.send(job) {
+        Ok(()) => Ok(()),
+        // The worker is gone: forget it (the next call starts another) and run in place.
+        Err(std::sync::mpsc::SendError(job)) => {
+            *files = None;
+            Err(job)
+        }
+    }
+}
+
+/// Finishes its ticket once: with a result, or with RUNTIME_PANIC when dropped unfinished
+/// (a panic in the gRPC task holding it), so a waiter never blocks forever (#285).
+struct Finish(Option<Arc<Ticket>>);
+impl Finish {
+    fn call(mut self, bytes: Vec<u8>) {
+        if let Some(ticket) = self.0.take() {
+            ticket.finish(bytes);
+        }
+    }
+}
+impl Drop for Finish {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.0.take() {
+            ticket.finish(wire::fatal("RUNTIME_PANIC"));
+        }
+    }
+}
+
 /// Run a stateless function on the calling thread.
 pub fn run_stateless(name: &str, args: &Args) -> Vec<u8> {
+    // A panic must fail this call, never unwind into the C caller (#285).
+    #[cfg(all(feature = "grpc", not(target_family = "wasm")))]
+    match catch_unwind(AssertUnwindSafe(|| crate::grpc::stateless(name, args))) {
+        Ok(Some(result)) => return result,
+        Ok(None) => {}
+        Err(payload) => return wire::fatal(panic_message(&*payload)),
+    }
     #[cfg(feature = "voting")]
     if let Ok(Some(outcome)) =
         catch_unwind(AssertUnwindSafe(|| crate::voting::stateless(name, args)))
@@ -110,7 +218,13 @@ pub fn create() -> Result<u64, &'static str> {
                     }
                 });
             }
-            // Channel closed: thread-local wallet domains drop here and close their databases.
+            // Channel closed (destroyed): close the wallets now, releasing their
+            // directories before anyone waiting in `await_drained` retries them.
+            #[cfg(feature = "wallet")]
+            let _ = catch_unwind(crate::storage::close_all);
+            let mut draining = DRAINING.lock().unwrap_or_else(|p| p.into_inner());
+            *draining -= 1;
+            DRAINED.notify_all();
         })
         .map_err(|_| "RUNTIME_UNAVAILABLE")?;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -142,13 +256,15 @@ fn owned(name: &str, args: &mut Args) -> Vec<u8> {
     run_stateless(name, args)
 }
 
-/// Stop accepting calls; queued calls complete, then the owner thread exits.
+/// Stop accepting calls; queued calls complete, then the owner thread closes its
+/// wallets and exits.
 pub fn destroy(id: u64) {
     let runtime = RUNTIMES
         .lock()
         .ok()
         .and_then(|mut r| r.as_mut().and_then(|r| r.remove(&id)));
     if let Some(runtime) = runtime {
+        *DRAINING.lock().unwrap_or_else(|p| p.into_inner()) += 1;
         runtime
             .jobs
             .lock()
@@ -157,20 +273,87 @@ pub fn destroy(id: u64) {
     }
 }
 
-/// Start a call. Runtime 0 runs stateless functions immediately on this thread.
+/// Waits up to `timeout` for destroyed runtimes to finish closing their wallets.
+/// False at once if none is closing, so a directory busy for another reason is not
+/// waited on (a JS reload destroys the old runtimes just before reopening, #279).
+pub fn await_drained(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    let mut draining = DRAINING.lock().unwrap_or_else(|p| p.into_inner());
+    if *draining == 0 {
+        return false;
+    }
+    while *draining > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        draining = DRAINED
+            .wait_timeout(draining, left)
+            .unwrap_or_else(|p| p.into_inner())
+            .0;
+    }
+    true
+}
+
+/// Start a call. Runtime 0 runs stateless functions immediately on this thread,
+/// except network calls and [`OFF_THREAD`] file calls, which finish on their own threads.
 pub fn start(runtime: u64, name: String, args: Args) -> u64 {
+    start_with(runtime, name, args, None)
+}
+
+/// Start a call, as `start`. With `done`, the call has no ticket (0 is returned) and
+/// `done` runs exactly once with the result: on the thread that finishes the call,
+/// which may be this one before `start_with` returns.
+pub fn start_with(runtime: u64, name: String, args: Args, done: Option<Completion>) -> u64 {
     // Admission comes first, so a refused call never runs with its result dropped.
-    if TICKETS
+    let tickets = TICKETS
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
-        .is_some_and(|t| t.len() >= MAX_TICKETS)
-    {
-        return FULL;
+        .map_or(0, HashMap::len);
+    if tickets + COMPLETIONS.load(Ordering::Acquire) >= MAX_TICKETS {
+        return match done {
+            Some(done) => {
+                done(wire::error("RESOURCE_LIMIT"));
+                0
+            }
+            None => FULL,
+        };
     }
-    let ticket = Ticket::new();
+    let completion = done.is_some();
+    if completion {
+        COMPLETIONS.fetch_add(1, Ordering::AcqRel);
+    }
+    let ticket = Ticket::new(done);
     if runtime == 0 {
-        ticket.finish(run_stateless(&name, &args));
+        // Network calls finish their ticket from the gRPC thread; the caller never blocks.
+        // A panic there (or here) drops `finish`, which then fails the ticket (#285).
+        let finish = Finish(Some(ticket.clone()));
+        #[cfg(all(feature = "grpc", not(target_family = "wasm")))]
+        let finish = match catch_unwind(AssertUnwindSafe(|| {
+            crate::grpc::deferred(&name, &args, move |bytes| finish.call(bytes))
+        })) {
+            Ok(Err(finish)) => Some(finish),
+            Ok(Ok(())) | Err(_) => None,
+        };
+        #[cfg(not(all(feature = "grpc", not(target_family = "wasm"))))]
+        let finish = Some(move |bytes: Vec<u8>| finish.call(bytes));
+        if let Some(finish) = finish {
+            let job = FileJob {
+                name,
+                args,
+                finish: Box::new(finish),
+            };
+            let local = if OFF_THREAD.contains(&job.name.as_str()) {
+                offload(job).err()
+            } else {
+                Some(job)
+            };
+            // A job the worker never ran drops its `Finish`, which fails the ticket.
+            if let Some(FileJob { name, args, finish }) = local {
+                finish(run_stateless(&name, &args));
+            }
+        }
     } else {
         let target = RUNTIMES
             .lock()
@@ -190,6 +373,9 @@ pub fn start(runtime: u64, name: String, args: Args) -> u64 {
         if sent != Some(true) {
             ticket.finish(wire::fatal("CLOSED"));
         }
+    }
+    if completion {
+        return 0;
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let mut tickets = TICKETS.lock().unwrap_or_else(|p| p.into_inner());
@@ -245,5 +431,32 @@ pub fn poll(id: u64) -> Vec<u8> {
             bytes
         }
         None => vec![wire::PENDING],
+    }
+}
+
+#[cfg(all(test, feature = "grpc", not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+
+    fn stateless(name: &str) -> Vec<u8> {
+        wait(start(0, name.into(), Args(Vec::new())))
+    }
+
+    /// A panic in a stateless gRPC entry, in `deferred` or in its gRPC task fails that
+    /// call with RUNTIME_PANIC; nothing unwinds into the caller or leaves it waiting (#285).
+    #[test]
+    fn a_panicking_call_fails_and_the_runtime_stays_usable() {
+        for name in ["__test_panic", "__test_panic_now", "__test_panic_task"] {
+            assert_eq!(stateless(name), wire::fatal("RUNTIME_PANIC"), "{name}");
+        }
+        assert_eq!(stateless("identity")[0], wire::OK);
+        // The gRPC thread outlived its task's panic: a later task runs and completes.
+        assert_eq!(stateless("__test_panic_task"), wire::fatal("RUNTIME_PANIC"));
+        // Calls that do not panic still finish exactly once, with their own result.
+        let next = Args(vec![Value::U32(u32::MAX)]);
+        assert_eq!(
+            wait(start(0, "grpc_next".into(), next)),
+            wire::error("CLOSED")
+        );
     }
 }

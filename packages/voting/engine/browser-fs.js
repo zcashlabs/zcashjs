@@ -234,6 +234,6 @@ self.onmessage = async ({ data }) => {
       root = await navigator.storage.getDirectory();
       root = await directory(parts(data.directory), true);
       self.postMessage({ type: 'ready' });
-    } catch (error) { self.postMessage({ type: 'failed', message: String(error?.message ?? error) }); }
+    } catch (error) { self.postMessage({ type: 'failed', message: String(error?.message ?? error), code: 'STORAGE_ERROR' }); }
   } else if (data.type === 'connect') serve(data.port, data.cell);
 };

@@ -55,6 +55,30 @@ export async function createNewAccount(wallet, confirmBackup) {
 }
 ```
 
+On React Native, Hermes has no `crypto.getRandomValues`, so `generateMnemonic` throws
+`crypto.getRandomValues must be defined`. Draw the 32 bytes of entropy from a native
+random source instead. With Expo, use `expo-crypto`:
+
+```js
+import * as Crypto from 'expo-crypto';
+import { entropyToMnemonic } from '@scure/bip39';
+import { wordlist } from '@scure/bip39/wordlists/english.js';
+
+const phrase = entropyToMnemonic(Crypto.getRandomBytes(32), wordlist); // 24 English words
+```
+
+In a bare React Native app, install `react-native-get-random-values` and import it once,
+first, in the app's entry file (`import 'react-native-get-random-values';`). It installs
+`crypto.getRandomValues`, and `generateMnemonic` then works as above.
+
+Hermes provides `TextEncoder` at run time, but `@react-native/typescript-config` leaves
+it out of the global types, so `new TextEncoder()` fails `tsc` in a bare React Native
+project. Declare it in a global declaration file, for example `text-encoder.d.ts`:
+
+```ts
+declare class TextEncoder { encode(input?: string): Uint8Array }
+```
+
 `confirmBackup` is an application callback returning a boolean after the user's
 backup decision. Never log the phrase or put it in analytics. The SDK takes UTF-8
 phrase bytes, not the output of `mnemonicToSeed`. Clearing the byte array does not

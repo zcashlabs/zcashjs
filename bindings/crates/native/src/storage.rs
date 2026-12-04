@@ -2,7 +2,8 @@
 //! `owner.lock`, the same layout as the Node filesystem host.
 //!
 //! - Ownership: an exclusive non-blocking `flock` on `owner.lock`, held while open.
-//!   A second open from any process or runtime fails with STORAGE_BUSY.
+//!   A second open from any process or runtime fails with STORAGE_BUSY, unless the
+//!   holder is a destroyed runtime still closing (see `lock`).
 //! - Encryption (optional 32-byte key): the `zakura-enc` SQLite VFS, byte-compatible
 //!   with zcash.js `encrypted-storage.ts`, so encrypted wallets move between Node and
 //!   mobile. Wrong keys and plaintext/encrypted mismatches fail before SQLite reads.
@@ -12,6 +13,9 @@ use std::path::{Path, PathBuf};
 use zcashjs_bindings_core::{api, host::Host};
 
 pub const KEY_MISMATCH: &str = "STORAGE_KEY_MISMATCH";
+/// An existing storage directory that is a symlink, another user's, or open to group or
+/// world access (a STORAGE_ERROR detail).
+pub const DIRECTORY_UNSAFE: &str = "STORAGE_DIRECTORY_UNSAFE";
 
 struct NativeHost;
 impl Host for NativeHost {
@@ -80,13 +84,16 @@ fn prepare_directory(directory: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(io_code(&e).into()),
     }
-    // Refuse symlinks, other owners and group/world access, like the Node host.
+    // Refuse symlinks, other owners and group/world access, like the Node host: the
+    // wallet database is plaintext unless a key is given. A directory the app created
+    // itself (0755 from NSFileManager or expo-file-system) is refused too, with its own
+    // tag, reported as STORAGE_ERROR with that detail (#285).
     let meta = std::fs::symlink_metadata(directory).map_err(|e| io_code(&e))?;
     if !meta.is_dir()
         || meta.uid() != unsafe { libc::geteuid() }
         || meta.permissions().mode() & 0o077 != 0
     {
-        return Err("STORAGE_ERROR".into());
+        return Err(DIRECTORY_UNSAFE.into());
     }
     Ok(())
 }
@@ -103,11 +110,19 @@ fn lock(directory: &Path) -> Result<std::fs::File, String> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(directory.join("owner.lock"))
         .map_err(|e| io_code(&e))?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    let take = || unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+    // The holder may be a runtime destroyed by a JS reload that is still finishing its
+    // last call (a sync batch or a proof): it releases the directory when it exits, so
+    // the reloaded app reopens instead of failing (#279).
+    if !take() && !(crate::runtime::await_drained(DRAIN_WAIT) && take()) {
         return Err("STORAGE_BUSY".into());
     }
     Ok(file)
 }
+
+/// The longest an open waits for destroyed runtimes to release their directories.
+#[cfg(unix)]
+const DRAIN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 // WASI (browsers and Node through the engine's WASI host) has no permission bits,
 // owners or flock. The host's file layer is the sandbox: it serves only the
@@ -270,6 +285,15 @@ pub fn close(generation: u32) -> Result<(), String> {
     // directory can be reopened after the runtime is destroyed.
     LEASES.with(|l| l.borrow_mut().remove(&generation));
     result
+}
+
+/// Close every wallet this owner thread opened from disk: a destroyed runtime's last
+/// step, so its directories are released before its thread exits (#279).
+pub fn close_all() {
+    let generations: Vec<u32> = LEASES.with(|l| l.borrow().keys().copied().collect());
+    for generation in generations {
+        let _ = close(generation);
+    }
 }
 
 /// The directory of wallet `generation`, opened from disk on this owner thread.

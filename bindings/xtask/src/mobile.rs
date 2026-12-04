@@ -8,10 +8,15 @@
 //!
 //! Every library is stamped with the source revision and the dependency-graph digest
 //! (reported by `identity()`), and `native-build.json` records artifact hashes,
-//! toolchains and targets.
+//! toolchains and targets. `symbols/` keeps the unstripped Android libraries (with their
+//! GNU build-ids) and the iOS device library with its line tables, for symbolicating
+//! native crashes; the packages never ship them.
 use crate::support::*;
 use serde_json::{json, Value};
-use std::{env, fs, path::Path};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 const ANDROID_API: u32 = 24;
 const ANDROID: &[(&str, &str, &str)] = &[
@@ -74,11 +79,16 @@ pub fn build(
     targets: &[String],
     variant: Variant,
 ) -> Result<()> {
-    let output = absolute(output)?;
+    let final_output = absolute(output)?;
     let cache = absolute(cache)?;
-    if output.try_exists()? {
-        return Err(format!("output already exists: {}", output.display()).into());
+    if final_output.try_exists()? || final_output.is_symlink() {
+        return Err(format!(
+            "output already exists: {}; choose a new --output directory",
+            final_output.display()
+        )
+        .into());
     }
+    let ndk = prerequisites(targets)?;
     let Source { revision, commit } = source(root)?;
     let toolchain: toml::Value = fs::read_to_string(root.join("rust-toolchain.toml"))?.parse()?;
     let channel = toolchain["toolchain"]["channel"]
@@ -110,15 +120,38 @@ pub fn build(
     lines.dedup();
     let graph_sha = digest(lines.join("\n").as_bytes());
     run.set("ZAKURA_NATIVE_GRAPH_SHA256", &graph_sha);
-    fs::create_dir_all(&output)?;
+    // Build next to the output and rename it into place only on success, so a failed
+    // run leaves nothing behind to block the retry (#163).
+    let parent = final_output
+        .parent()
+        .ok_or("output has no parent directory")?;
+    fs::create_dir_all(parent)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".build-mobile-");
+    #[cfg(unix)] // The umask's usual directory mode, not tempfile's private 0700.
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o777));
+    let temp = builder.tempdir_in(parent)?;
+    let output = temp.path();
     let mut artifacts = json!({});
+    // Symbol files: the unstripped libraries, for symbolicating native crashes. They are
+    // never packed into the npm packages (#291).
+    let mut symbols = json!({});
     fn record(artifacts: &mut Value, name: String, path: &Path) -> Result<()> {
         artifacts[name] = sha(path)?.into();
         Ok(())
     }
-    let cargo = |run: &Runner, target: Option<&str>, kind: &[&str]| -> Result<()> {
+    // The mobile libraries are built with `cargo rustc --crate-type`, one crate type at a
+    // time: the crate also declares `rlib` (for its tests and the bridge binary), and Cargo
+    // silently skips the profile's LTO for a library with `rlib` among its crate types, which
+    // also leaves LLVM bitcode in every object of the static library (#290). The host
+    // build, for tests only, keeps `cargo build` of the library and the bridge binary.
+    let cargo = |run: &Runner, target: Option<&str>, crate_type: Option<&str>| -> Result<()> {
         let mut args = vec![
-            "build",
+            if crate_type.is_some() {
+                "rustc"
+            } else {
+                "build"
+            },
             "--locked",
             "--profile",
             "mobile",
@@ -126,7 +159,10 @@ pub fn build(
             "zcashjs-bindings-native",
         ];
         args.extend_from_slice(variant.features());
-        args.extend_from_slice(kind);
+        match crate_type {
+            Some(crate_type) => args.extend(["--lib", "--crate-type", crate_type]),
+            None => args.extend(["--lib", "--bin", "zcashjs-native-bridge"]),
+        }
         if let Some(target) = target {
             args.extend(["--target", target]);
         }
@@ -142,7 +178,7 @@ pub fn build(
     for target in targets {
         match target.as_str() {
             "host" => {
-                cargo(&run, None, &["--lib", "--bin", "zcashjs-native-bridge"])?;
+                cargo(&run, None, None)?;
                 let dir = output.join("host");
                 fs::create_dir_all(&dir)?;
                 let library = format!(
@@ -156,27 +192,7 @@ pub fn build(
                 }
             }
             "android" => {
-                let ndk = ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"]
-                    .iter()
-                    .filter_map(env::var_os)
-                    .find(|value| !value.is_empty())
-                    .ok_or("android builds need ANDROID_NDK_HOME (Android NDK r26 or newer)")?;
-                if !Path::new(&ndk).is_dir() {
-                    return Err(format!(
-                        "ANDROID_NDK_HOME is not a directory: {}",
-                        Path::new(&ndk).display()
-                    )
-                    .into());
-                }
-                let host = match (env::consts::OS, env::consts::ARCH) {
-                    ("linux", "x86_64") => "linux-x86_64",
-                    ("macos", _) => "darwin-x86_64", // The NDK ships universal macOS binaries here.
-                    other => return Err(format!("unsupported NDK host: {other:?}").into()),
-                };
-                let bin = Path::new(&ndk)
-                    .join("toolchains/llvm/prebuilt")
-                    .join(host)
-                    .join("bin");
+                let bin = ndk.as_deref().expect("checked by prerequisites()");
                 for (triple, abi, clang) in ANDROID {
                     run.run(
                         root,
@@ -198,41 +214,85 @@ pub fn build(
                         &cc,
                     );
                     // 16 KB page alignment is required for new Android apps (API 35+ devices).
+                    // A GNU build-id lets Play Console, Crashlytics and Sentry match a crash
+                    // to the library's symbols (#291).
                     android.set(
                         &format!("CARGO_TARGET_{}_RUSTFLAGS", env_triple.to_uppercase()),
-                        "-C link-arg=-Wl,-z,max-page-size=16384",
+                        "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--build-id=sha1",
                     );
-                    cargo(&android, Some(triple), &["--lib"])?;
-                    let dir = output.join("android/jniLibs").join(abi);
-                    fs::create_dir_all(&dir)?;
-                    fs::copy(
-                        built(Some(triple), "libzcashjs_bindings_native.so"),
-                        dir.join("libzcashjs_bindings_native.so"),
+                    cargo(&android, Some(triple), Some("cdylib"))?;
+                    // The library as built, with its symbol table and line tables, goes to
+                    // symbols/; jniLibs gets a copy without the debug sections (#291).
+                    let name = "libzcashjs_bindings_native.so";
+                    let unstripped = format!("symbols/android/{abi}/{name}");
+                    fs::create_dir_all(output.join(&unstripped).parent().unwrap())?;
+                    fs::copy(built(Some(triple), name), output.join(&unstripped))?;
+                    let shipped = format!("android/jniLibs/{abi}/{name}");
+                    fs::create_dir_all(output.join(&shipped).parent().unwrap())?;
+                    run.run(
+                        root,
+                        text(&bin.join("llvm-strip")),
+                        &[
+                            "--strip-debug",
+                            "-o",
+                            text(&output.join(&shipped)),
+                            text(&output.join(&unstripped)),
+                        ],
                     )?;
-                    record(
-                        &mut artifacts,
-                        format!("android/jniLibs/{abi}/libzcashjs_bindings_native.so"),
-                        &dir.join("libzcashjs_bindings_native.so"),
-                    )?;
+                    let build_id = elf_build_id(&fs::read(output.join(&unstripped))?)
+                        .ok_or_else(|| format!("{unstripped} has no GNU build-id"))?;
+                    if elf_build_id(&fs::read(output.join(&shipped))?).as_ref() != Some(&build_id) {
+                        return Err(format!("{shipped} lost the build-id of {unstripped}").into());
+                    }
+                    record(&mut artifacts, shipped.clone(), &output.join(&shipped))?;
+                    symbols[&unstripped] = json!({
+                        "sha256": sha(&output.join(&unstripped))?,
+                        "buildId": build_id,
+                    });
                 }
             }
             "ios" => {
-                if env::consts::OS != "macos" {
-                    return Err("ios builds need a macOS host with Xcode".into());
-                }
                 let mut libraries = Vec::new();
+                // llvm-objcopy for prelink_apple.
+                run.run(
+                    root,
+                    "rustup",
+                    &["component", "add", "llvm-tools", "--toolchain", channel],
+                )?;
                 for triple in std::iter::once(IOS_DEVICE).chain(IOS_SIMULATOR.iter().copied()) {
                     run.run(
                         root,
                         "rustup",
                         &["target", "add", triple, "--toolchain", channel],
                     )?;
-                    cargo(&run, Some(triple), &["--lib"])?;
-                    libraries.push((triple, built(Some(triple), "libzcashjs_bindings_native.a")));
+                    cargo(&run, Some(triple), Some("staticlib"))?;
                 }
-                // One fat simulator library (arm64 + x86_64), then the XCFramework.
+                // Each target's library as one object that exports only the C ABI (#282).
                 let staging = output.join("ios-staging");
                 fs::create_dir_all(staging.join("simulator"))?;
+                for triple in std::iter::once(IOS_DEVICE).chain(IOS_SIMULATOR.iter().copied()) {
+                    let library = staging.join(triple).join("libzcashjs_bindings_native.a");
+                    fs::create_dir_all(library.parent().unwrap())?;
+                    prelink_apple(
+                        &run,
+                        root,
+                        triple,
+                        &built(Some(triple), "libzcashjs_bindings_native.a"),
+                        &library,
+                    )?;
+                    libraries.push((triple, library));
+                }
+                // The device library as cargo built it, before the prelink: the objects
+                // that hold its DWARF line tables. `ld -r` leaves only a debug map in the
+                // prelinked object, naming these objects in the build cache (#291).
+                let unstripped = format!("symbols/ios/{IOS_DEVICE}/libzcashjs_bindings_native.a");
+                fs::create_dir_all(output.join(&unstripped).parent().unwrap())?;
+                fs::copy(
+                    built(Some(IOS_DEVICE), "libzcashjs_bindings_native.a"),
+                    output.join(&unstripped),
+                )?;
+                symbols[&unstripped] = json!({ "sha256": sha(&output.join(&unstripped))? });
+                // One fat simulator library (arm64 + x86_64), then the XCFramework.
                 let simulator = staging.join("simulator/libzcashjs_bindings_native.a");
                 let mut lipo = vec![
                     "-create".to_string(),
@@ -336,11 +396,7 @@ pub fn build(
                     &dir.join("engine.wasm"),
                 )?;
             }
-            other => {
-                return Err(
-                    format!("unknown mobile target: {other} (android, ios, host, wasi)").into(),
-                )
-            }
+            _ => unreachable!("checked by prerequisites()"),
         }
     }
     fs::create_dir_all(output.join("include"))?;
@@ -369,9 +425,371 @@ pub fn build(
             "androidApi": ANDROID_API,
             "tools": tools,
             "artifacts": artifacts,
+            "symbols": symbols,
             "js": inventory(&output.join("js"))?,
         }),
     )?;
-    println!("Native mobile build complete: {}", output.display());
+    if final_output.try_exists()? || final_output.is_symlink() {
+        return Err(format!(
+            "output appeared during the build: {}; choose a new --output directory",
+            final_output.display()
+        )
+        .into());
+    }
+    fs::rename(temp.path(), &final_output)?; // On failure, dropping `temp` removes it.
+    let _ = temp.keep();
+    println!("Native mobile build complete: {}", final_output.display());
     Ok(())
+}
+
+/// What the Apple archives export: the C ABI in include/zakura_native.h, as a Mach-O
+/// symbol pattern. Everything else stays inside the library.
+pub const APPLE_EXPORTS: &str = "_zb_*";
+
+/// Prelinks a Rust static library for an Apple target into one relocatable object
+/// that exports only the C ABI (`ld -r -exported_symbols_list`), and wraps it as the
+/// static archive at `output` (#282). The staticlib exports everything it links:
+/// rusqlite's bundled SQLite (`sqlite3_*`), secp256k1, ring and compiler-builtins.
+/// An app that links its own SQLite (expo-sqlite, op-sqlite, `-lsqlite3`) would then
+/// either fail to link (duplicate symbols, under `-all_load`) or silently bind one
+/// library's SQLite calls to the other's copy. After the prelink these symbols are
+/// local to the object: they can neither clash nor be interposed.
+pub fn prelink_apple(
+    run: &Runner,
+    root: &Path,
+    triple: &str,
+    library: &Path,
+    output: &Path,
+) -> Result<()> {
+    let (arch, platform) = apple_target(triple)?;
+    // The deployment target rustc built the Rust objects for (honours
+    // IPHONEOS_DEPLOYMENT_TARGET and friends).
+    let printed = run.capture(
+        root,
+        "rustc",
+        &["--print", "deployment-target", "--target", triple],
+    )?;
+    let version = printed
+        .trim()
+        .split_once('=')
+        .map(|(_, version)| version.to_string())
+        .ok_or_else(|| format!("unexpected rustc --print deployment-target: {printed}"))?;
+    let work = tempfile::tempdir()?;
+    let exports = work.path().join("exports.txt");
+    fs::write(&exports, format!("{APPLE_EXPORTS}\n"))?;
+    // Rust's prebuilt standard library (compiler_builtins among it) carries its LLVM
+    // bitcode in an __LLVM segment. Xcode's ld -r keeps it in the prelinked object, and
+    // Xcode's own tools, on an older LLVM than rustc's, then fail to read it ("Unknown
+    // attribute kind"). The toolchain's llvm-objcopy, on rustc's LLVM, removes it first.
+    let stripped = work.path().join("libzcashjs_bindings_native.a");
+    run.run(
+        root,
+        text(&llvm_objcopy(run, root)?),
+        &[
+            "--remove-section=__LLVM,__bitcode",
+            "--remove-section=__LLVM,__cmdline",
+            "--remove-section=__LLVM,__asm",
+            text(library),
+            text(&stripped),
+        ],
+    )?;
+    let library = stripped.as_path();
+    let object = work.path().join("libzcashjs_bindings_native.o");
+    // Xcode's tools, through xcrun: never another ld, libtool or nm on PATH.
+    run.run(
+        root,
+        "xcrun",
+        &[
+            "ld",
+            "-r",
+            "-arch",
+            arch,
+            "-platform_version",
+            platform,
+            &version,
+            &version,
+            "-exported_symbols_list",
+            text(&exports),
+            "-force_load",
+            text(library),
+            "-o",
+            text(&object),
+        ],
+    )?;
+    if output.exists() {
+        fs::remove_file(output)?;
+    }
+    run.run(
+        root,
+        "xcrun",
+        &["libtool", "-static", "-o", text(output), text(&object)],
+    )?;
+    let symbols = run.capture(root, "xcrun", &["nm", "-g", "-U", "-j", text(output)])?;
+    check_apple_exports(&symbols).map_err(|error| format!("{}: {error}", output.display()).into())
+}
+
+/// The active toolchain's llvm-objcopy (`rustup component add llvm-tools`), on rustc's
+/// own LLVM, or `LLVM_OBJCOPY`.
+fn llvm_objcopy(run: &Runner, root: &Path) -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("LLVM_OBJCOPY") {
+        return Ok(PathBuf::from(path));
+    }
+    let sysroot = run.capture(root, "rustc", &["--print", "sysroot"])?;
+    let version = run.capture(root, "rustc", &["-vV"])?;
+    let host = version
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .ok_or("unexpected rustc -vV: no host line")?;
+    let tool = Path::new(sysroot.trim())
+        .join("lib/rustlib")
+        .join(host.trim())
+        .join("bin/llvm-objcopy");
+    if tool.exists() {
+        Ok(tool)
+    } else {
+        Err(format!(
+            "{} not found: run `rustup component add llvm-tools`, or set LLVM_OBJCOPY",
+            tool.display()
+        )
+        .into())
+    }
+}
+
+/// The GNU build-id (NT_GNU_BUILD_ID) of a 64-bit little-endian ELF file, as lowercase
+/// hex: what `readelf -n` prints, and what Play Console, Crashlytics and Sentry match a
+/// crash's library to its symbol file by. None when the file has none.
+pub fn elf_build_id(elf: &[u8]) -> Option<String> {
+    let u16_at = |at: usize| Some(u16::from_le_bytes(elf.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |at: usize| Some(u32::from_le_bytes(elf.get(at..at + 4)?.try_into().ok()?));
+    let u64_at =
+        |at: usize| Some(u64::from_le_bytes(elf.get(at..at + 8)?.try_into().ok()?) as usize);
+    if elf.get(..6)? != b"\x7fELF\x02\x01" {
+        return None;
+    }
+    let (table, size, count) = (u64_at(0x28)?, u16_at(0x3a)? as usize, u16_at(0x3c)?);
+    for index in 0..count as usize {
+        let header = table.checked_add(index.checked_mul(size)?)?;
+        if u32_at(header + 4)? != 7 {
+            continue; // Not SHT_NOTE.
+        }
+        let (start, length) = (u64_at(header + 0x18)?, u64_at(header + 0x20)?);
+        let notes = elf.get(start..start.checked_add(length)?)?;
+        let mut at = 0;
+        while at + 12 <= notes.len() {
+            let field = |offset: usize| {
+                u32::from_le_bytes(notes[at + offset..at + offset + 4].try_into().unwrap()) as usize
+            };
+            let (name_size, desc_size, kind) = (field(0), field(4), field(8));
+            let name = at + 12;
+            let desc = name + name_size.div_ceil(4) * 4;
+            let end = desc.checked_add(desc_size.div_ceil(4) * 4)?;
+            if kind == 3 && notes.get(name..name + name_size)? == b"GNU\0" {
+                let id = notes.get(desc..desc + desc_size)?;
+                return Some(id.iter().map(|byte| format!("{byte:02x}")).collect());
+            }
+            at = end;
+        }
+    }
+    None
+}
+
+/// The `ld -arch` and `-platform_version` names of an Apple target.
+fn apple_target(triple: &str) -> Result<(&'static str, &'static str)> {
+    let arch = match triple.split('-').next() {
+        Some("aarch64") => "arm64",
+        Some("x86_64") => "x86_64",
+        _ => return Err(format!("unsupported Apple target: {triple}").into()),
+    };
+    let platform = match triple.split_once("-apple-").map(|(_, os)| os) {
+        Some("ios") if arch == "x86_64" => "ios-simulator",
+        Some("ios") => "ios",
+        Some("ios-sim") => "ios-simulator",
+        Some("darwin") => "macos",
+        _ => return Err(format!("unsupported Apple target: {triple}").into()),
+    };
+    Ok((arch, platform))
+}
+
+/// Checks `nm -g -U -j` output: the archive defines the C ABI and no other external
+/// symbol.
+pub fn check_apple_exports(nm: &str) -> std::result::Result<(), String> {
+    let prefix = APPLE_EXPORTS.trim_end_matches('*');
+    let symbols: Vec<&str> = nm
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.ends_with(':'))
+        .collect();
+    let unexpected: Vec<&str> = symbols
+        .iter()
+        .copied()
+        .filter(|symbol| !symbol.starts_with(prefix))
+        .collect();
+    if !unexpected.is_empty() {
+        return Err(format!(
+            "exports {} symbols outside the C ABI ({APPLE_EXPORTS}), such as {}",
+            unexpected.len(),
+            unexpected[..unexpected.len().min(5)].join(", ")
+        ));
+    }
+    if !symbols.contains(&"_zb_abi_version") {
+        return Err("does not export the C ABI (_zb_abi_version)".into());
+    }
+    Ok(())
+}
+
+/// Checks the targets and the host tools they need before anything is built or
+/// written. Returns the NDK's LLVM `bin` directory when android is a target.
+fn prerequisites(targets: &[String]) -> Result<Option<PathBuf>> {
+    let mut ndk_bin = None;
+    for target in targets {
+        match target.as_str() {
+            "host" | "wasi" => {}
+            "android" => {
+                let ndk = ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"]
+                    .iter()
+                    .filter_map(env::var_os)
+                    .find(|value| !value.is_empty())
+                    .ok_or("android builds need ANDROID_NDK_HOME (Android NDK r26 or newer)")?;
+                let ndk = PathBuf::from(ndk);
+                if !ndk.is_dir() {
+                    return Err(
+                        format!("ANDROID_NDK_HOME is not a directory: {}", ndk.display()).into(),
+                    );
+                }
+                let host = match (env::consts::OS, env::consts::ARCH) {
+                    ("linux", "x86_64") => "linux-x86_64",
+                    ("macos", _) => "darwin-x86_64", // The NDK ships universal macOS binaries here.
+                    other => return Err(format!("unsupported NDK host: {other:?}").into()),
+                };
+                let bin = ndk.join("toolchains/llvm/prebuilt").join(host).join("bin");
+                if !bin.join("llvm-strip").is_file() {
+                    return Err(
+                        format!("ANDROID_NDK_HOME has no llvm-strip ({})", bin.display()).into(),
+                    );
+                }
+                for (_, _, clang) in ANDROID {
+                    let cc = bin.join(format!("{clang}{ANDROID_API}-clang"));
+                    if !cc.is_file() {
+                        return Err(format!(
+                            "ANDROID_NDK_HOME has no API {ANDROID_API} clang ({}); install Android NDK r26 or newer",
+                            cc.display()
+                        )
+                        .into());
+                    }
+                }
+                ndk_bin = Some(bin);
+            }
+            "ios" => {
+                if env::consts::OS != "macos" {
+                    return Err("ios builds need a macOS host with Xcode".into());
+                }
+                Runner::new()
+                    .capture(Path::new("."), "xcodebuild", &["-version"])
+                    .map_err(|error| {
+                        format!("ios builds need Xcode (xcodebuild -version: {error})")
+                    })?;
+            }
+            other => {
+                return Err(
+                    format!("unknown mobile target: {other} (android, ios, host, wasi)").into(),
+                )
+            }
+        }
+    }
+    Ok(ndk_bin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apple_targets_map_to_ld_names() {
+        assert_eq!(apple_target("aarch64-apple-ios").unwrap(), ("arm64", "ios"));
+        assert_eq!(
+            apple_target("aarch64-apple-ios-sim").unwrap(),
+            ("arm64", "ios-simulator")
+        );
+        assert_eq!(
+            apple_target("x86_64-apple-ios").unwrap(),
+            ("x86_64", "ios-simulator")
+        );
+        assert_eq!(
+            apple_target("aarch64-apple-darwin").unwrap(),
+            ("arm64", "macos")
+        );
+        assert!(apple_target("aarch64-linux-android").is_err());
+    }
+
+    /// A minimal ELF file: the header, one section's data and the section headers.
+    fn elf(kind: u32, data: &[u8]) -> Vec<u8> {
+        let mut file = vec![0u8; 64];
+        file[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        file.extend_from_slice(data);
+        let table = file.len();
+        file[0x28..0x30].copy_from_slice(&(table as u64).to_le_bytes());
+        file[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
+        file[0x3c..0x3e].copy_from_slice(&2u16.to_le_bytes());
+        file.extend_from_slice(&[0; 64]); // SHT_NULL
+        let mut header = [0u8; 64];
+        header[4..8].copy_from_slice(&kind.to_le_bytes());
+        header[0x18..0x20].copy_from_slice(&64u64.to_le_bytes());
+        header[0x20..0x28].copy_from_slice(&(data.len() as u64).to_le_bytes());
+        file.extend_from_slice(&header);
+        file
+    }
+
+    fn note(kind: u32, name: &[u8], desc: &[u8]) -> Vec<u8> {
+        let mut note = Vec::new();
+        for field in [name.len() as u32, desc.len() as u32, kind] {
+            note.extend_from_slice(&field.to_le_bytes());
+        }
+        for part in [name, desc] {
+            note.extend_from_slice(part);
+            note.resize(note.len().div_ceil(4) * 4, 0);
+        }
+        note
+    }
+
+    #[test]
+    fn elf_build_ids_are_read_from_the_gnu_note() {
+        let id = [
+            0xab, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f, 0x10, 0x11, 0x12, 0xff,
+        ];
+        // Android's own note comes first in an NDK library: skipped.
+        let notes = [
+            note(1, b"Android\0", &[24, 0, 0, 0]),
+            note(3, b"GNU\0", &id),
+        ]
+        .concat();
+        assert_eq!(
+            elf_build_id(&elf(7, &notes)).as_deref(),
+            Some("ab0102030405060708090a0b0c0d0e0f101112ff")
+        );
+        assert_eq!(
+            elf_build_id(&elf(7, &note(1, b"Android\0", &[24, 0, 0, 0]))),
+            None
+        );
+        assert_eq!(elf_build_id(&elf(1, &notes)), None); // Not a note section.
+        assert_eq!(elf_build_id(b"!<arch>\n"), None);
+        let truncated = elf(7, &notes);
+        assert_eq!(elf_build_id(&truncated[..100]), None);
+    }
+
+    #[test]
+    fn apple_archives_export_only_the_c_abi() {
+        let hidden = "\nlib.a(libzcashjs_bindings_native.o):\n_zb_abi_version\n_zb_call\n";
+        assert_eq!(check_apple_exports(hidden), Ok(()));
+        // The staticlib as cargo builds it: bundled SQLite and the rest are global.
+        let error = check_apple_exports(
+            "lib.a(sqlite3.o):\n_sqlite3_open_v2\n_sqlite3_close\n\nlib.a(x.o):\n_zb_abi_version\n",
+        )
+        .unwrap_err();
+        assert!(error.contains("exports 2 symbols"), "{error}");
+        assert!(error.contains("_sqlite3_open_v2"), "{error}");
+        assert!(check_apple_exports("lib.a(x.o):\n")
+            .unwrap_err()
+            .contains("_zb_abi_version"));
+    }
 }

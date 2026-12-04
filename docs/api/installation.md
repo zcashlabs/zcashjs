@@ -2,11 +2,14 @@
 
 ## Install from npm
 
-Use Node **22.23.4+, 24.22.1+ or 26.12.1+** (the package engine is `^22.23.4 || ^24.22.1 || >=26.12.1`). These are the first releases on each line with the fix for the Brotli decoder flaw CVE-2026-111497 (October 2026 Node security release), which is reachable through `fetch()` and `node:zlib`; earlier patches are refused. CI tests all three lines. The repository pins 22.23.4 in `.nvmrc` for development.
+Use Node **22.23.4+, 24.22.1+ or 26.12.1+**: the first versions on each line with the fix for the Brotli decoder flaw CVE-2026-111497, which is reachable through `fetch()` and `node:zlib`. The package's `engines` field is `>=22.3.0`, what the code itself needs, so that React Native apps built under any Node are not refused. On Node below the security floor the SDK runs but emits a `ZCASHJS_NODE_SECURITY` process warning; upgrade Node when you see it. CI tests all three lines. The repository pins 22.23.4 in `.nvmrc` for development.
 
 ```sh
-npm install @zcashlabs/zcash.js@1.0.0-rc.2
+npm install @zcashlabs/zcash.js@next
 ```
+
+Prereleases are on the `next` npm tag. A bare `npm install @zcashlabs/zcash.js`
+resolves the `latest` tag, an older release without React Native or voting support.
 
 The package includes TypeScript declarations, the wallet engine, workers, and
 proving files. You do not need a separate runtime package or Rust toolchain.
@@ -56,17 +59,23 @@ storage requirements and current limitations.
 
 ## React Native applications
 
-Install the SDK and its native companion, then import the SDK as usual:
+Install the SDK and a native package, then import the SDK as usual:
 
 ```sh
-npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-native
+npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
 cd ios && pod install   # bare React Native; Expo: add the plugin and run a development build
 ```
 
+Both packages must be the same version: the native package pins the SDK's exact version as
+a peer dependency, so installing one from `next` and the other without a tag conflicts.
+`@zcashlabs/zcash.js-native` covers both platforms; single-platform packages and voting
+builds are listed in [platforms](platforms.md#react-native). Install one per platform.
+
 The React Native build runs the Zakura core as a native library instead of
-WebAssembly, so it needs the New Architecture. Wallet storage is `native-filesystem`,
-and proving parameters live in an app directory. Light-client streams need a
-streaming `fetch` such as `expo/fetch`, passed as `transportOptions.fetch`. See
+WebAssembly, so it needs the New Architecture: React Native 0.79+, or Expo SDK 53+.
+Storage and proving paths are absolute file paths, not `file://` URIs. Wallet storage is `native-filesystem`,
+and proving parameters live in an app directory. The native library connects to
+standard lightwalletd endpoints such as `https://testnet.zec.rocks:443` directly. See
 [platforms](platforms.md#react-native).
 
 ## Next steps
@@ -74,4 +83,5 @@ streaming `fetch` such as `expo/fetch`, passed as `transportOptions.fetch`. See
 - [Open a wallet](wallet-runtime.md) to create accounts and scan for funds.
 - [Light client](light-client.md) for queries and streams.
 - [Public client](public-client.md) if you use a JSON-RPC server.
+- [Coin-holder voting](voting.md) with `@zcashlabs/zcash.js-voting`.
 - [Build from source](building-locally.md) only if you want to develop or package the SDK yourself.

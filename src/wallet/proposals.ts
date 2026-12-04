@@ -211,8 +211,19 @@ export class WalletProposals {
       this.reserved = true;
     }
     const release = this.session.pczt.reserveProving(this.proving.workingReservation, () => this.proving!.close());
+    const proving = this.proving;
     try {
-      return { assets: await this.proving.sapling(signal), release };
+      const assets = await proving.sapling(signal);
+      let done = false;
+      return {
+        assets,
+        release: () => {
+          if (done) return;
+          done = true;
+          proving.release();
+          release();
+        },
+      };
     } catch (error) {
       release();
       throw error;

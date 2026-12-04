@@ -1,9 +1,9 @@
-import { signalAborted, unsupportedSignalProxy, waitFor, currentAddListener, currentRemoveListener } from '../abort.js';
-import { bodyReader, selectFetch } from './body.js';
+import { signalAborted, refuseSignalProxy, waitFor, currentAddListener, currentRemoveListener } from '../abort.js';
+import { bodyReader, refuseRedirect, selectFetch } from './body.js';
 import type { BodyReader } from './body.js';
 import type { LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
-import { recordNotFound } from './grpc-status.js';
+import { grpcStatusError } from './grpc-status.js';
 const media = 'application/grpc-web-text+proto';
 const service = '/cash.z.wallet.sdk.rpc.CompactTxStreamer/';
 const limit = () => failure('RESOURCE_LIMIT', 'transport', 'configure', 'gRPC-Web byte limit exceeded.');
@@ -25,6 +25,11 @@ const aborted = () => failure('ABORTED', 'transport', 'none', 'Request aborted.'
 const timeout = () => failure('TIMEOUT', 'transport', 'none', 'Request timed out.', true);
 const transportError = () => failure('TRANSPORT_ERROR', 'transport', 'configure', 'gRPC request failed.');
 const protocol = () => failure('PROTOCOL_MISMATCH', 'transport', 'configure', 'Invalid gRPC-Web response.');
+// A standard lightwalletd answers a gRPC-Web request in native gRPC (#217).
+const nativeEndpoint = () => failure('PROTOCOL_MISMATCH', 'transport', 'configure',
+  'The endpoint serves native gRPC, not gRPC-Web: use a gRPC-Web endpoint or proxy for this transport'
+  + ' (on React Native, omit transportOptions.fetch to use native gRPC).',
+  false, undefined, undefined, undefined, 'NATIVE_GRPC_ENDPOINT');
 type Args<M> = { method: M; request: Uint8Array; signal?: AbortSignal };
 
 const unaryMethods = new Set<LightUnaryMethod>(['GetLatestBlock', 'GetLightdInfo', 'GetTransaction',
@@ -68,7 +73,7 @@ function admit<M extends LightUnaryMethod | LightStreamMethod>(
     const view = new Uint8Array(buffer, offsetOf.call(request), lengthOf.call(request)); // Reject detached buffers.
     if (view.length > limits.messageBytes) throw limit();
     if (signal !== undefined) {
-      if (unsupportedSignalProxy(signal)) throw invalidArgument();
+      refuseSignalProxy(signal);
       signalAborted.call(signal);
     }
     return { method, request: new Uint8Array(view), ...(signal === undefined ? {} : { signal }) };
@@ -136,14 +141,7 @@ async function* decodeBase64(
 
 function status(value: string | null): void {
   if (value === null || !/^(?:[0-9]|1[0-6])$/.test(value)) throw protocol();
-  if (value === '1') throw aborted();
-  if (value === '4') throw timeout();
-  if (value === '8') throw limit();
-  if (value !== '0') {
-    const error = failure(value === '12' ? 'METHOD_NOT_SUPPORTED' : 'TRANSPORT_ERROR',
-      'transport', 'configure', 'gRPC request failed.', value === '14');
-    throw value === '5' ? recordNotFound(error) : error;
-  }
+  if (value !== '0') throw grpcStatusError(Number(value));
 }
 
 function trailers(bytes: Uint8Array): void {
@@ -199,6 +197,7 @@ function responseStatus(current: Response, limits: Limits): boolean {
     if (!/^[0-9]+$/.test(declared)) throw protocol();
     if (BigInt(declared) > BigInt(limits.wireBytes)) throw limit();
   }
+  if (/^application\/grpc(?:[+;\s]|$)/i.test(current.headers.get('content-type') ?? '')) throw nativeEndpoint();
   if (current.status !== 200) throw transportError();
   if (!/^application\/grpc-web-text(?:\+proto)?(?:\s*;\s*charset=utf-8)?$/i.test(
     current.headers.get('content-type') ?? '',
@@ -349,6 +348,7 @@ function messages(url: string, args: Args<LightUnaryMethod | LightStreamMethod>,
         watched = false;
         disarm();
       }
+      refuseRedirect(current, endpoint.href);
       const headersOnly = responseStatus(current, limits);
       if (!current.body && headersOnly) return;
       reader = bodyReader(current, streamMethods.has(args.method as LightStreamMethod), limits.wireBytes);

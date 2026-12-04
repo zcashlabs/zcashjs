@@ -1,9 +1,11 @@
 // The engine's C ABI (crates/native/include/zakura_native.h) as a JavaScript
 // transport, over one instance of the module. Shared by the Node and browser hosts.
+import { engineError } from './failure.js';
+
 const PENDING = 3;
 
 export function bindAbi(x, memory) {
-  if (x.zb_abi_version() !== 1) throw new Error('voting engine ABI mismatch');
+  if (x.zb_abi_version() !== 1) throw engineError('RUNTIME_UNAVAILABLE', 'voting engine ABI mismatch');
   const u8 = () => new Uint8Array(memory.buffer);
   const encoder = new TextEncoder();
   // ZbBuffer { ptr, len } comes back through an out-pointer and is freed by pointer.
@@ -24,6 +26,9 @@ export function bindAbi(x, memory) {
     try {
       return x.zb_call_start(BigInt(runtime), namePtr, nameBytes.length, argsPtr, args.length);
     } finally {
+      // Arguments may carry a hotkey secret, mnemonic or passphrase: clear the engine's
+      // copy before its memory is reused (#300).
+      u8().fill(0, argsPtr, argsPtr + args.length);
       x.__wbindgen_free(namePtr, n, 1);
       x.__wbindgen_free(argsPtr, a, 1);
     }
@@ -63,16 +68,18 @@ export function bindAbi(x, memory) {
 
 /** Runs the reactor's initialization (see crates/native/src/lib.rs `_initialize`). */
 export function initialize(x) {
-  if (typeof x._initialize !== 'function') throw new Error('voting engine module is not a WASI reactor');
+  if (typeof x._initialize !== 'function') {
+    throw engineError('RUNTIME_UNAVAILABLE', 'voting engine module is not a WASI reactor: `wasm` is not the voting engine');
+  }
   x._initialize();
 }
 
 /**
- * The initial page count the module's imported memory declares, read from its import
- * section, so the host's shared memory always satisfies it however the engine grows.
- * Returns undefined when the module imports no memory.
+ * The limits `{ initial, maximum }` (in pages; `maximum` undefined if none) the module's
+ * imported memory declares, read from its import section, so the host's shared memory
+ * always satisfies them however the engine grows. Undefined when it imports no memory.
  */
-export function declaredMemoryPages(bytes) {
+export function declaredMemory(bytes) {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   let at = 8; // magic and version
   const u32 = () => {
@@ -81,7 +88,7 @@ export function declaredMemoryPages(bytes) {
     return result >>> 0;
   };
   const skipName = () => { const n = u32(); at += n; };
-  const limits = () => { const flags = u32(); const min = u32(); if (flags & 1) u32(); return min; };
+  const limits = () => { const flags = u32(); const initial = u32(); return { initial, maximum: flags & 1 ? u32() : undefined }; };
   while (at < view.length) {
     const id = view[at++], size = u32(), end = at + size;
     if (id !== 2) { at = end; continue; }
@@ -98,4 +105,20 @@ export function declaredMemoryPages(bytes) {
     return undefined;
   }
   return undefined;
+}
+
+/** Whether `maximumPages` is a memory size the hosts accept, checked before compiling. */
+export const validPages = pages => Number.isInteger(pages) && pages >= 1 && pages <= 65536;
+
+/**
+ * The engine's shared memory: `initial` pages, growing to `maximumPages` or the module's
+ * declared maximum, whichever is lower (an import can promise no more than it declares).
+ * The hosts check `maximumPages` with validPages first.
+ */
+export function sharedMemory(initial, declaredMaximum, maximumPages) {
+  const maximum = Math.min(maximumPages, declaredMaximum ?? maximumPages);
+  if (initial > maximum) {
+    throw engineError('INVALID_ARGUMENT', `createEngine: the engine needs ${initial} memory pages, more than its maximum of ${maximum}`);
+  }
+  return new WebAssembly.Memory({ initial, maximum, shared: true });
 }

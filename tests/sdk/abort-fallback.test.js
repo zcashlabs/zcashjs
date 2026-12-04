@@ -81,3 +81,117 @@ test('SDK modules load and cancel without AbortSignal.any', () => {
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', cwd: fileURLToPath(new URL('../..', import.meta.url)) });
   assert.equal(run.status, 0, run.stderr);
 });
+
+test('Node refuses an AbortSignal Proxy with the SIGNAL_PROXY detail', async () => {
+  const { admitSignal, bridgeSignal } = await import('../../dist/src/abort.js');
+  const proxy = new Proxy(new AbortController().signal, {});
+  for (const refuse of [() => admitSignal(proxy), () => bridgeSignal(proxy)]) {
+    await assert.rejects(async () => refuse(), { code: 'INVALID_ARGUMENT', detail: 'SIGNAL_PROXY' });
+  }
+  admitSignal(new AbortController().signal);
+  assert.throws(() => admitSignal({}), error => error.code === 'INVALID_ARGUMENT' && error.detail === undefined);
+});
+
+// React Native 0.88 reimplements AbortSignal in JS with its state on Symbol('aborted')
+// (src/private/webapis/dom/abort-api/AbortSignal.js), and Hermes has no getBuiltinModule (#216).
+test('a symbol-backed AbortSignal outside Node is admitted and cancels', () => {
+  const script = `
+    delete process.getBuiltinModule;
+    Object.defineProperty(process, 'versions', { value: {}, configurable: true });
+    const LISTENERS = Symbol('listeners'), ABORTED = Symbol('aborted'), REASON = Symbol('reason');
+    class EventTarget {
+      [LISTENERS] = new Map();
+      addEventListener(type, listener, options) {
+        if (!this[LISTENERS].has(type)) this[LISTENERS].set(type, new Map());
+        this[LISTENERS].get(type).set(listener, typeof options === 'object' && options !== null && options.once);
+      }
+      removeEventListener(type, listener) { this[LISTENERS].get(type)?.delete(listener); }
+      dispatchEvent(event) {
+        for (const [listener, once] of [...(this[LISTENERS].get(event.type) ?? [])]) {
+          if (once) this.removeEventListener(event.type, listener);
+          listener.call(this, event);
+        }
+        return true;
+      }
+    }
+    class AbortSignal extends EventTarget {
+      [ABORTED] = false;
+      [REASON] = undefined;
+      get aborted() { return this[ABORTED]; }
+      get reason() { return this[REASON]; }
+    }
+    class AbortController {
+      #signal = Reflect.construct(EventTarget, [], AbortSignal);
+      get signal() { return this.#signal; }
+      abort(reason) {
+        if (this.#signal[ABORTED]) return;
+        this.#signal[ABORTED] = true;
+        this.#signal[REASON] = reason;
+        this.#signal.dispatchEvent({ type: 'abort' });
+      }
+    }
+    Object.defineProperties(globalThis, {
+      AbortSignal: { value: AbortSignal, configurable: true, writable: true },
+      AbortController: { value: AbortController, configurable: true, writable: true },
+    });
+    const { admitSignal, bridgeSignal, unsupportedSignalProxy } = await import(${JSON.stringify(new URL('../../dist/src/abort.js', import.meta.url).href)});
+    // A Proxy forwards symbol lookups, so it passes this AbortSignal's own brand check.
+    new AbortController().signal.aborted;
+    Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted').get.call(new Proxy(new AbortController().signal, {}));
+    const outer = new AbortController();
+    admitSignal(outer.signal);
+    if (unsupportedSignalProxy(outer.signal)) throw new Error('ordinary signal refused');
+    admitSignal(new Proxy(new AbortController().signal, {}));
+    const bridged = await bridgeSignal(outer.signal, true);
+    if (bridged.signal.aborted) throw new Error('bridged signal aborted early');
+    outer.abort('stop');
+    if (!bridged.signal.aborted) throw new Error('bridge did not propagate cancellation');
+    bridged.close();
+    let refused;
+    try { admitSignal({}); } catch (error) { refused = error; }
+    if (refused?.code !== 'INVALID_ARGUMENT') throw new Error('non-signal admitted');
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', cwd: fileURLToPath(new URL('../..', import.meta.url)) });
+  assert.equal(run.status, 0, run.stderr);
+});
+
+// React Native 0.87+'s JS AbortSignal.any keeps every dependent reachable from its sources
+// until one aborts: the SDK uses its WeakRef fallback wherever `any` is not known to hold
+// dependents weakly (#301).
+test('anySignal uses AbortSignal.any only where it is known to hold dependents weakly', () => {
+  const abortUrl = JSON.stringify(new URL('../../dist/src/abort.js', import.meta.url).href);
+  const run = setup => spawnSync(process.execPath, ['--input-type=module', '-e', `
+    ${setup}
+    let calls = 0;
+    const native = AbortSignal.any;
+    const counted = { any(signals) { calls++; return native.call(AbortSignal, signals); } }.any;
+    if (globalThis.jsAny || globalThis.engineAny) Object.defineProperty(AbortSignal, 'any', {
+      value: globalThis.engineAny ? counted.bind(AbortSignal) : counted, configurable: true, writable: true });
+    const { anySignal, bridgeSignal } = await import(${abortUrl});
+    const source = new AbortController();
+    const result = anySignal([source.signal]);
+    const bridged = await bridgeSignal(source.signal);
+    source.abort('r');
+    if (!result.aborted || result.reason !== 'r' || !bridged.signal.aborted) throw new Error('not cancelled');
+    console.log(calls);
+  `], { encoding: 'utf8', cwd: fileURLToPath(new URL('../..', import.meta.url)) });
+  const calls = setup => {
+    const result = run(setup);
+    assert.equal(result.status, 0, result.stderr);
+    return Number(result.stdout.trim());
+  };
+  // Node: its own any (counted only when wrapped, so wrap it to see the call).
+  assert.equal(calls('globalThis.jsAny = true;'), 1);
+  // React Native (navigator.product), with a JS any as 0.87+ ships: never called.
+  const reactNative = `Object.defineProperty(process, 'versions', { value: {}, configurable: true });
+    delete process.getBuiltinModule;
+    Object.defineProperty(globalThis, 'navigator', { value: { product: 'ReactNative' }, configurable: true });`;
+  assert.equal(calls(`${reactNative} globalThis.jsAny = true;`), 0);
+  // Another engine whose any is a JS function (a polyfill): not trusted either.
+  const otherEngine = `Object.defineProperty(process, 'versions', { value: {}, configurable: true });
+    delete process.getBuiltinModule;`;
+  assert.equal(calls(`${otherEngine} globalThis.jsAny = true;`), 0);
+  // An engine's own any (as browsers have; a bound function prints as native code): used,
+  // by anySignal and by bridgeSignal.
+  assert.equal(calls(`${otherEngine} globalThis.engineAny = true;`), 2);
+});

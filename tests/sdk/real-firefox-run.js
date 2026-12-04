@@ -87,8 +87,8 @@ try {
   const grpc = '@grpc/grpc-js';
   const lockedVersion = lock.packages[`node_modules/${grpc}`].version;
   assert.match(lockedVersion, /^\d+\.\d+\.\d+$/);
-  assert.deepEqual(lock.packages[''].dependencies, { [grpc]: lockedVersion });
-  assert.deepEqual(manifest.dependencies, { [grpc]: lockedVersion });
+  assert.deepEqual(lock.packages[''].optionalDependencies, { [grpc]: lockedVersion });
+  assert.deepEqual(manifest.optionalDependencies, { [grpc]: lockedVersion });
   const entry = join(consumer, 'entry.mjs');
   await writeFile(entry, "import * as sdk from '@zcashlabs/zcash.js';\nimport { readRpc } from './node_modules/@zcashlabs/zcash.js/dist/src/http.js';\nexport { sdk, readRpc };\n");
   const code = await bundle(consumer, stop.signal);

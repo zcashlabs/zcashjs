@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { rolldown } from 'rolldown';
+import { nativeRequireBanner } from './react-native-native-require.js';
 
 assert.equal(process.argv.length, 4, 'usage: node scripts/build-react-native.js NATIVE_SOURCE REVISION');
 const root = resolve(import.meta.dirname, '..');
@@ -43,13 +44,12 @@ for (const [, name] of readFileSync(glue('wallet.mjs'), 'utf8').matchAll(/\bbind
 imported.delete('initSync');
 const ownerBound = [...imported].filter(name => !statelessNames.includes(name)).sort();
 const virtual = {
+  // Without the native package the SDK's RUNTIME_UNAVAILABLE error, naming the package to add,
+  // which catch-alls around native calls pass through (#302).
   '\0native-bindings': `import { createStatelessBindings } from ${JSON.stringify(nativeShim)};
+import { nativeTransport } from ${JSON.stringify(join(dist, 'runtime/platform.js'))};
 let bindings, selected;
-const transport = () => {
-  const native = selected ?? globalThis.__zakuraNative;
-  if (!native) throw new Error('RUNTIME_UNAVAILABLE');
-  return native;
-};
+const transport = () => selected ?? nativeTransport();
 const get = () => bindings ??= createStatelessBindings(transport());
 /** The engine for stateless calls when it is not the JSI module (runtime.engine). */
 export function useNativeTransport(native) {
@@ -176,9 +176,10 @@ try {
     format: 'es',
     comments: false,
     inlineDynamicImports: true,
-    // The companion package installs the JSI transport (globalThis.__zakuraNative) on import.
+    // The app's native package installs the JSI transport on load; only "not installed"
+    // is swallowed (scripts/react-native-native-require.js).
     banner: [
-      "import '@zcashlabs/zcash.js-native';",
+      ...nativeRequireBanner(),
       'const __zcashUnavailableImport = () => Promise.reject(new Error(\'RUNTIME_UNAVAILABLE\'));',
     ].join('\n'),
   });

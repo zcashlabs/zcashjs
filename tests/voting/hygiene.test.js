@@ -1,0 +1,139 @@
+// Error codes, request options and secret handling against a scripted engine (#300).
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { driverCalls } from './driver.js';
+import { createVoting } from '../../packages/voting/index.js';
+
+const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+const TESTNET = { identity: 'zcash-testnet', genesisHash: '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38' };
+const CONFIG = `https://config.invalid/static.json?checksum=sha256:${'0'.repeat(64)}`;
+const roundId = 'aa'.repeat(32);
+const encoder = new TextEncoder();
+const frame = (status, value) => {
+  if (value === undefined) return Uint8Array.of(status, 0);
+  const bytes = encoder.encode(typeof value === 'string' ? value : JSON.stringify(value)), out = new Uint8Array(6 + bytes.length);
+  out[0] = status; out[1] = 2; new DataView(out.buffer).setUint32(2, bytes.length, true); out.set(bytes, 6);
+  return out;
+};
+const ok = value => frame(0, value);
+const failed = code => () => frame(1, code);
+
+// Decodes the engine's argument frames (see packages/voting/index.js encodeArgs).
+function decodeArgs(bytes) {
+  const out = [], view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), text = new TextDecoder();
+  for (let at = 0; at < bytes.length;) {
+    const tag = bytes[at++];
+    if (tag === 0) { out.push(null); continue; }
+    const n = view.getUint32(at, true); at += 4;
+    if (tag === 1) out.push(n);
+    else { const chunk = bytes.subarray(at, at + n); at += n; out.push(tag === 2 ? text.decode(chunk) : chunk.slice()); }
+  }
+  return out;
+}
+
+function scripted(overrides = {}) {
+  const calls = [];
+  const answers = {
+    identity: () => ok({ voting: true }),
+    voting_config_static: () => ok({ dynamic_config_urls: ['https://config.invalid/dynamic.json'] }),
+    voting_config_resolve: () => ok({ authenticated_rounds: [], vote_servers: [{ url: 'https://vote.invalid' }] }),
+    voting_open: () => Uint8Array.of(0, 1, 1, 0, 0, 0),
+    voting_round_trusted: () => ok({ title: 'round', proposals: [], status: 1 }),
+    voting_round_ensure: () => ok(),
+    voting_host_next: () => ok(),
+    voting_advance: () => ok({ quiescence: { kind: 'no_work_left' } }),
+    voting_close: () => ok(),
+    ...overrides,
+  };
+  // The driver runs on its own thread: its outcome is polled (#296).
+  Object.assign(answers, driverCalls(answers.voting_advance, answers.voting_track_shares));
+  return { calls, start: async (_runtime, name, args) => { calls.push({ name, args, decoded: decodeArgs(args) }); return answers[name](args); } };
+}
+const wallet = { [ENGINE]: { runtime: 1, generation: 1 }, network: TESTNET };
+const requests = [];
+const fetch = async (url, init) => {
+  requests.push({ url, init });
+  return { ok: true, status: 200, headers: new Map(), arrayBuffer: async () => new ArrayBuffer(1) };
+};
+const open = engine => createVoting(wallet, { engine, config: CONFIG, network: 'testnet', walletId: 'w', fetch });
+const input = { accountId: 'a', treeState: Uint8Array.of(1) };
+
+test('engine codes reach the app only as documented codes, the same on every platform', async () => {
+  const voting = await open(scripted({
+    voting_setup_bundles: failed('NOT_ELIGIBLE: no spendable voting notes at snapshot height 7'),
+    voting_eligibility: failed('STALE_HANDLE'),
+    voting_ballot: failed('KEY_MISMATCH'),
+    voting_advance: failed('SOMETHING_NEW: detail'),
+  }));
+  await assert.rejects(voting.setupBundles(roundId, input), { code: 'NOT_ELIGIBLE', message: /no spendable/ });
+  await assert.rejects(voting.eligibility(roundId, input), error => error.code === 'CLOSED' && error.engineCode === 'STALE_HANDLE');
+  await assert.rejects(voting.ballot(roundId, [{ proposalId: 1, option: 0 }]),
+    error => error.code === 'STORAGE_ERROR' && error.engineCode === 'KEY_MISMATCH');
+  await assert.rejects(voting.advance(roundId),
+    error => error.code === 'VOTING_FAILED' && error.engineCode === 'SOMETHING_NEW' && error.message === 'SOMETHING_NEW: detail');
+  // The wallet's key authority keeps the wallet's own codes.
+  const signer = await open(scripted({ signer_create_account: failed('SIGNER_REQUIRED: no key') }));
+  await assert.rejects(signer.signer('a', 'abandon art'), { code: 'SIGNER_REQUIRED' });
+});
+
+test('close() resolves when the wallet or engine closed the voting database first', async () => {
+  for (const answer of [failed('STALE_HANDLE'), failed('CLOSED')]) {
+    await (await open(scripted({ voting_close: answer }))).close();
+  }
+  const engine = scripted();
+  const voting = await open(engine);
+  engine.start = async () => { throw Object.assign(new Error('voting engine closed'), { code: 'CLOSED' }); };
+  await voting.close();
+  await assert.rejects((await open(scripted({ voting_close: failed('RUNTIME_PANIC') }))).close(), { code: 'RUNTIME_PANIC' });
+});
+
+test('requests send no cookies or referrer', async () => {
+  requests.length = 0;
+  let served = false;
+  const voting = await open(scripted({
+    voting_host_next: () => {
+      if (served) return ok();
+      served = true;
+      return ok({ id: 1, method: 'POST', url: 'https://helper.invalid/x', headers: [], body: '00', timeoutMs: 1000, maxResponseBytes: 64 });
+    },
+    voting_host_reply: () => Uint8Array.of(0, 4, 1),
+    voting_advance: () => new Promise(resolve => setTimeout(() => resolve(ok({ quiescence: { kind: 'no_work_left' } })), 50)),
+  }));
+  await voting.advance(roundId);
+  assert.ok(requests.some(r => r.url === 'https://helper.invalid/x'), requests.map(r => r.url).join());
+  for (const { url, init } of requests) {
+    assert.equal(init.credentials, 'omit', url);
+    assert.equal(init.referrerPolicy, 'no-referrer', url);
+  }
+});
+
+test('the hotkey secret goes to the engine as bytes, never in the context, and every copy made is cleared', async () => {
+  const engine = scripted();
+  const voting = await open(engine);
+  const hotkeySecret = new Uint8Array(64).fill(9);
+  await voting.advance(roundId, { hotkeySecret });
+  const call = engine.calls.find(c => c.name === 'voting_advance');
+  assert.deepEqual(call.decoded[7], hotkeySecret);
+  assert.doesNotMatch(call.decoded[8], /hotkey|0909/i);
+  assert.ok(call.args.every(byte => byte === 0), 'the encoded arguments are cleared after the call');
+  assert.ok(hotkeySecret.every(byte => byte === 9), 'the app\'s own bytes are left to the app');
+  await voting.advance(roundId);
+  assert.equal(engine.calls.filter(c => c.name === 'voting_advance')[1].decoded[7], null);
+  await assert.rejects(voting.advance(roundId, { hotkeySecret: 'ab'.repeat(64) }), { code: 'INVALID_ARGUMENT', message: /hotkeySecret/ });
+
+  const signer = scripted({ signer_create_account: () => ok({ signerToken: 5 }), signer_bind: () => ok() });
+  const mnemonic = encoder.encode('abandon art');
+  assert.equal(await (await open(signer)).signer('a', mnemonic), 5);
+  const create = signer.calls.find(c => c.name === 'signer_create_account');
+  assert.ok(create.args.every(byte => byte === 0));
+  assert.equal(new TextDecoder().decode(mnemonic), 'abandon art');
+});
+
+test('the package imports before TextEncoder exists, as on React Native before the SDK', async () => {
+  const saved = globalThis.TextEncoder;
+  delete globalThis.TextEncoder;
+  try {
+    const fresh = await import(`../../packages/voting/index.js?lazy=${Date.now()}`);
+    assert.equal(typeof fresh.createVoting, 'function');
+  } finally { globalThis.TextEncoder = saved; }
+});

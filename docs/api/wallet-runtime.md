@@ -63,7 +63,8 @@ Storage is required: the SDK never silently chooses a temporary wallet.
 Memory storage loses local wallet state and operation records after close.
 Back up recovery material separately. Only one owner should open a database at a
 time; conflicting ownership can fail with `STORAGE_BUSY`.
-Browser endpoints must support gRPC-Web and CORS. See [platforms](platforms.md).
+Browser endpoints must support gRPC-Web and CORS. Node and React Native connect to
+standard (native gRPC) lightwalletd endpoints. See [platforms](platforms.md).
 
 ## Encrypt storage at rest
 
@@ -111,26 +112,33 @@ account recovery.
 Encryption covers file contents. It does not hide file sizes, write timing, or
 the `owner.lock` file. It also does not stop an attacker with write access
 from rolling an individual block back to an earlier version of the same block.
-OPFS storage does not support encryption yet. React Native's `native-filesystem`
-storage uses the same format, so encrypted wallets move between Node and devices.
+Node, OPFS and React Native storage use the same format, so an encrypted wallet's
+files move between Node, browsers and devices.
 
 ## React Native
 
 On React Native, storage and proving parameters live in app directories. Give both as
-absolute paths, for example derived from the documents directory:
+absolute paths starting with `/`, in a directory the OS does not back up, such as
+`noBackupDirectory()` from the native package (see
+[platforms](platforms.md#react-native) for why, and for other locations). Expo's
+directories (`Paths.cache.uri` in current `expo-file-system`) are `file://` URIs: strip
+the scheme first, or the path is refused with `INVALID_ARGUMENT`.
 
 ```ts
 import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
 
-export async function openOnDevice(directory: string, key: Uint8Array, streamingFetch: typeof fetch) {
+export async function openOnDevice(directory: string, key: Uint8Array) {
   return createWalletClient('https://testnet.zec.rocks:443', {
     network: 'testnet',
     storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
     proving: nativeProving({ directory: `${directory}/zcash-params` }),
-    transportOptions: { fetch: streamingFetch },
   });
 }
 ```
+
+The native library connects to a standard lightwalletd such as `testnet.zec.rocks` over
+HTTP/2 gRPC, so no `fetch` is needed. To use a gRPC-Web endpoint instead, pass a streaming
+`fetch` as `transportOptions.fetch` (see [platforms](platforms.md#light-client-transports)).
 
 Fetch the parameters once, before the first proof, with `downloadProvingParameters`.
 It verifies each file natively and renames it into place. Files that are already
@@ -171,6 +179,9 @@ See [proposals](proposals.md) for transaction policy and [operations and
 recovery](operations.md) for recovery options.
 
 An explicit `runtime.baseline` selects a compatible authenticated runtime.
+`runtime.engine` runs the wallet on a native engine instead, such as the voting
+engine on Node or in a browser, with `native-filesystem` storage in that engine's
+file system; see [Coin-holder voting](voting.md#runtime-engine-and-engine-host).
 Custom `proving` supplies reviewed asset requirements and a byte-loading callback;
 lengths and digests are checked. No remote proving service is supplied.
 

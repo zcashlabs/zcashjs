@@ -1,5 +1,76 @@
 # Changelog
 
+## Unreleased
+
+Fixes from a fresh-eyes review of React Native and voting (#159).
+
+### Voting (`@zcashlabs/zcash.js-voting`)
+- The bundled engine (`engine/engine.wasm`) is also exported as
+  `@zcashlabs/zcash.js-voting/engine.wasm`, and the package carries the third-party license
+  notices. `npm pack` checks the engine build's receipt (voting variant, committed
+  `bindings/` revision, SHA-256) and stops if it does not match (#144).
+- `createEngine` returns a promise on Node and in browsers, and `close()` does too; one
+  type declaration (`engine/index.d.ts`) serves every `moduleResolution` (#146). Bad
+  options reject with `INVALID_ARGUMENT`, and a failed start stops the threads it
+  started (#153). Calls on a closed engine fail with `CLOSED` (#150).
+- The browser engine bundles with webpack 5 and Vite; it still needs a bundler and
+  cross-origin isolation (#145).
+- `hotkeySecret` (64 bytes) and `treeState` must be `Uint8Array`s; anything else fails
+  with `INVALID_ARGUMENT` instead of silently becoming a different value (#149).
+- `advance(roundId, { signal })` can be cancelled (`ABORTED`); `close()` stops running
+  `advance()` calls (`CLOSED`) and waits for their drivers (#151).
+- `round()` refetches the round, and concurrent fetches are shared (#147). The delegation
+  `roundName` defaults to the round title (#148).
+- Coded errors that name the field across `createVoting` and the round builder;
+  `config` must be an absolute `http(s)` URL (#150). Host responses are size-bounded,
+  hidden redirects are reported and request timers cleared (#152).
+- Types for what the runtime returns: `QuiescenceKind`, `Eligibility`, `BundleLayout`,
+  `PipelineInput`, `ProposalOption`, `RoundDescription` (#154).
+- `proposeCommand` refuses values starting with `-` (#158).
+- A round entry in the dynamic config that does not decode, or that no trusted key signed,
+  is skipped instead of failing the whole config; `voting.skippedRounds()` lists it with a
+  reason. Config failures are `CONFIG_INVALID` with a detail, and an unsupported config
+  version is `PROTOCOL_MISMATCH` (#160).
+
+### React Native (`@zcashlabs/zcash.js-native`)
+- A new package, `@zcashlabs/zcash.js-native-voting`: the voting build of the native
+  core, generated from the same source as `-native` and installed instead of it, never
+  together. `build-react-native-package.js --variant voting` assembles it in
+  `packages/react-native-voting`, and its `npm pack` checks it with
+  `check-react-native-package.js --variant voting`. `@zcashlabs/zcash.js-voting`'s
+  optional peer is now `-native-voting` (#190).
+- The SDK loads whichever native package is installed, `-native` or `-native-voting`;
+  the app imports neither. Metro needs `allowOptionalDependencies` (Expo's config sets
+  it), and with pnpm or Yarn Plug'n'Play the native packages are optional peers of
+  `@zcashlabs/zcash.js` (#205).
+- `scripts/build-react-native-package.js` merges Android and iOS `build-mobile` outputs
+  into one package, and `npm pack` refuses a package without both platforms or with
+  stale libraries (#162). It refuses a voting build, and the companion peer pins are
+  checked (#155).
+- The Expo plugin checks the iOS deployment target set through `expo-build-properties`
+  (#156).
+- Both companion tarballs include the LICENSE (#158).
+- The native library speaks gRPC over HTTP/2 (rustls with Mozilla's root certificates),
+  and light-client calls on React Native use it: standard lightwalletd servers such as
+  `https://testnet.zec.rocks:443` work directly, with no gRPC-Web proxy or streaming
+  `fetch`. Passing `transportOptions.fetch` still selects gRPC-Web. A native request that a
+  gRPC-Web-only server answers fails with `PROTOCOL_MISMATCH`, detail `GRPC_WEB_ENDPOINT`
+  (#217).
+
+### Light client
+- A gRPC-Web request that a native gRPC server answers (content-type `application/grpc`)
+  fails with `PROTOCOL_MISMATCH`, detail `NATIVE_GRPC_ENDPOINT`, and a hint, instead of
+  `Invalid gRPC-Web response.` (#217).
+
+### Documentation
+- A [coin-holder voting](docs/api/voting.md) chapter; `@next` install commands; React
+  Native 0.79+ / Expo SDK 53+ minimums; `file://` paths on Expo; building both native
+  platforms and the voting variant; `test:hermes`, `test:voting` and `docs:validate`
+  prerequisites (#143).
+- The React Native wallet example no longer passes a `fetch` to a native gRPC endpoint;
+  the React Native pages describe both light-client transports and a streaming `fetch`
+  for bare React Native apps (#217).
+
 ## 1.0.0-rc.2
 
 - `@zcashlabs/zcash.js-voting` now ships the voting engine (`engine/engine.wasm`, the
@@ -46,8 +117,9 @@ Release candidate for 1.0. Install with `npm install @zcashlabs/zcash.js@next` (
     driver inside the wallet's own engine, signing with the wallet's key authority.
   - On React Native it uses the voting build of the native engine. On Node and in
     browsers, `@zcashlabs/zcash.js-voting/engine` hosts the same engine compiled for
-    `wasm32-wasip1-threads` (`createEngine({ wasm, root })` on Node, over OPFS in
-    browsers, which need cross-origin isolation).
+    `wasm32-wasip1-threads` (`await createEngine({ wasm, root })` on Node,
+    `await createEngine({ wasm, directory })` over OPFS in browsers, which need a bundler
+    and cross-origin isolation).
   - An encrypted wallet's `voting.db` is encrypted with the wallet's key and kept in the
     wallet's directory; no extra key is needed.
 - `runtime.engine` accepts an engine transport, so a wallet on Node or in a browser can
