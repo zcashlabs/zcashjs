@@ -219,7 +219,8 @@ test('a native engine also performs the config, round and round-list fetches; a 
     const controller = new AbortController();
     const listing = voting.openRounds({ signal: controller.signal });
     setTimeout(() => controller.abort(), 20);
-    await assert.rejects(listing, { code: 'ABORTED' });
+    // Fixed text, never the URL (#332, #434).
+    await assert.rejects(listing, error => error.code === 'ABORTED' && !error.message.includes('invalid'));
   });
   const fetches = engine.calls.filter(c => c.name === 'voting_fetch');
   assert.deepEqual(fetches.map(c => c.args[1]), ['https://config.invalid/static.json', 'https://config.invalid/dynamic.json',
@@ -229,6 +230,28 @@ test('a native engine also performs the config, round and round-list fetches; a 
   assert.equal(new Set(fetches.map(c => c.args[0])).size, fetches.length, 'each GET has an id of its own');
   const cancels = engine.calls.filter(c => c.name === 'voting_fetch_cancel');
   assert.deepEqual(cancels.map(c => c.args[0]), [fetches.at(-1).args[0]]);
+});
+
+test('an aborted native GET rejects with fixed text, never the URL (#332, #434)', async () => {
+  let pending;
+  const engine = nativeEngine({ overrides: {
+    voting_fetch: () => new Promise(resolve => { pending = () => resolve(frame(1, 'TRANSPORT_ERROR: cancelled')); }),
+    voting_fetch_cancel: () => { pending?.(); return Uint8Array.of(0, 4, 1); },
+  } });
+  const fixed = error => {
+    assert.equal(error.code, 'ABORTED');
+    assert.equal(error.message, 'A voting request was aborted.');
+    return true;
+  };
+  await withGlobalFetch(() => assert.fail('React Native\'s fetch was used'), async () => {
+    const stopped = new AbortController();
+    stopped.abort();
+    await assert.rejects(open(engine, { signal: stopped.signal }), fixed);
+    const controller = new AbortController();
+    const opening = open(engine, { signal: controller.signal });
+    setTimeout(() => controller.abort(), 20);
+    await assert.rejects(opening, fixed);
+  });
 });
 
 test('a native engine\'s GET failure reaches the app as TRANSPORT_ERROR; with options.fetch it is never used (#371)', async () => {
