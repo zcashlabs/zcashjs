@@ -277,7 +277,10 @@ export interface LightClient {
   }>;
   getTreeState(args: BlockSelector & Op): Promise<TreeState>;
   getSubtreeRoots(args: SubtreeRequest & Op): AsyncIterable<SubtreeRoot>;
-  /** Inclusive range; receiving blocks does not scan a wallet. */
+  /**
+   * Inclusive range of at most 1,024 blocks; a longer one fails with INVALID_ARGUMENT,
+   * detail RANGE_TOO_LARGE. Receiving blocks does not scan a wallet.
+   */
   streamCompactBlocks(args: HeightRange & Op): AsyncIterable<CompactBlock>;
   streamAddressTransactions(args: { address: string } & HeightRange & Op): AsyncIterable<PublicTransaction>;
   streamMempool(args?: Op): AsyncIterable<PublicTransaction>;

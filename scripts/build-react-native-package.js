@@ -37,7 +37,9 @@
 // Each package's README.md is packages/react-native's, naming that package (#391).
 // With --out DIR the packages are written to DIR/react-native[-voting][-android|-ios|-symbols]
 // instead (packages/react-native's committed files copied there too), and nothing in the
-// checkout changes: a read-only checkout can be packaged (#391).
+// checkout changes: a read-only checkout can be packaged (#391). Each such package gets a
+// .zcashjs-checkout file, never packed, naming this checkout: its prepack guard runs this
+// checkout's scripts/check-react-native-package.js wherever DIR is (#432).
 //
 //   node scripts/build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] [--out DIR] OUTPUT...
 import assert from 'node:assert/strict';
@@ -56,6 +58,8 @@ const root = resolve(import.meta.dirname, '..');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 // The native libraries among the artifacts: what is stripped.
 const LIBRARY = { android: /\.so$/, ios: /\.a$/ };
+// Beside a package written with --out: the checkout whose check its prepack runs (#432).
+export const CHECKOUT_FILE = '.zcashjs-checkout';
 
 /**
  * The strip command for each platform's libraries on this machine, or undefined where
@@ -229,6 +233,7 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
         builds: [...new Set(platforms.map(platform => sources[platform]))].sort().map(index => receipts[index]),
       };
       writeFileSync(join(pkg, 'native-build.json'), `${JSON.stringify(receipt, null, 2)}\n`);
+      if (outDir !== undefined) writeFileSync(join(pkg, CHECKOUT_FILE), `${resolve(base)}\n`);
       // The prepack guard, on what was just assembled.
       checkReactNativePackage({ base, variant, platform: target.platform, unstripped: !strip, package: pkg,
         require: target.platform === 'all' ? required : target.platforms });
@@ -262,6 +267,7 @@ export function buildReactNativePackage({ base = root, outputs: paths, variant =
       symbols, libraries: artifacts, builds: [...new Set(Object.values(sources))].sort().map(index => receipts[index]),
     };
     writeFileSync(join(pkg, 'native-build.json'), `${JSON.stringify(receipt, null, 2)}\n`);
+    if (outDir !== undefined) writeFileSync(join(pkg, CHECKOUT_FILE), `${resolve(base)}\n`);
     // Against this run's native packages: one for a platform it did not build is left as
     // it was, and the symbols package's own prepack guard compares it too.
     checkSymbolsPackage({ base, variant, require: required, platforms: written.map(({ platform }) => platform), package: pkg });

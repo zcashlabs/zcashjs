@@ -2595,7 +2595,44 @@ fn persistent_scan_ingestion_plan_rollback_revision_and_reopen() {
     let block = policy_block(&key);
     let request = json!({"revision":plan["revision"],"target":target,"priorTreeState":input["birthday"]["priorTreeState"],"blocks":[hex::encode(block.encode_to_vec())]});
     let planned = call(g, "account_balance", args.clone()).unwrap();
-    for corrupt in 0..9 {
+    // The densest valid block's compact form (#429): one-input one-output transactions with
+    // transparent data, each at least 60 bytes of a 2,000,000-byte block, compact to about
+    // 1.85 times the block, past the old 2 MiB cap but within twice the block size.
+    let dense = |extra_script: usize| {
+        use zcash_client_backend::proto::compact_formats::{CompactTx, CompactTxIn, TxOut};
+        let mut b = block.clone();
+        b.prev_hash = vec![0; 32];
+        for index in 0..(2_000_000 - 140) / 60 {
+            b.vtx.push(CompactTx {
+                index: index as u64 + 1,
+                txid: vec![7; 32],
+                fee: u32::MAX,
+                vin: vec![CompactTxIn {
+                    prevout_txid: vec![9; 32],
+                    prevout_index: u32::MAX,
+                }],
+                vout: vec![TxOut {
+                    value: 2_100_000_000_000_000,
+                    script_pub_key: vec![],
+                }],
+                ..Default::default()
+            });
+        }
+        if extra_script > 0 {
+            let padding = 4_000_001 - b.encoded_len();
+            b.vtx.last_mut().unwrap().vout[0].script_pub_key = vec![0x51; padding];
+        }
+        b.encode_to_vec()
+    };
+    let largest = dense(0);
+    assert!(
+        largest.len() > 3_000_000 && largest.len() <= 4_000_000,
+        "{}",
+        largest.len()
+    );
+    let oversized = dense(1);
+    assert!(oversized.len() > 4_000_000);
+    for corrupt in 0..11 {
         let mut bad = request.clone();
         match corrupt {
             0 => bad["revision"] = before["scan"]["revision"].clone(),
@@ -2622,19 +2659,25 @@ fn persistent_scan_ingestion_plan_rollback_revision_and_reopen() {
             }
             6 => bad["blocks"] = json!(vec![hex::encode(block.encode_to_vec()); 17]),
             7 => bad["priorTreeState"] = json!("00"),
-            _ => {
+            8 => {
                 let mut b = block.clone();
                 b.vtx[0].outputs = vec![b.vtx[0].outputs[0].clone(); 4097];
                 bad["blocks"] = json!([hex::encode(b.encode_to_vec())]);
             }
+            // Admitted by every budget; refused only for its (deliberately wrong) parent.
+            9 => bad["blocks"] = json!([hex::encode(&largest)]),
+            _ => bad["blocks"] = json!([hex::encode(&oversized)]),
         }
         let error = scan(g, "scan_ingest_batch", bad).unwrap_err();
         // Over-budget batches carry their own tag so the host retries them smaller (#355).
         assert_eq!(
             error == "SCAN_BATCH_LIMIT",
-            matches!(corrupt, 6 | 8),
+            matches!(corrupt, 6 | 8 | 10),
             "corrupt case {corrupt}: {error}"
         );
+        if corrupt == 9 {
+            assert_eq!(error, "CHAIN_MISMATCH");
+        }
         assert_eq!(call(g, "account_balance", args.clone()).unwrap(), planned);
     }
     // Force the final revision write to fail after real native scan/put_blocks.

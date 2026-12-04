@@ -214,13 +214,14 @@ import {
   resolveBirthday,
 } from '@zcashlabs/zcash.js';
 import type {
-  AccountRecord, CreatedAccount, LightClient, MemorySigner, SignerBinding, SyncStatus, WalletClient,
+  AccountRecord, CreatedAccount, LightClient, MemorySigner, PaymentState, SignerBinding, SyncStatus, WalletClient,
 } from '@zcashlabs/zcash.js';
 
 // In the app: `import * as SecureStore from 'expo-secure-store'`, `import * as Crypto from 'expo-crypto'`,
 // `import { Directory, File } from 'expo-file-system'` (on Expo SDK 53: from 'expo-file-system/next'),
-// `import { AppState } from 'react-native'`, `import { entropyToMnemonic } from '@scure/bip39'` and
-// `import { wordlist } from '@scure/bip39/wordlists/english.js'`. Hermes provides TextEncoder.
+// `import { AppState } from 'react-native'`, `import { entropyToMnemonic } from '@scure/bip39'`,
+// `import { wordlist } from '@scure/bip39/wordlists/english.js'` and
+// `import AsyncStorage from '@react-native-async-storage/async-storage'`. Hermes provides TextEncoder.
 interface SecureStoreOptions { keychainAccessible?: number; requireAuthentication?: boolean; authenticationPrompt?: string }
 declare const SecureStore: {
   getItemAsync(key: string, options?: SecureStoreOptions): Promise<string | null>;
@@ -247,11 +248,16 @@ declare const AppState: {
 declare function entropyToMnemonic(entropy: Uint8Array, wordlist: string[]): string;
 declare const wordlist: string[];
 declare class TextEncoder { encode(input?: string): Uint8Array }
+declare const AsyncStorage: {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+};
 
 const ENDPOINT = 'https://testnet.zec.rocks:443';
 const NETWORK = 'testnet';
 const KEY = 'zcash.storage-key';
 const MNEMONIC = 'zcash.mnemonic';
+const SENDS = 'zcash.pending-sends';       // AsyncStorage: the sends not yet finished, by requestId
 // Background tasks open the wallet too: readable after the first unlock, also while locked.
 const keyOptions: SecureStoreOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 // Read only in the foreground, to sign: unlocked, and behind biometrics where the device has them.
@@ -276,6 +282,14 @@ export type SendResult =
   | { kind: 'needs-mnemonic' }              // biometrics changed: ask for the backup, then relinkMnemonic
   | { kind: 'cancelled' }                   // the user dismissed the biometric prompt
   | { kind: 'failed'; code: string; operationId?: string }; // nothing was signed
+/** A payment handed to send(): stored before send() runs, cleared on its final result. */
+export interface PendingSend { requestId: string; to: string; zec: string; operationId?: string }
+/** What open() found unfinished from an earlier run, perhaps one the OS killed. */
+export interface InFlight {
+  sends: PendingSend[];         // show "sending"; resume each with send(to, zec, requestId): the same payment
+  operations: PaymentState[];   // the wallet's unresolved operations: inspect with wallet.operations.resume
+  lost: PendingSend[];          // stored for a wallet that is gone (set aside, reinstalled): never resend, check history
+}
 /** Another module that uses the open wallet, such as voting: told after each open and before each close. */
 export interface WalletUser { opened(wallet: WalletClient): void; closing(): Promise<void> }
 
@@ -338,6 +352,8 @@ export class MobileWallet {
   private subscription: { remove(): void } | null = null;
   private readonly users = new Set<WalletUser>();
   private reopened = false;                // one automatic reopen per foreground: never a loop
+  private saving: Promise<void> = Promise.resolve(); // writes to SENDS, one at a time
+  private found: InFlight | null = null;
   /** `directory`: `noBackupDirectory()`, from the native package the app installed. */
   constructor(private readonly directory: string, private readonly report: (state: WalletState) => void) {}
 
@@ -362,6 +378,9 @@ export class MobileWallet {
 
   /** The open wallet; null while the app is in the background, before an open and after a close. */
   get current() { return this.wallet; }
+
+  /** Unfinished sends and operations, found by the last open; null while closed. */
+  get inFlight() { return this.found; }
 
   /** Shares the open wallet with another module, such as voting. Returns the function that stops sharing. */
   use(user: WalletUser) {
@@ -396,15 +415,57 @@ export class MobileWallet {
       });
     } finally { key.fill(0); }             // the SDK keeps its own copy until close
     let account: AccountRecord | undefined;
-    try { [account] = await wallet.accounts.list(); } catch (error) {
+    let found: InFlight;
+    try {
+      [account] = await wallet.accounts.list();
+      found = await this.unfinished(wallet, account);
+    } catch (error) {
       await wallet.close().catch(() => undefined); // never keep a wallet that failed to open
       throw error;
     }
     this.wallet = wallet;
     this.account = account ?? null;
+    this.found = found;
     if (account) this.follow(wallet);
     else this.report({ kind: new Directory(`file://${unreadable}`).exists ? 'needs-recovery' : 'needs-account' });
     for (const user of this.users) user.opened(wallet);
+  }
+
+  /**
+   * The sends stored by earlier runs and the wallet's unresolved operations. A stored send whose
+   * operation finished is cleared. Without an account the wallet is new (first run, reinstall, or
+   * one set aside): its stored sends were another wallet's, and are cleared as `lost`.
+   */
+  private async unfinished(wallet: WalletClient, account: AccountRecord | undefined): Promise<InFlight> {
+    const operations: PaymentState[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await wallet.operations.list({ limit: 200, ...(cursor ? { cursor } : {}) });
+      operations.push(...page.items);
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    const done = (operation: PaymentState) => operation.phase === 'complete' || operation.phase === 'abandoned';
+    const finished = new Set(operations.filter(done).map(operation => operation.operationId));
+    const sends: PendingSend[] = [], lost: PendingSend[] = [];
+    await this.storeSends(stored => {
+      for (const send of Object.values(stored)) {
+        if (!account) lost.push(send);
+        else if (!send.operationId || !finished.has(send.operationId)) { sends.push(send); continue; }
+        delete stored[send.requestId];
+      }
+    });
+    return { sends, operations: operations.filter(operation => !done(operation)), lost };
+  }
+
+  /** Changes the stored sends. Writes run one at a time, so concurrent sends never lose each other's. */
+  private storeSends(change: (stored: Record<string, PendingSend>) => void) {
+    const write = this.saving.then(async () => {
+      const stored: Record<string, PendingSend> = JSON.parse(await AsyncStorage.getItem(SENDS) ?? '{}');
+      change(stored);
+      await AsyncStorage.setItem(SENDS, JSON.stringify(stored));
+    });
+    this.saving = write.catch(() => undefined);
+    return write;
   }
 
   /** Deletes the wallets set aside after their key was lost. Only after the user restored and checked payments. */
@@ -418,6 +479,7 @@ export class MobileWallet {
     if (!wallet) return;
     this.wallet = null;
     this.account = null;
+    this.found = null;
     this.foreground.abort();               // ends watchSync, a send at its next safe point, and waits
     const signer = this.signer;
     this.signer = null;
@@ -539,24 +601,53 @@ export class MobileWallet {
     return await wallet.addresses.current(args) ?? (await wallet.addresses.next(args)).address;
   }
 
+  /**
+   * What the account holds and what `send` can spend now, in ZEC, or null until the account is
+   * scanned. `legacyOrchard`: part of `total` is legacy Orchard, which this SDK can never spend.
+   */
   async balance() {
     const wallet = this.opened();
     if (!this.account) throw Error('The wallet has no account');
     const { amounts } = await wallet.getBalance({ accountId: this.account.id });
-    return amounts === null ? null : formatZec(amounts.total); // null until the account is scanned
+    if (amounts === null) return null;
+    return {
+      total: formatZec(amounts.total),
+      spendable: formatZec(amounts.ironwood.spendable), // the default policy spends Ironwood only
+      legacyOrchard: amounts.unsupportedLegacy !== null,
+    };
   }
 
-  /** Sends `zec` to `to`. `requestId` names this one payment: reuse it to finish the same payment. */
+  /**
+   * Sends `zec` to `to`. `requestId` names this one payment: reuse it to finish the same payment.
+   * The send is stored first, so a launch after the app was killed finds it in `inFlight`; it
+   * stays stored while the result is `pending` or `paused`.
+   */
   async send(to: string, zec: string, requestId: string): Promise<SendResult> {
     const wallet = this.opened();
     const account = this.account;
     if (!account) throw Error('The wallet has no account');
+    // Never sign what is not stored: if storing fails, send() rejects before anything is signed.
+    await this.storeSends(stored => { stored[requestId] = { ...stored[requestId], requestId, to, zec }; });
+    const result = await this.attempt(wallet, account, to, zec, requestId);
+    if (result.kind !== 'pending' && result.kind !== 'paused') {
+      // Final: confirmed, failed, or stopped before the wallet recorded anything.
+      // A send left stored by a failed write shows as "sending" next launch; resuming it is safe.
+      await this.storeSends(stored => { delete stored[requestId]; }).catch(() => undefined);
+      if (this.found) this.found.sends = this.found.sends.filter(send => send.requestId !== requestId);
+    }
+    return result;
+  }
+
+  private async attempt(wallet: WalletClient, account: AccountRecord, to: string, zec: string, requestId: string): Promise<SendResult> {
     const signal = this.foreground.signal;
     let dispatched: string | undefined;    // the operationId once wallet.send has returned
     try {
       await this.signing(wallet, account);
       const pending = await wallet.send({ accountId: account.id, to, amount: parseZec(zec), idempotencyKey: requestId, signal });
-      dispatched = pending.operationId;
+      const operationId = dispatched = pending.operationId;
+      // Lets the next open drop the stored send once its operation is complete. A hint only.
+      await this.storeSends(stored => { stored[requestId] = { requestId, to, zec, operationId }; })
+        .catch(() => undefined);
       const confirmed = await pending.wait({ confirmations: 1, timeoutMs: 900_000, signal }); // watchSync keeps scanning
       return { kind: 'confirmed', txids: confirmed.transactions.map(step => step.txid) };
     } catch (error) {
@@ -636,6 +727,22 @@ before mid-2022 still means gigabytes: before restoring from one, check the conn
 (`isConnectionExpensive` from `@react-native-community/netinfo` is `true` on cellular data
 and metered Wi-Fi) and offer to wait for Wi-Fi.
 
+A restored account shows legacy Orchard funds, but this SDK cannot spend them or move
+them: it has no legacy Orchard proving and no migration. They count in `total` and never
+in `spendable`, and `balance()` sets `legacyOrchard`. Most shielded mainnet funds from
+before Ironwood are Orchard, so expect this after many restores, and tell the user to
+spend or move those funds with the wallet they came from.
+
+### Balance
+
+`balance()` returns `total`, the account's balance in every pool, and `spendable`, what
+`send` can use now. Show `spendable` as the amount to send from. They differ by funds that
+are not yet confirmed or are locked by a pending payment, by Sapling and transparent funds,
+which the default Ironwood-only policy does not spend, and by legacy Orchard funds, which no
+policy spends. When `legacyOrchard` is `true`, warn that part
+of the total cannot be sent from this wallet. See
+[balances](queries.md#spendable-balance-and-legacy-funds) for the figures behind them.
+
 ### Proving parameters
 
 The module opens the wallet with the default Ironwood-only transaction policy, whose
@@ -679,7 +786,8 @@ for, before every close, so it stops its work while the wallet is still open.
 A send interrupted by the background before signing returns `{ kind: 'paused' }`. The
 payment is recorded in the wallet: call `send` again with the same `requestId`, `to` and
 amount to continue the same payment rather than starting a second one (see
-[operations](operations.md#reopen-and-discover-work)).
+[operations](operations.md#reopen-and-discover-work)). The module keeps the send stored
+for that, as below.
 
 ### Sending, failed, and paying twice
 
@@ -700,6 +808,39 @@ retrying, call `wallet.operations.resume({ operationId })` (see
 `{ kind: 'failed' }` means nothing was signed, for example `INSUFFICIENT_FUNDS`. Its
 `operationId`, when present, names a recorded proposal whose inputs stay locked until
 `lockExpiryHeight`; the same `requestId` continues it.
+
+### After the app was killed
+
+iOS ends a suspended app without warning, and Android can too. The `requestId` of a
+payment in flight must outlive the process, or a retry after the next launch uses a new
+one and the wallet makes a second payment. So the module stores each send's `requestId`,
+`to` and amount in AsyncStorage (`zcash.pending-sends`) **before** `send` signs anything:
+if storing fails, `send` rejects and nothing is signed. A `pending` or `paused` result keeps
+the entry, with the payment's `operationId` once `wallet.send` has returned. Any other
+result is final for that `requestId` (`confirmed`, `failed`, or `cancelled` and
+`needs-mnemonic`, which stop before the wallet records anything), and clears it.
+
+Every open reads them back, with the wallet's unresolved operations
+(`wallet.operations.list`, every page, without `complete` and `abandoned` ones), into
+`inFlight`, which the UI reads after `start()` and after each `opening`:
+
+- `inFlight.sends`: show each as "sending", and offer to finish it. Finishing is
+  `send(to, zec, requestId)` with the stored values: the wallet finds the recorded payment
+  by its `idempotencyKey`, so the same payment continues, never a second one. Do not offer
+  "send again" with a new `requestId`. A stored send whose operation is `complete` or
+  `abandoned` is cleared on open.
+- `inFlight.operations`: the wallet's own record of unfinished payments, including any the
+  app never stored. Inspect one with `wallet.operations.resume({ operationId })` (from
+  `current`), which never signs or broadcasts (see
+  [operations](operations.md#reopen-and-discover-work)).
+- `inFlight.lost`: sends stored for a wallet that is gone. An open that finds no account
+  (a first run, a reinstall whose AsyncStorage came back from a backup, or a wallet
+  [set aside](#a-wallet-without-a-readable-key)) clears the stored sends and lists them
+  here. The new wallet has never seen their `requestId`, so sending one again would pay
+  twice: tell the user to check the history once the restored account has synced.
+
+AsyncStorage is not encrypted. It holds addresses and amounts, not secrets; an app that
+treats them as private can keep them in its own encrypted store with the same steps.
 
 ### When the wallet must be reopened
 

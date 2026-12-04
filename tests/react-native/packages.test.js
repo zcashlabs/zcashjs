@@ -1447,3 +1447,44 @@ test('--out writes the packages outside the checkout and leaves packages/ unchan
     cleanup();
   }
 });
+
+test('the prepack guard of an --out package runs the check of the checkout it was built from, wherever it is (#432)', () => {
+  const { base, android, ios, cleanup } = packagingFixture();
+  try {
+    // Two levels below the checkout's root but not in packages/: ../../scripts is not the checkout's.
+    const out = join(base, 'build/deeper/out');
+    for (const name of ['check-react-native-package.js', 'build-native-wallet.js', 'build-lock.js']) {
+      cpSync(join(root, 'scripts', name), join(base, 'scripts', name));
+    }
+    const written = buildReactNativePackage({ base, out, variant: 'voting',
+      outputs: [android('android-voting', 'voting'), ios('ios-voting', 'voting')] });
+    const prepack = ({ path, dir }) => spawnSync(manifest(dir).scripts.prepack, { cwd: path, shell: true, encoding: 'utf8' });
+    for (const target of written) {
+      assert.equal(readFileSync(join(target.path, '.zcashjs-checkout'), 'utf8'), `${base}\n`);
+      assert.ok(!packed(target.path).includes('.zcashjs-checkout'), `${target.path}: the pointer is never packed`);
+      const run = prepack(target);
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(run.stderr, new RegExp(`^${target.name.replaceAll('.', '\\.')}: packing the `, 'm'));
+    }
+    const [native, , iosOnly, symbols] = written;
+    // It is the checkout's check: a mismatched library is refused.
+    writeFileSync(join(iosOnly.path, 'ios/ZakuraNative.xcframework/Info.plist'), 'changed');
+    let run = prepack(iosOnly);
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /^@zcashlabs\/zcash\.js-native-voting-ios cannot be packed: .*Info\.plist checksum/m);
+    // Without a check to run (the pointer gone, or the checkout moved), a package with
+    // native libraries is refused rather than packed unchecked.
+    for (const target of [native, symbols]) {
+      rmSync(join(target.path, '.zcashjs-checkout'));
+      run = prepack(target);
+      assert.equal(run.status, 1, run.stderr);
+      assert.match(run.stderr, /^Not packed: no \.\.\/\.\.\/scripts\/check-react-native-package\.js to check its native libraries with/m);
+    }
+    writeFileSync(join(native.path, '.zcashjs-checkout'), `${join(base, 'moved')}\n`);
+    run = prepack(native);
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, new RegExp(`^Not packed: no ${join(base, 'moved/scripts/check-react-native-package.js').replaceAll('.', '\\.')} `, 'm'));
+  } finally {
+    cleanup();
+  }
+});

@@ -37,10 +37,10 @@ test('all malformed and nested amplification cases fail without poisoning WASM',
  const bad = [[0],[15],[10,0],[8,128],[18,255,255,255,255,15],[8,255,255,255,255,255,255,255,255,255,2],[163,6,172,6]];
  for(const wire of bad) assert.throws(()=>codec.decodeResponse('GetLatestBlock',Uint8Array.from(wire)));
  assert.throws(()=>codec.decodeResponse('GetLightdInfo',Uint8Array.of(10,1,255)));
- assert.throws(()=>codec.decodeItem('GetBlockRange',Uint8Array.from(Array(8193).fill([58,0]).flat())));
+ assert.throws(()=>codec.decodeItem('GetBlockRange',Uint8Array.from(Array(33332).fill([58,0]).flat())));
  assert.throws(()=>codec.encodeRequest('GetTaddressBalance',JSON.stringify({addresses:Array(8193).fill('a')})));
  assert.throws(()=>codec.decodeResponse('GetLatestBlock',new Uint8Array(4*1024*1024+1)));
- assert.throws(()=>codec.encodeRequest('SendTransaction',JSON.stringify({data:'aa'.repeat(1024*1024+1)})));
+ assert.throws(()=>codec.encodeRequest('SendTransaction',JSON.stringify({data:'aa'.repeat(2000001)})));
  const cyclic={};cyclic.block=cyclic;assert.throws(()=>codec.encodeRequest('GetTransaction',cyclic));
  const sparse=Array(1);assert.throws(()=>codec.encodeRequest('GetTaddressBalance',{addresses:sparse}));
  const named=[];named.extra=1;assert.throws(()=>codec.encodeRequest('GetTaddressBalance',{addresses:named}));

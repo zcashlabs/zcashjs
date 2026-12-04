@@ -94,7 +94,9 @@ test('mutation API errors are observable', async t => {
 });
 test('testing is a Node-only conditional export without a browser-root import', async () => {
   const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url)));
-  assert.deepEqual(Object.keys(manifest.exports['./testing']), ['node']);
+  // Only the Node condition has runtime files; the outer types serve moduleResolution bundler (#435).
+  assert.deepEqual(manifest.exports['./testing'], { node: { types: './dist/src/testing.d.ts', default: './dist/src/testing.js' },
+    types: './dist/src/testing.d.ts' });
   const result = spawnSync(process.execPath, ['--conditions=browser', '--no-addons', '--input-type=module', '-e',
     "import('@zcashlabs/zcash.js').then(s => { if ('createTestTHSClient' in s) process.exit(1); })"], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);

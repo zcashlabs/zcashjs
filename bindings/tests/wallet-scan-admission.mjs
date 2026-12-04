@@ -5,10 +5,13 @@ import fs from 'node:fs';
 import {copyBytes} from '../bytes.mjs';
 let calls=0, received, afterCall=()=>{};
 const context=vm.createContext({Object,Array,Number,Uint8Array,TextDecoder,AbortSignal,TypeError,Error,Set,Reflect,JSON,BigInt});
-const facade=new vm.SourceTextModule(fs.readFileSync(new URL('../views.mjs',import.meta.url),'utf8'),{context});
+const source=fs.readFileSync(new URL('../views.mjs',import.meta.url),'utf8');
+const facade=new vm.SourceTextModule(source,{context});
+// Every native binding the facade imports; only the scan routes below may be reached.
+const bound=source.match(/import \{([^}]*)\} from '\.\/bindings\.js'/)[1].split(',').map(name=>name.trim());
 await facade.link(async name=>{
   const dispatch=route=>(token,operation,input)=>{calls++;received={token,operation,input:JSON.parse(input)};assert.equal(route,operation.startsWith('enhancement_')?'enhancement': ['scan_state','scan_block_hash','scan_rewind','scan_complete'].includes(operation)?'sync':'scan');afterCall();return '{"revision":"native:1"}';};
-  const exports=name==='./wallet.mjs'?{initializeStorage:()=>{throw Error('unused');}}:name==='./bytes.mjs'?{copyBytes}:{scan_call:dispatch('scan'),sync_call:dispatch('sync'),enhancement_call:dispatch('enhancement'),views_call:()=>{throw Error('wrong dispatch');}};
+  const exports=name==='./wallet.mjs'?{initializeStorage:()=>{throw Error('unused');}}:name==='./bytes.mjs'?{copyBytes}:{...Object.fromEntries(bound.map(name=>[name,()=>{throw Error('wrong dispatch');}])),scan_call:dispatch('scan'),sync_call:dispatch('sync'),enhancement_call:dispatch('enhancement')};
   return new vm.SyntheticModule(Object.keys(exports),function(){for(const [key,value] of Object.entries(exports))this.setExport(key,value);},{context});
 });
 await facade.evaluate();
@@ -21,13 +24,14 @@ assert.deepEqual(received,{token:1,operation:'scan_plan',input:{target:{height:7
 const batch={target,revision:'native:1',priorTreeState:new Uint8Array([0,255]),blocks:[new Uint8Array([1,2])]};
 call('scan_ingest_batch',batch);
 assert.deepEqual(received.input.blocks,['0102']);assert.equal(received.input.priorTreeState,'00ff');
-call('scan_ingest_batch',{...batch,blocks:[new Uint8Array(2*1024*1024).fill(0xaf)]});
-assert.equal(received.input.blocks[0].length,4*1024*1024);
-assert.equal(received.input.blocks[0],'af'.repeat(2*1024*1024));
+// The largest compact form of a valid block is under twice the 2,000,000-byte block (#429).
+call('scan_ingest_batch',{...batch,blocks:[new Uint8Array(4000000).fill(0xaf)]});
+assert.equal(received.input.blocks[0].length,8000000);
+assert.equal(received.input.blocks[0],'af'.repeat(4000000));
 const shared=new Uint8Array(new SharedArrayBuffer(1));
 const detached=new Uint8Array(1);structuredClone(detached.buffer,{transfer:[detached.buffer]});
 const accessor=[];Object.defineProperty(accessor,'0',{get(){throw Error('getter must not run');}});
-for(const blocks of [[],Array(17).fill(new Uint8Array(1)),Array(1),accessor,[shared],[detached],[new Uint8Array(1048577),new Uint8Array(1048576)]]) {
+for(const blocks of [[],Array(17).fill(new Uint8Array(1)),Array(1),accessor,[shared],[detached],[new Uint8Array(4000001)],[new Uint8Array(2000001),new Uint8Array(2000000)]]) {
   const before=calls;assert.throws(()=>call('scan_ingest_batch',{...batch,blocks}),e=>/INVALID_ARGUMENT|RESOURCE_LIMIT/.test(e.message)&&e.commit==='none');assert.equal(calls,before);
 }
 for(const args of [{target:{...target,hash:new Uint8Array(31)}},{target:{...target,height:0xffffffff}},{target,blocks:[]},{get target(){throw Error('getter must not run');}}])assert.throws(()=>call('scan_plan',args),/INVALID_ARGUMENT/);
