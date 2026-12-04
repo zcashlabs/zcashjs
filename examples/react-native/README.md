@@ -91,8 +91,9 @@ one native package), all without changing `package.json`. The app picks up which
 installed: `app.config.js` swaps in the voting package's config plugin, and `native.js`
 loads `noBackupDirectory()` from it. Run `npm run setup` to go back to the wallet build. The config and
 lightwalletd endpoint are in `app.json` (`expo.extra.voting`). The screen needs the
-network; the voting hotkey is kept with `expo-secure-store` before the first delegation, so
-a vote resumes after a restart. The mnemonic you type is used for the eligibility check and
+network; the voting hotkey is derived from the account and round (`deriveHotkey`) and a
+copy is cached with `expo-secure-store`, so a vote resumes after a restart, and after an
+uninstall from the same mnemonic. The mnemonic you type is used for the eligibility check and
 the signer only, and is not stored: it is turned into bytes, which are cleared once the
 signer token stands in for it. Going to the background stops a vote or share pass at its
 next checkpoint (Vote resumes it); once voted, the screen runs the delayed share passes

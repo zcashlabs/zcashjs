@@ -4,8 +4,8 @@
 // to Metro, so the app bundles either way.
 let voting, secureStore;
 try { voting = require('@zcashlabs/zcash.js-voting'); } catch { voting = undefined; }
-// The hotkey must outlive the app: a new one after a restart would not match the one the
-// notes were delegated to. It goes in the platform's secure storage (Keychain, Keystore).
+// The hotkey must be the one the notes were delegated to on every run: deriveHotkey() recovers it
+// from the account and round, and a copy is cached in the platform's secure storage (Keychain, Keystore).
 try { secureStore = require('expo-secure-store'); } catch { secureStore = undefined; }
 
 /** The voting package, or undefined with the wallet build of the native core. */
@@ -34,21 +34,24 @@ export async function eligibility({ zcash, wallet, light, session, roundId, roun
   return { accountId: account.id, signerToken, treeState, result };
 }
 
-/** The hotkey for this round: loaded from secure storage, or created and stored before first use (never once lost). */
-async function hotkey(session, roundId) {
+/**
+ * The account's hotkey for this round: the cached copy, or derived again from the signer and cached.
+ * deriveHotkey() gives the same hotkey for the same mnemonic, account and round on any device, so a
+ * lost copy (an uninstall, a new phone, or an Android item expo-secure-store can no longer decrypt)
+ * costs only a mnemonic, never the vote (#347).
+ */
+async function hotkey(session, roundId, accountId, signerToken) {
   if (!secureStore) throw Error('expo-secure-store is not installed: run npm run setup:voting');
-  const key = `zcashjs-voting-hotkey-${roundId.slice(0, 32)}`;
-  const kept = await secureStore.getItemAsync(key);
+  const key = `zcashjs-voting-hotkey.example.${accountId}.${roundId}`;
+  // Readable after first unlock, as a background share pass on a locked phone needs (#333).
+  const options = { keychainAccessible: secureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
+  const kept = await secureStore.getItemAsync(key, options);
   if (kept) return Uint8Array.from(kept.match(/../g), byte => parseInt(byte, 16));
-  // null is not proof nothing was stored: on Android it is also what expo-secure-store returns for an item it can
-  // no longer decrypt. A round already bound to a hotkey cannot use a new one, so ask the engine first: a run
-  // without a hotkey drives only what needs none, and reports the round's plan.
-  const { quiescence, plan } = await session.advance(roundId);
-  if (plan ? plan.hotkey_bound : quiescence.kind !== 'round_closed') {
-    throw Error('The voting hotkey for this round is lost from secure storage: its vote cannot be completed');
-  }
-  const { secret } = await session.generateHotkey();
-  await secureStore.setItemAsync(key, Array.from(secret, byte => byte.toString(16).padStart(2, '0')).join(''));
+  // A round this example started before #347 is bound to a random hotkey, stored under the old key: keep using it.
+  const legacy = await secureStore.getItemAsync(`zcashjs-voting-hotkey-${roundId.slice(0, 32)}`);
+  if (legacy) return Uint8Array.from(legacy.match(/../g), byte => parseInt(byte, 16));
+  const { secret } = await session.deriveHotkey(roundId, { accountId, signerToken });
+  await secureStore.setItemAsync(key, Array.from(secret, byte => byte.toString(16).padStart(2, '0')).join(''), options);
   return secret;
 }
 
@@ -59,7 +62,7 @@ async function hotkey(session, roundId) {
  * (ABORTED) when the app goes to the background.
  */
 export async function vote({ session, roundId, round, accountId, treeState, signerToken, signal, log }) {
-  const hotkeySecret = await hotkey(session, roundId);
+  const hotkeySecret = await hotkey(session, roundId, accountId, signerToken);
   const [first, ...rest] = round.proposals;
   await session.ballot(roundId, [{ proposalId: first.id, option: first.options[0].index },
     ...rest.map(p => ({ proposalId: p.id, option: null }))]);

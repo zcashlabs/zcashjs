@@ -195,12 +195,22 @@ export interface Voting {
    */
   refresh(options?: CallOptions): Promise<void>;
   /**
-   * A new voting hotkey. The engine never stores it: store `secret` (like a mnemonic) per wallet and round
+   * A new random voting hotkey, which nothing can recover: prefer `deriveHotkey()`. The engine never
+   * stores it: store `secret` (like a mnemonic) per wallet and round
    * before its first use, and load it on every later run. A hotkey made again for a round already started
    * cannot vote with the weight delegated to the first. `secret` is the only copy left on this side:
    * clear it with `fill(0)` once stored.
    */
   generateHotkey(): Promise<{ secret: Uint8Array; address: Uint8Array }>;
+  /**
+   * The account's recoverable hotkey for the round: derived in the engine from the account's
+   * spending key and the round id, so the same mnemonic, account and round give the same hotkey on
+   * any device, and a lost copy is derived again with `signer()`. Another round or account gives
+   * an unrelated hotkey. `signerToken` is `signer()`'s for `accountId`; it rejects with the
+   * wallet's `SIGNER_REQUIRED` for a token not bound to the account. As with `generateHotkey()`,
+   * `secret` is the only copy left on this side: clear it with `fill(0)` once cached.
+   */
+  deriveHotkey(roundId: string, input: { accountId: string; signerToken: number }): Promise<{ secret: Uint8Array; address: Uint8Array }>;
   /**
    * Rejects with `INVALID_ARGUMENT` for an empty `choices` (skip a proposal with `option: null`) or
    * a round that no longer takes ballots (status past `ACTIVE`, or `voteEndTime` reached).

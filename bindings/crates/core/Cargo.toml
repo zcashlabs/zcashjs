@@ -19,7 +19,7 @@ wallet-threaded = ["wallet-storage", "dep:rayon"]
 wallet-pir = ["wallet-storage", "dep:zakura-pir-client", "zakura-pir-client/status", "zakura-pir-client/wallet", "zakura-pir-client/receiver-wallet"]
 
 # Lends the open wallet to the voting front-end (crates/voting); adds no code otherwise.
-voting = ["wallet-storage"]
+voting = ["wallet-storage", "dep:blake2b_simd"]
 wallet-storage = ["dep:incrementalmerkletree", "dep:secp256k1", "zcash_script/signature-validation","zcash_client_sqlite/serde","zcash_client_backend/pczt", "dep:zcash_note_encryption","dep:sha2","standalone-pczt", "dep:bip39", "dep:secrecy", "dep:rusqlite", "dep:zcash_client_sqlite", "dep:rand_core", "dep:getrandom", "dep:uuid", "dep:pczt", "pczt/io-finalizer", "pczt/signer", "dep:sapling", "dep:orchard", "dep:zcash_client_backend", "dep:zcash_keys", "dep:prost", "dep:zip32", "dep:serde_json", "dep:hex", "dep:zcash_address", "dep:zcash_transparent"]
 
 # Integration tests and their fixtures stay at the repository root, shared with the JS checks.
@@ -76,6 +76,8 @@ zcash_protocol = { package = "zakura-protocol", version = "=5.4.0", default-feat
 zcash_primitives = { package = "zakura-primitives", version = "=5.4.0", default-features = false, features = ["std", "backend-halo2"] }
 
 zakura-pir-client = { version = "=0.0.1-rc7", default-features = false, optional = true }
+# The recoverable voting hotkey (#347): a keyed, personalized BLAKE2b PRF, as Zcash's own PRF^expand.
+blake2b_simd = { version = "=1.0.5", optional = true }
 [dev-dependencies]
 secp256k1 = { version = "=0.33.1", default-features = false }
 sapling = { package = "zakura-sapling-crypto", version = "=5.4.0", default-features = false }

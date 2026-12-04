@@ -337,22 +337,24 @@ try {
       await mobileWallet.start();
       // Voting cannot fetch its configs at first: it says so, and opens once they can be fetched.
       votingOnline = false;
-      const session = await VotingSession.start(mobileWallet, OFFLINE, text => statuses.push(text));
+      // loadMnemonic: asked only when a delegation needs a signer token or the hotkey's cached copy is gone (#347).
+      const session = await VotingSession.start(mobileWallet, OFFLINE, text => statuses.push(text), async () => encode(PHRASE));
       try {
         const failedOpen = session.open.voting;
         await until(() => statuses.length > 0, 'voting fails to open');
         const openOffline = statuses.at(-1);
         const round = JSON.parse(new TextDecoder().decode(openRound())).round;
         const choices = round.proposals.map(p => ({ proposalId: p.id, option: 0 }));
-        await session.vote(ROUND_ID, choices, async () => encode(PHRASE));
+        await session.vote(ROUND_ID, choices);
         const voteOffline = statuses.at(-1);
         votingOnline = true;
         await until(() => session.open?.voting !== failedOpen, 'voting opens again', 60000);
         await session.open.voting;
         const sharedWallet = session.open.wallet === mobileWallet.current;
         statuses.length = 0;
-        await session.vote(ROUND_ID, choices, async () => encode(PHRASE));
-        const hotkey = SecureStore.items.get(`voting-hotkey.main.${ROUND_ID}`);
+        // The ballot is recorded, then the light client's getTreeState fails offline: a ZcashError
+        // TRANSPORT_ERROR, shown as offline like voting's own.
+        await session.vote(ROUND_ID, choices);
         const rounds = JSON.parse(SecureStore.items.get('voting-rounds.main')?.value ?? '[]');
         const ballotStatus = statuses.at(-1);
         // The wallet closes in the background, voting first; back in the foreground both open, and the round resumes.
@@ -362,8 +364,12 @@ try {
         statuses.length = 0;
         AppState.emit('active');
         await until(() => statuses.length > 0, 'resume');
+        // The resume derived the round's hotkey (deriveHotkey) and cached it, keyed by wallet, account and round.
+        const joined = rounds.find(r => r.roundId === ROUND_ID);
+        const hotkey = SecureStore.items.get(`voting-hotkey.main.${joined?.accountId}.${ROUND_ID}`);
         results.voting = { openOffline, voteOffline, sharedWallet, hotkeyClass: keyClass(hotkey?.options),
-          remembered: rounds.includes(ROUND_ID), ballotStatus, closedWithWallet, resumed: statuses.at(-1),
+          hotkeyBytes: hotkey ? hotkey.value.length / 2 : 0,
+          remembered: !!joined && joined.voteEndTime === round.vote_end_time, ballotStatus, closedWithWallet, resumed: statuses.at(-1),
           reopenedShared: session.open?.wallet === mobileWallet.current,
           storageBusy: states.filter(state => state.code === 'STORAGE_BUSY').length };
       } finally {

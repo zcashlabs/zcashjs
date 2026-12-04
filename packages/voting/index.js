@@ -97,6 +97,9 @@ const ENGINE_MESSAGES = {
   VOTING_FAILED: 'The voting engine failed.',
   SYNC_REQUIRED: 'The wallet is not synced to the round\'s snapshot height: sync it, then call again.',
   RETRY_LATER: 'The voting database or a server is briefly unavailable: call again later.',
+  // The wallet's own codes, which signer() and deriveHotkey() pass through (#347).
+  SIGNER_REQUIRED: 'The signer token is not bound to this account: call signer() for it first.',
+  STALE_HANDLE: 'The signer token or the wallet is closed: open the wallet and call signer() again.',
 };
 /**
  * An engine failure (`CODE`, `CODE: detail` or plain text) as a documented code, with a fixed
@@ -107,7 +110,7 @@ const ENGINE_MESSAGES = {
 function engineFailure(text, passthrough = false, cause = new Error(text)) {
   const [, tag] = /^([A-Z_]+)(?::|$)/.exec(text) ?? [];
   const code = tag && (passthrough || CODES.has(tag)) ? tag : ALIASES[tag] ?? 'VOTING_FAILED';
-  const message = ENGINE_MESSAGES[code] ?? 'The wallet refused the signer call.';
+  const message = ENGINE_MESSAGES[code] ?? 'The wallet refused the signer or hotkey call.';
   return failure(code, message, cause, tag && tag !== code ? { engineCode: tag } : undefined);
 }
 /** The bytes `start()` (a `transport.start` call) resolves, decoded; a rejection that is not a VotingError becomes one. */
@@ -573,14 +576,24 @@ export async function createVoting(wallet, options) {
   // Calls on the owner runtime, refused once close() has begun: a call that was waiting
   // (on a round fetch, say) when close() ran never reaches the closed database (#195).
   // `wallet`: a call on the wallet's key authority, which rejects with the wallet's own codes.
-  const owned = async (name, args, wallet = false) => {
+  // `secret`: the result carries a secret, so the engine's frame is cleared once decoded (#347).
+  const owned = async (name, args, wallet = false, secret = false) => {
     open();
     const encoded = encodeArgs(args);
     // Cleared once start() returns, which has copied them: arguments may carry a hotkey secret, mnemonic or
     // passphrase (#300), and a call whose session closes (a reload) never settles (#350).
-    return started(() => {
-      try { return transport.start(engine.runtime, name, encoded); } finally { encoded.fill(0); }
-    }, wallet);
+    // A secret result's frame is cleared once decoded (decodeResult copies the value out).
+    let frame;
+    try {
+      return await started(() => {
+        try {
+          const pending = transport.start(engine.runtime, name, encoded);
+          return secret ? Promise.resolve(pending).then(bytes => (frame = bytes)) : pending;
+        } finally { encoded.fill(0); }
+      }, wallet);
+    } finally {
+      if (frame instanceof Uint8Array) frame.fill(0);
+    }
   };
   // Authenticating the config and binding rounds to it are pure, but the first takes about
   // a second for a large config (#298). They run on a runtime of their own, off the
@@ -822,6 +835,28 @@ export async function createVoting(wallet, options) {
         if (raw instanceof Uint8Array) raw.fill(0);
         if (bytes instanceof Uint8Array) bytes.fill(0);
       }
+    }),
+    /**
+     * The account's recoverable hotkey for the round (#347): derived in the engine from the
+     * account's spending key (so from the mnemonic) and the round id. The same mnemonic, account
+     * and round give the same hotkey on any device, so a lost copy is derived again; another round
+     * or account gives an unrelated one. `signerToken` is signer()'s, for `accountId`.
+     */
+    deriveHotkey: tracked(async (roundId, input) => {
+      if (typeof roundId !== 'string' || !ROUND_ID.test(roundId)) {
+        throw invalid('roundId must be a round id: 64 lowercase hex characters.');
+      }
+      const { accountId, signerToken } = optionsOf('input', input);
+      text('input.accountId', accountId);
+      if (!isU32(signerToken)) throw invalid('input.signerToken must be the token signer() returned.');
+      // The signer's own codes (SIGNER_REQUIRED, STALE_HANDLE) pass through, as from signer().
+      const bytes = await owned('voting_hotkey_derive', [signerToken, engine.generation, accountId, network, roundId], true, true);
+      if (!(bytes instanceof Uint8Array) || bytes.length !== 64 + 43) {
+        throw failure('PROTOCOL_MISMATCH', 'Malformed engine result.');
+      }
+      try {
+        return Object.freeze({ secret: bytes.slice(0, 64), address: bytes.slice(64) });
+      } finally { bytes.fill(0); }
     }),
     /** Records the voter's choices: `[{ proposalId, option }]`, `option: null` to skip. */
     ballot: tracked(async (roundId, choices, options) => {
