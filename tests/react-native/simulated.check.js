@@ -31,6 +31,7 @@ test('the React Native build runs the shared checks and native wallets without W
   assert.deepEqual(results.unsafeDirectory, { code: 'STORAGE_ERROR', detail: 'STORAGE_DIRECTORY_UNSAFE' });
   assert.equal(results.restoreSigner, true, 'mnemonic signer restoration on the native engine (#110)');
   assert.equal(results.example, 4);
+  assert.deepEqual(results.queue, { admitted: 64, overflow: 'RESOURCE_LIMIT' }, 'default maxQueuedJobs (#343)');
 });
 
 test('storage, signer and proving-file calls never block the JavaScript thread (#281)', { timeout: 1800000 }, () => {
@@ -45,13 +46,38 @@ test('storage, signer and proving-file calls never block the JavaScript thread (
   assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), { owner: true, files: true });
 });
 
-test('without the native package the React Native build reports RUNTIME_UNAVAILABLE (#302)', () => {
+// With React Native 0.79's own partial URL (the companion package installs the full one):
+// endpoint factories check for the native package before validating the URL (#343).
+test('without the native package the React Native build reports RUNTIME_UNAVAILABLE (#302, #343)', () => {
   assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
   const output = execFileSync(process.execPath, ['--import', './web-globals.mjs', 'missing-native-scenario.mjs'], {
     cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 120000,
   });
   const unavailable = 'RUNTIME_UNAVAILABLE (names the package)';
-  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), { defineNetwork: unavailable, createWalletClient: unavailable });
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), {
+    defineNetwork: unavailable, createWalletClient: unavailable, createLightClient: unavailable,
+    createPublicClient: unavailable, grpc: unavailable, httpTransport: unavailable, leaked: [],
+  });
+});
+
+test('a faulty native module is not reported as the caller\'s mistake (#343)', () => {
+  assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
+  const output = execFileSync(process.execPath, ['--import', './web-globals.mjs', 'faulty-native-scenario.mjs'], {
+    cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 120000,
+  });
+  const both = code => [code, code];
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), {
+    throw: both('RUNTIME_UNAVAILABLE'),
+    'throw-type-error': both('RUNTIME_UNAVAILABLE'),
+    garbage: both('PROTOCOL_MISMATCH'),
+    empty: both('PROTOCOL_MISMATCH'),
+    'unknown-status': both('PROTOCOL_MISMATCH'),
+    'unknown-value': both('PROTOCOL_MISMATCH'),
+    panic: both('RUNTIME_UNAVAILABLE'),
+    'missing-function': both('PROTOCOL_MISMATCH'),
+    verdict: both('INVALID_ARGUMENT'),
+    callerMistakes: ['INVALID_ARGUMENT', 'INVALID_ARGUMENT', 'INVALID_ARGUMENT'],
+  });
 });
 
 test('wallet calls stay bounded under React Native 0.88\'s own AbortSignal.any (#301)', { timeout: 1800000 }, () => {
