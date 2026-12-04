@@ -20,6 +20,7 @@ current limits](platforms.md#current-limits) before choosing a deployment.
 | Recover after an interrupted payment | [Operations and recovery](operations.md) |
 | Vote in a shielded coin-holder poll | [Coin-holder voting](voting.md) |
 | Run on React Native | [Platforms](platforms.md#react-native) |
+| Keep the storage key and mnemonic on a phone; a complete React Native wallet | [React Native wallet](react-native-wallet.md) |
 | Find a specific export or method | [API reference](reference.md) |
 
 ## Three clients, different jobs

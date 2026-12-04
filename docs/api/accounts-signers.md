@@ -113,6 +113,8 @@ export async function restoreSigning(wallet: WalletClient, accountId: AccountRec
 
 Supply the original `passphrase` bytes too if the account used a BIP39 passphrase. Restoration uses the stored derivation index and verifies the resulting viewing key before returning a caller-owned, unattached signer. A different mnemonic or passphrase rejects with `ACCOUNT_KEY_MISMATCH`. Wallet history, addresses and scan progress stay unchanged. Accounts imported only from viewing keys have no stored derivation index and reject with `SIGNER_CAPABILITY_MISMATCH`; use their external signer with `attachSigner` instead.
 
+On React Native, keep the mnemonic in secure storage behind biometrics and restore the signer when the user first signs after each launch; the [React Native wallet](react-native-wallet.md#restore-the-signer-on-each-launch) shows the whole module.
+
 The bundled baseline runtime supports restoration. Previously reviewed external baseline and threaded runtime artifacts reject with `METHOD_NOT_SUPPORTED`; use the bundled baseline runtime for this operation.
 
 ## Recover from a known scan height

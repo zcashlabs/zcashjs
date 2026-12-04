@@ -194,7 +194,7 @@ export function appDirectory(directoryUri: string): string {
 The storage directory holds `wallet.db`, its rollback journal and `owner.lock`, like Node. With a 32-byte key the
 files use the [Node encryption format](wallet-runtime.md#encrypt-storage-at-rest), so
 an encrypted wallet can move between Node and a device. Keep the key in the Keychain
-or Keystore.
+or Keystore, as [Secrets](react-native-wallet.md#secrets) shows.
 
 Proving parameters are not in the JavaScript bundle. Place `sapling-spend.params` and
 `sapling-output.params` in an app directory (see above), or let `downloadProvingParameters` fetch
@@ -248,7 +248,9 @@ The repository's [Expo example](https://github.com/zcashlabs/zcashjs/tree/main/e
 runs offline checks on a device: viewing keys, memory and encrypted wallets, and reopening.
 It builds against the repository checkout (`file:` dependencies and a locally built native
 package), so run it from a clone rather than copying it into another project. Its
-`App.js` keeps its wallets and parameters under `noBackupDirectory()`.
+`App.js` keeps its wallets and parameters under `noBackupDirectory()`. For a wallet module
+to copy into an app, with secret storage and `AppState` handling, see
+[React Native wallet](react-native-wallet.md).
 
 Voting on React Native needs a voting build of the native library
 (`@zcashlabs/zcash.js-native-voting` or its single-platform packages), installed instead

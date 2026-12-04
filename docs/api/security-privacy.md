@@ -10,6 +10,8 @@ Applications own mnemonic generation, backup and input collection. Supplied secr
 
 Wallet storage includes viewing authority, recovery metadata and financial history. Node filesystem storage supports [authenticated at-rest encryption](wallet-runtime.md#encrypt-storage-at-rest) with a key the application supplies; without that key, or with OPFS, the files are plaintext. No persistent spending-secret vault is established. Exporting a UFVK/UIVK requires explicit disclosure acknowledgment; outgoing recovery is limited by key policy and available transaction data.
 
+On React Native, [Secrets](react-native-wallet.md#secrets) shows where to keep the mnemonic and the storage key: the Keychain or Keystore, with the accessibility class background work needs, and the mnemonic behind biometrics.
+
 ## Network disclosure
 
 Public address/UTXO requests reveal addresses and their grouping. Transaction fetches reveal interest in a txid. Sync ranges/timing reveal activity patterns. Broadcast links a connection with transaction bytes. A proxy adds an observer; tokens correlate requests. No viewing or spending keys should be sent just to obtain chain data. No automatic provider failover or remote proving fallback may broaden disclosure.
