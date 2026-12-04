@@ -64,8 +64,11 @@ module.exports = function withZakuraNative(config) {
         + 'the wallet with voting, or their -android and -ios builds.');
     }
   }
-  // Apps that build only some platforms list them in `platforms`.
-  const platforms = Object.keys(PLATFORM_NAMES).filter(platform => !config.platforms || config.platforms.includes(platform));
+  // Apps that build only some platforms list them in `platforms`. Each check and mod is
+  // for a platform this package ships: an -android build holds the app to nothing on iOS,
+  // and an -ios build leaves the app's Android ABIs alone (#345).
+  const platforms = Object.keys(PLATFORM_NAMES).filter(platform => shipped(packageName).includes(platform)
+    && (!config.platforms || config.platforms.includes(platform)));
   const legacy = platforms.filter(platform => newArchEnabled(config, platform) === false);
   if (legacy.length) {
     throw new Error(`${packageName} requires the React Native New Architecture; the app turns it off on `
@@ -82,6 +85,7 @@ module.exports = function withZakuraNative(config) {
   if (minSdk != null && !(Number(minSdk) >= ANDROID_API_MINIMUM)) {
     throw new Error(`${packageName} requires Android API ${ANDROID_API_MINIMUM} or newer; the app's minSdkVersion is ${minSdk}.`);
   }
+  if (!platforms.includes('android')) return config;
   return withGradleProperties(config, config => {
     const properties = config.modResults;
     const existing = properties.find(item => item.type === 'property' && item.key === 'reactNativeArchitectures');

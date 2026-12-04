@@ -220,6 +220,10 @@ limits the Android build to the 64-bit ABIs. Bare React Native apps set
 `reactNativeArchitectures=arm64-v8a,x86_64` in `android/gradle.properties`. 32-bit Android
 devices are not supported.
 
+The plugin of an `-android` or `-ios` package checks only that platform: the `-android`
+build never looks at the iOS deployment target, and the `-ios` build leaves the app's
+Android settings, `reactNativeArchitectures` among them, as they are.
+
 Tested versions: CI packs the SDK and the native package, installs them into the
 repository's Expo example, and runs its offline device checks (viewing keys, memory and
 encrypted wallets, reopening) on an Android 14 (API 34) `x86_64` emulator and an iOS
