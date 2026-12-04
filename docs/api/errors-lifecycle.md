@@ -126,6 +126,14 @@ in zcash.js: report it with synthetic data. (A panic the core cannot catch, such
 during another panic, aborts the app; see
 [native crash symbolication](platforms.md#native-crash-symbolication).)
 
+A failure of the native module itself is reported the same way, never as the caller's
+input (`INVALID_ARGUMENT`) or the wallet's storage (`STORAGE_ERROR`): a JSI call that
+throws, an owner-thread call that rejects, or a result the SDK cannot read. Opening a
+wallet then fails with `RUNTIME_UNAVAILABLE`, or `PROTOCOL_MISMATCH` when the JavaScript
+and native packages are from different versions, and so does `defineNetwork`. Do not
+restore or wipe the wallet's storage for either: check the native package and its
+version.
+
 ## Cancel a read
 
 ```ts

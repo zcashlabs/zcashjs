@@ -50,22 +50,9 @@ const virtual = {
   // (a JSI error, a crash) never is one, so it becomes RUNTIME_UNAVAILABLE whatever its
   // type, and catch-alls do not blame the caller's input for it (#343).
   '\0native-bindings': `import { createStatelessBindings } from ${JSON.stringify(nativeShim)};
-import { nativeTransport } from ${JSON.stringify(join(dist, 'runtime/platform.js'))};
+import { guardNativeTransport, nativeTransport } from ${JSON.stringify(join(dist, 'runtime/platform.js'))};
 let bindings, selected;
-const failed = () => new Error('RUNTIME_UNAVAILABLE');
-const guarded = native => ({
-  call(...args) { try { return native.call(...args); } catch { throw failed(); } },
-  ...(typeof native.start === 'function' ? {
-    start(...args) {
-      let pending;
-      try { pending = native.start(...args); } catch { throw failed(); }
-      return Promise.resolve(pending).catch(() => { throw failed(); });
-    },
-  } : {}),
-  createRuntime: () => native.createRuntime(),
-  destroyRuntime: id => native.destroyRuntime(id),
-});
-const transport = () => guarded(selected ?? nativeTransport());
+const transport = () => guardNativeTransport(selected ?? nativeTransport());
 const get = () => bindings ??= createStatelessBindings(transport());
 /** The engine for stateless calls when it is not the JSI module (runtime.engine). */
 export function useNativeTransport(native) {
