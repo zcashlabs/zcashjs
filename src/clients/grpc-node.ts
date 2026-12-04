@@ -1,10 +1,11 @@
 import { Buffer } from 'node:buffer';
 import { types } from 'node:util';
-import { Client, Metadata, credentials, status } from '@grpc/grpc-js';
+import { Client, Metadata, connectivityState, credentials, status } from '@grpc/grpc-js';
 import type { CustomLightTransport, LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
 import { isGrpcNotFound, recordNotFound } from './grpc-status.js';
 import { anySignal } from '../abort.js';
+import { grpcNodeKeepalive, isCalmOrigin, markCalmOrigin } from './grpc-node-keepalive.js';
 
 const service = '/cash.z.wallet.sdk.rpc.CompactTxStreamer/';
 const revision = 'lightwire:80575dbe59a9bf2e6b79e2391eb78679c453f1a0477292eb97ea3b58bb6c8b10:d8d0c8aaa5ceec7d5dcc188ef25b04011df2ec0254901620fce982fc13aeb32d';
@@ -65,6 +66,21 @@ function normalize(error: unknown, wireStatus = false): ZcashError {
   return wireStatus && code === status.NOT_FOUND ? recordNotFound(result) : result;
 }
 
+// grpc-js reports a call that a GOAWAY with an error code ended as if the server had reset
+// its stream with that code: ENHANCE_YOUR_CALM (grpc-go's answer to too many PINGs) as
+// RESOURCE_EXHAUSTED, others as INTERNAL. Such a status, arriving once the channel has lost
+// its connection, is the lost connection: UNAVAILABLE, as the native transport reports
+// any GOAWAY (#375, #401).
+const resets: ReadonlySet<number> = new Set([
+  status.RESOURCE_EXHAUSTED, status.INTERNAL, status.PERMISSION_DENIED, status.CANCELLED, status.UNKNOWN,
+]);
+function connectionLost(client: Client, origin: string, error: { code?: number }): { code?: number } {
+  if (typeof error?.code !== 'number' || !resets.has(error.code)
+    || client.getChannel().getConnectivityState(false) === connectivityState.READY) return error;
+  if (error.code === status.RESOURCE_EXHAUSTED) markCalmOrigin(origin);
+  return { code: status.UNAVAILABLE };
+}
+
 /** Node-only bounded protobuf adapter. No handshake, decoding, retries, or provider selection. */
 export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): CustomLightTransport {
   let endpoint: URL;
@@ -119,40 +135,68 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
     }
   }
 
-  // One channel is shared by concurrent and successive operations. Each operation holds a
-  // lease; the channel closes once unleased for channelIdleMs (immediately when 0). A
-  // channel that saw a connection-level failure is retired: it closes when its last lease
-  // ends and the next operation opens a fresh one.
-  type Shared = { client: Client; leases: number; retired: boolean; idle: ReturnType<typeof setTimeout> | undefined };
-  let shared: Shared | undefined;
-  function lease(): Shared {
-    if (!shared || shared.retired) {
-      shared = {
+  // One channel is shared by concurrent and successive operations, and the mempool stream
+  // has its own (below). Each operation holds a lease; a channel closes once unleased for
+  // channelIdleMs (immediately when 0). A channel that saw a connection-level failure is
+  // retired: it closes when its last lease ends and the next operation opens a fresh one,
+  // on a new connection (each channel owns its connection: a local subchannel pool).
+  //
+  // Keepalive (#401, as #375 does natively): while a call is open, grpc-js PINGs the
+  // connection every intervalMs and closes it if a PING goes unanswered for timeoutMs; the
+  // calls on it fail with UNAVAILABLE, a retryable TRANSPORT_ERROR, and the channel retires.
+  // A connection is not PINGed while no call is open (lightwalletd's grpc-go counts such
+  // PINGs against the client), but once an interval passed unused, the next call to reuse
+  // it PINGs at once. grpc-go closes a connection that receives more than three PINGs
+  // within 5 minutes while the server sends nothing, and grpc-js cannot thin out its PINGs
+  // as the native transport does. So the mempool stream, silent between transactions,
+  // uses a channel of its own that PINGs every calmMs, and an origin that closes a
+  // connection for too many PINGs anyway is PINGed every calmMs from then on.
+  const origin = `${endpoint.hostname}:${endpoint.port || (endpoint.protocol === 'https:' ? '443' : '80')}`;
+  type Shared = {
+    client: Client;
+    silent: boolean;
+    leases: number;
+    retired: boolean;
+    idle: ReturnType<typeof setTimeout> | undefined;
+  };
+  const shared: { calls?: Shared | undefined; silent?: Shared | undefined } = {};
+  function lease(silent: boolean): Shared {
+    const slot = silent ? 'silent' : 'calls';
+    let entry = shared[slot];
+    if (!entry || entry.retired) {
+      const keepalive = grpcNodeKeepalive();
+      entry = shared[slot] = {
         client: new Client(
-          `${endpoint.hostname}:${endpoint.port || (endpoint.protocol === 'https:' ? '443' : '80')}`,
+          origin,
           endpoint.protocol === 'https:' ? credentials.createSsl() : credentials.createInsecure(),
           {
             'grpc.enable_retries': 0,
             'grpc.max_receive_message_length': limits.messageBytes,
             'grpc.max_send_message_length': limits.messageBytes,
             'grpc.enable_http_proxy': 0,
+            'grpc.use_local_subchannel_pool': 1,
+            'grpc.keepalive_time_ms': silent || isCalmOrigin(origin) ? keepalive.calmMs : keepalive.intervalMs,
+            'grpc.keepalive_timeout_ms': keepalive.timeoutMs,
+            'grpc.keepalive_permit_without_calls': 0,
           },
         ),
+        silent,
         leases: 0,
         retired: false,
         idle: undefined,
       };
     }
-    clearTimeout(shared.idle);
-    shared.idle = undefined;
-    shared.leases++;
-    return shared;
+    clearTimeout(entry.idle);
+    entry.idle = undefined;
+    entry.leases++;
+    return entry;
   }
   function release(entry: Shared) {
     if (--entry.leases > 0) return;
     const close = () => {
       if (entry.leases > 0) return;
-      if (shared === entry) shared = undefined;
+      const slot = entry.silent ? 'silent' : 'calls';
+      if (shared[slot] === entry) shared[slot] = undefined;
       entry.client.close();
     };
     if (entry.retired || channelIdleMs === 0) close();
@@ -169,7 +213,7 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
     if (code === 'TRANSPORT_ERROR' || code === 'TIMEOUT' || code === 'METHOD_NOT_SUPPORTED') entry.retired = true;
   }
 
-  function operation(signal?: AbortSignal) {
+  function operation(signal?: AbortSignal, silent = false) {
     // Private dependent signals observe native cancellation, not caller-dispatched events.
     const dependent = signal === undefined ? undefined : anySignal([signal]);
     // Unary calls keep this one deadline; streams re-arm it for each wait (#115).
@@ -259,8 +303,9 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
         check();
         // Disposal stays inside the adapter: leases close idle channels without a
         // transport-level close in the custom transport contract.
-        held = lease();
-        return { client: held.client, metadata };
+        held = lease(silent);
+        const client = held.client;
+        return { client, metadata, lost: (error: { code?: number }) => connectionLost(client, origin, error) };
       },
       fail(error: unknown) {
         retireOn(held, error);
@@ -275,11 +320,11 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
       const owned = admit(args, unaryMethods),
         op = operation(owned.signal);
       try {
-        const { client, metadata } = await op.start();
+        const { client, metadata, lost } = await op.start();
         const response = await op.bounded(new Promise<Uint8Array>((resolve, reject) => {
           op.own(client.makeUnaryRequest(service + owned.method, Buffer.from, bytes => new Uint8Array(bytes),
             owned.request, metadata, { deadline: op.deadline }, (error, value) => {
-              if (error) reject(normalize(error, true));
+              if (error) reject(normalize(lost(error), true));
               else if (value === undefined) {
                 reject(
                   failure('PROTOCOL_MISMATCH', 'transport', 'configure', 'Missing gRPC response.'),
@@ -305,9 +350,9 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
         // the mempool stream, silent until the next block by design, only until it opens.
         watched = true;
       async function* run() {
-        op = operation(owned.signal);
+        op = operation(owned.signal, owned.method === 'GetMempoolStream');
         try {
-          const { client, metadata } = await op.start();
+          const { client, metadata, lost } = await op.start();
           const call = client.makeServerStreamRequest(
             service + owned.method,
             Buffer.from,
@@ -326,7 +371,7 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
           call.on('error', () => { }); // Cancellation remains handled even between pulls.
           const terminal = new Promise<void>((resolve, reject) => call.once('status', (value) => {
             if (value.code === status.OK) resolve();
-            else reject(normalize(value, true));
+            else reject(normalize(lost(value), true));
           }));
           void terminal.catch(() => { });
           const iterator = call[Symbol.asyncIterator]();
@@ -334,7 +379,7 @@ export function createGrpcNodeTransport(url: string, options: GrpcNodeOptions): 
             count = 0;
           for (; ;) {
             const item = await op.bounded(iterator.next().catch((error) => {
-              throw normalize(error, true);
+              throw normalize(lost(error), true);
             }));
             if (item.done) break;
             total += item.value.length;

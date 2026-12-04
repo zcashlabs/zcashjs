@@ -980,6 +980,47 @@ Finish or `return()` the light client's streams (a `for await` loop that ends or
 dropped iterator. Instead it cancels a native stream that has gone unread for 5 minutes,
 which closes its connection stream; reading it after that fails with `TIMEOUT`.
 
+## Node gRPC connection keepalive
+
+A laptop that sleeps or changes networks, or a NAT or load balancer that drops an idle
+flow, can leave the Node transport's HTTP/2 connection half-open: nothing arrives and
+nothing fails. The Node transport (`@grpc/grpc-js`) therefore sends an HTTP/2 PING every
+15 seconds while a call is open, and closes the connection if the server doesn't answer
+within 10 seconds. Its calls then fail with a `retryable` `TRANSPORT_ERROR` (gRPC
+`UNAVAILABLE`) instead of waiting out their deadline, an open `streamMempool` ends with
+that error instead of hanging, and the next call opens a new connection. Retry the call,
+or open the stream again. A call that ends because the server sent a GOAWAY, for any
+reason, fails with the same retryable error.
+
+This follows the timing of [React Native's native gRPC transport](#light-client-transports)
+as closely as `@grpc/grpc-js` allows. It differs in these ways:
+
+- `@grpc/grpc-js` sends a PING 15 seconds after the previous one was answered, whatever
+  the server sent in between, rather than after 15 seconds without hearing from the
+  server.
+- It sends no PINGs while no call is open; lightwalletd (grpc-go) counts those against
+  the client. A call that reuses a connection left unused for a full 15-second interval
+  sends a PING at once, so a dead one fails within 10 seconds. Otherwise a call on a dead
+  connection fails within 25 seconds, before the default 30-second deadline. The native
+  transport also checks idle connections, and any connection quiet for 3 seconds when a
+  call reuses it.
+- lightwalletd closes a connection that receives more than three PINGs within 5 minutes
+  while the server itself sends nothing. The native transport sends three PINGs, then one
+  every 5 minutes; `@grpc/grpc-js` cannot change its pace that way. So `streamMempool`,
+  which stays silent between transactions, gets a connection of its own that sends a
+  PING every 5 minutes 10 seconds from the start. A mempool stream whose connection dies
+  is found within about 5 minutes 20 seconds, where the native transport finds it within
+  25 seconds while the stream is new.
+- Any other call on the shared connection that waits about a minute with nothing from
+  the server would exceed that limit. With the default `timeoutMs` (30 seconds) none
+  does. With a longer one, lightwalletd may close the connection with a GOAWAY
+  (`ENHANCE_YOUR_CALM`), and the call fails with the retryable error.
+
+When a server closes a connection for too many PINGs, the transport sends that server at
+most one PING every 5 minutes 10 seconds for the rest of the process, as the native
+transport does. `@grpc/grpc-js` also logs one line about it to standard error
+(`rejected by server because of excess pings`).
+
 ## Logging
 
 zcash.js writes no logs. The built SDK (`dist/`, for Node, browsers and React Native)
