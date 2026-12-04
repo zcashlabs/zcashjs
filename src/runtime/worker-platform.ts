@@ -1,6 +1,7 @@
-export const nodeRuntime = typeof (globalThis as {
-  process?: { versions?: { node?: string } };
-}).process?.versions?.node === 'string';
+import { platformName } from './platform.js';
+
+// Never React Native, whatever `process` shim the app installs (#342).
+export const nodeRuntime = platformName === 'node';
 
 export interface RuntimeWorker {
   postMessage(value: unknown, transfer: Transferable[]): void;

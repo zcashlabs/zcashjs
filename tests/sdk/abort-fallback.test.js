@@ -195,3 +195,94 @@ test('anySignal uses AbortSignal.any only where it is known to hold dependents w
   // by anySignal and by bridgeSignal.
   assert.equal(calls(`${otherEngine} globalThis.engineAny = true;`), 2);
 });
+
+// Each wallet call composes its signal with the wallet's lifetime signal. On Hermes, whose
+// young-gen collections keep WeakRef targets alive, a follower left for GC made every later
+// call slower: releaseSignal unfollows in O(1) when the work settles (#341).
+test('releaseSignal unfollows every source and leaves other followers in place', async () => {
+  const { releaseSignal } = await import('../../dist/src/abort.js');
+  const a = new AbortController(), b = new AbortController();
+  const released = anySignal([a.signal, b.signal], { fallback: true });
+  const kept = anySignal([a.signal, b.signal], { fallback: true });
+  releaseSignal(released);
+  releaseSignal(released);
+  b.abort('stop');
+  assert.equal(released.aborted, false);
+  assert.equal(kept.aborted, true);
+  assert.equal(kept.reason, 'stop');
+  a.abort('late');
+  assert.equal(released.aborted, false);
+  // A no-op for anything that is not a fallback result still following its sources.
+  releaseSignal(undefined);
+  releaseSignal(new AbortController().signal);
+  releaseSignal(kept);
+  const native = anySignal([new AbortController().signal]);
+  releaseSignal(native);
+  assert.equal(native.aborted, false);
+});
+
+test('releaseSignal after the result settles, and a released result still aborts by itself', async () => {
+  const { releaseSignal } = await import('../../dist/src/abort.js');
+  const source = new AbortController();
+  const settled = anySignal([source.signal], { fallback: true });
+  source.abort('done');
+  assert.equal(settled.aborted, true);
+  releaseSignal(settled);
+  assert.equal(settled.reason, 'done');
+  const aborted = new AbortController();
+  aborted.abort('early');
+  const immediate = anySignal([aborted.signal], { fallback: true });
+  releaseSignal(immediate);
+  assert.equal(immediate.reason, 'early');
+});
+
+test('following a long-lived source costs O(1) per call, released or not, without GC', () => {
+  // Count WeakRef.deref() calls: the old sweep on every follow() made them quadratic.
+  const script = `
+    let derefs = 0;
+    const Native = WeakRef;
+    globalThis.WeakRef = class extends Native { deref() { derefs++; return super.deref(); } };
+    const { anySignal, releaseSignal } = await import(${JSON.stringify(new URL('../../dist/src/abort.js', import.meta.url).href)});
+    const source = new AbortController(), other = new AbortController();
+    const calls = 20000;
+    for (let i = 0; i < calls; i++) releaseSignal(anySignal([source.signal, other.signal], { fallback: true }));
+    const released = derefs;
+    derefs = 0;
+    // Never released and kept reachable, so no collection can help: the sweep is amortized.
+    const kept = [];
+    for (let i = 0; i < calls; i++) kept.push(anySignal([source.signal], { fallback: true }));
+    const unreleased = derefs;
+    source.abort('r');
+    if (!kept.every(signal => signal.aborted && signal.reason === 'r')) throw new Error('not cancelled');
+    console.log(JSON.stringify({ released, unreleased }));
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', cwd: fileURLToPath(new URL('../..', import.meta.url)) });
+  assert.equal(run.status, 0, run.stderr);
+  const { released, unreleased } = JSON.parse(run.stdout.trim());
+  assert.equal(released, 0);
+  assert.ok(unreleased <= 3 * 20000, `${unreleased} deref() calls for 20000 follows`);
+});
+
+// Some React Native apps install a `process` shim that sets versions.node (the `process`
+// package, node-libs-react-native) but has none of Node's builtins. abort.ts took that for
+// Node, found no `node:util` to detect a Proxy, and refused every signal (#342).
+test('a React Native `process` shim with versions.node is not taken for Node', () => {
+  const script = `
+    Object.defineProperty(globalThis, 'navigator', { value: { product: 'ReactNative' }, configurable: true });
+    const real = globalThis.process;
+    globalThis.process = { versions: { node: '18.0.0' }, env: {} };
+    const abort = await import(${JSON.stringify(new URL('../../dist/src/abort.js', import.meta.url).href)});
+    const { platformName, nodeBuiltins } = await import(${JSON.stringify(new URL('../../dist/src/runtime/platform.js', import.meta.url).href)});
+    globalThis.process = real;
+    if (platformName !== 'react-native' || nodeBuiltins) throw new Error('taken for Node: ' + platformName);
+    const outer = new AbortController();
+    abort.admitSignal(outer.signal);
+    abort.refuseSignalProxy(outer.signal);
+    const bridged = await abort.bridgeSignal(outer.signal, true);
+    outer.abort('stop');
+    if (!bridged.signal.aborted) throw new Error('bridge did not propagate cancellation');
+    bridged.close();
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', cwd: fileURLToPath(new URL('../..', import.meta.url)) });
+  assert.equal(run.status, 0, run.stderr);
+});
