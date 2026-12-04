@@ -82,8 +82,10 @@ export interface TransportOptions {
   readonly maxResponseBytes: number;
   /** Omitted = no credentials. Callback results/URLs must never enter diagnostics. */
   readonly headers?: () => Promise<Readonly<Record<string, string>>>;
-  /** Optional fetch implementation (default: global fetch at request time). Light-client
-   * streams over gRPC-Web need ReadableStream response bodies; in React Native pass a
+  /** Optional fetch implementation (default: global fetch at request time). Supplying one
+   * selects gRPC-Web for a `grpc` endpoint on every platform; on React Native leave it
+   * unset to use the native library's gRPC, which streams with no fetch. Light-client
+   * streams over gRPC-Web need ReadableStream response bodies: on React Native, a
    * streaming fetch such as `expo/fetch`. It must honor `signal`, `credentials: 'omit'`
    * and `redirect: 'error'`. React Native's default fetch ignores `redirect` and follows
    * redirects natively: the SDK then refuses a response whose `redirected` flag or final
