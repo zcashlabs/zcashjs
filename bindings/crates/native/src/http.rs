@@ -166,6 +166,11 @@ impl RouteHttp for NativeRoute {
                 RouteError::before_dispatch,
             )
             .await?;
+            // A slot freed by the cancellation itself can be taken in the same poll that
+            // sees it: a cancelled run never sends, so check once more before writing.
+            if self.net.is_cancelled() {
+                return Err(RouteError::before_dispatch("the run was cancelled"));
+            }
             // Connected: the next step writes the request.
             on_dispatch();
             let net = Arc::clone(&self.net);
