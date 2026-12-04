@@ -120,7 +120,11 @@ With a wallet build, `createVoting` fails with `RUNTIME_UNAVAILABLE`; voting nee
 ## Documentation
 
 The developer guide's [React Native section](https://zcashlabs.github.io/zcashjs/api/platforms.html#react-native)
-covers setup, storage paths and backups, proving parameters and streaming `fetch`, and
+covers setup, storage paths and backups, proving parameters and streaming `fetch`, the
+[app lifecycle and background sync](https://zcashlabs.github.io/zcashjs/api/platforms.html#app-lifecycle-and-background-sync)
+(AppState, iOS background tasks, Android background work, first-sync data use), and
+[store submission](https://zcashlabs.github.io/zcashjs/api/platforms.html#store-submission) (export
+compliance, Data safety, store policies, app size), and
 [Coin-holder voting](https://zcashlabs.github.io/zcashjs/api/voting.html#react-native) covers voting. The
 [full guide](https://zcashlabs.github.io/zcashjs/) covers the SDK itself.
 

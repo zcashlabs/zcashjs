@@ -437,9 +437,10 @@ iOS suspends an app a few seconds after it moves to the background, and with it 
 proof in progress. To let one finish, start a background task
 (`UIApplication.beginBackgroundTask(withName:expirationHandler:)`) from native code before
 the work, and end it when the work settles. When the task expires, abort the work through
-its `AbortSignal`; React Native has no JavaScript API for this, so it takes a small native
-module. Work still in progress when the app is suspended continues when it returns,
-though its network calls may by then fail with `TIMEOUT` or a transport error.
+its `AbortSignal`. React Native has no JavaScript API for this; a small Expo module
+provides one (see [App lifecycle and background sync](#ios-finish-in-a-background-task)).
+Work still in progress when the app is suspended continues when it returns, though its
+network calls may by then fail with `TIMEOUT` or a transport error.
 
 While a wallet is open it holds a `flock` on `owner.lock`, and SQLite holds file locks
 during a write. iOS terminates a suspended app (exception `0xdead10cc`) that holds a file
@@ -453,6 +454,294 @@ The native library keeps the Sapling proving parameters (about 51 MB) in memory 
 proofs use them: it releases them a minute after the last proof ends, or at once on
 React Native's `AppState` `memoryWarning` event (deferred to the end of a proof in
 progress). The next proof loads and verifies them again.
+
+### App lifecycle and background sync
+
+Phones stop apps that are not on screen: iOS suspends one seconds after it leaves the
+foreground, and Android may stop it at any time. A wallet app therefore syncs while it is
+in the foreground, closes the wallet when it leaves, and catches up in short background
+passes that the OS schedules. Progress is saved as blocks are scanned, so a sync that is
+stopped, by the app or by the OS, continues from there the next time.
+
+#### Foreground: `watchSync` and `close` with `AppState`
+
+Open the wallet and run `watchSync` while `AppState` is `active`. On `background`, abort
+the sync and `await wallet.close()`; on `active`, open the wallet again and restart
+`watchSync`. Ignore `inactive`: iOS reports it for the app switcher, Control Center and
+incoming calls, and the app usually comes straight back. Closing, rather than only
+stopping the sync, releases the wallet's file locks (required in an App Group
+container, see above), lets a background pass open the wallet, and leaves nothing open
+if the OS ends the suspended app. The [React Native wallet](react-native-wallet.md#wallet-module)
+module follows the same pattern, together with secret storage, restore and sends.
+
+```ts
+import type { SyncStatus, WalletClient } from '@zcashlabs/zcash.js';
+
+// In the app: `import { AppState } from 'react-native'`.
+declare const AppState: {
+  currentState: string;
+  addEventListener(type: 'change', listener: (state: string) => void): { remove(): void };
+};
+
+/** Keeps the wallet open and syncing while the app is in the foreground, and closed otherwise. */
+export class ForegroundWallet {
+  private wallet: WalletClient | undefined;
+  private sync: AbortController | undefined;
+  private transition: Promise<void> = Promise.resolve();
+  private readonly subscription: { remove(): void };
+
+  constructor(
+    private readonly open: () => Promise<WalletClient>,
+    private readonly render: (status: SyncStatus) => void,
+    private readonly failed: (error: unknown) => void,
+    // On iOS, finish the close in a background task (see below).
+    private readonly keepAlive: (work: () => Promise<void>) => Promise<void> = work => work(),
+  ) {
+    this.subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') this.queue(() => this.start());
+      else if (state === 'background') this.queue(() => this.keepAlive(() => this.stop()));
+    });
+    if (AppState.currentState === 'active') this.queue(() => this.start());
+  }
+
+  /** The open wallet; undefined while the app is in the background. */
+  get current() { return this.wallet; }
+
+  async dispose() {
+    this.subscription.remove();
+    this.queue(() => this.stop());
+    await this.transition;
+  }
+
+  private async start() {
+    if (this.wallet) return;
+    const wallet = await this.open();
+    const controller = new AbortController();
+    this.wallet = wallet;
+    this.sync = controller;
+    void (async () => {
+      try {
+        for await (const status of wallet.watchSync({ signal: controller.signal })) this.render(status);
+      } catch (error) {
+        if (!controller.signal.aborted) this.failed(error);
+      }
+    })();
+  }
+
+  private async stop() {
+    const wallet = this.wallet;
+    if (!wallet) return;
+    this.wallet = undefined;
+    this.sync?.abort();
+    this.sync = undefined;
+    await wallet.close(); // finishes accepted work at a safe point, then releases the files
+  }
+
+  // One transition at a time: a quick return to the app waits for the close to finish
+  // instead of opening the wallet while it is still closing (STORAGE_BUSY).
+  private queue(step: () => Promise<void>) {
+    this.transition = this.transition.then(step).catch(this.failed);
+  }
+}
+```
+
+Code that uses the wallet takes it from `current` each time instead of keeping it. A
+payment's `wait()` fails with `CLOSED` when the wallet closes; this does not affect the
+payment. After reopening, find it with `wallet.operations.list()` and continue with
+`wallet.operations.resume({ operationId })` (see [operations](operations.md#reopen-and-discover-work)).
+`close()` waits for a proof in progress, which can take longer than iOS allows in the
+background, so ask the user to stay in the app until a send has been broadcast.
+
+#### iOS: finish in a background task
+
+iOS gives an app about 30 seconds after it leaves the foreground only if the app asks,
+with `UIApplication.beginBackgroundTask(withName:expirationHandler:)`, and React Native
+has no JavaScript API for it. A small [Expo module](https://docs.expo.dev/modules/get-started/)
+provides one. Create a local module in the app with `npx create-expo-module@latest --local`
+(here named `background-time`), keep its iOS part, and replace its Swift module with:
+
+```swift
+import ExpoModulesCore
+import UIKit
+
+public class BackgroundTimeModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("BackgroundTime")
+    Events("onExpire")
+
+    // Starts a background task and resolves with its identifier (0 if iOS refuses one).
+    AsyncFunction("begin") { (name: String, promise: Promise) in
+      DispatchQueue.main.async {
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask(withName: name) {
+          // Time is up: tell JavaScript to abort, then end the task, as iOS requires.
+          self.sendEvent("onExpire", ["task": task.rawValue])
+          UIApplication.shared.endBackgroundTask(task)
+        }
+        promise.resolve(task.rawValue)
+      }
+    }
+
+    Function("end") { (task: Int) in
+      DispatchQueue.main.async {
+        UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: task))
+      }
+    }
+  }
+}
+```
+
+and its `index.ts` with `export default requireNativeModule<BackgroundTimeModule>('BackgroundTime')`,
+declaring `begin`, `end` and the `onExpire` event on `BackgroundTimeModule` (a
+`NativeModule` from `expo`). Then wrap work that must finish in it:
+
+```ts
+// In the app: `import { Platform } from 'react-native'` and
+// `import BackgroundTime from './modules/background-time'`.
+declare const Platform: { OS: string };
+declare const BackgroundTime: {
+  begin(name: string): Promise<number>;
+  end(task: number): void;
+  addListener(event: 'onExpire', listener: (event: { task: number }) => void): { remove(): void };
+};
+
+/** Runs work in an iOS background task; its signal aborts when iOS ends the task. */
+export async function inBackgroundTime<T>(name: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  if (Platform.OS !== 'ios') return work(controller.signal);
+  const task = await BackgroundTime.begin(name);
+  let expired = false;
+  const subscription = BackgroundTime.addListener('onExpire', event => {
+    if (event.task !== task) return;
+    expired = true;
+    controller.abort();
+  });
+  try {
+    return await work(controller.signal);
+  } finally {
+    subscription.remove();
+    if (!expired && task !== 0) BackgroundTime.end(task);
+  }
+}
+```
+
+Pass `work => inBackgroundTime('wallet-close', () => work())` as the `ForegroundWallet`
+`keepAlive` above, or pass the signal to a sync or send that should finish after the
+user leaves. When the task expires, iOS suspends the app right after the handler, so the
+abort is best effort: work still running continues when the app returns, though its
+network calls may by then fail with `TIMEOUT` or a transport error. The Swift module and
+its JavaScript have not been built in this repository's CI; check them in your app.
+
+#### Background passes: `expo-background-task`
+
+To catch up while the app is in the background, schedule a periodic task with Expo's
+[`expo-background-task`](https://docs.expo.dev/versions/latest/sdk/background-task/),
+which uses WorkManager on Android and `BGTaskScheduler` on iOS (its config plugin adds
+the iOS `processing` background mode). The OS decides when it runs: at most every 15
+minutes on Android, when iOS sees fit, and only with enough battery and a network. In
+the task, open the wallet, run one sync with a time limit, and close it:
+
+```ts
+import { isZcashError } from '@zcashlabs/zcash.js';
+import type { WalletClient } from '@zcashlabs/zcash.js';
+
+// In the app: `import * as BackgroundTask from 'expo-background-task'` and
+// `import * as TaskManager from 'expo-task-manager'`.
+declare const BackgroundTask: {
+  BackgroundTaskResult: { Success: number; Failed: number };
+  registerTaskAsync(name: string, options?: { minimumInterval?: number }): Promise<void>;
+};
+declare const TaskManager: { defineTask(name: string, task: () => Promise<number>): void };
+
+const WALLET_SYNC = 'wallet-sync';
+
+/** Call at the top level of the app's entry file: the OS may start the app only to run the task. */
+export function defineWalletSync(open: () => Promise<WalletClient>, inForeground: () => boolean, budgetMs = 60_000) {
+  TaskManager.defineTask(WALLET_SYNC, async () => {
+    if (inForeground()) return BackgroundTask.BackgroundTaskResult.Success; // the open wallet syncs
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), budgetMs);
+    let wallet: WalletClient | undefined;
+    try {
+      wallet = await open(); // STORAGE_BUSY if another runtime has the wallet open
+      await wallet.sync({ signal: controller.signal }); // a stopped pass keeps what it scanned
+      return BackgroundTask.BackgroundTaskResult.Success;
+    } catch (error) {
+      return isZcashError(error) && error.code === 'ABORTED'
+        ? BackgroundTask.BackgroundTaskResult.Success
+        : BackgroundTask.BackgroundTaskResult.Failed;
+    } finally {
+      clearTimeout(timer);
+      await wallet?.close().catch(() => undefined);
+    }
+  });
+}
+
+export async function scheduleWalletSync() {
+  await BackgroundTask.registerTaskAsync(WALLET_SYNC, { minimumInterval: 15 }); // minutes
+}
+```
+
+`inForeground` can be `() => foregroundWallet.current !== undefined`. A pass syncs to
+the current tip; a wallet that is far behind needs many passes, so the first sync
+belongs in the foreground. iOS may end the task before the time limit, which suspends
+the app mid-pass; the next pass or foreground sync continues. Keep proving and sending
+out of background tasks.
+
+#### Android: a foreground service for a long first sync
+
+A sync that should keep going after the user leaves the app, such as the first sync of a
+restored wallet, needs a foreground service on Android: it keeps the app's process, and
+with it the JavaScript thread that drives the sync, running, and shows a notification
+while it does. React Native and the SDK do not include one: add it with a library or a
+small native module (an Expo module, as above, can declare it). Its requirements, per
+Android's [foreground service types](https://developer.android.com/develop/background-work/services/fg-service-types):
+
+- The service type `dataSync` (`android:foregroundServiceType="dataSync"`), with the
+  `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_DATA_SYNC` permissions, and
+  `POST_NOTIFICATIONS` (asked at runtime from Android 13) for the notification to show.
+- Start it while the app is visible, for example when the user taps "Sync now": from
+  Android 12 an app [cannot start a foreground service from the background](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start).
+- From Android 15 (target SDK 35), `dataSync` services may run 6 hours in 24, after which
+  Android calls `Service.onTimeout` and the service must stop. Stop it when the sync
+  reaches its target, or when the user cancels; abort the sync with its signal.
+
+[Doze](https://developer.android.com/training/monitoring-device-state/doze-standby)
+(screen off, unplugged and still for a while) suspends network access and defers
+WorkManager jobs to short maintenance windows, and a foreground service is not exempt.
+A sync left running overnight therefore stalls, with `TIMEOUT` or transport errors,
+until the device wakes; it continues afterwards. Exemption from battery optimization
+avoids this, but Google Play allows only some kinds of apps to ask for it.
+
+#### Data and battery for the first sync
+
+A wallet downloads and trial-decrypts every block from its birthday to the tip. The
+server sends compact blocks: the shielded outputs and actions of each block, without
+transparent data or proofs. Their size depends on when the blocks were mined. An
+estimate, from 56 samples of 100 to 200 mainnet blocks each fetched from `zec.rocks` in
+December 2026 (not a full download):
+
+- Recent blocks (since late 2023, height 2,200,000 on) are about 0.2–0.5 KB each: about
+  0.4 MB per day of history (1,152 blocks a day), or about 150 MB a year.
+- From mid-2022 to late 2023 (heights about 1,700,000–2,200,000) the chain carried heavy
+  shielded spam: most samples averaged 5–115 KB a block, and the range comes to about
+  14 GB.
+- Before mid-2022, about 0.2–0.3 KB a block, about 0.3 GB in all.
+
+So a wallet created recently, with a birthday near the tip, downloads megabytes to a few
+hundred megabytes, while a mnemonic restored with a birthday before mid-2022 (or
+`'fullScan'`) downloads about 15 GB and trial-decrypts every output in it, which keeps
+the CPU busy for a long time. Proving parameters add about 51 MB, once. Sync time and
+battery use on a phone have not been measured.
+
+Give the birthday the user's wallet really has, as late as possible
+(see [accounts](accounts-signers.md#recover-an-existing-mnemonic-account)). Before a large
+first sync, check the connection with `@react-native-community/netinfo`
+(`details.isConnectionExpensive` is `true` on cellular data and metered Wi-Fi) and the
+battery with `expo-battery` (`getPowerStateAsync()`: charging state and Low Power Mode),
+and let the user choose to wait for Wi-Fi and power. While the user watches a long
+foreground sync, `expo-keep-awake` stops the screen from locking, which would otherwise
+send the app to the background.
 
 ### Tests with Jest
 
@@ -517,6 +806,112 @@ symbol file's build-id under `symbols`). To upload them:
   `./gradlew app:uploadCrashlyticsSymbolFileRelease`.
 - Sentry: `sentry-cli debug-files upload --org ORG --project PROJECT symbols/android`.
   Sentry matches the files by build-id.
+
+### Store submission
+
+What the SDK and its native package bring to an app's App Store and Google Play
+submission. This describes the library; it is not legal advice, and the answers for the
+whole app, which also contains your code and other libraries, are yours.
+
+#### iOS privacy manifest
+
+The native package's privacy manifest covers the library (see
+[above](#react-native)): no tracking, no collected data, and the required-reason APIs its
+SQLite uses. Xcode merges it into the app's privacy report.
+
+#### iOS export compliance
+
+App Store Connect asks every app about its use of encryption, unless the app's
+`Info.plist` answers with
+[`ITSAppUsesNonExemptEncryption`](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption)
+(in Expo, `ios.config.usesNonExemptEncryption` in the app config). What the library does:
+
+- It implements TLS itself (rustls with the `ring` library: AES-GCM, ChaCha20-Poly1305,
+  ECDHE) for HTTPS gRPC, instead of Apple's networking APIs. `fetch`, when you pass one,
+  is the app's.
+- It encrypts the wallet files with AES-256-GCM when the app gives a key
+  ([at-rest encryption](wallet-runtime.md#encrypt-storage-at-rest)).
+- Zcash itself encrypts payment data: note and memo encryption uses ChaCha20-Poly1305,
+  alongside signatures, hashes and zero-knowledge proofs.
+
+These are standard algorithms, used in addition to the encryption in Apple's operating
+system, so the app cannot claim to use only Apple's encryption, and in App Store Connect's
+terms it uses encryption that is not exempt unless the app's own review finds an
+exemption that applies. Apple then asks for documentation: a French encryption
+declaration if the app is distributed in France, and possibly a year-end
+self-classification report to the US Bureau of Industry and Security. See Apple's
+[export compliance overview](https://developer.apple.com/help/app-store-connect/manage-app-information/overview-of-export-compliance)
+and
+[documentation requirements](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption).
+
+#### Google Play Data safety
+
+Play counts data as collected when the app sends it off the device, to the developer's
+servers or anyone else's ([Data safety help](https://support.google.com/googleplay/android-developer/answer/10787469)).
+The SDK sends only the requests the app's calls make, to the servers the app
+configures, and nothing else: no analytics, telemetry or crash reports, no device
+identifiers, and nothing to zcash.js's authors. The library writes no logs (see
+[Logging](#logging)). What leaves the device:
+
+- To the lightwalletd or JSON-RPC endpoints the app passes: block and chain-state
+  requests (heights), the wallet's transparent addresses (balance, UTXO and history
+  queries), the IDs of transactions it looks up, and the signed transactions it
+  broadcasts. Never seeds, spending keys, viewing keys, shielded addresses or memos in
+  the clear (memos travel only encrypted inside transactions).
+- To the proving-parameter host, when the app calls `downloadProvingParameters`:
+  requests for the two parameter files (`download.z.cash` unless the app passes
+  `baseUrl`).
+- With voting or private retrieval, requests to their servers: see voting's
+  [Network privacy](voting.md#network-privacy) and [Private retrieval](private-retrieval.md).
+
+Every server also sees the device's IP address. Transparent addresses and transactions
+are financial information about the user: if the app uses transparent receivers or
+sends, declare them under Play's Financial info category as your review decides. All of
+this is encrypted in transit when every endpoint is `https://`.
+
+#### Store policies for wallets
+
+- Apple's [App Review Guidelines 3.1.5, Cryptocurrencies](https://developer.apple.com/app-store/review/guidelines/):
+  wallet apps must come from a developer enrolled as an organization, not an
+  individual; apps may not mine on the device; exchanges and other trading need the
+  licenses of the regions they serve; apps may not pay cryptocurrency for tasks such as
+  downloading other apps.
+- Google Play's [Blockchain-based Content policy](https://support.google.com/googleplay/android-developer/answer/13607354)
+  covers cryptocurrency exchanges and software wallets, and its
+  [Financial Services policy](https://support.google.com/googleplay/android-developer/answer/9876821)
+  requires every app with financial features to complete the Financial features
+  declaration in Play Console. Play may ask for proof of compliance with local
+  licensing rules.
+
+#### App size
+
+The native core is one library per platform. Sizes of the 1.0.0-rc.2 libraries,
+stripped as the packages ship them:
+
+| Native library | Wallet build | Voting build |
+| --- | --- | --- |
+| Android `arm64-v8a` `.so` | 17.9 MiB (8.7 MiB compressed) | 26.1 MiB (12.8 MiB compressed) |
+| Android `x86_64` `.so` | 17.1 MiB (8.4 MiB compressed) | 26.7 MiB (12.7 MiB compressed) |
+| iOS device static library (`ios-arm64`) | 24.2 MiB | 37.5 MiB |
+| iOS simulator static library (`arm64` + `x86_64`) | 46.7 MiB | 73.6 MiB |
+
+- Android: a device installs one ABI. Play's app bundle delivery sends only the device's
+  ABI; an APK built for both carries both. The Android Gradle plugin stores native
+  libraries uncompressed in the APK by default (from `minSdkVersion` 23), so the installed
+  size grows by about the `.so` size, while the download is compressed. The compressed
+  sizes above are gzip's, an estimate of that download, not Play's figure.
+- iOS: the static library is linked into the app's executable, which grows by less than
+  the archive: the archive's code and data sections total about 17.4 MiB (wallet) and
+  25.3 MiB (voting), and the linker drops the parts the app does not reach. The
+  simulator library is never in a store build. App Store Connect reports the actual
+  download and install sizes for each device after upload; the linked size has not been
+  measured here.
+- The proving parameters (about 51 MB) are downloaded at run time, not shipped in the app.
+
+The sizes are from CI's build of the libraries (the "Size report" step of the React
+Native workflow prints the unstripped sizes), stripped with the packaging script's
+`llvm-strip --strip-unneeded` (Android) and `--strip-debug` (iOS). They change with
+each version.
 
 ### Light-client transports
 

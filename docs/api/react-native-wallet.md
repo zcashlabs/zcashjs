@@ -491,7 +491,9 @@ runs without UI. In the task, open the wallet with the storage key, run one
 `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` class is what lets the task read it on a locked
 phone. When the app is also running, its module may hold the wallet open: opening it again
 in the task then fails with `STORAGE_BUSY`, and the task can skip its pass. See also
-[file protection and background work](platforms.md#storage-directories-file-protection-and-background-work).
+[file protection and background work](platforms.md#storage-directories-file-protection-and-background-work),
+and [App lifecycle and background sync](platforms.md#app-lifecycle-and-background-sync) for
+scheduling a pass, iOS background time and an Android foreground service.
 
 ### First run, reinstall and new devices
 
