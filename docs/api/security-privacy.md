@@ -18,6 +18,10 @@ Public address/UTXO requests reveal addresses and their grouping. Transaction fe
 
 Default unified receive addresses link all available supported receivers and allow transparent receipt. Shielded-only requests are explicit. Shielding cannot erase already public history. External PCZT handoff must minimize disclosed metadata while retaining enough for qualified independent review; returned effects and authorization are revalidated in Rust.
 
+### Proving parameter downloads
+
+A wallet that makes a Sapling proof without `@zcashlabs/zcash.js-sapling-params` downloads the Sapling proving parameters (about 51 MB) once: on Node and in browsers when `proving` is omitted, on React Native through `downloadProvingParameters`. The default host is `https://download.z.cash/downloads/`, run by the Zcash project, not by the wallet's endpoint provider. That host sees the device's IP address and the time of the download, which suggests a first Sapling proof is near; it sees no keys, addresses or transactions. Pass `baseUrl` to download from a host you choose, serve the files with the app, or install the package (`proving: packagedProving(saplingParams)`) so no download happens. Every source is checked against the SDK's pinned lengths and SHA-256s before use. See [proving parameters](platforms.md#proving-parameters).
+
 ## Network privacy for voting and PIR
 
 Voting and private retrieval protect *what* is asked or sent, not *who* is asking:
