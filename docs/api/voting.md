@@ -242,8 +242,9 @@ usable. `detail` says why, as far as the entry shows: for an unauthenticated rou
 legacy `auth_version` (only version 2, which binds the round to the PIR layout, is
 accepted), signatures only by keys the static config does not trust, or no signature that
 verifies. Valar's staging config skips 246 of its 549 rounds this way: 245 legacy
-`auth_version` 1 entries and the malformed round of #160. A static or dynamic config that fails to decode or validate, including one that
-lists no dynamic config URLs or no vote servers, rejects `createVoting` with
+`auth_version` 1 entries and the malformed round of #160. A static or dynamic config that
+fails to decode or validate, including one that lists no dynamic config URLs or no vote
+servers, rejects `createVoting` with
 `CONFIG_INVALID` (`error.cause` says why). One advertising versions this build does not
 support rejects with `PROTOCOL_MISMATCH`.
 

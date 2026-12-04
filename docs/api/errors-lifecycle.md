@@ -172,7 +172,7 @@ message:
 | `RETRY_LATER` | The voting database is busy, a delegation bundle is locked by another run, or a PIR server is briefly unavailable: nothing was lost, call again later. |
 
 `NOT_ELIGIBLE` means the account cannot vote in the round. `VOTING_FAILED` is any other
-engine failure; its text is for diagnostics, not for matching.
+engine failure; the engine's text is in `error.cause`, for diagnostics, not for matching.
 
 ## Recovery actions
 
