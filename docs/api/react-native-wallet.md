@@ -261,10 +261,19 @@ export type WalletState =
   | { kind: 'error'; code: string; message: string };
 export type SendResult =
   | { kind: 'confirmed'; txids: string[] }
-  | { kind: 'paused' }                      // left the foreground: call send again with the same requestId
+  | { kind: 'pending'; operationId: string; code: string } // signed, may be on its way: show "sending", call send again with the same requestId
+  | { kind: 'paused' }                      // stopped before signing: call send again with the same requestId
   | { kind: 'needs-mnemonic' }              // biometrics changed: ask for the backup, then relinkMnemonic
   | { kind: 'cancelled' }                   // the user dismissed the biometric prompt
-  | { kind: 'failed'; code: string; operationId?: string };
+  | { kind: 'failed'; code: string; operationId?: string }; // nothing was signed
+
+/** The payment's operation when the error leaves it signed: a step with a txid has finalized
+ * bytes, which may have reached the network or may still be dispatched. An unread state counts too. */
+function signedOperation(error: unknown) {
+  if (!isZcashError(error) || error.operationId === undefined) return undefined;
+  const steps = error.paymentState?.steps;
+  return steps === undefined || steps.some(step => step.txid !== null) ? error.operationId : undefined;
+}
 
 /** Encodes the phrase as UTF-8 bytes for one call and clears them afterwards. */
 async function withBytes<T>(phrase: string, use: (mnemonic: Uint8Array) => Promise<T>): Promise<T> {
@@ -300,13 +309,14 @@ export class MobileWallet {
   private watching: Promise<void> = Promise.resolve();
   private queue: Promise<void> = Promise.resolve();
   private subscription: { remove(): void } | null = null;
+  private reopened = false;                // one automatic reopen per foreground: never a loop
   constructor(private readonly report: (state: WalletState) => void) {}
 
   /** Opens the wallet, then closes it in the background and reopens it in the foreground. */
   start() {
     this.subscription = AppState.addEventListener('change', state => {
       // 'inactive' (a Face ID prompt, the app switcher, a call on iOS) is not 'background': keep going.
-      if (state === 'active') void this.enqueue(() => this.open());
+      if (state === 'active') { this.reopened = false; void this.enqueue(() => this.open()); }
       else if (state === 'background') { this.foreground.abort(); void this.enqueue(() => this.close()); }
     });
     return this.enqueue(() => this.open());
@@ -337,8 +347,12 @@ export class MobileWallet {
         proving: nativeProving({ directory: params }),
       });
     } finally { key.fill(0); }             // the SDK keeps its own copy until close
+    let account: AccountRecord | undefined;
+    try { [account] = await wallet.accounts.list(); } catch (error) {
+      await wallet.close().catch(() => undefined); // never keep a wallet that failed to open
+      throw error;
+    }
     this.wallet = wallet;
-    const [account] = await wallet.accounts.list();
     this.account = account ?? null;
     if (account) this.follow(wallet);
     else this.report({ kind: new Directory(`file://${unreadable}`).exists ? 'needs-recovery' : 'needs-account' });
@@ -374,7 +388,11 @@ export class MobileWallet {
         for await (const status of wallet.watchSync({ signal })) {
           this.report({ kind: status.targetReached ? 'synced' : 'syncing', status }); // lastError: retried by the watcher
         }
-      } catch (error) { if (!signal.aborted) this.failed(error); } // a terminal error; the next foreground retries
+      } catch (error) {
+        // The watcher's next pass meets a wallet that any call invalidated: reopen it. Other terminal
+        // errors wait for the next foreground.
+        if (!signal.aborted && !this.reopen(wallet, error)) this.failed(error);
+      }
     })();
   }
 
@@ -477,21 +495,51 @@ export class MobileWallet {
     const account = this.account;
     if (!account) throw Error('The wallet has no account');
     const signal = this.foreground.signal;
+    let dispatched: string | undefined;    // the operationId once wallet.send has returned
     try {
       await downloadProvingParameters({ directory: paths().params, fetch: expoFetch, signal }); // skips valid files
       await this.signing(wallet, account);
       const pending = await wallet.send({ accountId: account.id, to, amount: parseZec(zec), idempotencyKey: requestId, signal });
+      dispatched = pending.operationId;
       const confirmed = await pending.wait({ confirmations: 1, timeoutMs: 900_000, signal }); // watchSync keeps scanning
       return { kind: 'confirmed', txids: confirmed.transactions.map(step => step.txid) };
     } catch (error) {
-      const code = (error as { code?: string }).code;
-      if (code === 'ABORTED' || code === 'CLOSED') return { kind: 'paused' };
+      const reopening = this.reopen(wallet, error);
+      const code = (error as { code?: string }).code ?? 'APP';
       if (code === 'NEEDS_MNEMONIC') return { kind: 'needs-mnemonic' };
       if (code === 'AUTH_FAILED') return { kind: 'cancelled' };       // the item stays; the next send asks again
+      // TIMEOUT (the wait gave up, the payment did not), SUBMISSION_UNKNOWN, OBSERVATION_UNAVAILABLE,
+      // SYNC_REQUIRED after signing, ABORTED, CLOSED, RUNTIME_UNAVAILABLE...: never a new requestId.
+      const operationId = dispatched ?? signedOperation(error);
+      if (operationId) return { kind: 'pending', operationId, code };
+      if (code === 'ABORTED' || code === 'CLOSED' || reopening) return { kind: 'paused' };
       if (!isZcashError(error)) throw error;
-      // INSUFFICIENT_FUNDS, IDEMPOTENCY_CONFLICT, SYNC_REQUIRED (with operationId: recover it, see operations.md), ...
+      // INSUFFICIENT_FUNDS, IDEMPOTENCY_CONFLICT, SIGNER_REJECTED, ...
       return { kind: 'failed', code: error.code, ...(error.operationId ? { operationId: error.operationId } : {}) };
     }
+  }
+
+  /**
+   * After an error whose recovery is 'reopen' the wallet is unusable, and every later call on it
+   * fails with CLOSED: close it and open it again. Our own close() clears this.wallet first.
+   */
+  private reopen(wallet: WalletClient, error: unknown) {
+    const code = (error as { code?: string }).code;
+    if (this.reopened || this.wallet !== wallet
+      || !(isZcashError(error) && error.recovery === 'reopen' || code === 'CLOSED')) return false;
+    this.reopened = true;
+    void this.enqueue(async () => {
+      if (this.wallet !== wallet) return;  // closed or reopened meanwhile
+      await this.close().catch(() => undefined); // its runtime is gone: closing may fail
+      for (let attempt = 1; ; attempt++) {
+        try { return await this.open(); } catch (error) {
+          // STORAGE_BUSY: the old runtime is still releasing the directory.
+          if (!isZcashError(error) || error.code !== 'STORAGE_BUSY' || attempt === 5) throw error;
+          await new Promise(resolve => setTimeout(resolve, 1_000));
+        }
+      }
+    });
+    return true;
   }
 
   private failed(error: unknown) {
@@ -529,11 +577,44 @@ read only to sign, behind biometrics, and its bytes are cleared after each call.
 
 After a reopen the account has no signer until the next send reads the mnemonic again.
 
-A send interrupted by the background returns `{ kind: 'paused' }`. The payment is recorded
-in the wallet: call `send` again with the same `requestId`, `to` and amount to continue the
-same payment rather than starting a second one (see
-[operations](operations.md#reopen-and-discover-work)). The 15-minute `timeoutMs` belongs to
-the wait only; a timeout does not cancel the payment.
+A send interrupted by the background before signing returns `{ kind: 'paused' }`. The
+payment is recorded in the wallet: call `send` again with the same `requestId`, `to` and
+amount to continue the same payment rather than starting a second one (see
+[operations](operations.md#reopen-and-discover-work)).
+
+### Sending, failed, and paying twice
+
+Once a payment is signed it may reach the network even when `send` cannot tell. The module
+returns `{ kind: 'pending', operationId, code }` for any error after `wallet.send` returned,
+and for any error whose `paymentState` has a step with a `txid` (finalized bytes) or that
+carries an `operationId` without a state. That covers `TIMEOUT` from the wait (the
+15-minute `timeoutMs` belongs to the wait only; a timeout does not cancel the payment),
+`SUBMISSION_UNKNOWN`, `SUBMISSION_REJECTED`, `OBSERVATION_UNAVAILABLE`, `SYNC_REQUIRED`
+after signing, and an abort or a runtime failure after signing. Show it as "sending, will
+confirm", never as "failed, try again". To retry, call `send` again with the **same**
+`requestId`, `to` and amount: the wallet finds the recorded payment by its
+`idempotencyKey`, and dispatches or observes the same signed bytes instead of making a
+new payment. A new `requestId` would make a second payment. To inspect it without
+retrying, call `wallet.operations.resume({ operationId })` (see
+[unknown submission](operations.md#unknown-submission-and-cancellation)).
+
+`{ kind: 'failed' }` means nothing was signed, for example `INSUFFICIENT_FUNDS`. Its
+`operationId`, when present, names a recorded proposal whose inputs stay locked until
+`lockExpiryHeight`; the same `requestId` continues it.
+
+### When the wallet must be reopened
+
+An error whose `recovery` is `reopen` (`RUNTIME_UNAVAILABLE` after a native panic,
+`STORAGE_ERROR`, `MIGRATION_REQUIRED`, `WORKER_CRASHED`; see
+[recovery actions](errors-lifecycle.md#recovery-actions)) leaves the wallet unusable, and
+every later call on it fails with `CLOSED`. When `send` or the `watchSync` watcher meets
+such an error, or `CLOSED` from a wallet the module did not close, the module closes the
+wallet and opens it again through the same queue, retrying `STORAGE_BUSY` while the old
+runtime releases the directory. The watcher's next pass meets an invalidation from any
+other call, so the UI sees `opening` and then `syncing` rather than silence. The module
+reopens once per foreground: if the reopened wallet fails the same way, it reports the
+error instead of reopening in a loop. After the reopen, check a send that was in progress
+with the same `requestId`, as above.
 
 ### Background tasks
 
