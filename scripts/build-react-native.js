@@ -85,6 +85,9 @@ export { createRuntimeBindings, createStatelessBindings } from ${JSON.stringify(
 export { useNativeTransport } from '\0native-bindings';
 export const expectedNativeRevision = ${JSON.stringify(revision)};
 `,
+  // Only Node and browsers run WebAssembly engines in workers, download artifacts or use
+  // Cache Storage: the bundler drops those paths (#381).
+  '\0build-flavor': 'export const webPlatforms = false;\n',
   // React Native ships no WASM/worker/proving assets inside the JS bundle.
   '\0bundled-assets': `export const bundledArtifact = Object.freeze({
   manifestUrl: 'https://react-native.invalid/zakura/manifest.json',
@@ -100,6 +103,7 @@ const replaced = {
   'runtime/transparent-address-capsule.mjs': '\0transparent-address-capsule',
   'runtime/native-glue.mjs': '\0native-glue',
   'runtime/bundled-assets.mjs': '\0bundled-assets',
+  'runtime/build-flavor.js': '\0build-flavor',
 };
 
 // Check the stub covers every export the real asset index provides.
@@ -209,6 +213,11 @@ try {
   assert.ok(!/AGFzbQ|\0asm/.test(code), 'react-native bundle embeds WebAssembly bytes');
   assert.ok(!/assets\/(wallet|proving)\/|-capsule\.mjs|\.wasm['"]\s*,\s*import\.meta/.test(code),
     'react-native bundle references the package\'s WebAssembly or parameter files');
+  // The browser and WebAssembly worker paths are not shipped to React Native (#381).
+  for (const [pattern, what] of [[/\bnew Worker\(/, 'a Worker'], [/\bWebAssembly\.(Module|Memory|instantiate|compile)\b/, 'WebAssembly'],
+    [/\bSharedArrayBuffer\b/, 'SharedArrayBuffer'], [/\bcaches\.open\b/, 'Cache Storage'], [/\bacquireArtifacts\b/, 'artifact downloads']]) {
+    assert.ok(!pattern.test(code), `react-native bundle carries ${what}`);
+  }
   // Top-level await is unsupported by Metro/Hermes.
   {
     const program = parseSync('index.js', code, { sourceType: 'module' }).program;

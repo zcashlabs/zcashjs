@@ -13,6 +13,7 @@ import { operation } from '../clients/light-chain-reads.js';
 import type { WalletQueueBudget } from '../wallet/host.js';
 import { attachWalletWorker } from '../wallet/host.js';
 import { acquireArtifacts, artifactEndpoint } from './artifacts.js';
+import { webPlatforms } from './build-flavor.js';
 import { bundledArtifact } from './bundled-assets.mjs';
 import { sameRecord, walletProfile } from './wallet-profile.js';
 import type { WalletRuntimeIdentity } from './wallet-profile.js';
@@ -246,8 +247,8 @@ export async function openWalletRuntime(
   const input = record(options, ['runtime', 'storage', 'network', 'signal']);
   const runtime = runtimeOptions(input.runtime);
   const { baseline, threading } = runtime;
-  const threaded = threading.mode === 'prefer-threaded' && (node || browserThreadingPrerequisites());
-  const fallback = threading.mode === 'prefer-threaded' && !node && !browserThreadingPrerequisites();
+  const threaded = webPlatforms && threading.mode === 'prefer-threaded' && (node || browserThreadingPrerequisites());
+  const fallback = webPlatforms && threading.mode === 'prefer-threaded' && !node && !browserThreadingPrerequisites();
   // Reserve native maximum, verified inventory + executable staging copies, one
   // WASM initialization copy, manifest working space, and admitted payload/control
   // records. This bounds owned-allocation admission, not the engine/process RSS.
@@ -549,7 +550,7 @@ async function createOwner(
       stop(mismatch());
       return;
     }
-    if (threaded && data?.type === 'pool') {
+    if (webPlatforms && threaded && data?.type === 'pool') {
       if (startup.phase !== 'executing' || !waiting.has(data.id)
         || !(data.module instanceof WebAssembly.Module)
         || !(data.memory instanceof WebAssembly.Memory)
@@ -672,7 +673,7 @@ async function createOwner(
       ): Promise<OpenedWallet> {
         check();
         const channel = channels();
-        const ledger = bun && storage.kind !== 'memory'
+        const ledger = webPlatforms && bun && storage.kind !== 'memory'
           ? new Int32Array(new SharedArrayBuffer(LEDGER_INTS * 4))
           : undefined;
         if (ledger) ledgers.add(ledger);
@@ -788,9 +789,9 @@ async function createOwner(
     return await admit(validatedIdentity, channels, () => undefined);
   }
 
-  try {
-    check();
-    if (reactNative || runtime.engine) return await bootstrapNative();
+  // Node and browsers: the verified WebAssembly artifacts in workers. The React Native
+  // bundle has none of it (webPlatforms is false there, #381).
+  async function bootstrapWasm() {
     const verified = await acquireArtifacts(
       baseline,
       { ...policy, mode: threaded ? 'threaded' : 'baseline', maxFiles: threaded ? 6 : 5 },
@@ -887,6 +888,12 @@ async function createOwner(
     } finally {
       verified.dispose();
     }
+  }
+
+  try {
+    check();
+    if (!webPlatforms || reactNative || runtime.engine) return await bootstrapNative();
+    return await bootstrapWasm();
   } catch (error) {
     const finalError = isZcashError(error) ? error : unavailable();
     stop(finalError);
