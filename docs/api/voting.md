@@ -6,8 +6,10 @@ and 1244): eligibility at a snapshot, delegation, ballots and the round driver. 
 runs inside the wallet's own engine and uses the wallet database that engine already owns.
 Delegation is signed by the wallet's key authority, so no spending key leaves the engine.
 
-The engine opens no connections. The package makes every request the engine needs (vote
-chain, helpers, vote-tree sync, PIR) with `fetch`, on the JavaScript thread.
+On React Native the engine performs the requests the round driver needs (vote chain,
+helpers, vote-tree sync, PIR) itself, off the JavaScript thread. On Node and in browsers,
+and on React Native when you pass your own `fetch`, the package performs them with
+`fetch`, passing request and response bodies as bytes.
 
 The package is an experimental prerelease. The full package README is in the
 [repository](https://github.com/zcashlabs/zcashjs/blob/main/packages/voting/README.md).
@@ -206,8 +208,10 @@ export async function openVoting(wallet: WalletClient) {
 - `network` must be the wallet's network: a wallet on another network (a custom wallet
   network is never `mainnet`) rejects with `NETWORK_MISMATCH`.
 - `walletId` scopes this wallet's voting state within the database.
-- `fetch` replaces the global `fetch` for every request. `signal` cancels only
-  `createVoting`'s own config fetches; later calls take their own signal.
+- `fetch` replaces the global `fetch` for every request. On React Native, passing it also
+  sends the round driver's requests through it, on the JavaScript thread, instead of the
+  engine's own HTTP client. `signal` cancels only `createVoting`'s own config fetches;
+  later calls take their own signal.
 - `maxConcurrentRequests` (1 to 256, default 16) is how many of the round driver's
   requests `advance` performs at once. See [The round driver](#the-round-driver).
 
@@ -408,11 +412,18 @@ with the round's `status` and, in `unmet`, what the driver would otherwise have 
 for. A finalized or failed round is not driven at all.
 
 The driver runs on a thread of its own, not on the wallet's: `sync`, balances and sends
-go on while it proves. It reads the wallet through read-only connections. Its network
-requests go through your `fetch`, up to `maxConcurrentRequests` at once (default 16).
-Each request is answered as soon as it settles, before its own deadline. Lower the limit
-only if the network can't take that many parallel requests: the driver sends a vote's
-helper shares in parallel, and a share answered after its deadline is retried.
+go on while it proves. It reads the wallet through read-only connections. It makes up to
+`maxConcurrentRequests` network requests at once (default 16). Each request is answered
+as soon as it settles, before its own deadline. Lower the limit only if the network
+can't take that many parallel requests: the driver sends a vote's helper shares in
+parallel, and a share answered after its deadline is retried.
+
+On React Native the engine performs these requests itself, over HTTP/1.1 or HTTP/2 with
+Mozilla's root certificates, the same set the native gRPC transport uses. Their bodies
+(a PIR query is about 1.6 MB, a response up to 8 MiB) never reach the JavaScript thread,
+and `advance` wakes only when the driver reports progress or ends. With your own `fetch`,
+or on Node and in browsers, the package performs each request with `fetch`, and the
+bodies cross between the engine and JavaScript as bytes.
 
 The driver judges the round's phase by the system clock. `nowSeconds` (Unix seconds)
 replaces that clock for one run, for tests that drive a round through its phases; omit
@@ -432,8 +443,8 @@ export function advanceUntilStopped(voting: Voting, roundId: string, hotkeySecre
 
 Stopping cancels the driver in the engine:
 
-- Requests in flight are aborted through their `fetch` signal, and the driver never
-  sends another.
+- Requests in flight are aborted (through their `fetch` signal, or by the engine on
+  React Native), and the driver never sends another.
 - The driver stops at its next checkpoint: between proofs, between steps, and in any
   wait. A proof already running is not interrupted. It completes first, and its result
   is kept for the next run.
@@ -868,6 +879,8 @@ Voting protects what a ballot says, not who sends it:
   no cookies or HTTP authentication are sent or stored, so a cookie jar cannot link a
   device's helper posts to each other or to its other traffic. A `fetch` you pass must
   not add them back (on React Native, a client sharing the app's cookie store would).
+  The React Native engine's own client has no cookie store at all, sends no `Cookie`,
+  `Referer` or `Origin` header, and never follows a redirect.
 - The engine spreads helper shares over time on purpose; they are easier to link by
   timing when sent all at once or right after the vote is cast.
 - To hide the address, pass a `fetch` that goes through Tor or a proxy you trust, and do

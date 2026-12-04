@@ -827,8 +827,8 @@ App Store Connect asks every app about its use of encryption, unless the app's
 (in Expo, `ios.config.usesNonExemptEncryption` in the app config). What the library does:
 
 - It implements TLS itself (rustls with the `ring` library: AES-GCM, ChaCha20-Poly1305,
-  ECDHE) for HTTPS gRPC, instead of Apple's networking APIs. `fetch`, when you pass one,
-  is the app's.
+  ECDHE) for HTTPS gRPC and, in the voting build, for the voting round driver's HTTPS
+  requests, instead of Apple's networking APIs. `fetch`, when you pass one, is the app's.
 - It encrypts the wallet files with AES-256-GCM when the app gives a key
   ([at-rest encryption](wallet-runtime.md#encrypt-storage-at-rest)).
 - Zcash itself encrypts payment data: note and memo encryption uses ChaCha20-Poly1305,

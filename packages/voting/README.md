@@ -9,9 +9,10 @@ Android) with `@zcashlabs/zcash.js-native-voting`, the voting build of the nativ
 isolation. The developer guide's [voting chapter](https://zcashlabs.github.io/zcashjs/api/voting.html) covers
 setup on each platform.
 
-Voting runs inside the engine the wallet runs on, so it uses the wallet database that engine already owns. The
-engine opens no connections: every request it makes (vote chain, helpers, vote-tree sync, PIR) is performed by
-this package with `fetch`.
+Voting runs inside the engine the wallet runs on, so it uses the wallet database that engine already owns. On
+React Native the engine performs the round driver's requests (vote chain, helpers, vote-tree sync, PIR) itself, off
+the JavaScript thread, with no cookie store and no redirects followed. On Node and in browsers, and on React Native
+when you pass `fetch`, this package performs them with `fetch`, passing bodies as bytes.
 
 ## Install
 
@@ -273,7 +274,8 @@ dry-run command and never broadcasts.
   config did not sign is refused. A round's `status` and `voteEndTime` are the vote server's, unsigned: a dishonest
   server can show an open round as closed or the reverse.
 - Requests carry no cookies (`credentials: 'omit'`) or referrer. Servers still see the device's address and timing;
-  route `fetch` through Tor or a proxy to hide it.
+  route `fetch` through Tor or a proxy to hide it (on React Native, passing `fetch` routes the round driver's
+  requests through it too).
 - The hotkey secret is app-owned, like a mnemonic: the engine never stores it. Store it per wallet and round before
   its first use and load it on every later run; a hotkey made again on a rerun cannot vote with the weight delegated to
   the first. The guide's voting chapter has a React Native example (secure storage, resume, progress, share passes,
