@@ -2,9 +2,10 @@
 // files in the package are exactly the ones its native-build.json lists, by name and
 // SHA-256, from one build of the committed bindings/ with every platform the package
 // ships, in the package's variant, and stripped, with iOS archives that export only the
-// C ABI and hold no LLVM bitcode, and Android libraries that carry a GNU build-id, export
-// only the C ABI and align their LOAD segments to 16 KB pages. Six packages, all
-// assembled from packages/react-native by scripts/build-react-native-package.js:
+// C ABI and hold no LLVM bitcode, Android libraries that carry a GNU build-id, export
+// only the C ABI and align their LOAD segments to 16 KB pages, and no file that names the
+// builder's directories (#390). Six packages, all assembled from packages/react-native by
+// scripts/build-react-native-package.js:
 //
 //   variant  both platforms                     Android only             iOS only
 //   wallet   @zcashlabs/zcash.js-native         -native-android          -native-ios
@@ -26,7 +27,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, s
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { checkCompanionPackages, nativeSource } from './build-native-wallet.js';
+import { assertNoBuildPaths, checkCompanionPackages, nativeSource } from './build-native-wallet.js';
 
 const root = resolve(import.meta.dirname, '..');
 // Where each build-mobile output path lands in the package.
@@ -675,6 +676,8 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
     assert.ok(existsSync(join(pkg, path)), `${dir}/${path} is missing; ${hint}`);
     assert.equal(createHash('sha256').update(readFileSync(join(pkg, path))).digest('hex'), hash, `${dir}/${path} checksum`);
   }
+  // No native file names the builder's directories (#390).
+  for (const path of expected.keys()) assertNoBuildPaths(join(pkg, path), `${dir}/${path}`);
   if (receipt.targets?.includes('android')) {
     for (const abi of ANDROID_ABIS) {
       const library = `${PLATFORMS.android.package}${abi}/libzcashjs_bindings_native.so`;
