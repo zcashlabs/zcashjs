@@ -53,6 +53,11 @@ export async function viewingChecks(api) {
     await reject(api.accountFromViewingKey({...args,encoded:'private-input'}),'INVALID_ARGUMENT',/key, format, index and request options/);
     restricted=await api.accountFromViewingKey({...args,enabledPools:['sapling']});
     await reject(api.addresses.derive({account:restricted,index:0n,request:{format:'transparent'}}),'UNSUPPORTED_POOL',/disabled or unavailable/);
+    // #356: naming some receivers but not all three names its cause.
+    for(const request of [{format:'unified',sapling:'require'},{format:'unified',transparent:'omit',ironwood:'require'}]){
+      try{await api.addresses.derive({account:full,index:0n,request});throw Error('partial request accepted');}
+      catch(e){check(e.code==='INVALID_ARGUMENT'&&e.detail==='ADDRESS_REQUEST_INCOMPLETE',`partial request detail: ${e.code} ${e.detail}`);}
+    }
     const transparent=await api.addresses.derive({account:full,index:0n,request:{format:'transparent'}});
     const transparentAddress=await api.addresses.decode({network,address:transparent.address});
     await reject(api.addresses.selectReceiver({address:transparentAddress,pool:'sapling',context}),'RECEIVER_UNAVAILABLE',/lacks a required receiver component/);

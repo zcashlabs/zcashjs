@@ -102,6 +102,8 @@ Branch on `code`; message wording is diagnostic text, not a stable API.
 Where one public code groups several causes, `detail` carries the runtime's own tag:
 for example `SCAN_FAILED` or `CHAIN_MISMATCH` under `PROTOCOL_MISMATCH`, or `SIGNAL_PROXY`
 under `INVALID_ARGUMENT` for an `AbortSignal` wrapped in a `Proxy` on Node, or
+`ADDRESS_REQUEST_INCOMPLETE` under `INVALID_ARGUMENT` for an address request that names some
+but not all of its receivers (see [receive addresses](receive-addresses.md#receivers-available-by-default)), or
 `NETWORK_ERROR`, `HTTP_STATUS` and `FILE_ERROR` under `ASSET_UNAVAILABLE` from a
 proving-parameter download (see [proving parameters](platforms.md#proving-parameters)). It is a fixed
 vocabulary, never server or file text. Use it for diagnostics and support, and keep

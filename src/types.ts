@@ -540,8 +540,11 @@ export interface AccountCreate extends Op {
   readonly mnemonic: SecretInput; // UTF-8; all checksum-valid BIP39 12/15/18/21/24 counts
   readonly passphrase?: SecretInput; // omitted = empty BIP39 passphrase; NFKD required
   readonly name?: string; // omitted = null
+  /** Omitted = derived from the wallet's last completed sync (SYNC_REQUIRED before one).
+   * A checkpoint from resolveBirthday works on an unsynced wallet, as for import. */
+  readonly birthday?: Birthday;
 }
-export interface MnemonicImport extends AccountCreate {
+export interface MnemonicImport extends Omit<AccountCreate, 'birthday'> {
   readonly accountIndex: AccountIndex;
   readonly birthday: Birthday | 'fullScan'; // never current-tip recovery
 }
@@ -554,9 +557,10 @@ export interface ViewingImport extends Op {
 }
 export interface CreatedAccount { readonly account: AccountRecord; readonly signer: MemorySigner }
 export interface AccountsApi {
-  /** No birthday argument: derive AccountBirthday internally from one coherent wallet DB
+  /** Without `birthday`: derive AccountBirthday internally from one coherent wallet DB
    * snapshot after explicit sync. No network request or implicit sync. Unavailable/stale
    * local chain/tree state fails SYNC_REQUIRED before mutation (see accounts-signers.md).
+   * With `birthday` (a checkpoint, not 'fullScan'): no sync needed, as for import.
    * Zakura chooses the next seed-relative index.
    * Returned signer is caller-owned, memory-only and UNATTACHED.
    */
