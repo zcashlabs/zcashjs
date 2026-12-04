@@ -131,27 +131,32 @@ counts the chunks it reads needs no stream classes, which Hermes lacks:
 ```ts
 import { downloadProvingParameters } from '@zcashlabs/zcash.js';
 
+// The `fetch` the download takes, and the part of a response body it reads. Neither names
+// DOM types, which React Native's own TypeScript config does not have.
+type Fetch = NonNullable<Parameters<typeof downloadProvingParameters>[0]['fetch']>;
+type Body = { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(reason?: unknown): Promise<void> } };
+
 const TOTAL = 47_958_396 + 3_592_860;
 
-export async function prepareProving(directory: string, streamingFetch: typeof fetch,
+export async function prepareProving(directory: string, streamingFetch: Fetch,
   onProgress: (fraction: number) => void, signal?: AbortSignal) {
   let received = 0;
-  const counting = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const counting: Fetch = async (input, init) => {
     const response = await streamingFetch(input, init);
-    const reader = response.body?.getReader();
+    const reader = (response as { body?: Body | null }).body?.getReader();
     if (!reader) return response;
     const read = async () => {
       const chunk = await reader.read();
       if (!chunk.done) {
-        received += chunk.value.byteLength;
+        received += chunk.value?.byteLength ?? 0;
         onProgress(Math.min(received / TOTAL, 1));
       }
       return chunk;
     };
-    const body = { getReader: () => ({ read, cancel: (reason?: unknown) => reader.cancel(reason) }) };
+    const body: Body = { getReader: () => ({ read, cancel: reason => reader.cancel(reason) }) };
     return { ok: response.ok, status: response.status, headers: response.headers, body,
-      arrayBuffer: () => response.arrayBuffer() } as unknown as Response;
-  }) as typeof fetch;
+      arrayBuffer: () => response.arrayBuffer() } as unknown as typeof response;
+  };
   await downloadProvingParameters({ directory, fetch: counting, ...(signal ? { signal } : {}) });
 }
 ```
@@ -424,15 +429,15 @@ fails with `RUNTIME_UNAVAILABLE` in browsers. On React Native, `downloadedProvin
 Reloading the JavaScript bundle (Fast Refresh, `DevSettings.reload()`, `Updates.reloadAsync()`
 or an over-the-air update) destroys the native runtimes the old JavaScript runtime created.
 Each closes its wallets, releasing their directories, as soon as the call it is running
-finishes; results still on their way are dropped. The reloaded app then reopens the same
-wallet. If the old runtime is still in a long call, such as a proof, opening waits for it,
-up to 30 seconds, before failing with `STORAGE_BUSY`. A voting proof still running when its
-wallet closes does not hold the wallet that long: closing waits up to 10 seconds for it,
-then leaves it to end on its own, unable to read or write an encrypted wallet's files, and
-drops its result. The
-reload also releases what the old JavaScript held natively and can no longer release
-itself: its gRPC calls and streams are cancelled, its viewing-key and PCZT handles are
-freed, and its voting drivers are cancelled and their results dropped.
+finishes; calls queued behind it do not run, and results still on their way are dropped.
+The reloaded app then reopens the same wallet. If the old runtime is still in a long call,
+such as a proof, opening waits for it, up to 30 seconds, before failing with `STORAGE_BUSY`.
+A voting proof still running when its wallet closes does not hold the wallet that long:
+closing waits up to 10 seconds for it, then leaves it to end on its own, unable to read or
+write an encrypted wallet's files, and drops its result. The reload also releases what the
+old JavaScript held natively and can no longer release itself: its gRPC calls and streams
+are cancelled, its viewing-key and PCZT handles are freed, and its voting drivers are
+cancelled and their results dropped.
 
 Cancellation works with React Native's own `AbortController` and `AbortSignal` (checked on
 React Native 0.88). On Node, an `AbortSignal` wrapped in a `Proxy` is refused with
@@ -608,6 +613,9 @@ payment. After reopening, find it with `wallet.operations.list()` and continue w
 `wallet.operations.resume({ operationId })` (see [operations](operations.md#reopen-and-discover-work)).
 `close()` waits for a proof in progress, which can take longer than iOS allows in the
 background, so ask the user to stay in the app until a send has been broadcast.
+`ForegroundWallet` runs in this repository's tests, against the native library in a
+simulated React Native environment with a stand-in `AppState`
+(`tests/react-native/guide-modules.check.js`).
 
 #### iOS: finish in a background task
 
@@ -835,10 +843,13 @@ components make, or test that logic on Node, where the SDK runs on WebAssembly.
 
 ### Native crash symbolication
 
-A crash in the native core (a Rust panic that aborts, or a signal) is reported in
+A crash in the native core (a signal, or a Rust panic it cannot catch, such as one
+during another panic) is reported in
 `libzcashjs_bindings_native.so` on Android and in the app's own binary on iOS, where the
-static library is linked. The packaged libraries carry no debug information. Their
-symbol files are in a symbols package of the same version, which an app never installs:
+static library is linked. A panic the core catches does not crash the app: it fails the
+call (see [native panics](errors-lifecycle.md#native-panics-on-react-native)). The packaged
+libraries carry no debug information. Their symbol files are in a symbols package of the
+same version, which an app never installs:
 
 | Your app installs | Symbols package |
 | --- | --- |
@@ -1113,9 +1124,12 @@ keys, addresses, amounts or server responses (see [Errors](errors-lifecycle.md))
 exceptions write to standard error, outside those logs: on Node, the
 `ZCASHJS_NODE_SECURITY` process warning names the running Node version; and a Rust
 panic in the native core, which the SDK reports to the app as `RUNTIME_UNAVAILABLE`
-with a fixed code, is also printed by Rust's default panic handler to the process's
-standard error, which neither Android nor iOS records in the system log (a debugger
-attached to the app shows it).
+with a fixed code, also prints one line to the process's standard error, which neither
+Android nor iOS records in the system log (a debugger attached to the app shows it). That
+line names only the source file and line of the panic, never its message, which could
+hold wallet data: the native core replaces Rust's default panic handler, which prints
+the message, when the app first calls it. The handler is process-wide, so it also
+applies to panics in any other Rust library in the app.
 What the app itself logs, and what a crash reporter it adds collects, is up to the app.
 
 ## Current limits

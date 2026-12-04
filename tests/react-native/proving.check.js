@@ -27,12 +27,13 @@ test('React Native proving parameters download verified and fail closed', { time
   for (const kind of ['corrupt', 'truncated', 'oversized']) assert.deepEqual(results[kind], { failure: 'ASSET_INTEGRITY', files: 0 }, kind);
   assert.deepEqual(results.http, { failure: 'ASSET_UNAVAILABLE', files: 0 });
   assert.deepEqual(results.cancelled.files, ['sapling-spend.params.part']);
-  assert.equal(results.cancelled.part, 1 << 20);
+  assert.equal(results.cancelled.part, 5 << 20);
   assert.equal(results.cancelled.failure, 'ABORTED');
   assert.deepEqual(results.fetchAborted, { failure: 'ABORTED', files: 0 });
   assert.equal(results.badSignal, 'INVALID_ARGUMENT');
-  // Resumed from the .part with a range request; a server ignoring Range starts over (#285).
-  assert.deepEqual(results.resumed, { requests: 2, ranges: [`sapling-spend.params ${1 << 20}`], valid: true, parts: 0 });
+  // Resumed from the .part with a range request, from its last 4 MiB sync point (#376);
+  // a server ignoring Range starts over (#285).
+  assert.deepEqual(results.resumed, { requests: 2, ranges: [`sapling-spend.params ${4 << 20}`], valid: true, parts: 0 });
   assert.deepEqual(results.rangeIgnored, { requests: 2, ranges: 1, valid: true, parts: 0 });
   assert.deepEqual(results.stalePart, { failure: 'ASSET_INTEGRITY', files: 0 });
   assert.deepEqual(results.repaired, { requests: 2, valid: true });

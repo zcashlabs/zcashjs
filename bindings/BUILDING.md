@@ -151,9 +151,11 @@ cargo xtask build-mobile --targets host --variant voting --output build/native-v
 
 The `wasi` target builds `wasi/engine.wasm` for `wasm32-wasip1-threads`, which
 `@zcashlabs/zcash.js-voting/engine` hosts on Node and in browsers. zcash.js ships it in
-`@zcashlabs/zcash.js-voting` with `scripts/build-voting-package.js build/voting-wasi`. The
-React Native voting build is not packaged: `scripts/build-react-native-package.js` takes
-only wallet builds.
+`@zcashlabs/zcash.js-voting-engine` (a dependency of `@zcashlabs/zcash.js-voting`) with
+`scripts/build-voting-package.js build/voting-wasi`. The Android and iOS outputs are
+packaged as `@zcashlabs/zcash.js-native-voting` and its `-android` and `-ios` packages with
+`scripts/build-react-native-package.js --variant voting --require android,ios ANDROID_OUTPUT IOS_OUTPUT`;
+see [Build from source](../docs/api/building-locally.md#voting).
 
 Native checks:
 

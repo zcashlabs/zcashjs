@@ -277,6 +277,60 @@ fn a_stuck_driver_is_left_detached_once_the_wait_is_over() {
     assert_eq!(advance_result("test-stuck"), Ok(Value::None));
 }
 
+/// `name(channel)` through the native call path, as React Native makes it.
+fn native(name: &str, channel: &str) -> Outcome {
+    let mut args = Vec::new();
+    crate::wire::encode_value(&mut args, &Value::Str(channel.into()));
+    let bytes = crate::call(0, name, &args);
+    let mut decoded = crate::wire::decode_args(&bytes[1..]).expect("result encoding");
+    match (bytes[0], decoded.remove(0)) {
+        (0, value) => Ok(value),
+        (_, Value::Str(code)) => Err(code),
+        (_, other) => Err(format!("{other:?}")),
+    }
+}
+
+/// #297, #366: `voting_cancel` finds a running driver, whose outcome is ABORTED at once
+/// and stays so while it still runs; once it ends its channel is gone, and cancelling
+/// it again finds nothing. The driver is held until the test releases it, so the cancel
+/// always lands while it runs (a real driver with nothing to do can end first).
+#[test]
+fn voting_cancel_rejects_a_running_driver_at_once_and_forgets_it_once_it_ends() {
+    let (release, stop) = stuck("test-cancel", 9004);
+    assert_eq!(
+        native("voting_advance_result", "test-cancel"),
+        Ok(Value::None)
+    );
+    assert_eq!(
+        native("voting_cancel", "test-cancel"),
+        Ok(Value::Bool(true))
+    );
+    assert!(stop.stopped());
+    assert_eq!(
+        native("voting_advance_result", "test-cancel"),
+        Err("ABORTED".into())
+    );
+    assert_eq!(
+        native("voting_cancel", "test-cancel"),
+        Ok(Value::Bool(false)),
+        "a detached driver is not cancelled twice"
+    );
+    assert_eq!(
+        native("voting_advance_result", "test-cancel"),
+        Err("ABORTED".into())
+    );
+    drop(release);
+    until(|| !registered("test-cancel"));
+    assert_eq!(
+        native("voting_advance_result", "test-cancel"),
+        Err("STALE_HANDLE".into())
+    );
+    assert_eq!(
+        native("voting_cancel", "test-cancel"),
+        Ok(Value::Bool(false))
+    );
+}
+
 #[test]
 fn a_wallet_close_waits_for_a_driver_that_stops_in_time() {
     let (release, _) = stuck("test-prompt", 9002);

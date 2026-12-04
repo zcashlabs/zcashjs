@@ -70,6 +70,9 @@ struct Job {
 
 struct Runtime {
     jobs: Mutex<Option<Sender<Job>>>,
+    /// Set by `destroy`: the owner fails the calls still queued with CLOSED instead of
+    /// running them, so a destroyed runtime closes its wallets after its current call (#376).
+    closed: Arc<AtomicBool>,
     /// The session that created it (#350), whose close destroys it.
     session: u64,
 }
@@ -93,6 +96,42 @@ const OWNER_STACK: usize = 16 * 1024 * 1024;
 // Panic text can contain wallet data; report a fixed code only.
 fn panic_message(_payload: &(dyn std::any::Any + Send)) -> String {
     "RUNTIME_PANIC".into()
+}
+
+/// What the panic hook prints: where the panic happened, never its message (#376).
+pub(crate) fn panic_report(location: Option<&std::panic::Location<'_>>) -> String {
+    let at = location.map_or_else(String::new, |l| format!(" at {}:{}", l.file(), l.line()));
+    format!("zcashjs native: panicked{at}; the message is withheld (it can hold wallet data)")
+}
+
+/// Replace the default panic hook, which prints the panic's message (and so possibly
+/// keys, addresses or amounts) to standard error, with one that prints only where it
+/// happened. The call still fails with RUNTIME_PANIC. Installed once, by the first
+/// runtime or call; the hook is process-wide (#376). A developer debugging the core
+/// (or a failing test) can keep Rust's default hook with `ZCASHJS_NATIVE_PANIC_MESSAGES=1`.
+fn quiet_panics() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if std::env::var_os("ZCASHJS_NATIVE_PANIC_MESSAGES").is_some_and(|v| v == "1") {
+            return;
+        }
+        std::panic::set_hook(Box::new(|info| {
+            use std::io::Write;
+            // Not `eprintln!`, which panics (aborting, inside a panic) if stderr is closed.
+            let _ = writeln!(std::io::stderr(), "{}", panic_report(info.location()));
+        }));
+    });
+}
+
+/// Runtime-0 calls that finish on another thread, never on the caller's: network
+/// calls on the gRPC thread and [`OFF_THREAD`] calls on the file worker. The blocking
+/// `zb_call` refuses them rather than block its caller (the JavaScript thread) on them (#376).
+pub fn deferred(name: &str) -> bool {
+    #[cfg(all(feature = "grpc", not(target_family = "wasm")))]
+    if crate::grpc::DEFERRED.contains(&name) {
+        return true;
+    }
+    OFF_THREAD.contains(&name)
 }
 
 /// Stateless calls that read or write files: `proving_load` reads and hashes about
@@ -210,6 +249,7 @@ pub fn create() -> Result<u64, &'static str> {
 /// Create a runtime for `session` (#350): its calls belong to the session, and closing
 /// the session destroys it.
 pub fn create_in(session: u64) -> Result<u64, &'static str> {
+    quiet_panics();
     let mut runtimes = RUNTIMES.lock().map_err(|_| "DOMAIN_INVALID")?;
     if !crate::session::is_open(session) {
         return Err("CLOSED");
@@ -220,6 +260,8 @@ pub fn create_in(session: u64) -> Result<u64, &'static str> {
     }
     let (tx, rx) = channel::<Job>();
     let flag = Arc::new(AtomicBool::new(false));
+    let closed = Arc::new(AtomicBool::new(false));
+    let destroyed = closed.clone();
     std::thread::Builder::new()
         .name("zakura-wallet-owner".into())
         .stack_size(OWNER_STACK)
@@ -231,6 +273,11 @@ pub fn create_in(session: u64) -> Result<u64, &'static str> {
                     ticket,
                 } in rx
                 {
+                    if destroyed.load(Ordering::Acquire) {
+                        drop(args);
+                        ticket.finish(wire::fatal("CLOSED"));
+                        continue;
+                    }
                     if flag.load(Ordering::Acquire) {
                         ticket.finish(wire::fatal("DOMAIN_INVALID"));
                         continue;
@@ -260,6 +307,7 @@ pub fn create_in(session: u64) -> Result<u64, &'static str> {
         id,
         Arc::new(Runtime {
             jobs: Mutex::new(Some(tx)),
+            closed,
             session,
         }),
     );
@@ -285,8 +333,8 @@ fn owned(name: &str, args: &mut Args) -> Vec<u8> {
     run_stateless(name, args)
 }
 
-/// Stop accepting calls; queued calls complete, then the owner thread closes its
-/// wallets and exits.
+/// Stop accepting calls. The call the owner thread is running finishes; calls still
+/// queued fail with CLOSED without running. Then the owner closes its wallets and exits.
 pub fn destroy(id: u64) {
     let runtime = RUNTIMES
         .lock()
@@ -294,6 +342,7 @@ pub fn destroy(id: u64) {
         .and_then(|mut r| r.as_mut().and_then(|r| r.remove(&id)));
     if let Some(runtime) = runtime {
         *DRAINING.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+        runtime.closed.store(true, Ordering::Release);
         runtime
             .jobs
             .lock()
@@ -365,6 +414,7 @@ pub fn start_in(
     args: Args,
     done: Option<Completion>,
 ) -> u64 {
+    quiet_panics();
     // Admission comes first, so a refused call never runs with its result dropped.
     let tickets = TICKETS
         .lock()
