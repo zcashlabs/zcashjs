@@ -17,6 +17,7 @@
 - [Signing and PCZT](signing.md)
 - [Operations and recovery](operations.md)
 - [Errors and cleanup](errors-lifecycle.md)
+- [Security and privacy](security-privacy.md)
 - [Wallet walkthrough](walkthrough.md)
 - [Platforms, React Native and limits](platforms.md)
 - [React Native wallet](react-native-wallet.md)

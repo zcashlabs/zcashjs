@@ -38,7 +38,7 @@ The same rules apply on a device, with these additions (details in
 
 ## Network disclosure
 
-Public address/UTXO requests reveal addresses and their grouping. Transaction fetches reveal interest in a txid. Sync ranges/timing reveal activity patterns. Broadcast links a connection with transaction bytes. A proxy adds an observer; tokens correlate requests. No viewing or spending keys should be sent just to obtain chain data. No automatic provider failover or remote proving fallback may broaden disclosure.
+Public address/UTXO requests reveal addresses and their grouping. Transaction fetches reveal interest in a txid. Sync ranges/timing reveal activity patterns. Broadcast links a connection with transaction bytes. A proxy adds an observer; tokens correlate requests. No viewing or spending keys should be sent just to obtain chain data. The SDK has no automatic provider failover and no remote proving that could broaden disclosure.
 
 Default unified receive addresses link all available supported receivers and allow transparent receipt. Shielded-only requests are explicit. Shielding cannot erase already public history. External PCZT handoff must minimize disclosed metadata while retaining enough for qualified independent review; returned effects and authorization are revalidated in Rust.
 
@@ -76,15 +76,13 @@ doesn't, and how to opt in.
 
 ## Application responsibilities
 
-Pin the canonical artifact manifest digest through trusted application configuration and verify the complete executable closure before execution as required by [H1.1](host-contract.md#h1-1-negotiation-before-authority) (Node and browsers; see below for React Native), choose endpoint and storage policy, keep credentials out of browser bundles and diagnostics, and protect the application against injected code. Parameter caches are integrity-checked on every retrieval. Runtime entropy must fail closed when unavailable; mnemonic generation remains outside zcash.js.
+Serve the SDK's bundled WebAssembly and worker files from your own deployment, as built, and protect the application against injected code (for example with a Content Security Policy): code in the same origin or app can read the wallet's memory. Choose the endpoints, the storage location and its encryption key, and keep credentials out of browser bundles and diagnostics. Proving parameters are checked against the SDK's pinned lengths and SHA-256s before use. Without secure randomness the SDK fails closed (`ENTROPY_UNAVAILABLE`); mnemonic generation remains outside zcash.js.
 
-Manifest pinning does not apply to React Native. Its build loads no WebAssembly runtime
-and fetches no executable artifact, so it has no manifest to pin: the bundle carries
-only a placeholder in its place (`https://react-native.invalid/zakura/manifest.json`
-with an all-zero digest). The native core is compiled into the app from the native
-package (each package's `native-build.json` lists the SHA-256 of its libraries). Pin
-the SDK and the native package to one exact version in the app's lockfile, which
-records their npm integrity hashes, and review changes to them like other native code.
+React Native loads no WebAssembly and fetches no executable code: the native core is
+compiled into the app from the native package, whose `native-build.json` lists the
+SHA-256 of its libraries. Pin the SDK and the native package to one exact version in the
+app's lockfile, which records their npm integrity hashes, and review changes to them like
+other native code.
 
 ::: info Requires Qualification
 Protocol validation, timing behavior, RNG wiring, asset integrity, storage recovery, redaction and signer review require dedicated security/functional evidence. Source timing caveats are not resolved by compiling to WASM. This documentation is not a security audit.
