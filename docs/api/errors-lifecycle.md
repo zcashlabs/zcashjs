@@ -141,4 +141,19 @@ export async function cancellableTip(client: PublicClient) {
 
 Pass genuine `AbortSignal` instances rather than object-shaped substitutes. Stop consuming streams with `break`, `return()`, or a signal. Cancellation after a write or dispatch may leave committed work, so use the operation journal to determine the next action.
 
+A wallet call that is still queued fails with `ABORTED` as soon as its signal aborts. A call
+the wallet runtime has already started gets 50 milliseconds to finish: if it does, the
+error records what it committed; if not, the call fails with `ABORTED` then, without
+waiting for the runtime, and whether its write landed is unknown. A native call that never
+returns (a stalled stream or thread) therefore does not hold a cancel button. The runtime
+stays busy with that call, so later wallet calls queue behind it until it finishes or the
+wallet closes.
+
 Await `wallet.close()`. It stops admission and drains accepted work at safe boundaries. Dispose caller-owned signers, signer bindings, viewing handles, and PCZT handles separately. The [walkthrough](walkthrough.md) demonstrates cleanup even when an earlier cleanup step fails.
+
+`close()` settles within 30 seconds. If the wallet's runtime has not finished by then
+(a native call or worker that stopped answering), `close()` stops the runtime as if it
+had crashed and rejects with `TIMEOUT`, stage `runtime`, recovery `reopen`. Calls still
+waiting on it fail with `WORKER_CRASHED`, and other wallets sharing that runtime are
+invalidated. A new `createWalletClient` starts a fresh runtime. A file-backed wallet
+may report `STORAGE_BUSY` until the stopped runtime releases its directory: retry.

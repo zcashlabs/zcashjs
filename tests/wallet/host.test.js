@@ -411,3 +411,44 @@ test('real worker thread receives transferred scan copies while caller buffers s
   assert.equal(backing.buffer.byteLength, 6); assert.equal(repeated.byteLength, 1);
   assert.equal((await host.scan.ingest(args)).revision, '0,0,0,0,0');
 });
+
+test('an aborted call whose native reply does not come rejects after the grace (#381)', async t => {
+  let answer;
+  const stall = new Promise(resolve => { answer = resolve; });
+  const calls = [];
+  const { host } = local(t, async (_g, _i, op) => {
+    calls.push(op);
+    if (calls.length === 1) await stall;
+    return op === 'address_next' ? { address: 'late' } : [];
+  });
+  const read = new AbortController(), write = new AbortController();
+  const stalled = host.addresses.next({ accountId: 'test', signal: write.signal });
+  const queued = host.accounts.list({ signal: read.signal });
+  const behind = host.accounts.list();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const started = Date.now();
+  write.abort();
+  await assert.rejects(stalled, error => error.code === 'ABORTED'
+    && host.completion(error).completion === 'unknown' && host.completion(error).value === undefined);
+  assert.ok(Date.now() - started < 500, `settled after ${Date.now() - started} ms`);
+  // Queued work still waits for the owner, and still aborts at once.
+  read.abort();
+  await assert.rejects(queued, error => error.code === 'ABORTED' && host.completion(error).completion === 'none');
+  // The late reply is dropped; the queue moves on.
+  answer();
+  assert.deepEqual(await behind, []);
+  assert.deepEqual(calls, ['address_next', 'account_list']);
+});
+
+test('an aborted read past the grace has no completion to reconcile (#381)', async t => {
+  let answer;
+  const stall = new Promise(resolve => { answer = resolve; });
+  const { host } = local(t, async () => { await stall; return []; });
+  const controller = new AbortController();
+  const pending = host.accounts.list({ signal: controller.signal });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  controller.abort();
+  await assert.rejects(pending, error => error.code === 'ABORTED' && host.completion(error).completion === 'none');
+  answer();
+  assert.deepEqual(await host.accounts.list(), []);
+});

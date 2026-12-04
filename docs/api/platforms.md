@@ -552,7 +552,9 @@ payment's `wait()` fails with `CLOSED` when the wallet closes; this does not aff
 payment. After reopening, find it with `wallet.operations.list()` and continue with
 `wallet.operations.resume({ operationId })` (see [operations](operations.md#reopen-and-discover-work)).
 `close()` waits for a proof in progress, which can take longer than iOS allows in the
-background, so ask the user to stay in the app until a send has been broadcast.
+background, so ask the user to stay in the app until a send has been broadcast. It waits
+at most 30 seconds, then stops the wallet's runtime and rejects with `TIMEOUT` (see
+[errors and lifecycle](errors-lifecycle.md#cancel-a-read)).
 
 #### iOS: finish in a background task
 

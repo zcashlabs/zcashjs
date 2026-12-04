@@ -35,6 +35,31 @@ import { walletSign } from './wallet/sign.js';
 import { walletExecute } from './wallet/execute.js';
 
 const closed = () => failure('CLOSED', 'runtime', 'none', 'Wallet is closed.');
+const startupAborted = () => failure('ABORTED', 'runtime', 'none', 'Wallet startup aborted.');
+/** How long close() waits for the wallet's runtime before stopping it as crashed (#381). */
+const closeDeadlineMs = 30000;
+
+/**
+ * `closing`, settled within closeDeadlineMs. Past it, a native call or worker that stopped
+ * answering would hold close forever (#381): the runtime is stopped as crashed, which fails
+ * every call still waiting on it and releases its owner, so a new wallet starts a fresh one;
+ * close rejects with TIMEOUT.
+ */
+function closeWithin(closing: Promise<void>, session: { crashed(): void }): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      session.crashed();
+      reject(failure('TIMEOUT', 'runtime', 'reopen', 'Wallet close timed out; its runtime was stopped.'));
+    }, closeDeadlineMs);
+    closing.then(() => {
+      clearTimeout(timer);
+      resolve();
+    }, (error: unknown) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
 const noPolicy = () => failure('INVALID_ARGUMENT', 'proposal', 'configure', 'A transaction policy is required.');
 function callInput<T extends Op>(args: T): T {
   try {
@@ -172,7 +197,8 @@ export async function createWalletClient(
       'signal',
     ],
   );
-  const pending = operation(input.signal);
+  // An abort while opening is the wallet's startup, not a light-chain read (#381).
+  const pending = operation(input.signal, undefined, startupAborted);
   let ownedStorage: WalletStorage | undefined;
   let wallet: Awaited<ReturnType<typeof openWalletRuntime>> | undefined;
   let accounts: ReturnType<typeof walletAccounts> | undefined,
@@ -440,7 +466,7 @@ export async function createWalletClient(
       },
       close() {
         if (closing) return closing;
-        closing = Promise.resolve().then(async () => {
+        closing = closeWithin(Promise.resolve().then(async () => {
           const results = await Promise.allSettled(draining);
           await Promise.allSettled([...active]);
           let closeError: unknown;
@@ -452,7 +478,7 @@ export async function createWalletClient(
           const failed = results.find(value => value.status === 'rejected');
           if (failed?.status === 'rejected') throw failed.reason;
           if (closeError) throw closeError;
-        });
+        }), runtimeOwner.session);
         stopped.abort();
         const draining = [syncOwner.stop(), paymentOwner.close()];
         return closing;
@@ -464,9 +490,13 @@ export async function createWalletClient(
     }
     return Object.freeze(api);
   } catch (error) {
-    await Promise.allSettled([sync?.stop(), payments?.close()]);
-    if (accounts) await accounts.close().catch(() => { });
-    else await wallet?.close().catch(() => { });
+    const cleanup = (async () => {
+      await Promise.allSettled([sync?.stop(), payments?.close()]);
+      if (accounts) await accounts.close().catch(() => { });
+      else await wallet?.close().catch(() => { });
+    })();
+    // A runtime that stopped answering does not hold the failed startup either (#381).
+    await (wallet ? closeWithin(cleanup, wallet.session) : cleanup).catch(() => { });
     throw error;
   } finally {
     pending.close();
@@ -481,7 +511,7 @@ async function walletFromEndpoint(endpoint: string, options: WalletEndpointOptio
     'transactionPolicy', 'proving', 'recovery', 'pir', 'signal',
   ]) as unknown as WalletEndpointOptions;
   admitSignal(input.signal);
-  if (input.signal?.aborted) throw failure('ABORTED', 'runtime', 'none', 'Wallet startup aborted.');
+  if (input.signal?.aborted) throw startupAborted();
   // Own nested configuration before awaiting network initialization.
   const runtime = runtimeOptions(input.runtime);
   const storage = walletStorage(input.storage, reactNative || runtime.engine !== undefined);

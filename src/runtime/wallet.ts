@@ -268,7 +268,7 @@ export async function openWalletRuntime(
   const signal = input.signal;
   admitSignal(signal);
 
-  const pending = operation(signal);
+  const pending = operation(signal, undefined, cancelled);
   try {
     pending.check();
   } catch (error) {
@@ -638,6 +638,15 @@ async function createOwner(
         budget,
       );
       sessions.add(authority);
+      // A mnemonic account whose caller aborted before the native reply (#381): release its
+      // signer here, as the caller would have; a failed release ends the owner, as there.
+      budget.orphan = (token) => {
+        authority.signers.release({ token }).catch((error: unknown) => {
+          if (!isZcashError(error) || !['STALE_HANDLE', 'CLOSED', 'WORKER_CRASHED'].includes(error.code)) {
+            stop(failure('WORKER_CRASHED', 'runtime', 'reopen', 'Native authority cleanup failed.'));
+          }
+        });
+      };
     } catch (error) {
       authorityChannel.port1.close();
       authorityChannel.port2.close();
