@@ -32,6 +32,8 @@ These returned details belong in the application's private UI/state, not generic
 | `STALE_PROPOSAL` | Obtain a fresh proposal for review after resolving the retained intent |
 | `SIGNER_REQUIRED` | Attach or supply an appropriate signer |
 | `PROVING_MATERIAL_REQUIRED` | Configure matching local proof assets |
+| `ASSET_UNAVAILABLE` | A proving parameter file could not be read or downloaded: on React Native, run `downloadProvingParameters` for the `nativeProving` directory; otherwise check the network and retry |
+| `ASSET_INTEGRITY` | A proving parameter file has the wrong size or digest and was not used: download it again |
 | `STORAGE_BUSY` | Another connection or owner holds a lock for a moment: retry (`retryable`). If it persists, release the other owner |
 | `TRANSPORT_ERROR` | A server or network outage: retry (`retryable` when it comes from the wallet engine); check the endpoint if it persists |
 | `ACCOUNT_BUSY` | Let the account's unresolved payment complete, or abandon it, then remove the account |
@@ -50,13 +52,22 @@ Where one public code groups several causes, `detail` carries the runtime's own 
 for example `SCAN_FAILED` or `CHAIN_MISMATCH` under `PROTOCOL_MISMATCH`, or `SIGNAL_PROXY`
 under `INVALID_ARGUMENT` for an `AbortSignal` wrapped in a `Proxy` on Node. It is a fixed
 vocabulary, never server or file text. Use it for diagnostics and support, and keep
-branching on `code`.
+branching on `code`, except where this guide names a detail for a specific recovery
+(such as `NATIVE_REVISION_MISMATCH` below).
+
+Sync splits a scan batch that exceeds a native budget (blocks, bytes or note commitments)
+and retries it smaller, down to one block. If a single block still exceeds it, which valid
+chain data cannot do, sync fails with `RESOURCE_LIMIT`, `detail: 'SCAN_BATCH_LIMIT'`,
+recovery `none` and `retryable: false`: no option changes that budget.
 
 A gRPC-Web request that a native gRPC server answers (a standard lightwalletd such as
 `testnet.zec.rocks`) fails with `PROTOCOL_MISMATCH` and `detail: 'NATIVE_GRPC_ENDPOINT'`.
 Point that transport at a gRPC-Web endpoint or proxy instead; on React Native, omit
 `transportOptions.fetch` to use native gRPC. A native gRPC request that a gRPC-Web-only
 server answers fails with `detail: 'GRPC_WEB_ENDPOINT'`.
+On React Native, opening a wallet with JavaScript built for another revision of the native
+library (an over-the-air update that changed the SDK) fails with `PROTOCOL_MISMATCH` and
+`detail: 'NATIVE_REVISION_MISMATCH'`; see [upgrading](upgrading.md#over-the-air-updates).
 
 `STORAGE_BUSY` is `retryable` with recovery `none`: another connection holds a lock for a
 moment, so retry the call; there is nothing to reopen. Building a transaction reports
@@ -82,8 +93,9 @@ yet so the SDK creates it with mode `0700`, or restrict the directory to its own
 (see [Platforms](platforms.md#storage-directories-file-protection-and-background-work)).
 Opening a damaged wallet file (truncated, overwritten, or not a database) fails
 closed with `STORAGE_ERROR`: the file is left unchanged, and the fix is to restore it
-from a backup or rebuild the wallet from its seed. `MIGRATION_REQUIRED` means only that
-an intact wallet was written by a newer schema.
+from a backup or rebuild the wallet from its seed. `MIGRATION_REQUIRED` means that an
+intact wallet was written by a newer schema, or that a forward migration failed; see
+[upgrading](upgrading.md#wallet-database-across-sdk-versions).
 `accounts.remove` reports `ACCOUNT_BUSY` while a payment for the account is neither
 complete (every step mined) nor abandoned.
 `INVALID_AUTHORIZATION` and `REVIEW_MISMATCH` remain reserved for

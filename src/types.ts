@@ -74,6 +74,52 @@ export type BlockSelector = { readonly height: number; readonly hash?: never }
   | { readonly hash: BlockHash; readonly height?: never };
 export interface HeightRange { readonly fromHeight: number; readonly toHeight: number }
 
+/**
+ * The part of `fetch` the SDK uses, for `transportOptions.fetch`, `pir.fetch` and
+ * `downloadProvingParameters({ fetch })`. The global fetch (DOM or Node), undici's
+ * fetch and `expo/fetch` all satisfy it. Of the fetch types it names only `Headers` and
+ * `AbortSignal`, which React Native and Node declare too, so it also typechecks without
+ * the DOM lib (React Native's tsconfig).
+ */
+export type FetchLike = (url: string, init: FetchLikeInit) => Promise<FetchLikeResponse>;
+/** The request options the SDK passes to a {@link FetchLike}. */
+export interface FetchLikeInit {
+  readonly method?: string;
+  readonly headers?: Headers | Readonly<Record<string, string>>;
+  readonly body?: string | Uint8Array<ArrayBuffer>;
+  readonly signal?: AbortSignal;
+  readonly credentials?: 'omit';
+  readonly redirect?: 'error' | 'follow';
+  readonly cache?: 'no-store';
+  readonly referrer?: '';
+  readonly referrerPolicy?: 'no-referrer';
+}
+/** The response members the SDK reads from a {@link FetchLike}'s result. */
+export interface FetchLikeResponse {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly headers: {
+    get(name: string): string | null;
+    has(name: string): boolean;
+    forEach(callback: (value: string, name: string) => void): void;
+  };
+  /** A ReadableStream of bytes when the fetch streams; read once with arrayBuffer() otherwise. */
+  readonly body?: FetchLikeBody | null;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  /** Final URL and redirect flag, checked where the fetch reports them. */
+  readonly url?: string;
+  readonly redirected?: boolean;
+}
+/** The ReadableStream members the SDK uses on a streaming response body. */
+export interface FetchLikeBody {
+  getReader(): {
+    read(): Promise<{ done: false; value: Uint8Array } | { done: true; value?: Uint8Array | undefined }>;
+    cancel(): Promise<void>;
+    releaseLock(): void;
+  };
+  cancel(): Promise<void>;
+}
+
 /** Factories are lazy: protocol/network handshake on first use; no failover. */
 export interface TransportOptions {
   readonly sourceId: string;
@@ -90,7 +136,7 @@ export interface TransportOptions {
    * `url` shows a redirect (TRANSPORT_ERROR), but a fetch that reports neither cannot be
    * checked.
    */
-  readonly fetch?: typeof fetch;
+  readonly fetch?: FetchLike;
 }
 export interface HttpTransport { readonly [opaque]: 'http-json-rpc-transport' }
 export interface GrpcTransport { readonly [opaque]: 'lightwallet-grpc-transport' }
@@ -435,7 +481,7 @@ export interface PirOptions {
    */
   readonly enhance?: { readonly origin: string };
   /** Performs every PIR request; defaults to the global fetch. */
-  readonly fetch?: typeof fetch;
+  readonly fetch?: FetchLike;
   /** Bound on each PIR request, headers through body. Default 60,000. */
   readonly timeoutMs?: number;
 }
