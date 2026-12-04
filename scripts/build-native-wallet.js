@@ -108,6 +108,41 @@ export function verifyMobileBuild(output, { revision, variant }) {
   return receipt;
 }
 
+// What marks a builder's directory in a shipped file: a home directory on Linux or macOS,
+// or Cargo's or rustup's default home anywhere. build-mobile maps them to fixed names
+// (/source, /cargo, /rustup, ~), so none is left in what the packages ship (#390).
+export const BUILD_PATH_MARKERS = ['/home/', '/Users/', '.cargo/', '.rustup/'];
+
+/**
+ * The builder's directories a shipped file names (#390): each BUILD_PATH_MARKERS entry
+ * found in `bytes`, with its count and the first string that holds it. Empty when none.
+ */
+export function buildPaths(bytes) {
+  const found = [];
+  for (const marker of BUILD_PATH_MARKERS) {
+    let count = 0, first = -1;
+    for (let at = bytes.indexOf(marker); at !== -1; at = bytes.indexOf(marker, at + 1)) {
+      if (first === -1) first = at;
+      count++;
+    }
+    if (!count) continue;
+    const printable = byte => byte > 0x20 && byte < 0x7f;
+    let start = first, end = first;
+    while (start > 0 && printable(bytes[start - 1])) start--;
+    while (end < bytes.length && printable(bytes[end]) && end - start < 160) end++;
+    found.push({ marker, count, example: bytes.subarray(start, end).toString('latin1') });
+  }
+  return found;
+}
+
+/** Fails when the shipped file at `path` names the builder's directories (#390). */
+export function assertNoBuildPaths(path, label = path) {
+  const found = buildPaths(readFileSync(path));
+  assert.ok(!found.length, `${label} names the build machine's directories, which every app that ships it would leak (#390): `
+    + found.map(({ marker, count, example }) => `${count} × "${marker}" (such as ${example})`).join('; ')
+    + '; rebuild it with a build-mobile that maps them to fixed names');
+}
+
 // The other platform's glue that a package for one platform leaves out of
 // packages/react-native's `files` (#292): Android's Gradle and CMake builds and Java
 // module, or iOS's podspec and Objective-C++ (with the privacy manifest). cpp/,

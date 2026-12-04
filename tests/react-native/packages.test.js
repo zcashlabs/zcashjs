@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { checkCompanionPackages, verifyMobileBuild } from '../../scripts/build-native-wallet.js';
+import { buildPaths, checkCompanionPackages, verifyMobileBuild } from '../../scripts/build-native-wallet.js';
 import { buildReactNativePackage as build, stripCommands, systemStrip } from '../../scripts/build-react-native-package.js';
 import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, SYMBOLS_PACKAGES, checkPrivacyManifest, checkReactNativePackage, checkSymbolsPackage,
   elfBuildId, elfUnstripped, machoArchiveBitcode, machoArchiveExports, parsePlist, symbolsReadme }
@@ -414,6 +414,25 @@ test('libraries are packed stripped, with the stripped hashes and the outputs\' 
     assert.equal(receipt(wallet).stripped, undefined);
     assert.throws(() => checkReactNativePackage({ base, require: ['android'] }), /holds unstripped android libraries/);
     assert.doesNotThrow(() => checkReactNativePackage({ base, require: ['android'], unstripped: true }));
+  } finally {
+    cleanup();
+  }
+});
+
+test('a native library that names the builder\'s directories is refused (#390)', () => {
+  // The panic locations of the shipped libraries of #390, and the same with build-mobile's fixed names.
+  const leaked = Buffer.from('\0capacity overflow\0/home/jack/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.1/src/sync/mutex.rs'
+    + '\0/Users/a/.cargo/registry/src/x/lib.rs\0/Users/a/.rustup/toolchains/stable/lib/rustlib/src/rust/library/core/src/panicking.rs\0');
+  assert.deepEqual(buildPaths(leaked).map(({ marker, count }) => [marker, count]),
+    [['/home/', 1], ['/Users/', 2], ['.cargo/', 2], ['.rustup/', 1]]);
+  assert.equal(buildPaths(leaked)[0].example, '/home/jack/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.54.1/src/sync/mutex.rs');
+  assert.deepEqual(buildPaths(Buffer.from('/cargo/registry/src/x/lib.rs\0/rustc/abc/library/core/src/panicking.rs\0/source/crates/native/src/ffi.rs\0~/x.rs')), []);
+  const { base, android, ios, cleanup } = packagingFixture();
+  try {
+    assert.throws(() => buildReactNativePackage({ base, outputs: [android('android-leaky', 'wallet', abi => `wallet ${abi} /home/jack/.cargo/registry/src/x/lib.rs`)] }),
+      /jniLibs\/arm64-v8a\/libzcashjs_bindings_native\.so names the build machine's directories, which every app that ships it would leak \(#390\): 1 × "\/home\/"/);
+    assert.throws(() => buildReactNativePackage({ base, outputs: [ios('ios-leaky', 'wallet', iosArchive('/Users/a/zjs-wt/x.rs leaky'))] }),
+      /libzcashjs_bindings_native\.a names the build machine's directories/);
   } finally {
     cleanup();
   }
