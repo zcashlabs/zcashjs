@@ -298,9 +298,21 @@ hotkey made on a rerun (after an app restart, say) loses the round's vote.
   the operating system's credential store on desktops.
   Delete it once the round has ended and `advance` reports `no_work_left` or
   `round_closed`.
+- **Never take a missing hotkey for a new round.** A read that finds nothing is not proof
+  that nothing was stored. On Android, expo-secure-store resolves `null` for an item it
+  can no longer decrypt (`readJSONEncodedItem` in `SecureStoreModule.kt`, versions 14.2
+  and 58.0): its Keystore key is gone or was replaced (the item is deleted then), or it
+  was permanently invalidated. Every item of one keychain service shares that key, so
+  they are all lost at once. Before making a hotkey for a round, ask the engine whether
+  the round is already bound to one: `advance(roundId)` without `hotkeySecret` drives only
+  the work that needs no hotkey, and its report's `plan.hotkey_bound` is `true` once a
+  delegation has gone past being prepared, or a vote or share exists. A bound round's
+  hotkey is lost: report that to the voter, and never make another for the round, since
+  the weight stays delegated to the lost one. Keep the round's other state; a share pass
+  (`trackShares`) needs no hotkey.
 
 ```ts
-import type { Voting } from '@zcashlabs/zcash.js-voting';
+import type { RoundReport, Voting } from '@zcashlabs/zcash.js-voting';
 
 /** The app's secure storage (expo-secure-store on React Native, the OS keychain on Node). */
 export interface SecretStore {
@@ -312,7 +324,19 @@ const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padSt
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16));
 const loading = new Map<string, Promise<Uint8Array>>();
 
-/** The wallet's hotkey for the round: the stored one, or a new one, stored before it is returned. */
+/**
+ * Whether the round already holds delegation, vote or share state for a hotkey. A run without
+ * one drives only what needs none; a finalized round is not driven (no plan) and takes nothing more.
+ */
+export async function hotkeyBound(voting: Voting, roundId: string) {
+  const { quiescence, plan } = await voting.advance(roundId) as RoundReport & { plan?: { hotkey_bound: boolean } };
+  return plan ? plan.hotkey_bound : quiescence.kind !== 'round_closed';
+}
+
+/**
+ * The wallet's hotkey for the round: the stored one, or a new one, stored before it is returned.
+ * Rejects with code `HOTKEY_LOST` when nothing is stored but the round is bound to a hotkey.
+ */
 export function hotkeyFor(voting: Voting, store: SecretStore, walletId: string, roundId: string) {
   const key = `voting-hotkey.${walletId}.${roundId}`;
   let hotkey = loading.get(key);           // two callers at once must not make two hotkeys
@@ -320,6 +344,10 @@ export function hotkeyFor(voting: Voting, store: SecretStore, walletId: string, 
     hotkey = (async () => {
       const stored = await store.get(key);
       if (stored) return fromHex(stored);
+      // null: never stored, or (Android) stored but no longer readable. Only the engine can tell.
+      if (await hotkeyBound(voting, roundId)) {
+        throw Object.assign(Error('The hotkey for this round is lost: its vote cannot be completed'), { code: 'HOTKEY_LOST' });
+      }
       const { secret } = await voting.generateHotkey();
       await store.set(key, toHex(secret)); // persisted before any call can use it
       return secret;
@@ -654,6 +682,8 @@ const WALLET_ID = 'main';
 const secure = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16));
+/** A run's report with the plan it read (absent for a finalized round, which is not driven). */
+type Planned = RoundReport & { plan?: { hotkey_bound: boolean } };
 
 export class VotingSession {
   private foreground = new AbortController();
@@ -687,6 +717,12 @@ export class VotingSession {
       hotkey = (async () => {
         const stored = await SecureStore.getItemAsync(key);
         if (stored) return fromHex(stored);
+        // null: never stored, or (Android) stored but no longer readable. A round already bound to a hotkey
+        // cannot use a new one: its weight stays delegated to the lost one.
+        const { quiescence, plan } = await this.voting.advance(roundId) as Planned; // no hotkey: drives only what needs none
+        if (plan ? plan.hotkey_bound : quiescence.kind !== 'round_closed') {
+          throw Object.assign(Error('The hotkey for this round is lost'), { code: 'HOTKEY_LOST' });
+        }
         const { secret } = await this.voting.generateHotkey();
         await SecureStore.setItemAsync(key, toHex(secret), secure);
         return secret;
@@ -699,7 +735,16 @@ export class VotingSession {
 
   /** Rounds this wallet takes part in, kept so a restart can resume them. */
   private async rounds(): Promise<string[]> {
-    return JSON.parse(await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`) ?? '[]') as string[];
+    const stored = await SecureStore.getItemAsync(`voting-rounds.${WALLET_ID}`);
+    if (stored !== null) return JSON.parse(stored) as string[];
+    // Never stored, or (Android) stored but no longer readable: rebuilt from the voting database, never
+    // started from [], which remember() would then store over the rounds still in progress.
+    const rounds: string[] = [];
+    for (const { roundId } of await this.voting.openRounds()) {
+      const { quiescence, plan } = await this.voting.advance(roundId) as Planned; // a ballot, bundles or more
+      if (plan?.hotkey_bound || quiescence.kind !== 'needs_ballot') rounds.push(roundId);
+    }
+    return rounds;
   }
   private async remember(roundId: string, keep: boolean) {
     const rounds = (await this.rounds()).filter(id => id !== roundId).concat(keep ? [roundId] : []);
@@ -779,11 +824,20 @@ export class VotingSession {
     const code = (error as { code?: string }).code;
     if (code === 'ABORTED' || code === 'CLOSED') return;          // left the foreground, or closing
     if (code === 'NOT_ELIGIBLE') return this.status('Not eligible in this round');
+    if (code === 'HOTKEY_LOST') return this.status('This round\'s voting key is lost from secure storage: the vote cannot be completed');
     if (code === 'TRANSPORT_ERROR') return this.status('Offline: will retry');
     this.status(`Voting failed: ${(error as Error).message}`);
   }
 }
 ```
+
+`SecureStore.getItemAsync` resolving `null` is not proof that an item was never written
+(see [The hotkey](#the-hotkey)), so the session treats it as unknown for both of its items.
+A missing hotkey for a round the engine has already bound to one fails with the app's own
+`HOTKEY_LOST`, never a new hotkey. A missing rounds list is rebuilt from the voting
+database: every open round holding a ballot or more. Rounds past `voteEndTime` are left
+out, since `openRounds()` lists only rounds still taking ballots; the app can no longer act
+on those anyway. Each rebuild runs `advance` once per open round, without a hotkey.
 
 `loadMnemonic` is the app's own: it reads the mnemonic from secure storage as UTF-8
 bytes, for example `new TextEncoder().encode(await SecureStore.getItemAsync('mnemonic') ?? '')`

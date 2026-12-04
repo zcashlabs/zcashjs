@@ -63,6 +63,11 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
   const hotkeyKey = `voting-hotkey.main.${roundId}`;
   let hotkeySecret = await secrets.get(hotkeyKey);
   if (!hotkeySecret) {
+    // Nothing read is not proof nothing was stored: on Android, expo-secure-store returns null for an item it can
+    // no longer decrypt. A round the engine already bound to a hotkey cannot use a new one, so ask it first: a run
+    // without a hotkey drives only what needs none, and reports the round's plan.
+    const { plan } = await voting.advance(roundId) as { plan?: { hotkey_bound: boolean } };
+    if (plan?.hotkey_bound !== false) throw Error('The hotkey for this round is lost');
     hotkeySecret = (await voting.generateHotkey()).secret;
     await secrets.set(hotkeyKey, hotkeySecret);
   }
