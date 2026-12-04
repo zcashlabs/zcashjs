@@ -10,9 +10,10 @@ test('a trapped engine fails waiting and later calls (#122)', async () => {
   const settled = latch.guard(Promise.resolve('done'));
   assert.equal(await settled, 'done');
   latch.trip(new WebAssembly.RuntimeError('unreachable'));
-  await assert.rejects(waiting, error => error.code === 'WORKER_CRASHED' && /unreachable/.test(error.message)
-    && /create a new one/.test(error.message));
+  // The trap's text is the cause, not the message (#332).
+  await assert.rejects(waiting, error => error.code === 'WORKER_CRASHED' && /unreachable/.test(error.cause.message)
+    && /create a new one/.test(error.message) && !/unreachable/.test(error.message));
   assert.throws(() => latch.check(), { code: 'WORKER_CRASHED' });
   latch.trip(new Error('second'));
-  assert.match(latch.failure.message, /unreachable/, 'the first failure is kept');
+  assert.match(latch.failure.cause.message, /unreachable/, 'the first failure is kept');
 });

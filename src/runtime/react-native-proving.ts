@@ -63,7 +63,8 @@ export function nativeProving(options: { directory: string }): LocalProvingOptio
  * are written with node:fs; in browsers this fails with `RUNTIME_UNAVAILABLE`. An
  * interrupted download keeps its `.part` file and resumes from it with an HTTP range
  * request when the server supports one (otherwise it starts over); the whole file is
- * verified. */
+ * verified. Every failure is a ZcashError: `ASSET_UNAVAILABLE` (`detail` `NETWORK_ERROR`,
+ * `HTTP_STATUS` or `FILE_ERROR`), `ASSET_INTEGRITY` or `ABORTED` (#378). */
 export async function downloadProvingParameters(
   options: { directory: string; fetch?: FetchLike; baseUrl?: string } & Op,
 ): Promise<void> {

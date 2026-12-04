@@ -65,7 +65,10 @@ async function hotkey(session, roundId) {
  */
 export async function vote({ session, roundId, round, accountId, treeState, mnemonic, log }) {
   const hotkeySecret = await hotkey(session, roundId);
-  const signerToken = await session.signer(accountId, mnemonic);
+  // The mnemonic as UTF-8 bytes, cleared after signer() (a string could not be cleared).
+  const bytes = new TextEncoder().encode(mnemonic);
+  let signerToken;
+  try { signerToken = await session.signer(accountId, bytes); } finally { bytes.fill(0); }
   const [first, ...rest] = round.proposals;
   await session.ballot(roundId, [{ proposalId: first.id, option: first.options[0].index },
     ...rest.map(p => ({ proposalId: p.id, option: null }))]);

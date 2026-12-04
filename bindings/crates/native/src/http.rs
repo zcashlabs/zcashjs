@@ -324,6 +324,106 @@ async fn exchange(
     })
 }
 
+// ---- the host's own GETs -----------------------------------------------------------
+
+/// The most a host GET reads: a config, a round or the round list.
+pub const MAX_GET_BYTES: usize = 32 * 1024 * 1024;
+
+type Gets = HashMap<String, Arc<Net>>;
+
+/// Host GETs in flight, by the host's id: what cancels each.
+static GETS: Mutex<Option<Gets>> = Mutex::new(None);
+
+fn gets() -> std::sync::MutexGuard<'static, Option<Gets>> {
+    GETS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// GET `url` over the engine's client (#371): the body of a 2xx response, or
+/// `TRANSPORT_ERROR: <url>: <why>`. A 3xx is refused (`redirected.`), never followed,
+/// and no cookie is sent or stored. On React Native the host fetches its configs,
+/// rounds and round list this way: its own `fetch` follows redirects whatever
+/// `redirect` asks, and on iOS re-attaches the app's cookies to the redirected request.
+pub async fn get(route: &NativeRoute, url: &str, timeout: Duration) -> Result<Vec<u8>, String> {
+    let failed = |why: &str| format!("TRANSPORT_ERROR: {url}: {why}");
+    let request = RouteRequest {
+        method: Method::GET,
+        url,
+        headers: &[],
+        body: Vec::new(),
+        timeout,
+        connect_timeout: None,
+        max_response_bytes: MAX_GET_BYTES,
+    };
+    let response = route
+        .execute(request, &|| {})
+        .await
+        .map_err(|error| failed(&error.message))?;
+    match response.status {
+        200..=299 => Ok(response.body),
+        300..=399 => Err(failed("redirected.")),
+        status => Err(failed(&format!("HTTP {status}"))),
+    }
+}
+
+/// Starts the host's GET `id` (see [`get`]) on the HTTP thread; `finish` takes its
+/// outcome there. [`cancel_get`] stops it. INVALID_ARGUMENT for an id in use.
+pub fn start_get(
+    id: &str,
+    url: String,
+    timeout: Duration,
+    finish: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static,
+) {
+    start_get_with(id, url, timeout, Client::shared(), finish);
+}
+
+fn start_get_with(
+    id: &str,
+    url: String,
+    timeout: Duration,
+    client: Arc<Client>,
+    finish: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static,
+) {
+    let Some(runtime) = runtime() else {
+        return finish(Err("RUNTIME_UNAVAILABLE".into()));
+    };
+    let net = Net::new(1);
+    let registered = {
+        let mut gets = gets();
+        let gets = gets.get_or_insert_with(HashMap::new);
+        let free = !id.is_empty() && id.len() <= 64 && !gets.contains_key(id);
+        if free {
+            gets.insert(id.to_owned(), Arc::clone(&net));
+        }
+        free
+    };
+    if !registered {
+        return finish(Err("INVALID_ARGUMENT".into()));
+    }
+    // Forgets the id however the task ends, aborted included.
+    struct Registered(String);
+    impl Drop for Registered {
+        fn drop(&mut self) {
+            if let Some(gets) = gets().as_mut() {
+                gets.remove(&self.0);
+            }
+        }
+    }
+    let registered = Registered(id.to_owned());
+    runtime.spawn(async move {
+        let route = NativeRoute { net, client };
+        let outcome = get(&route, &url, timeout).await;
+        // Unregistered before `finish`: the host may reuse the id once it has the outcome.
+        drop(registered);
+        finish(outcome);
+    });
+}
+
+/// Cancels the host's GET `id`: it fails at once. Whether one was in flight.
+pub fn cancel_get(id: &str) -> bool {
+    let net = gets().as_ref().and_then(|gets| gets.get(id).cloned());
+    net.inspect(|net| net.cancel()).is_some()
+}
+
 // ---- requests ----------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

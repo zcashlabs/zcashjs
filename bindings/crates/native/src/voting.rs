@@ -549,14 +549,11 @@ fn track_shares(a: &Args) -> Outcome {
     let database = a.u32(0)?;
     let endpoints = chain_endpoints(source, static_bytes, dynamic_bytes)?;
     let voting_db = session::database(database)?;
-    // Tracking takes no control of its own: cancelling the run cancels its requests.
+    // Cancelling the run (`voting_cancel`) cancels its requests and, through the
+    // control, stops the pass between helpers and shares (#371).
     let (route, net) = route_for(&context)?;
-    let run = reserve(
-        &context.channel,
-        database,
-        Stop::new(ChainSubmissionControl::new(1)),
-        net,
-    )?;
+    let stop = Stop::new(ChainSubmissionControl::new(1));
+    let run = reserve(&context.channel, database, Arc::clone(&stop), net)?;
     let now = context.now_seconds.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -570,8 +567,9 @@ fn track_shares(a: &Args) -> Outcome {
             .enable_time()
             .build()
             .map_err(|e| e.to_string())?;
+        let cancelled = move || stop.stopped();
         let report = runtime.block_on(drive::track_shares(
-            voting_db, route, endpoints, &round_id, now, vote_end,
+            voting_db, route, endpoints, &round_id, now, vote_end, &cancelled,
         ))?;
         serde_json::to_string(&ShareTrackingPassReportView::from(report))
             .map(Value::Str)
@@ -631,6 +629,10 @@ fn ready(channel: &str, requests: bool) -> bool {
 ///   something for the host: it ended (or there is no such driver), it reported
 ///   progress, or, with flag 1, it queued a request for the host. At once if it already
 ///   has. The host then takes what there is, and waits again.
+/// - `voting_fetch(id, url, timeoutMs)` GETs `url` over the engine's own HTTP client and
+///   resolves with the body of a 2xx response, or fails with `TRANSPORT_ERROR` naming the
+///   URL; a redirect is refused, never followed, and no cookie is sent (#371).
+///   `voting_fetch_cancel(id)` stops it.
 ///
 /// Returns `finish` back for other names.
 pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
@@ -638,6 +640,10 @@ pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
     args: &Args,
     finish: F,
 ) -> Result<(), F> {
+    if name == "voting_fetch" {
+        fetch(args, finish);
+        return Ok(());
+    }
     if name != "voting_wait" {
         return Err(finish);
     }
@@ -658,6 +664,38 @@ pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
         Err(code) => finish(crate::wire::error(code)),
     }
     Ok(())
+}
+
+/// `voting_fetch(id, url, timeoutMs)`: see [`deferred`].
+fn fetch<F: FnOnce(Vec<u8>) + Send + 'static>(args: &Args, finish: F) {
+    let parsed = args.check(3).and_then(|()| {
+        Ok((
+            args.str(0)?.to_owned(),
+            args.str(1)?.to_owned(),
+            args.u32(2)?,
+        ))
+    });
+    let (id, url, timeout_ms) = match parsed {
+        Ok(parsed) => parsed,
+        Err(code) => return finish(crate::wire::error(code)),
+    };
+    #[cfg(not(target_family = "wasm"))]
+    crate::http::start_get(
+        &id,
+        url,
+        std::time::Duration::from_millis(timeout_ms.into()),
+        move |outcome| {
+            finish(match outcome {
+                Ok(body) => crate::wire::ok(Value::Bytes(body)),
+                Err(error) => crate::wire::error(error),
+            })
+        },
+    );
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (id, url, timeout_ms);
+        finish(crate::wire::error("RUNTIME_UNAVAILABLE"));
+    }
 }
 
 /// A request for the host, as `voting_host_next` returns it (#346): a u32 LE length, the
@@ -762,12 +800,20 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
                 a.bytes(4)?,
             ))
         }),
+        // {address, secret}: built in one exact allocation, the secret wiped (#349).
         "voting_hotkey_generate" => a.check(1).and_then(|()| {
             let (secret, address) = session::generate_hotkey(a.str(0)?)?;
-            Ok(Value::Str(
-                serde_json::json!({ "secret": hex::encode(secret), "address": hex::encode(address) })
-                    .to_string(),
-            ))
+            let secret = zeroize::Zeroizing::new(secret);
+            let mut json = String::with_capacity(2 * (address.len() + secret.len()) + 26);
+            json.push_str("{\"address\":\"");
+            json.push_str(&hex::encode(address));
+            json.push_str("\",\"secret\":\"");
+            for b in secret.iter() {
+                json.push(char::from(b"0123456789abcdef"[usize::from(b >> 4)]));
+                json.push(char::from(b"0123456789abcdef"[usize::from(b & 15)]));
+            }
+            json.push_str("\"}");
+            Ok(Value::Str(json))
         }),
         // (channel) -> JSON {events: [RoundDriveEventView], dropped, ended} or none (#295)
         "voting_progress_next" => a
@@ -784,6 +830,11 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
         "voting_advance_result" => a.check(1).and_then(|()| advance_result(a.str(0)?)),
         // (channel) -> whether a running driver was cancelled (#297)
         "voting_cancel" => a.check(1).and_then(|()| Ok(Value::Bool(cancel(a.str(0)?)))),
+        // (id) -> whether a voting_fetch was in flight to cancel (#371)
+        #[cfg(not(target_family = "wasm"))]
+        "voting_fetch_cancel" => a
+            .check(1)
+            .and_then(|()| Ok(Value::Bool(crate::http::cancel_get(a.str(0)?)))),
         // (channel, id, replyJson, body): see host_reply
         "voting_host_reply" => a
             .check(4)

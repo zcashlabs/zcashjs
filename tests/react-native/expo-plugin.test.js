@@ -68,6 +68,16 @@ test('the Expo plugin refuses an Android minSdkVersion below 24', () => {
   assert.doesNotThrow(() => withZakuraNative({ platforms: ['ios'], ...minSdk(21) }));
 });
 
+test('without expo-build-properties the plugin checks the app config\'s android.minSdkVersion', () => {
+  assert.throws(() => withZakuraNative({ android: { minSdkVersion: 23 } }), /Android API 24 or newer; the app's minSdkVersion is 23/);
+  assert.throws(() => withZakuraNative({ plugins: ['expo-build-properties'], android: { minSdkVersion: 21 } }), /Android API 24/);
+  assert.doesNotThrow(() => withZakuraNative({ android: { minSdkVersion: 24 } }));
+  // expo-build-properties overrides the app config, as prebuild applies it last.
+  assert.throws(() => withZakuraNative({ android: { minSdkVersion: 26 }, plugins: [['expo-build-properties', { android: { minSdkVersion: 23 } }]] }), /is 23/);
+  assert.doesNotThrow(() => withZakuraNative({ android: { minSdkVersion: 21 }, plugins: [['expo-build-properties', { android: { minSdkVersion: 24 } }]] }));
+  assert.doesNotThrow(() => withZakuraNative({ platforms: ['ios'], android: { minSdkVersion: 21 } }));
+});
+
 test('the Expo plugin refuses an app with both -native and -native-voting installed', () => {
   const project = mkdtempSync(join(tmpdir(), 'zcash-expo-project-'));
   try {

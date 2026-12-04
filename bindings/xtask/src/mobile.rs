@@ -276,6 +276,14 @@ pub fn build(
                     if elf_build_id(&fs::read(output.join(&shipped))?).as_ref() != Some(&build_id) {
                         return Err(format!("{shipped} lost the build-id of {unstripped}").into());
                     }
+                    check_wiping_free(
+                        &run,
+                        root,
+                        &bin.join("llvm-objdump"),
+                        &output.join(&shipped),
+                        "zb_buffer_free",
+                    )
+                    .map_err(|error| format!("{shipped}: {error}"))?;
                     record(&mut artifacts, shipped.clone(), &output.join(&shipped))?;
                     symbols[&unstripped] = json!({
                         "sha256": sha(&output.join(&unstripped))?,
@@ -312,6 +320,14 @@ pub fn build(
                         &built(Some(triple), "libzcashjs_bindings_native.a"),
                         &library,
                     )?;
+                    check_wiping_free(
+                        &run,
+                        root,
+                        &llvm_tool(&run, root, "llvm-objdump", "LLVM_OBJDUMP")?,
+                        &library,
+                        "_zb_buffer_free",
+                    )
+                    .map_err(|error| format!("{}: {error}", library.display()))?;
                     libraries.push((triple, library));
                 }
                 // The device library as cargo built it, before the prelink: the objects
@@ -636,7 +652,12 @@ pub fn prelink_apple(
 /// The active toolchain's llvm-objcopy (`rustup component add llvm-tools`), on rustc's
 /// own LLVM, or `LLVM_OBJCOPY`.
 fn llvm_objcopy(run: &Runner, root: &Path) -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("LLVM_OBJCOPY") {
+    llvm_tool(run, root, "llvm-objcopy", "LLVM_OBJCOPY")
+}
+
+/// `tool` from the active toolchain's llvm-tools, or the path in `$variable`.
+fn llvm_tool(run: &Runner, root: &Path, tool: &str, variable: &str) -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os(variable) {
         return Ok(PathBuf::from(path));
     }
     let sysroot = run.capture(root, "rustc", &["--print", "sysroot"])?;
@@ -645,19 +666,93 @@ fn llvm_objcopy(run: &Runner, root: &Path) -> Result<PathBuf> {
         .lines()
         .find_map(|line| line.strip_prefix("host: "))
         .ok_or("unexpected rustc -vV: no host line")?;
-    let tool = Path::new(sysroot.trim())
+    let path = Path::new(sysroot.trim())
         .join("lib/rustlib")
         .join(host.trim())
-        .join("bin/llvm-objcopy");
-    if tool.exists() {
-        Ok(tool)
+        .join("bin")
+        .join(tool);
+    if path.exists() {
+        Ok(path)
     } else {
         Err(format!(
-            "{} not found: run `rustup component add llvm-tools`, or set LLVM_OBJCOPY",
-            tool.display()
+            "{} not found: run `rustup component add llvm-tools`, or set {variable}",
+            path.display()
         )
         .into())
     }
+}
+
+/// Disassembles `symbol` (`zb_buffer_free`) in `library` and checks it still wipes the
+/// buffer before freeing it (#349): an optimizer that drops the wipe leaves a bare free.
+fn check_wiping_free(
+    run: &Runner,
+    root: &Path,
+    objdump: &Path,
+    library: &Path,
+    symbol: &str,
+) -> Result<()> {
+    let disassembly = run.capture(
+        root,
+        text(objdump),
+        &[
+            &format!("--disassemble-symbols={symbol}"),
+            "--no-show-raw-insn",
+            text(library),
+        ],
+    )?;
+    check_wipe(&disassembly).map_err(Into::into)
+}
+
+/// Checks `llvm-objdump --disassemble-symbols=zb_buffer_free` output (arm64 or x86_64):
+/// the function stores zero bytes, `zeroize`'s volatile writes, and is not only the
+/// null checks and a tail call to `free` it compiles to when they are optimized away.
+pub fn check_wipe(disassembly: &str) -> std::result::Result<(), String> {
+    let instructions: Vec<String> = disassembly
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(address, _)| {
+            let address = address.trim();
+            !address.is_empty() && address.chars().all(|c| c.is_ascii_hexdigit())
+        })
+        .map(|(_, instruction)| instruction.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|instruction| !instruction.is_empty())
+        .collect();
+    if instructions.is_empty() {
+        return Err("has no zb_buffer_free to disassemble".into());
+    }
+    // A universal (fat) Mach-O file makes llvm-objdump ignore --disassemble-symbols and
+    // print everything, where any zero store would pass: check one architecture's library.
+    if instructions.len() > 64 {
+        return Err(format!(
+            "disassembled {} instructions, not only zb_buffer_free",
+            instructions.len()
+        ));
+    }
+    let zeroing = |i: &String| {
+        // arm64: a store of the zero register; x86_64: a store of an immediate 0.
+        [
+            "strb wzr,",
+            "sturb wzr,",
+            "str wzr,",
+            "str xzr,",
+            "stp xzr, xzr,",
+        ]
+        .iter()
+        .any(|op| i.starts_with(op))
+            || ["movb $0x0, ", "movw $0x0, ", "movl $0x0, ", "movq $0x0, "]
+                .iter()
+                .any(|op| i.starts_with(op) && i.contains('('))
+            || i.contains("memset")
+            || i.contains("bzero")
+    };
+    if !instructions.iter().any(zeroing) {
+        return Err(format!(
+            "zb_buffer_free frees without wiping ({} instructions, no zero store): the \
+             optimizer removed the wipe of secret results (#349)",
+            instructions.len()
+        ));
+    }
+    Ok(())
 }
 
 /// The GNU build-id (NT_GNU_BUILD_ID) of a 64-bit little-endian ELF file, as lowercase
@@ -907,6 +1002,52 @@ mod tests {
         assert_eq!(elf_build_id(b"!<arch>\n"), None);
         let truncated = elf(7, &notes);
         assert_eq!(elf_build_id(&truncated[..100]), None);
+    }
+
+    #[test]
+    fn a_free_without_a_zero_store_fails_the_wipe_check() {
+        // The shipped arm64 library of #349: null checks and a tail call to free.
+        let bare = "\nlibzcashjs_bindings_native.so:\tfile format elf64-littleaarch64\n\n\
+            Disassembly of section .text:\n\n\
+            00000000004e6390 <zb_buffer_free>:\n  \
+            4e6390:      \tcbz\tx0, 0x4e639c <zb_buffer_free+0xc>\n  \
+            4e6394:      \tcbz\tx1, 0x4e639c <zb_buffer_free+0xc>\n  \
+            4e6398:      \tb\t0x11aa300 <free@plt>\n  \
+            4e639c:      \tret\n";
+        let error = check_wipe(bare).unwrap_err();
+        assert!(error.contains("4 instructions"), "{error}");
+        // The fixed library (iOS device, fat LTO): zeroize's volatile byte stores survive.
+        let arm64 = "\nlib.a(libzcashjs_bindings_native.o):\tfile format mach-o arm64\n\n\
+            Disassembly of section __TEXT,__text:\n\n\
+            0000000000064048 <_zb_buffer_free>:\n   \
+            64048:      \tcbz\tx0, 0x6406c <_zb_buffer_free+0x24>\n   \
+            6404c:      \tcbz\tx1, 0x6406c <_zb_buffer_free+0x24>\n   \
+            64050:      \tmov\tx9, x0\n   \
+            64054:      \tmov\tx8, x0\n   \
+            64058:      \tstrb\twzr, [x8], #0x1\n   \
+            6405c:      \tmov\tx9, x8\n   \
+            64060:      \tsubs\tx1, x1, #0x1\n   \
+            64064:      \tb.ne\t0x64058 <_zb_buffer_free+0x10>\n   \
+            64068:      \tb\t0x64068 <_zb_buffer_free+0x20>\n   \
+            6406c:      \tret\n";
+        assert_eq!(check_wipe(arm64), Ok(()));
+        // The same for the x86_64 simulator.
+        let x86_64 = "\n000000000007b770 <_zb_buffer_free>:\n   \
+            7b770:      \ttestq\t%rdi, %rdi\n   \
+            7b773:      \tje\t0x7b796 <_zb_buffer_free+0x26>\n   \
+            7b77e:      \txorl\t%eax, %eax\n   \
+            7b784:      \tmovb\t$0x0, (%rdi,%rax)\n   \
+            7b788:      \tincq\t%rax\n   \
+            7b791:      \tjmp\t0x7b796 <_zb_buffer_free+0x26>\n   \
+            7b796:      \tretq\n";
+        assert_eq!(check_wipe(x86_64), Ok(()));
+        // A zero register moved, not stored, is no wipe.
+        assert!(check_wipe("   0:\tmovl\t$0x0, %eax\n   5:\tjmp\t0x0 <free>\n").is_err());
+        let everything = "   0:\tstrb\twzr, [x8]\n".repeat(65);
+        assert!(check_wipe(&everything).unwrap_err().contains("not only"));
+        assert!(check_wipe("lib.a(x.o):\tfile format mach-o arm64\n")
+            .unwrap_err()
+            .contains("no zb_buffer_free"));
     }
 
     #[test]
