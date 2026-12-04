@@ -20,6 +20,8 @@ This Ironwood-only address matches the endpoint wallet’s default spending poli
 
 Use `{ format: 'transparent' }` for a transparent address. Explicit unified receiver requirements can fail when the account lacks the required viewing components.
 
+Transparent addresses come from the unused indices within the gap limit: the 10 indices after the last one that received funds. When all of them are exposed, `next` fails with `DISCOVERY_RANGE_UNSAFE` (`detail: 'ADDRESS_GAP_LIMIT'`) until one receives funds, so that a wallet restored from the seed still finds every transparent address you handed out. An account's default address is derived from its key, not allocated, so it can sit past the gap (index 10 or more for about 0.3% of seeds). Such accounts import and create normally: the wallet stores and checks every transparent address up to the default's, as other librustzcash wallets do.
+
 ## Derive without a wallet database
 
 ```ts
