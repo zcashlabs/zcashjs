@@ -49,6 +49,29 @@ export function passUnavailable(error: unknown): void {
   if (isZcashError(error) && error.code === 'RUNTIME_UNAVAILABLE') throw error;
 }
 
+/**
+ * Rethrow a failure of a native call that is not the native side's verdict on its input
+ * (#343). The bindings report rejected input as a string tag (Rust `Err(String)`), and the
+ * JS glue's own argument checks throw TypeError or RangeError: those return, for the caller
+ * to map. Anything else means the engine itself failed, which the caller's input did not
+ * cause: a result this SDK cannot decode or a function the library lacks (JS and native
+ * package versions differ) is PROTOCOL_MISMATCH; a transport that throws, a native panic or
+ * a WebAssembly trap is RUNTIME_UNAVAILABLE. The SDK's own RUNTIME_UNAVAILABLE (no native
+ * package, #302) passes through.
+ */
+export function passNativeFault(error: unknown): void {
+  passUnavailable(error);
+  if (typeof error === 'string' || error instanceof TypeError || error instanceof RangeError
+    || isZcashError(error)) return;
+  const tag = errorTag(error);
+  if (tag === 'PROTOCOL_MISMATCH' || tag === 'METHOD_NOT_SUPPORTED') {
+    throw failure('PROTOCOL_MISMATCH', 'runtime', 'configure',
+      'The native library answered in a form this SDK does not read: use the native package version '
+      + 'that matches the SDK.');
+  }
+  throw failure('RUNTIME_UNAVAILABLE', 'runtime', 'configure', 'The native library failed.');
+}
+
 /** Read a native tag without invoking accessors; contain foreign proxy failures. */
 export function errorTag(error: unknown): string | undefined {
   try {

@@ -16,6 +16,13 @@ On React Native, [Secrets](react-native-wallet.md#secrets) shows where to keep t
 
 Public address/UTXO requests reveal addresses and their grouping. Transaction fetches reveal interest in a txid. Sync ranges/timing reveal activity patterns. Broadcast links a connection with transaction bytes. A proxy adds an observer; tokens correlate requests. No viewing or spending keys should be sent just to obtain chain data. No automatic provider failover or remote proving fallback may broaden disclosure.
 
+On React Native the platform's `fetch` follows HTTP redirects before the SDK can refuse
+them: the redirect target receives the request's headers on Android, those from a
+`headers` callback included, and on both platforms a 307 or 308 resends the POST body, for
+a broadcast the raw transaction. The native gRPC transport does not follow redirects.
+Configure the final URL of HTTP endpoints and send credentials only to endpoints you trust;
+see [light-client transports](platforms.md#light-client-transports).
+
 Default unified receive addresses link all available supported receivers and allow transparent receipt. Shielded-only requests are explicit. Shielding cannot erase already public history. External PCZT handoff must minimize disclosed metadata while retaining enough for qualified independent review; returned effects and authorization are revalidated in Rust.
 
 ## Network privacy for voting and PIR

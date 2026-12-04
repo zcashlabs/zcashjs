@@ -166,12 +166,13 @@ test('invalid metadata and methods are refused before anything opens', async () 
   await assert.rejects(transport.unary({ method: 'GetLatestBlock', request: new Uint8Array(2048) }), { code: 'RESOURCE_LIMIT' });
 });
 
-// Hermes has no FinalizationRegistry: a stream nobody pulls from is cancelled once it has
-// gone unread for STREAM_IDLE_MS, so its native call and HTTP/2 stream close (#303).
-test('without FinalizationRegistry an unread stream is cancelled after the idle cap', async () => {
+// A stream nobody pulls from is cancelled once it has gone unread for STREAM_IDLE_MS, so its
+// native call and HTTP/2 stream close: on legacy Hermes, which has no FinalizationRegistry
+// (#303), and where it has one (Hermes V1) but collects the dropped iterator late (#343).
+for (const registry of [false, true]) test(`an unread stream is cancelled after the idle cap ${registry ? 'with' : 'without'} FinalizationRegistry`, async () => {
   const { spawnSync } = await import('node:child_process');
   const script = `
-    delete globalThis.FinalizationRegistry;
+    ${registry ? '' : 'delete globalThis.FinalizationRegistry;'}
     const timers = new Map();
     let nextTimer = 1;
     globalThis.setTimeout = (callback, ms) => { const id = nextTimer++; timers.set(id, { callback, ms }); return id; };

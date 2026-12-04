@@ -45,11 +45,27 @@ imported.delete('initSync');
 const ownerBound = [...imported].filter(name => !statelessNames.includes(name)).sort();
 const virtual = {
   // Without the native package the SDK's RUNTIME_UNAVAILABLE error, naming the package to add,
-  // which catch-alls around native calls pass through (#302).
+  // which catch-alls around native calls pass through (#302). The native side reports a
+  // verdict on its input inside the result bytes; an exception from the transport itself
+  // (a JSI error, a crash) never is one, so it becomes RUNTIME_UNAVAILABLE whatever its
+  // type, and catch-alls do not blame the caller's input for it (#343).
   '\0native-bindings': `import { createStatelessBindings } from ${JSON.stringify(nativeShim)};
 import { nativeTransport } from ${JSON.stringify(join(dist, 'runtime/platform.js'))};
 let bindings, selected;
-const transport = () => selected ?? nativeTransport();
+const failed = () => new Error('RUNTIME_UNAVAILABLE');
+const guarded = native => ({
+  call(...args) { try { return native.call(...args); } catch { throw failed(); } },
+  ...(typeof native.start === 'function' ? {
+    start(...args) {
+      let pending;
+      try { pending = native.start(...args); } catch { throw failed(); }
+      return Promise.resolve(pending).catch(() => { throw failed(); });
+    },
+  } : {}),
+  createRuntime: () => native.createRuntime(),
+  destroyRuntime: id => native.destroyRuntime(id),
+});
+const transport = () => guarded(selected ?? nativeTransport());
 const get = () => bindings ??= createStatelessBindings(transport());
 /** The engine for stateless calls when it is not the JSI module (runtime.engine). */
 export function useNativeTransport(native) {
@@ -120,12 +136,21 @@ function importExpressions(id, code) {
   return found;
 }
 const inputs = {};
+const intrinsics = join(dist, 'runtime/react-native-intrinsics.js');
 const bundle = await rolldown({
   input: join(dist, 'react-native.js'),
   platform: 'neutral',
-  // Hermes has no async generators (or async iteration syntax); ship them lowered
-  // rather than relying on the app's Babel preset.
-  transform: { target: 'es2017' },
+  transform: {
+    // Hermes has no async generators (or async iteration syntax); ship them lowered
+    // rather than relying on the app's Babel preset.
+    target: 'es2017',
+    // What Hermes lacks comes from a module of the bundle, not from globals the SDK would
+    // install for the whole app (#343).
+    inject: {
+      'Symbol.asyncIterator': [intrinsics, 'asyncIterator'],
+      structuredClone: [intrinsics, 'structuredClone'],
+    },
+  },
   // package.json declares sideEffects:false; the environment setup is a side effect.
   treeshake: { moduleSideEffects: id => /[\\/]runtime[\\/]react-native-(globals|setup)\.js$/.test(id) },
   plugins: [{

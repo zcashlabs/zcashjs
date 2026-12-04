@@ -26,7 +26,7 @@ import * as transactions from './clients/public-transaction-reads.js';
 import { broadcastOutcome } from './clients/broadcast-outcome.js';
 import { blockHash, txId } from './primitives.js';
 import { JsonNumber, protocolError } from './json.js';
-import { failure, invalidArgument } from './errors.js';
+import { failure, invalidArgument, passNativeFault } from './errors.js';
 import { hex } from './hash.js';
 
 const clients = new WeakMap<PublicClient, Readonly<{ network: Network; endpoint: string }>>();
@@ -218,7 +218,8 @@ export function createPublicClient(
           }
           return decoded.canonical;
         });
-      } catch {
+      } catch (error) {
+        passNativeFault(error); // A faulty native module is not a bad address (#343).
         throw invalidArgument();
       }
       const dto = object(await readRpc(transport, 'getaddressutxos', [{ addresses, chainInfo: true }], a.signal));

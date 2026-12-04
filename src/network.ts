@@ -2,7 +2,7 @@ import type { BuiltinNetwork, ConsensusContext, Network, NetworkDefinition, Op }
 import { networkPreset } from './network-presets.js';
 import { bindNetworkDefinition } from './network-parameters.js';
 import { ownBytes, snapshot } from './clients/owned-plumbing.js';
-import { failure, invalidArgument, isZcashError, passUnavailable } from './errors.js';
+import { failure, invalidArgument, isZcashError, passNativeFault } from './errors.js';
 import { refuseSignalProxy } from './abort.js';
 
 type Codec = typeof import('./runtime/primitive-capsule.mjs');
@@ -70,7 +70,9 @@ export async function defineNetwork(args: BuiltinNetwork | (NetworkDefinition & 
   try {
     native.consensusContext(definition.parametersFormat, parameters, 0);
   } catch (error) {
-    passUnavailable(error);
+    // A preset's parameters are the SDK's own: only the native verdict on them is the
+    // caller's INVALID_ARGUMENT, not a faulty or mismatched native module (#343).
+    passNativeFault(error);
     throw invalidArgument();
   }
   const network = Object.freeze({ identity: definition.identity, genesisHash: definition.genesisHash }) as Network;

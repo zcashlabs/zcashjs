@@ -40,6 +40,7 @@ attach a signer, scan the chain, or send a payment. See
 | Shielding threshold | 10,000 zatoshis |
 | Freshness | Require a synced wallet, with no allowed block lag |
 | Startup recovery | Local/offline reconciliation; no automatic rebroadcast |
+| Work queue | 64 calls in flight per wallet; one more fails with `RESOURCE_LIMIT` |
 
 The network preset supplies genesis and activation rules. The endpoint must match
 that network; the SDK does not auto-detect or silently switch chains.
