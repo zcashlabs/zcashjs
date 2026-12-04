@@ -230,3 +230,18 @@ test('packaged parameters over http that cannot be fetched are NETWORK_ERROR', a
     } finally { await assets.close(); }
   } finally { globalThis.fetch = original; }
 });
+
+test('packaged parameters over http answered with an error status are HTTP_STATUS, retryable by status', async () => {
+  const files = Object.fromEntries(saplingAssets.map(asset => [asset.assetId,
+    { url: `${baseUrl}${asset.assetId}`, sha256: asset.sha256, byteLength: asset.byteLength }]));
+  const original = globalThis.fetch;
+  try {
+    for (const [status, transient] of [[503, true], [429, true], [408, true], [404, false], [403, false]]) {
+      globalThis.fetch = async () => new Response(null, { status });
+      const assets = new ProvingAssets(provingOptions(packagedProving({ files })));
+      try {
+        assert.deepEqual(await failure(assets.sapling()), http(transient), String(status));
+      } finally { await assets.close(); }
+    }
+  } finally { globalThis.fetch = original; }
+});

@@ -88,11 +88,11 @@ which step failed:
 
 | `code` | `detail` | When | `retryable` | `recovery` |
 | --- | --- | --- | --- | --- |
-| `ASSET_UNAVAILABLE` | `NETWORK_ERROR` | No network, the connection refused or dropped, or the body broke off mid-download | `true` | `none` |
+| `ASSET_UNAVAILABLE` | `NETWORK_ERROR` | No network, the connection refused or dropped, or the body broke off mid-download. A browser reports a host without CORS the same way | `true` | `none` |
 | `ASSET_UNAVAILABLE` | `HTTP_STATUS` | The host answered 408, 425, 429 or 5xx | `true` | `none` |
 | `ASSET_UNAVAILABLE` | `HTTP_STATUS` | Any other error status, such as 404 or 403: check `baseUrl` | `false` | `configure` |
 | `ASSET_UNAVAILABLE` | `FILE_ERROR` | The `directory` cannot be read or written: permissions, no space, a file in its place | `false` | `configure` |
-| `ASSET_UNAVAILABLE` | none | A host without CORS in a browser, a missing package file, or `downloadedProving` options on React Native | `false` | `configure` |
+| `ASSET_UNAVAILABLE` | none | A missing package file, a browser response with no body, or `downloadedProving` options on React Native | `false` | `configure` |
 | `ASSET_INTEGRITY` | `SIZE_MISMATCH` | A downloaded body shorter or longer than the pinned length | `false` | `configure` |
 | `ASSET_INTEGRITY` | `DIGEST_MISMATCH` | A downloaded body of the right length with another SHA-256 | `false` | `configure` |
 | `ASSET_INTEGRITY` | none | An installed file that does not match the pins, or a `-sapling-params` package for other parameters than the SDK's | `false` | `configure` |
