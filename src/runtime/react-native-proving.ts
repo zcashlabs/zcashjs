@@ -1,6 +1,6 @@
 // React Native proving parameters: files in an app directory, verified natively.
 // downloadProvingParameters also fills a directory on Node (#275).
-import type { LocalProvingOptions, Op } from '../types.js';
+import type { FetchLike, LocalProvingOptions, Op } from '../types.js';
 import { failure, invalidArgument } from '../errors.js';
 import { admitSignal } from '../abort.js';
 import { registerNativeProving, saplingAssets } from '../wallet/proving-assets.js';
@@ -65,13 +65,13 @@ export function nativeProving(options: { directory: string }): LocalProvingOptio
  * request when the server supports one (otherwise it starts over); the whole file is
  * verified. */
 export async function downloadProvingParameters(
-  options: { directory: string; fetch?: typeof fetch; baseUrl?: string } & Op,
+  options: { directory: string; fetch?: FetchLike; baseUrl?: string } & Op,
 ): Promise<void> {
   const node = reactNative ? undefined : nodeDirectory(options?.directory);
   const directory = node ? node.directory : directoryPath(options?.directory);
   const signal = options.signal;
   admitSignal(signal);
-  const fetcher = options.fetch ?? (globalThis as { fetch?: typeof fetch }).fetch;
+  const fetcher = options.fetch ?? (globalThis as { fetch?: FetchLike }).fetch;
   if (typeof fetcher !== 'function') throw invalidArgument();
   const baseUrl = parametersBase(options.baseUrl);
   await downloadParameters(node ? node.files : nativeFiles(), directory,
