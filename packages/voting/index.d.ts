@@ -92,7 +92,38 @@ export type QuiescenceKind =
   | 'round_closed' | 'no_work_left' | 'needs_bundle_setup' | 'persisted_chain_terminal' | 'needs_ballot'
   | 'needs_delegation_signatures' | 'background_share_work_only' | 'cancelled' | 'chain_terminal'
   | 'chain_recovery_stalled' | 'failures' | 'pass_budget_exhausted';
-export interface RoundReport { quiescence: { kind: QuiescenceKind; [key: string]: unknown }; [key: string]: unknown }
+/** The round's plan as the run last read it (zcash_voting's RoundPlanView); the fields apps act on, and the rest. */
+export interface RoundPlan {
+  round_id: string;
+  /** The round is bound to a hotkey: a delegation went past being prepared, or a vote or share exists. */
+  hotkey_bound: boolean;
+  /** A helper share is still unconfirmed: schedule `trackShares()`. */
+  has_unconfirmed_shares: boolean;
+  /** Delegation needs the wallet's signing material: pass `delegation` (a `signer()` token). */
+  needs_delegation_signing: boolean;
+  needs_bundle_setup: boolean;
+  completed_for_display: boolean;
+  [key: string]: unknown;
+}
+/** A step failure a run recorded (zcash_voting's RoundStepFailureRecordView). */
+export interface RoundStepFailure {
+  step: RoundStep | null;
+  bundle_index: number | null;
+  failure: { kind: string; step: RoundStep | null; message: string; [key: string]: unknown };
+}
+/**
+ * What `advance()` reports (zcash_voting's RoundRunReportView). `plan`, `tally` and `failures` are
+ * absent when the round was not driven (a finalized or failed round); `plan` also when the run
+ * stopped before it read one.
+ */
+export interface RoundReport {
+  quiescence: { kind: QuiescenceKind; [key: string]: unknown };
+  plan?: RoundPlan | null;
+  tally?: { completed_proposals: number; total_proposals: number; remaining_obligations: number };
+  /** Failures in the order they happened; a run can record some and still finish the rest. */
+  failures?: readonly RoundStepFailure[];
+  [key: string]: unknown;
+}
 /** A step of the round driver (zcash_voting's NextStepView). */
 export interface RoundStep {
   kind: 'delegate' | 'advance_delegation' | 'advance_imported_delegation' | 'cast_vote' | 'advance_vote'
@@ -233,6 +264,13 @@ export interface Voting {
    */
   signer(accountId: string, mnemonic: string | Uint8Array, passphrase?: string | Uint8Array): Promise<number>;
   /**
+   * Releases a token `signer()` returned: the engine forgets the account's spending key. Release it
+   * once the delegation's `advance()` has returned; `deriveHotkey()` and a later delegation need a
+   * new `signer()`. `close()` releases every token this instance still holds. Rejects with
+   * `INVALID_ARGUMENT` for a token this instance did not issue or already released.
+   */
+  releaseSigner(signerToken: number): Promise<void>;
+  /**
    * Rejects with `ABORTED` when `signal` aborts (or `CLOSED` when close() is called), at
    * once. The driver stops at its next checkpoint; a proof already running finishes on its
    * own thread and is kept for the next run, which waits for it to be saved (#366).
@@ -251,13 +289,22 @@ export interface Voting {
    */
   trackShares(roundId: string, options?: { signal?: AbortSignal; nowSeconds?: number }): Promise<ShareTrackingPass>;
   /**
-   * Stops any running advance(), waits for every call in flight to end, then closes the voting
-   * database without waiting for a proof in progress (the engine closes it once the proof is
-   * saved). Calls waiting when close() runs, and later calls, reject with `CLOSED`.
-   * Every close() returns the first one's promise. Resolves also when the wallet or engine
-   * closed first (closing the wallet closes its voting database).
+   * Stops any running advance(), waits for every call in flight to end, releases the `signer()`
+   * tokens still held, then closes the voting database without waiting for a proof in progress
+   * (the engine closes it once the proof is saved: see `whenProofsSaved()`). Calls waiting when
+   * close() runs, and later calls, reject with `CLOSED`. Every close() returns the first one's
+   * promise. Resolves also when the wallet or engine closed first (closing the wallet closes its
+   * voting database).
    */
   close(): Promise<void>;
+  /**
+   * Resolves once every proof that a stopped `advance()` left running has been saved (or its
+   * driver has ended): await it after stopping runs or `close()`, before closing the wallet.
+   * Closing the wallet waits for a proof only 10 seconds, and on an encrypted wallet a proof
+   * still running then is discarded. Works before and after `close()`. `signal` stops the wait
+   * (`ABORTED`); the proof goes on.
+   */
+  whenProofsSaved(options?: { signal?: AbortSignal }): Promise<void>;
 }
 
 export function createVoting(wallet: WalletClient, options: VotingOptions): Promise<Voting>;

@@ -602,6 +602,9 @@ export async function createVoting(wallet, options) {
       if (frame instanceof Uint8Array) frame.fill(0);
     }
   };
+  // Releases a signer token on the wallet's runtime; one already gone (its wallet closed) is released.
+  const releaseToken = token => started(() => transport.start(engine.runtime, 'signer_release', encodeArgs([token])), true)
+    .catch(error => { if (error.code !== 'STALE_HANDLE') throw error; });
   // Authenticating the config and binding rounds to it are pure, but the first takes about
   // a second for a large config (#298). They run on a runtime of their own, off the
   // JavaScript thread on React Native and Node and never queued behind the wallet's owner;
@@ -650,6 +653,10 @@ export async function createVoting(wallet, options) {
   const rounds = new Map();
   // Running advance() calls, by their halt(): close() stops each.
   const runs = new Set();
+  // Channels of stopped runs whose driver may still be finishing a proof (#366): whenProofsSaved() waits for them.
+  const stopped = new Set();
+  // signer() tokens this instance issued and has not released: close() releases them (#426).
+  const signers = new Set();
   // Every call in flight, settled however it ends: close() waits for them all (#195).
   const inFlight = new Set();
   const tracked = fn => (...args) => {
@@ -670,6 +677,11 @@ export async function createVoting(wallet, options) {
     // The id goes into the vote server's URL: only a round id, never a path the caller picks (#196).
     if (typeof roundId !== 'string' || !ROUND_ID.test(roundId)) {
       throw invalid('roundId must be a round id: 64 lowercase hex characters.');
+    }
+    // Checked here, before any request: a vote server never learns of a round the config does
+    // not authenticate, which the engine would refuse to bind anyway (#426).
+    if (!config.authenticated_rounds.some(r => r.round_id === roundId)) {
+      throw invalid('The voting config does not authenticate this round: use a round from rounds() (or refresh()).');
     }
     checkAborted(signal, 'The round fetch');
     let entry = rounds.get(roundId);
@@ -991,7 +1003,11 @@ export async function createVoting(wallet, options) {
             native: nativeHttp, cancel: () => call('voting_cancel', [channel]),
             wait: engineWaits ? requests => call('voting_wait', [channel, requests ? 1 : 0]) : undefined,
             onTurn: drainProgress });
-        } catch (error) { throw stopReason ?? error; } finally { await drainProgress(); }
+        } catch (error) { throw stopReason ?? error; } finally {
+          // The engine detaches from a stopped driver, which finishes its proof in progress (#366).
+          if (stopReason) stopped.add(channel);
+          await drainProgress();
+        }
         if (stopReason) throw stopReason;
         // Once voting has ended, the driver may still reveal shares, but the app can no longer act (#212).
         const result = APP_ACTIONS.includes(report.quiescence?.kind) && votingEnded(round, nowSeconds)
@@ -1024,7 +1040,12 @@ export async function createVoting(wallet, options) {
       try {
         const restored = json(await owned('signer_create_account', [engine.generation, 'account_restore_signer',
           JSON.stringify({ accountId }), ...secrets], true));
-        await owned('signer_bind', [restored.signerToken, engine.generation, accountId], true);
+        signers.add(restored.signerToken);
+        await owned('signer_bind', [restored.signerToken, engine.generation, accountId], true).catch(async error => {
+          signers.delete(restored.signerToken);
+          await releaseToken(restored.signerToken).catch(() => {});
+          throw error;
+        });
         return restored.signerToken;
       } finally {
         // Bytes made here from strings; the app's own Uint8Arrays are the app's to clear (#300).
@@ -1032,8 +1053,43 @@ export async function createVoting(wallet, options) {
       }
     }),
     /**
-     * Stops any running advance(), waits for every call in flight to end, then closes the
-     * voting database. Every close() returns the first one's promise.
+     * Releases a token signer() returned (#426): the engine forgets the account's spending key.
+     * Only tokens this instance issued, so it never releases the wallet's own signers.
+     */
+    releaseSigner: tracked(async signerToken => {
+      if (!isU32(signerToken) || !signers.has(signerToken)) {
+        throw invalid('signerToken must be a token signer() returned and not yet released.');
+      }
+      signers.delete(signerToken);
+      await releaseToken(signerToken);
+    }),
+    /**
+     * Resolves once every driver a stopped advance() detached from has ended: its proof in
+     * progress is saved, before the wallet closes (#426). The wait is the engine's where it
+     * offers one, otherwise a timer. `options.signal` stops the wait.
+     */
+    whenProofsSaved: async options => {
+      const signal = signalOf('options.signal', optionsOf('options', options).signal);
+      const aborted = signal && new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+      for (const channel of stopped) {
+        for (;;) {
+          checkAborted(signal, 'The wait for proofs');
+          let done = true;
+          try {
+            // undefined while it runs; ABORTED while a detached driver finishes; STALE_HANDLE once it is gone.
+            done = await verify('voting_advance_result', [channel]) !== undefined;
+          } catch (error) { done = error.code !== 'ABORTED'; }
+          if (done) { stopped.delete(channel); break; }
+          await Promise.race([
+            engineWaits ? call('voting_wait', [channel, 2]).catch(() => sleep(100)) : sleep(100),
+            ...(aborted ? [aborted] : []),
+          ]);
+        }
+      }
+    },
+    /**
+     * Stops any running advance(), waits for every call in flight to end, releases the signer()
+     * tokens still held, then closes the voting database. Every close() returns the first one's promise.
      */
     close: () => closing ??= (async () => {
       closed = true;
@@ -1042,6 +1098,9 @@ export async function createVoting(wallet, options) {
       listCache?.controller.abort();
       for (const halt of runs) halt(failure('CLOSED', 'Voting closed during advance().'));
       await Promise.all(inFlight);
+      // The spending keys signer() bound stay in the engine until released (#426).
+      for (const token of signers) await releaseToken(token).catch(() => {});
+      signers.clear();
       try {
         await started(() => transport.start(engine.runtime, 'voting_close', encodeArgs([database])));
       } catch (error) {

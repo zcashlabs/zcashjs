@@ -485,8 +485,13 @@ fn host_bodies_cross_as_bytes() {
         call(0, "voting_wait", &[s(channel), Value::U32(1)]).unwrap(),
         Value::None
     );
+    // Flag 2 waits for a detached driver too (#426): with none, it ends at once as well.
     assert_eq!(
-        call(0, "voting_wait", &[s(channel), Value::U32(2)]).unwrap_err(),
+        call(0, "voting_wait", &[s(channel), Value::U32(2)]).unwrap(),
+        Value::None
+    );
+    assert_eq!(
+        call(0, "voting_wait", &[s(channel), Value::U32(3)]).unwrap_err(),
         "INVALID_ARGUMENT"
     );
     let upload: Vec<u8> = (0..8 * 1024 * 1024u32)

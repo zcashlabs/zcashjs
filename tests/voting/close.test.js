@@ -5,6 +5,8 @@ import test from 'node:test';
 import { createVoting } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+// The rounds the scripted config authenticates: round ids are checked against them before any fetch (#426).
+const AUTHENTICATED = ['aa', 'ab', 'bb'].map(b => ({ round_id: b.repeat(32), ea_pk: '' }));
 // The wallet's network: the SDK's testnet preset, known by its genesis block (#211).
 const TESTNET = { identity: 'zcash-testnet', genesisHash: '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38' };
 // A static config source pinned by its checksum (#189); the scripted engine never checks it.
@@ -26,7 +28,7 @@ async function scripted(gates = {}) {
   const answers = {
     identity: () => ok({ voting: true }),
     voting_config_static: () => ok({ dynamic_config_urls: ['https://config.invalid/dynamic.json'] }),
-    voting_config_resolve: () => ok({ authenticated_rounds: [], vote_servers: [{ url: 'https://vote.invalid' }] }),
+    voting_config_resolve: () => ok({ authenticated_rounds: AUTHENTICATED, vote_servers: [{ url: 'https://vote.invalid' }] }),
     voting_open: () => Uint8Array.of(0, 1, 1, 0, 0, 0),
     voting_round_trusted: () => ok({ title: 'round', proposals: [] }),
     voting_round_ensure: () => ok(),
@@ -88,4 +90,34 @@ test('a ballot() waiting on its round when close() runs rejects with CLOSED, nev
   await closed;
   assert.ok(!events.includes('voting_ballot start') && !events.includes('voting_round_ensure start'), events.join());
   assert.ok(events.includes('voting_close end'));
+});
+
+test('releaseSigner() releases only tokens signer() issued; close() releases the rest (#426)', async () => {
+  const released = [];
+  let next = 40;
+  const engine = { start: async (_runtime, name, args) => {
+    if (name === 'signer_create_account') return ok({ signerToken: ++next });
+    if (name === 'signer_bind') return ok({});
+    if (name === 'signer_release') { released.push(new DataView(args.buffer, args.byteOffset).getUint32(1, true)); return ok(); }
+    return ({
+      identity: () => ok({ voting: true }),
+      voting_config_static: () => ok({ dynamic_config_urls: ['https://config.invalid/dynamic.json'] }),
+      voting_config_resolve: () => ok({ authenticated_rounds: AUTHENTICATED, vote_servers: [{ url: 'https://vote.invalid' }] }),
+      voting_open: () => Uint8Array.of(0, 1, 1, 0, 0, 0),
+      voting_close: () => ok(),
+    })[name]();
+  } };
+  const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
+  const voting = await createVoting({ [ENGINE]: { runtime: 1, generation: 1 }, network: TESTNET }, { engine,
+    config: CONFIG, network: 'testnet', walletId: 'w', fetch });
+  const first = await voting.signer('a', encoder.encode('mnemonic'));
+  const second = await voting.signer('b', encoder.encode('mnemonic'));
+  await voting.releaseSigner(first);
+  assert.deepEqual(released, [first]);
+  await assert.rejects(voting.releaseSigner(first), { code: 'INVALID_ARGUMENT' }, 'already released');
+  await assert.rejects(voting.releaseSigner(7), { code: 'INVALID_ARGUMENT' }, 'not this instance\'s: the wallet\'s own signer');
+  assert.deepEqual(released, [first]);
+  await voting.close();
+  assert.deepEqual(released, [first, second]);
+  await assert.rejects(voting.releaseSigner(second), { code: 'CLOSED' });
 });

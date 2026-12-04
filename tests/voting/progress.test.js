@@ -5,6 +5,8 @@ import { driverCalls } from './driver.js';
 import { createVoting } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+// The rounds the scripted config authenticates: round ids are checked against them before any fetch (#426).
+const AUTHENTICATED = ['aa', 'ab', 'bb'].map(b => ({ round_id: b.repeat(32), ea_pk: '' }));
 const TESTNET = { identity: 'zcash-testnet', genesisHash: '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38' };
 const CONFIG = `https://config.invalid/static.json?checksum=sha256:${'0'.repeat(64)}`;
 const roundId = 'aa'.repeat(32);
@@ -34,7 +36,7 @@ function scripted({ status = 1, overrides = {} } = {}) {
   const answers = {
     identity: () => ok({ voting: true }),
     voting_config_static: () => ok({ dynamic_config_urls: ['https://config.invalid/dynamic.json'] }),
-    voting_config_resolve: () => ok({ authenticated_rounds: [], vote_servers: [{ url: 'https://vote.invalid' }] }),
+    voting_config_resolve: () => ok({ authenticated_rounds: AUTHENTICATED, vote_servers: [{ url: 'https://vote.invalid' }] }),
     voting_open: () => Uint8Array.of(0, 1, 1, 0, 0, 0),
     voting_round_trusted: () => ok({ title: 'round', proposals: [], status }),
     voting_round_ensure: () => ok(),
