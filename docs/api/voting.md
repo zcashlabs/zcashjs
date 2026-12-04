@@ -637,7 +637,7 @@ resuming rounds on start and foreground, progress, share passes, cancellation an
 errors. The UI calls `vote` from a ballot screen and shows `status`.
 
 ```ts
-import { createLightClient, createWalletClient } from '@zcashlabs/zcash.js';
+import { createLightClient, createWalletClient, isZcashError } from '@zcashlabs/zcash.js';
 import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
 import { createVoting, isVotingError } from '@zcashlabs/zcash.js-voting';
 import type { Choice, RoundEvent, RoundReport, Voting } from '@zcashlabs/zcash.js-voting';
@@ -779,7 +779,8 @@ export class VotingSession {
   }
 
   private failed(error: unknown) {
-    if (!isVotingError(error)) throw error;                       // the app's own bug
+    if (isZcashError(error)) return this.status(`Wallet error (${error.code})`);   // sync, tree state
+    if (!isVotingError(error)) throw error;                       // the app's own error, for its caller
     const { code } = error;
     if (code === 'ABORTED' || code === 'CLOSED') return;          // left the foreground, or closing
     if (code === 'NOT_ELIGIBLE') return this.status('Not eligible in this round');
@@ -787,11 +788,19 @@ export class VotingSession {
     this.status(`Voting failed (${code})`);
   }
 }
+
+/** The mnemonic as UTF-8 bytes, for vote(), which clears them after signer(). */
+export async function loadMnemonic(): Promise<Uint8Array> {
+  // expo-secure-store returns a string, which cannot be cleared: keep it to this call.
+  const words = await SecureStore.getItemAsync('mnemonic');
+  if (words === null) throw Error('No mnemonic is stored');
+  return new TextEncoder().encode(words);
+}
 ```
 
-`loadMnemonic` is the app's own: it reads the mnemonic from secure storage as UTF-8
-bytes, for example `new TextEncoder().encode(await SecureStore.getItemAsync('mnemonic') ?? '')`
-after asking the voter to unlock it; the session clears the bytes after `signer()`. In a background task (see
+`loadMnemonic` stands for the app's own: it reads the mnemonic from secure storage as
+UTF-8 bytes, after asking the voter to unlock it, and refuses a missing one rather than
+passing an empty mnemonic. The session clears the bytes after `signer()`. In a background task (see
 [Delayed share work](#delayed-share-work)), open the wallet and voting the same way, call
 `trackShares` for each stored round, and close both.
 
