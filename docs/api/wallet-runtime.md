@@ -144,10 +144,11 @@ Fetch the parameters once, before the first proof, with `downloadProvingParamete
 It verifies each file natively and renames it into place. Files that are already
 present and valid are skipped:
 
-```ts
+```ts react-native
 import { downloadProvingParameters } from '@zcashlabs/zcash.js';
+import type { FetchLike } from '@zcashlabs/zcash.js';
 
-export async function prepareProving(directory: string, streamingFetch: typeof fetch) {
+export async function prepareProving(directory: string, streamingFetch: FetchLike) {
   await downloadProvingParameters({ directory: `${directory}/zcash-params`, fetch: streamingFetch });
 }
 ```

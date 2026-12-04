@@ -75,16 +75,18 @@ OS keeps but never backs up (`Library/Application Support/zcash.js`, excluded wi
 `NSURLIsExcludedFromBackupKey`, on iOS; `zcash.js` in `noBackupFilesDir` on Android). A wallet is then not
 restored onto a new device; the app recovers the account from its mnemonic instead.
 
-```js
+```ts react-native
 import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
 import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
 
-const directory = noBackupDirectory();
-const wallet = await createWalletClient(endpoint, {
-  network: 'testnet',
-  storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
-  proving: nativeProving({ directory: `${directory}/zcash-params` }),
-});
+export async function openWallet(endpoint: string, key: Uint8Array) {
+  const directory = noBackupDirectory();
+  return createWalletClient(endpoint, {
+    network: 'testnet',
+    storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
+    proving: nativeProving({ directory: `${directory}/zcash-params` }),
+  });
+}
 ```
 
 The Expo plugin does not change the app's backup settings (`android:allowBackup` and its backup rules). See
@@ -96,8 +98,26 @@ Hermes has no `crypto.getRandomValues`: generate a new mnemonic from native entr
 `react-native-get-random-values` in a bare app. See
 [Create a new mnemonic account](https://zcashlabs.github.io/zcashjs/api/accounts-signers.html#create-a-new-mnemonic-account).
 
-React Native's default `fetch` cannot stream: light-client block streams need a streaming `fetch` such as
-`expo/fetch`, passed as `transportOptions.fetch`.
+The native library speaks gRPC to a standard lightwalletd, so the wallet needs no `fetch`. A gRPC-Web endpoint
+needs `transportOptions.fetch`, and React Native's default `fetch` cannot stream: light-client block streams
+need a streaming `fetch` such as `expo/fetch`. The SDK's `fetch` options take `FetchLike`, which `expo/fetch`
+satisfies:
+
+```ts react-native
+import { createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
+import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
+import { fetch } from 'expo/fetch';
+
+export async function openOverGrpcWeb(endpoint: string, key: Uint8Array) {
+  const directory = noBackupDirectory();
+  return createWalletClient(endpoint, {
+    network: 'testnet',
+    storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
+    proving: nativeProving({ directory: `${directory}/zcash-params` }),
+    transportOptions: { fetch },
+  });
+}
+```
 
 With a wallet build, `createVoting` fails with `RUNTIME_UNAVAILABLE`; voting needs a voting build
 (`-native-voting`, `-native-voting-android` or `-native-voting-ios`).
