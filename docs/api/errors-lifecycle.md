@@ -90,6 +90,42 @@ complete (every step mined) nor abandoned.
 compatibility and are not currently emitted by the bundled runtime.
 
 
+## Recovery actions
+
+Every error carries `recovery`, the next step the SDK expects. Its values:
+
+| `recovery` | What to do |
+| --- | --- |
+| `correct-input` | Fix the argument or option the call names, then call again. |
+| `configure` | Change configuration: the endpoint, proving parameters, or a limit or budget (`RESOURCE_LIMIT`). |
+| `sync` | Sync the wallet, then repeat the call. |
+| `reattach-signer` | Attach or supply the signer the account needs, or retry after the signer refused or answered wrongly. |
+| `review-new-proposal` | The proposal is stale: make a new one and have the user review it. |
+| `resume-operation` | Continue the same payment with `operations.resume({ operationId })`; do not start a new one. |
+| `reconcile-exact-bytes` | Find out whether the exact signed transaction reached the chain before doing anything else; never sign a replacement. Reserved: the bundled runtime does not report it yet. |
+| `reopen` | The wallet is unusable: open it again with `createWalletClient`. |
+| `restore` | The wallet's data cannot be used: restore it from a backup, or recover the account from its seed. Reserved: the bundled runtime does not report it yet. |
+| `none` | Nothing to recover. The call was cancelled (`ABORTED`), the wallet is closed (`CLOSED`), or the failure is transient: retry when `retryable` is `true` (`STORAGE_BUSY`, `TRANSPORT_ERROR`). |
+
+`recovery` is `reopen` when the wallet has been invalidated: the failing call ends it,
+calls already queued behind it fail with `WORKER_CRASHED` (also `reopen`), and later
+calls fail with `CLOSED`. Storage failures (`STORAGE_ERROR`, `MIGRATION_REQUIRED`) also
+ask for `reopen`. Open the wallet again with the same storage; if the reopen reports
+`STORAGE_BUSY`, the old runtime is still releasing the directory, so retry. A write the
+failing call had started may or may not have committed: after reopening, check
+`wallet.operations` before repeating a payment step.
+
+### Native panics on React Native
+
+The native core catches a Rust panic in a wallet call instead of letting it end the app,
+and reports a fixed code, never the panic's text. The call fails with
+`RUNTIME_UNAVAILABLE`, stage `runtime`, recovery `reopen`, and the wallet is invalidated:
+its native runtime is discarded, so other calls on it fail as above, and the app opens
+the wallet again. The rest of the app, and other wallets, keep running. A panic is a bug
+in zcash.js: report it with synthetic data. (A panic the core cannot catch, such as one
+during another panic, aborts the app; see
+[native crash symbolication](platforms.md#native-crash-symbolication).)
+
 ## Cancel a read
 
 ```ts

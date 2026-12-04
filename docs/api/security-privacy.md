@@ -52,7 +52,15 @@ doesn't, and how to opt in.
 
 ## Application responsibilities
 
-Pin the canonical artifact manifest digest through trusted application configuration and verify the complete executable closure before execution as required by [H1.1](host-contract.md#h1-1-negotiation-before-authority), choose endpoint and storage policy, keep credentials out of browser bundles and diagnostics, and protect the application against injected code. Parameter caches are integrity-checked on every retrieval. Runtime entropy must fail closed when unavailable; mnemonic generation remains outside zcash.js.
+Pin the canonical artifact manifest digest through trusted application configuration and verify the complete executable closure before execution as required by [H1.1](host-contract.md#h1-1-negotiation-before-authority) (Node and browsers; see below for React Native), choose endpoint and storage policy, keep credentials out of browser bundles and diagnostics, and protect the application against injected code. Parameter caches are integrity-checked on every retrieval. Runtime entropy must fail closed when unavailable; mnemonic generation remains outside zcash.js.
+
+Manifest pinning does not apply to React Native. Its build loads no WebAssembly runtime
+and fetches no executable artifact, so it has no manifest to pin: the bundle carries
+only a placeholder in its place (`https://react-native.invalid/zakura/manifest.json`
+with an all-zero digest). The native core is compiled into the app from the native
+package (each package's `native-build.json` lists the SHA-256 of its libraries). Pin
+the SDK and the native package to one exact version in the app's lockfile, which
+records their npm integrity hashes, and review changes to them like other native code.
 
 ::: info Requires Qualification
 Protocol validation, timing behavior, RNG wiring, asset integrity, storage recovery, redaction and signer review require dedicated security/functional evidence. Source timing caveats are not resolved by compiling to WASM. This documentation is not a security audit.
@@ -61,3 +69,18 @@ Protocol validation, timing behavior, RNG wiring, asset integrity, storage recov
 For issue reports use synthetic fixtures only. Never include real endpoints with credentials, addresses, txids, keys, wallet/operation identifiers, database backups, PCZTs, raw transaction bytes or sensitive logs. Follow the [contribution privacy policy](../contributing.md).
 
 Endpoint construction defaults to offline recovery. In component construction, omitting `recovery` selects online recovery when a light client is present; this discloses recorded transaction queries to that endpoint. Select `recovery: { mode: 'offline' }` to prevent recovery network requests. Startup rebroadcast is separately opt-in and binds stored consent to exact bytes and route identity, with durable retry limits. No startup path requests secrets, signer authorization or proving material. See [recovery consent](operations.md#choose-startup-network-behavior).
+
+## Logging
+
+zcash.js writes no logs. The built SDK (`dist/`, for Node, browsers and React Native)
+and the React Native native packages' JavaScript make no `console` calls, and the native
+core installs no logger, so nothing it does reaches the browser console, `logcat` or
+the iOS unified log. Errors are returned to the app with fixed messages and codes, never
+keys, addresses, amounts or server responses (see [Errors](errors-lifecycle.md)). Two
+exceptions write to standard error, outside those logs: on Node, the
+`ZCASHJS_NODE_SECURITY` process warning names the running Node version; and a Rust
+panic in the native core, which the SDK reports to the app as `RUNTIME_UNAVAILABLE`
+with a fixed code, is also printed by Rust's default panic handler to the process's
+standard error, which neither Android nor iOS records in the system log (a debugger
+attached to the app shows it).
+What the app itself logs, and what a crash reporter it adds collects, is up to the app.

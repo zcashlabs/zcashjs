@@ -192,14 +192,16 @@ whichever is installed. With none installed, the first call that needs the nativ
 naming the package to add. It skips only the packages that are not installed: an error
 inside an installed one (a missing file, a module the app's Jest setup does not
 transform, a native module that fails to install) is thrown as it is when the SDK is
-imported, rather than reported later as `RUNTIME_UNAVAILABLE`. They are optional
-dependencies of `@zcashlabs/zcash.js`, so:
+imported, rather than reported later as `RUNTIME_UNAVAILABLE`. They are optional peer
+dependencies of `@zcashlabs/zcash.js` (`peerDependenciesMeta` marks each one
+`optional`), so:
 
-- Metro must keep `allowOptionalDependencies` on. Expo's Metro config does; in a bare
-  React Native app whose preset does not, set `resolver.allowOptionalDependencies: true`
-  in `metro.config.js`.
-- With pnpm or Yarn Plug'n'Play, the native packages are optional peers of
-  `@zcashlabs/zcash.js`; install the ones you use as direct dependencies of the app.
+- Metro must keep `allowOptionalDependencies` on, because the SDK's React Native build
+  `require`s all six packages and skips the ones that are missing. Expo's Metro config
+  does; in a bare React Native app whose preset does not, set
+  `resolver.allowOptionalDependencies: true` in `metro.config.js`.
+- Install the native package you use as a direct dependency of the app, as the commands
+  above do. npm, pnpm and Yarn Plug'n'Play do not install an optional peer for you.
 
 The native packages hold the prebuilt Zakura core (an iOS XCFramework and Android
 libraries for `arm64-v8a` and `x86_64`, as each package's platforms require) and a C++
@@ -217,6 +219,19 @@ builds (`newArchEnabled: false` at the top level, under `ios` or `android`, or i
 limits the Android build to the 64-bit ABIs. Bare React Native apps set
 `reactNativeArchitectures=arm64-v8a,x86_64` in `android/gradle.properties`. 32-bit Android
 devices are not supported.
+
+Tested versions: CI packs the SDK and the native package, installs them into the
+repository's Expo example, and runs its offline device checks (viewing keys, memory and
+encrypted wallets, reopening) on an Android 14 (API 34) `x86_64` emulator and an iOS
+simulator, with two Expo SDKs:
+
+| Expo SDK | React Native | Android | iOS |
+| --- | --- | --- | --- |
+| 53 (the minimum) | 0.79 | API 34 emulator | Simulator, Xcode 16.4 |
+| 58 | 0.88 | API 34 emulator | Simulator, Xcode 26 |
+
+Versions between them are expected to work but are not tested, and neither are bare
+React Native apps (outside the parity and Hermes checks) or physical devices.
 
 On iOS the native package ships its own privacy manifest, `PrivacyInfo.xcprivacy`, in a
 `ZakuraNativePrivacy` resource bundle that CocoaPods adds to the app; Xcode includes it
@@ -292,7 +307,15 @@ Keeping both out of backups matters for three reasons:
 
 A new or restored device therefore starts without the wallet: the app
 [recovers the account](accounts-signers.md#recover-an-existing-mnemonic-account) from
-its mnemonic (or its viewing key, for a view-only account) and syncs again. Handle a
+its mnemonic (or its viewing key, for a view-only account) and syncs again. That
+restores what the chain holds: funds, received notes and mined transactions. It does not
+restore what only the old wallet database held: the
+[operation journal](operations.md#reopen-and-discover-work) and every payment's local
+state, such as proposals under review, signed transactions not yet broadcast, retained
+payment state and idempotency keys. A payment broadcast before the move
+appears only once it is mined, as ordinary history; one signed but never broadcast is
+gone, and its inputs stay spendable. Before a user moves to a new device, let pending
+payments complete, or abandon them. Handle a
 wallet directory the app has no key for the same way, for example one an earlier
 version left in a backed-up directory and a restore brought back (opening it with a new
 key fails with `STORAGE_KEY_MISMATCH`): remove the directory, then create the wallet
@@ -421,7 +444,8 @@ though its network calls may by then fail with `TIMEOUT` or a transport error.
 While a wallet is open it holds a `flock` on `owner.lock`, and SQLite holds file locks
 during a write. iOS terminates a suspended app (exception `0xdead10cc`) that holds a file
 lock in a shared App Group container. Keep the wallet directory in the app's own
-container (Application Support or Documents). If it must live in an App Group container,
+container, in `noBackupDirectory()` (under Application Support; not Documents, which is
+backed up, as above). If it must live in an App Group container,
 close the wallet (`await wallet.close()`) when `AppState` reports `background`, within a
 background task, and open it again on `active`.
 
