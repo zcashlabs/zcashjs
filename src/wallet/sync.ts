@@ -43,6 +43,8 @@ export class WalletSync {
   private lastError: ErrorInfo | null = null;
   private controller: AbortController | undefined;
   private running: Promise<SyncStatus> | undefined;
+  /** Counts `stop()` calls, so an explicit target waiting for a running pass can see one. */
+  private stops = 0;
   private readonly subscribers = new Set<Subscriber>();
   private watching: Promise<void> | undefined;
   private watchController: AbortController | undefined;
@@ -269,11 +271,9 @@ export class WalletSync {
     }
     if (this.running) {
       // A tip sync joins the running pass (a watcher's, say) instead of failing (#111);
-      // the caller's signal detaches only the caller. An explicit target cannot share a
-      // tip pass: retry once it finishes.
-      if (target !== undefined) {
-        return Promise.reject(failure('STORAGE_BUSY', 'sync', 'sync', 'Wallet sync is already running.', true));
-      }
+      // the caller's signal detaches only the caller. An explicit target cannot share
+      // another pass, so it waits for that pass to settle and then runs its own (#369).
+      if (target !== undefined) return this.syncAfterRunning(target, signal);
       const pending = operation(signal);
       return pending.wait(this.running).finally(() => pending.close());
     }
@@ -283,6 +283,27 @@ export class WalletSync {
       this.controller = undefined;
     });
     return this.running;
+  }
+
+  /**
+   * Waits out running passes (whatever their outcome) and then runs `target`'s own pass.
+   * The caller's signal ends the wait without touching the running pass; `stop()` ends it too,
+   * so a stopped or closing wallet never starts a queued pass.
+   */
+  private async syncAfterRunning(target: ChainPoint, signal: AbortSignal | undefined): Promise<SyncStatus> {
+    const stops = this.stops;
+    const pending = operation(signal, undefined,
+      () => failure('ABORTED', 'sync', 'none', 'Wallet sync aborted.'));
+    try {
+      while (this.running) {
+        await pending.wait(this.running.catch(() => undefined));
+        if (this.stops !== stops) throw failure('ABORTED', 'sync', 'none', 'Wallet sync stopped.');
+      }
+      pending.check();
+    } finally {
+      pending.close();
+    }
+    return this.sync(signal === undefined ? { target } : { target, signal });
   }
 
   /** Submission joins an existing scan without taking ownership of its cancellation. */
@@ -359,6 +380,7 @@ export class WalletSync {
   }
 
   async stop(): Promise<void> {
+    this.stops++;
     for (const subscriber of this.subscribers) subscriber.finish();
     this.watchController?.abort();
     this.controller?.abort();
