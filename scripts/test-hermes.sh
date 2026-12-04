@@ -39,21 +39,27 @@ report
 # React Native package (CallInvoker headers, pinned Hermes commit), cached per RN_VERSION.
 RN_VERSION="$RN_VERSION" "$root/scripts/check-react-native-cpp.sh" >/dev/null
 rn="$root/build/rn-cpp-check/$RN_VERSION/rn"
-# Legacy Hermes: .hermesversion ends in the commit. Hermes V1 (React Native 0.84+):
-# .hermesv1version names a release tag of facebook/hermes.
+# Legacy Hermes: .hermesversion ends in the commit up to React Native 0.82, and from 0.83
+# is a release tag (hermes-v0.14.1). Hermes V1 (React Native 0.84+): .hermesv1version
+# names a release tag of facebook/hermes.
 # Hermes V1 builds the engine as libhermesvm, with JSI shared as the legacy libhermes has it.
 hermes_repo=https://github.com/facebook/hermes.git
 hermes_target=libhermes hermes_lib=API/hermes/libhermes.so hermes_flags=()
+# A tag's commit; an annotated tag's is its peeled (^{}) entry.
+tag_commit() {
+  git ls-remote "$hermes_repo" "refs/tags/$1" "refs/tags/$1^{}" | sort -k2 | tail -n 1 | cut -f1
+}
+hermes_commit=
 if [ -f "$rn/sdks/.hermesversion" ]; then
   hermes_commit="$(sed -n 's/.*-\([0-9a-f]\{40\}\)$/\1/p' "$rn/sdks/.hermesversion")"
+  if [ -z "$hermes_commit" ]; then
+    hermes_tag="$(tr -d '[:space:]' < "$rn/sdks/.hermesversion")"
+    [ -z "$hermes_tag" ] || hermes_commit="$(tag_commit "$hermes_tag")"
+  fi
 elif [ -f "$rn/sdks/.hermesv1version" ]; then
   hermes_target=hermesvm hermes_lib=lib/libhermesvm.so hermes_flags=(-DHERMES_BUILD_SHARED_JSI=ON)
   hermes_tag="$(tr -d '[:space:]' < "$rn/sdks/.hermesv1version")"
-  # An annotated tag's commit is its peeled (^{}) entry.
-  hermes_commit="$(git ls-remote "$hermes_repo" "refs/tags/$hermes_tag" "refs/tags/$hermes_tag^{}" \
-    | sort -k2 | tail -n 1 | cut -f1)"
-else
-  hermes_commit=
+  hermes_commit="$(tag_commit "$hermes_tag")"
 fi
 [ -n "$hermes_commit" ] || { echo "test:hermes: no Hermes version in React Native $RN_VERSION (sdks/)" >&2; exit 1; }
 # One Hermes build per commit, so another RN_VERSION never reuses it.
