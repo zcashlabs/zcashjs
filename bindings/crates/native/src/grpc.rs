@@ -20,6 +20,9 @@
 //! mapping of the gRPC specification; connection failures are `STATUS_14`, UNAVAILABLE),
 //! `TIMEOUT`, `ABORTED`, `RESOURCE_LIMIT`, `PROTOCOL_MISMATCH`, `GRPC_WEB_ENDPOINT` (the
 //! server answered with gRPC-Web), `TRANSPORT_ERROR` (TLS failure) and `INVALID_ARGUMENT`.
+//! A failure of the connection or of the HTTP exchange, rather than a status the server
+//! sent, adds a fixed cause after a colon (#431): `DNS_FAILED`, `CONNECT_FAILED`,
+//! `TLS_FAILED`, `CONNECTION_LOST`, `HTTP_STATUS` or `NOT_GRPC` (`STATUS_14:DNS_FAILED`).
 //!
 //! TLS uses rustls with Mozilla's root certificates (webpki-roots) compiled in, the same
 //! set on every device, rather than the platform trust store: Android's platform verifier
@@ -143,6 +146,13 @@ const STATUS: [&str; 17] = [
 const UNAVAILABLE: &str = STATUS[14];
 const PROTOCOL: &str = "PROTOCOL_MISMATCH";
 const LIMIT: &str = "RESOURCE_LIMIT";
+// Failures with their cause (#431), so an app can tell a typo from an outage.
+const DNS_FAILED: &str = "STATUS_14:DNS_FAILED";
+const CONNECT_FAILED: &str = "STATUS_14:CONNECT_FAILED";
+const CONNECTION_LOST: &str = "STATUS_14:CONNECTION_LOST";
+const TLS_REFUSED: &str = "TRANSPORT_ERROR:TLS_FAILED";
+const TLS_BROKEN: &str = "STATUS_14:TLS_FAILED";
+const NOT_GRPC: &str = "PROTOCOL_MISMATCH:NOT_GRPC";
 type Outcome = Result<(), &'static str>;
 
 // ---- calls ------------------------------------------------------------------------
@@ -537,7 +547,11 @@ async fn run(call: Arc<Call>, target: Target) {
     };
     // A failed connection, or one too slow to answer, is not reused (as on Node). Only
     // this call's: a newer connection that other calls opened meanwhile stays pooled.
-    if matches!(outcome, Err(UNAVAILABLE | "TIMEOUT" | "TRANSPORT_ERROR"))
+    if let Err(error) = outcome
+        && matches!(
+            error.split(':').next(),
+            Some(UNAVAILABLE | "TIMEOUT" | "TRANSPORT_ERROR")
+        )
         && let generation @ 1.. = generation.load(Ordering::Relaxed)
     {
         retire(&key, Some(generation));
@@ -556,9 +570,9 @@ async fn exchange(call: &Call, target: Target, generation: &AtomicU64) -> Outcom
     let opening = async {
         let (sender, lease) = connection(&origin).await?;
         generation.store(lease.generation, Ordering::Relaxed);
-        let mut sender = sender.ready().await.map_err(|_| {
+        let mut sender = sender.ready().await.map_err(|error| {
             retire(&origin.key, Some(lease.generation));
-            UNAVAILABLE
+            h2_failure(&error)
         })?;
         let mut builder = Request::builder()
             .method(Method::POST)
@@ -625,10 +639,21 @@ fn grpc_timeout(timeout: Duration) -> HeaderValue {
 }
 
 fn h2_failure(error: &h2::Error) -> &'static str {
+    // A peer that does not speak HTTP/2 (plain http:// to a TLS port, say) breaks the
+    // framing at once: this library ends the connection with a protocol error.
+    if error.is_go_away()
+        && error.is_library()
+        && matches!(
+            error.reason(),
+            Some(h2::Reason::PROTOCOL_ERROR | h2::Reason::FRAME_SIZE_ERROR)
+        )
+    {
+        return NOT_GRPC;
+    }
     // A lost or closed connection (a GOAWAY of any reason, such as grpc-go's
     // ENHANCE_YOUR_CALM for too many PINGs, or a failed keepalive) is UNAVAILABLE.
     if error.is_go_away() || error.is_io() {
-        return UNAVAILABLE;
+        return CONNECTION_LOST;
     }
     match error.reason() {
         // The gRPC HTTP/2 mapping of RST_STREAM codes.
@@ -637,7 +662,7 @@ fn h2_failure(error: &h2::Error) -> &'static str {
         Some(h2::Reason::INADEQUATE_SECURITY) => STATUS[7],
         Some(h2::Reason::REFUSED_STREAM) => UNAVAILABLE,
         Some(_) => STATUS[13],
-        None => UNAVAILABLE,
+        None => CONNECTION_LOST,
     }
 }
 
@@ -654,22 +679,24 @@ fn response_headers(code: u16, headers: &HeaderMap) -> Result<bool, &'static str
     if code != 200 {
         // The gRPC specification's mapping of HTTP status codes.
         return Err(match code {
-            400 => STATUS[13],
-            401 => STATUS[16],
-            403 => STATUS[7],
-            404 => STATUS[12],
-            429 | 502..=504 => UNAVAILABLE,
-            _ => STATUS[2],
+            400 => "STATUS_13:HTTP_STATUS",
+            401 => "STATUS_16:HTTP_STATUS",
+            403 => "STATUS_7:HTTP_STATUS",
+            404 => "STATUS_12:HTTP_STATUS",
+            429 | 502..=504 => "STATUS_14:HTTP_STATUS",
+            _ => "STATUS_2:HTTP_STATUS",
         });
     }
     let grpc = media == "application/grpc"
         || media.starts_with("application/grpc+")
         || media.starts_with("application/grpc;");
     let trailers_only = headers.contains_key("grpc-status");
-    if !(grpc || media.is_empty() && trailers_only)
-        || headers
-            .get("grpc-encoding")
-            .is_some_and(|v| v.as_bytes() != b"identity")
+    if !(grpc || media.is_empty() && trailers_only) {
+        return Err(NOT_GRPC);
+    }
+    if headers
+        .get("grpc-encoding")
+        .is_some_and(|v| v.as_bytes() != b"identity")
     {
         return Err(PROTOCOL);
     }
@@ -862,7 +889,7 @@ fn tls() -> Result<&'static tokio_rustls::TlsConnector, &'static str> {
             Some(tokio_rustls::TlsConnector::from(Arc::new(config)))
         })
         .as_ref()
-        .ok_or("TRANSPORT_ERROR")
+        .ok_or(TLS_REFUSED)
 }
 
 async fn connection(origin: &Origin) -> Result<(SendRequest<Bytes>, Lease), &'static str> {
@@ -871,9 +898,17 @@ async fn connection(origin: &Origin) -> Result<(SendRequest<Bytes>, Lease), &'st
         entry.health.probe();
         return Ok(lease(entry));
     }
-    let tcp = tokio::net::TcpStream::connect((origin.host.as_str(), origin.port))
+    // Resolved apart from connecting, so a name that does not resolve is told apart (#431).
+    let addresses: Vec<_> = tokio::net::lookup_host((origin.host.as_str(), origin.port))
         .await
-        .map_err(|_| UNAVAILABLE)?;
+        .map_err(|_| DNS_FAILED)?
+        .collect();
+    if addresses.is_empty() {
+        return Err(DNS_FAILED);
+    }
+    let tcp = tokio::net::TcpStream::connect(&addresses[..])
+        .await
+        .map_err(|_| CONNECT_FAILED)?;
     let _ = tcp.set_nodelay(true);
     let builder = {
         let mut builder = h2::client::Builder::new();
@@ -895,9 +930,9 @@ async fn connection(origin: &Origin) -> Result<(SendRequest<Bytes>, Lease), &'st
             // Certificate and handshake failures are configuration, not a blip to retry.
             .map_err(|error| {
                 if error.kind() == std::io::ErrorKind::InvalidData {
-                    "TRANSPORT_ERROR"
+                    TLS_REFUSED
                 } else {
-                    UNAVAILABLE
+                    TLS_BROKEN
                 }
             })?;
         if stream
@@ -906,7 +941,7 @@ async fn connection(origin: &Origin) -> Result<(SendRequest<Bytes>, Lease), &'st
             .alpn_protocol()
             .is_some_and(|p| p != b"h2")
         {
-            return Err(PROTOCOL);
+            return Err(NOT_GRPC);
         }
         drive(
             builder.handshake(stream).await,
@@ -948,7 +983,7 @@ fn drive<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (sender, mut connection) = handshake.map_err(|_| UNAVAILABLE)?;
+    let (sender, mut connection) = handshake.map_err(|_| CONNECT_FAILED)?;
     let pings = connection.ping_pong();
     let key = key.to_owned();
     let settings = keepalive_settings();
@@ -1207,10 +1242,20 @@ mod tests {
         let web = headers(&[("content-type", "application/grpc-web-text+proto")]);
         assert_eq!(response_headers(200, &web), Err("GRPC_WEB_ENDPOINT"));
         assert_eq!(response_headers(404, &web), Err("GRPC_WEB_ENDPOINT"));
-        assert_eq!(response_headers(404, &headers(&[])), Err("STATUS_12"));
-        assert_eq!(response_headers(503, &headers(&[])), Err(UNAVAILABLE));
+        assert_eq!(
+            response_headers(404, &headers(&[])),
+            Err("STATUS_12:HTTP_STATUS")
+        );
+        assert_eq!(
+            response_headers(503, &headers(&[])),
+            Err("STATUS_14:HTTP_STATUS")
+        );
+        assert_eq!(
+            response_headers(405, &headers(&[])),
+            Err("STATUS_2:HTTP_STATUS")
+        );
         let html = headers(&[("content-type", "text/html")]);
-        assert_eq!(response_headers(200, &html), Err(PROTOCOL));
+        assert_eq!(response_headers(200, &html), Err(NOT_GRPC));
         let grpc = headers(&[("content-type", "application/grpc+proto")]);
         assert_eq!(response_headers(200, &grpc), Ok(false));
         let only = headers(&[("content-type", "application/grpc"), ("grpc-status", "5")]);

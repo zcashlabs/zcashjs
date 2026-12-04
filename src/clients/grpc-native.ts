@@ -26,8 +26,10 @@ const streamMethods = new Set<string>(['GetSubtreeRoots', 'GetBlockRange', 'GetT
 const aborted = () => failure('ABORTED', 'transport', 'none', 'Request aborted.');
 const timeout = () => failure('TIMEOUT', 'transport', 'none', 'Request timed out.', true);
 const limit = () => failure('RESOURCE_LIMIT', 'transport', 'configure', 'gRPC byte or message limit exceeded.');
-const transportError = () => failure('TRANSPORT_ERROR', 'transport', 'configure', 'gRPC request failed.');
-const protocol = () => failure('PROTOCOL_MISMATCH', 'transport', 'configure', 'Invalid gRPC response.');
+const transportError = (detail?: string) => failure('TRANSPORT_ERROR', 'transport', 'configure',
+  'gRPC request failed.', false, undefined, undefined, undefined, detail);
+const protocol = (detail?: string) => failure('PROTOCOL_MISMATCH', 'transport', 'configure', 'Invalid gRPC response.',
+  false, undefined, undefined, undefined, detail);
 const webEndpoint = () => failure('PROTOCOL_MISMATCH', 'transport', 'configure',
   'The endpoint serves gRPC-Web only: pass a streaming fetch as transportOptions.fetch to use gRPC-Web.',
   false, undefined, undefined, undefined, 'GRPC_WEB_ENDPOINT');
@@ -93,18 +95,26 @@ function decode(bytes: Uint8Array): undefined | number | Uint8Array | string {
   throw transportError(); // a native fault
 }
 
-/** The native error code of a failed call, as the SDK error. */
-function nativeError(code: string): ZcashError {
+// What failed, when it was the connection or the HTTP exchange rather than a status the
+// server sent (#431): the native library's fixed vocabulary, never server text.
+const nativeDetails = new Set(['DNS_FAILED', 'CONNECT_FAILED', 'TLS_FAILED', 'CONNECTION_LOST', 'HTTP_STATUS',
+  'NOT_GRPC']);
+
+/** The native error code of a failed call (`CODE` or `CODE:DETAIL`), as the SDK error. */
+function nativeError(result: string): ZcashError {
+  const at = result.indexOf(':');
+  const code = at < 0 ? result : result.slice(0, at);
+  const detail = at >= 0 && nativeDetails.has(result.slice(at + 1)) ? result.slice(at + 1) : undefined;
   const status = /^STATUS_([1-9]|1[0-6])$/.exec(code);
-  if (status) return grpcStatusError(Number(status[1]));
+  if (status) return grpcStatusError(Number(status[1]), detail);
   switch (code) {
     case 'ABORTED': return aborted();
     case 'TIMEOUT': return timeout();
     case 'RESOURCE_LIMIT': return limit();
-    case 'PROTOCOL_MISMATCH': return protocol();
+    case 'PROTOCOL_MISMATCH': return protocol(detail);
     case 'GRPC_WEB_ENDPOINT': return webEndpoint();
     case 'INVALID_ARGUMENT': return invalidArgument();
-    default: return transportError();
+    default: return transportError(detail);
   }
 }
 
