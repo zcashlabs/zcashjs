@@ -569,8 +569,10 @@ which closes its connection stream; reading it after that fails with `TIMEOUT`.
 ## Logging
 
 zcash.js writes no logs. The built SDK (`dist/`, for Node, browsers and React Native)
-and the React Native native packages' JavaScript make no `console` calls, and the native
-core installs no logger, so nothing it does reaches the browser console, `logcat` or
+and the React Native native packages' JavaScript make no `console` calls. (The
+WebAssembly glue that `wasm-bindgen` generates for Node and browsers contains one
+`console.warn`, for a deprecated way of calling its `initSync`, which the SDK never
+uses; the React Native build has none.) The native core installs no logger, so nothing it does reaches the browser console, `logcat` or
 the iOS unified log. Errors are returned to the app with fixed messages and codes, never
 keys, addresses, amounts or server responses (see [Errors](errors-lifecycle.md)). Two
 exceptions write to standard error, outside those logs: on Node, the
