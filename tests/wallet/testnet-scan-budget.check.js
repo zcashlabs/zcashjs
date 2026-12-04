@@ -1,4 +1,6 @@
-// Opt-in, live (#355): `node --test tests/wallet/testnet-scan-budget.check.js`.
+// Opt-in, live (#355): `node --test --test-force-exit tests/wallet/testnet-scan-budget.check.js`.
+// --test-force-exit: after a sync, a closed wallet can leave two MessagePorts referenced, which
+// keeps Node alive (tracked separately).
 // Testnet blocks near 4683842 and 4688444 carry ~300 Orchard actions each, so 16 of them
 // overrun the native per-batch commitment budget; sync must split the batch and pass them.
 import assert from 'node:assert/strict';
