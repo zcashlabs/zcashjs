@@ -4,7 +4,8 @@ Copy this directory into a new project outside the SDK repository. Before
 publication install the candidate tarball with `npm install /absolute/package.tgz`;
 after owner publication use `npm install @zcashlabs/zcash.js@VERSION`. The only additional
 dependency is `@scure/bip39`, used by this application to generate fresh recovery
-phrases. The SDK supplies its own engine, workers and proving assets.
+phrases. The SDK supplies its own engine and workers, and downloads the Sapling proving
+parameters (about 51 MB) into `~/.cache/zcash.js/sapling-params` on the first send.
 
 `npm run probe` performs read-only testnet network checks. `npm run init` creates
 independent A/B wallets and prints their receive addresses. Recovery phrases and

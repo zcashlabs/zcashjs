@@ -17,8 +17,11 @@ export { parseZec, formatZec } from './amounts.js';
 export { accountIndex, diversifierIndex, txId, blockHash } from './primitives.js';
 export { isZcashError } from './errors.js';
 export { httpTransport, readGenesisHash } from './http.js';
-// React Native proving parameters (native file-backed); RUNTIME_UNAVAILABLE elsewhere.
+// React Native proving parameters (native file-backed); downloadProvingParameters also on Node.
 export { nativeProving, downloadProvingParameters } from './runtime/react-native-proving.js';
+// Sapling parameters fetched on first use, or from @zcashlabs/zcash.js-sapling-params (#275).
+export { downloadedProving, packagedProving } from './runtime/sapling-parameters.js';
+export type { SaplingParams } from './runtime/sapling-parameters.js';
 export type {
 
   WalletClient,

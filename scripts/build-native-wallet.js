@@ -150,7 +150,7 @@ export function checkCompanionPackages(base = root) {
   })));
   const votingNatives = natives.filter(({ name }) => name.includes('-voting')).map(({ name }) => name);
   for (const [path, peers] of [...natives.map(({ dir }) => [dir, ['@zcashlabs/zcash.js']]),
-    ['packages/voting', ['@zcashlabs/zcash.js', ...votingNatives]]]) {
+    ['packages/voting', ['@zcashlabs/zcash.js', ...votingNatives]], ['packages/sapling-params', ['@zcashlabs/zcash.js']]]) {
     const companion = read(path);
     assert.equal(companion.version, sdk.version, `${path} version must match the SDK`);
     assert.deepEqual(companion.publishConfig, sdk.publishConfig, `${path} publishConfig must match the SDK`);

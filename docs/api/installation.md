@@ -11,8 +11,19 @@ npm install @zcashlabs/zcash.js@next
 Prereleases are on the `next` npm tag. A bare `npm install @zcashlabs/zcash.js`
 resolves the `latest` tag, an older release without React Native or voting support.
 
-The package includes TypeScript declarations, the wallet engine, workers, and
-proving files. You do not need a separate runtime package or Rust toolchain.
+The package includes TypeScript declarations, the wallet engine and workers. You do
+not need a separate runtime package or Rust toolchain. The Sapling proving parameters
+(about 51 MB) are not in the package: a wallet downloads them the first time it makes a
+Sapling proof, checked against pinned SHA-256s. For offline or air-gapped machines,
+install them as a package too:
+
+```sh
+npm install @zcashlabs/zcash.js-sapling-params@next
+```
+
+and pass `proving: packagedProving(saplingParams)`. See
+[proving parameters](platforms.md#proving-parameters) for where they are downloaded from
+and cached.
 
 Use TypeScript with ESM imports. For a Node project, set `"type": "module"` in
 `package.json` and use `"module": "NodeNext"` in `tsconfig.json`. Browser
@@ -53,8 +64,10 @@ the wallet runtime or open a database. Browser lightwallet endpoints must provid
 **gRPC-Web** and permit your application's origin through **CORS**; a native
 gRPC endpoint alone is not sufficient.
 
-For wallets, bundlers emit the lazy runtime, worker, and proving assets alongside
-your application. Deploy those assets too. See [platforms](platforms.md) for
+For wallets, bundlers emit the lazy runtime and worker assets alongside your
+application. Deploy those assets too. Browsers cannot read the Sapling parameters
+from their default host: serve them with the app or use
+`@zcashlabs/zcash.js-sapling-params` (see [proving parameters](platforms.md#proving-parameters)). See [platforms](platforms.md) for
 storage requirements and current limitations.
 
 ## React Native applications
@@ -74,7 +87,9 @@ builds are listed in [platforms](platforms.md#react-native). Install one per pla
 The React Native build runs the Zakura core as a native library instead of
 WebAssembly, so it needs the New Architecture: React Native 0.79+, or Expo SDK 53+.
 Storage and proving paths are absolute file paths, not `file://` URIs. Wallet storage is `native-filesystem`,
-and proving parameters live in an app directory. The native library connects to
+and proving parameters live in an app directory, downloaded there with `downloadProvingParameters`.
+The SDK package still contains the WebAssembly build for Node and browsers (about 26 MB
+unpacked), which React Native never loads; npm cannot leave it out per platform. The native library connects to
 standard lightwalletd endpoints such as `https://testnet.zec.rocks:443` directly. See
 [platforms](platforms.md#react-native).
 

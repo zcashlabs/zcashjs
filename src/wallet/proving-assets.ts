@@ -79,12 +79,17 @@ export function provingOptions(options: LocalProvingOptions): LocalProvingOption
       || cache.namespace.length > 256) throw invalidArgument();
   } else if (Object.hasOwn(cache, 'namespace')) throw invalidArgument();
   const load = input.loadAsset;
-  return Object.freeze<LocalProvingOptions>({
+  const result = Object.freeze<LocalProvingOptions>({
     ...input,
     assets: requirements,
     cache: Object.freeze(cache),
     loadAsset: args => Reflect.apply(load, options, [args]),
   });
+  // The copy keeps what the SDK registered for the original (createWalletClient copies it).
+  const directory = nativeDirectories.get(options);
+  if (directory !== undefined) nativeDirectories.set(result, directory);
+  if (ownedLoaders.has(options)) ownedLoaders.add(result);
+  return result;
 }
 
 /** React Native: parameter files read and verified by the native library, which
@@ -96,6 +101,8 @@ export interface NativeProvingResidency { acquire(): void; release(): void }
 let nativeLoader: NativeProvingLoader | undefined;
 let nativeResidency: NativeProvingResidency | undefined;
 const nativeDirectories = new WeakMap<object, string>();
+// The SDK's own loaders, which return fresh exact-size buffers nobody else holds.
+const ownedLoaders = new WeakSet<object>();
 export function installNativeProving(loader: NativeProvingLoader, residency?: NativeProvingResidency): void {
   nativeLoader = loader;
   nativeResidency = residency;
@@ -145,6 +152,12 @@ export function registerNativeProving(options: LocalProvingOptions, directory: s
   return options;
 }
 
+/** Mark proving options whose loader is the SDK's own (`downloadedProving`, `packagedProving`). */
+export function registerOwnedProving(options: LocalProvingOptions): LocalProvingOptions {
+  ownedLoaders.add(options);
+  return options;
+}
+
 /** Fixed canonical asset inventory; caches never receive wallet data or witnesses. */
 export class ProvingAssets {
   private readonly requirements: readonly AssetRequirement[];
@@ -156,8 +169,11 @@ export class ProvingAssets {
   private running: Promise<{ spend: Uint8Array; output: Uint8Array }> | undefined;
   private readonly nativeDirectory: string | undefined;
   private nativeHeld = 0;
-  constructor(options: LocalProvingOptions, private readonly packageOwned = false) {
-    this.nativeDirectory = typeof options === 'object' && options !== null ? nativeDirectories.get(options) : undefined;
+  private readonly packageOwned: boolean;
+  constructor(options: LocalProvingOptions, packageOwned = false) {
+    const known = typeof options === 'object' && options !== null;
+    this.nativeDirectory = known ? nativeDirectories.get(options) : undefined;
+    this.packageOwned = packageOwned || (known && ownedLoaders.has(options));
     const input = provingOptions(options);
     this.requirements = input.assets;
     this.cache = input.cache;

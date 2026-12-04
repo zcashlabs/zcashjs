@@ -4,6 +4,27 @@
 
 Fixes from a fresh-eyes review of React Native and voting (#159).
 
+### Sapling proving parameters (#275)
+- The SDK package no longer includes the Sapling parameters (about 51 MB): its tarball
+  goes from 60.5 MB to 9.4 MB (83.5 MB to 32.0 MB unpacked). A wallet downloads them the
+  first time a Sapling proof needs them, from `https://download.z.cash/downloads/` (or
+  `baseUrl`), checked against the pinned lengths and SHA-256s. On Node they are kept in
+  `$XDG_CACHE_HOME/zcash.js/sapling-params` (else `~/.cache/zcash.js/sapling-params`) and
+  an interrupted download resumes with a range request. Browsers must serve the files
+  themselves or use the package below: `download.z.cash` allows no cross-origin reads.
+- `downloadedProving({ directory, baseUrl, fetch })` sets where they are cached and
+  downloaded from; omitting `proving` uses its defaults. `downloadProvingParameters` also
+  works on Node.
+- A new package, `@zcashlabs/zcash.js-sapling-params`, carries the two files and their
+  SHA-256s (and `SHA256SUMS`) for offline and air-gapped wallets:
+  `proving: packagedProving(saplingParams)`. The SDK refuses a package whose hashes are
+  not its pins, and checks every load; browser bundlers emit the files as assets.
+- `nativeProving` options passed to `createWalletClient` keep their directory: the
+  options copy the wallet makes lost it, so a proof failed with `ASSET_UNAVAILABLE`.
+- The WebAssembly build (about 26 MB unpacked) stays in the SDK package, which npm
+  cannot split per platform; the React Native bundle never loads it, and its build
+  now refuses one that embeds or references it.
+
 ### Voting (`@zcashlabs/zcash.js-voting`)
 - The bundled engine (`engine/engine.wasm`) is also exported as
   `@zcashlabs/zcash.js-voting/engine.wasm`, and the package carries the third-party license

@@ -10,24 +10,90 @@
 | At-rest encryption | Yes | Yes (`browser-opfs`) | Yes |
 | Disposable wallet | `memory` | `memory` | `memory` |
 | Wallet execution | Worker threads | Dedicated workers | Native threads (one owner thread per runtime) |
-| Proving parameters | Bundled | Bundled assets | App directory, verified natively |
+| Proving parameters | Downloaded on first use into a cache directory, or [`-sapling-params`](#proving-parameters) | Fetched on first use from a host the app names, or [`-sapling-params`](#proving-parameters) assets | App directory (`downloadProvingParameters`), verified natively |
 
 Lossless numeric RPC parsing uses `JSON.parse` reviver `context.source` when the engine provides it and an equivalent strict parser otherwise; cancellation uses `AbortSignal.any` or an equivalent fallback. A browser with WebAssembly alone is not sufficient for wallets.
 
 Omit `runtime` to use the bundled baseline engine. Prefer-threaded mode requires a separately pinned threaded runtime. Threaded browser execution additionally needs cross-origin isolation and `SharedArrayBuffer`; check your COOP/COEP, CORS, worker, and content-security policies together. Baseline remains the explicit fallback where permitted by configuration.
 
-The baseline runtime and proving assets ship inside the package. Node reads them locally; browser bundlers must emit and serve them with the application. Runtime assets remain hash-checked before execution. Custom remote runtime overrides use the loader's accepted authenticated URLs. The loader runs verified bytes and manages worker staging; applications should not import an arbitrary downloaded wallet script themselves. The [runtime profile](https://github.com/zcashlabs/zcashjs/blob/main/src/runtime/wallet-profile.ts) is the source of accepted runtime identities and compatibility values.
+The baseline runtime ships inside the package. Node reads it locally; browser bundlers must emit and serve it with the application. The Sapling proving parameters do not ship with the SDK: see [proving parameters](#proving-parameters). Runtime assets remain hash-checked before execution. Custom remote runtime overrides use the loader's accepted authenticated URLs. The loader runs verified bytes and manages worker staging; applications should not import an arbitrary downloaded wallet script themselves. The [runtime profile](https://github.com/zcashlabs/zcashjs/blob/main/src/runtime/wallet-profile.ts) is the source of accepted runtime identities and compatibility values.
 
 The clean consumer check uses a Vite application build with `assetsInlineLimit: 0`
 and a non-root deployment base. Deploy its entire generated asset directory.
 Library-mode builds that inline assets are not equivalent and are not qualified.
-The single import does not mean a single JavaScript file: WASM, workers, and proving
-parameters remain separate lazy assets within the same installed npm package.
+The single import does not mean a single JavaScript file: WASM and workers remain
+separate lazy assets within the same installed npm package (and so do the proving
+parameters from `@zcashlabs/zcash.js-sapling-params`, if the app uses it).
 
 Do not open the same wallet storage concurrently from multiple processes or tabs. Always close wallets on an orderly shutdown. OPFS data is origin-scoped and can be removed with browser site data; memory storage disappears at shutdown.
 
 A [runnable Vite browser starter](https://github.com/zcashlabs/zcashjs/tree/main/examples/browser)
 includes the asset configuration and an offline OPFS wallet check.
+
+## Proving parameters
+
+Sapling proofs (sending from or to Sapling, shielding to Sapling) need the Sapling proving
+parameters: `sapling-spend.params` (47,958,396 bytes) and `sapling-output.params`
+(3,592,860 bytes), about 51 MB together. Ironwood-only wallets never load them. The SDK
+package does not include them; a wallet gets them the first time a proof needs them:
+
+| Platform | Where they come from | Where they stay |
+| --- | --- | --- |
+| Node (`proving` omitted) | Downloaded on first use | `$XDG_CACHE_HOME/zcash.js/sapling-params`, else `~/.cache/zcash.js/sapling-params`; later wallets read them from there without a request |
+| Browser (`proving` omitted) | Fetched on first use | Memory, for that wallet (the browser's HTTP cache may keep the responses) |
+| React Native | `downloadProvingParameters({ directory })`, before the first proof | The app directory given to `nativeProving({ directory })` |
+| Any (Node, browser) | `@zcashlabs/zcash.js-sapling-params`, with `proving: packagedProving(saplingParams)` | The installed package (Node) or the bundler's emitted assets (browser): no download |
+
+**Host.** Downloads come from `https://download.z.cash/downloads/` (the Zcash project's
+download server) unless a `baseUrl` names another: a mirror or the app's own copy of the two
+files, an `https:` URL ending in `/` (or `http:` on `localhost`, `127.0.0.1` or `[::1]`, for
+development). The SDK fetches `baseUrl` + file name. Whatever the host, the files are checked
+against the SDK's pinned lengths and SHA-256s, so a mirror cannot change them.
+
+```ts
+import { createWalletClient, downloadedProving } from '@zcashlabs/zcash.js';
+
+export function openWallet(path: string) {
+  return createWalletClient('https://testnet.zec.rocks:443', {
+    network: 'testnet',
+    storage: { kind: 'node-filesystem', path },
+    // Omitting proving is the same as downloadedProving() with these defaults.
+    proving: downloadedProving({ directory: '/var/cache/my-app/zcash-params', baseUrl: 'https://params.example.com/zcash/' }),
+  });
+}
+```
+
+**Browsers.** `download.z.cash` sends no CORS headers, so a browser cannot read the files
+from it: a browser wallet that omits `proving` fails its first Sapling proof with
+`ASSET_UNAVAILABLE`. Serve the two files with the app (or from a host that allows the app's
+origin) and pass `proving: downloadedProving({ baseUrl })`, or install
+`@zcashlabs/zcash.js-sapling-params` and let the bundler emit them. `directory` is refused in
+browsers (`INVALID_ARGUMENT`).
+
+**Offline and air-gapped.** `@zcashlabs/zcash.js-sapling-params` carries the two files and
+their SHA-256s (also as `SHA256SUMS`); with `proving: packagedProving(saplingParams)` a wallet
+never downloads them (see its [README](https://github.com/zcashlabs/zcashjs/tree/main/packages/sapling-params)).
+The SDK uses the package only when it is passed this way. `packagedProving` refuses a package
+whose hashes are not the SDK's pins, and each load is checked again. Alternatively, copy the
+two files (from the package, or a directory filled by `downloadProvingParameters` on a
+connected machine) into the offline machine's directory: `downloadedProving({ directory })`
+finds them valid and makes no request.
+
+```ts
+import { createWalletClient, packagedProving } from '@zcashlabs/zcash.js';
+import { saplingParams } from '@zcashlabs/zcash.js-sapling-params';
+
+export function openOffline(path: string) {
+  return createWalletClient('https://testnet.zec.rocks:443', {
+    network: 'testnet',
+    storage: { kind: 'node-filesystem', path },
+    proving: packagedProving(saplingParams),
+  });
+}
+```
+
+A custom `proving` (`LocalProvingOptions` with its own `loadAsset`) works as before; its bytes
+are checked against the same pins.
 
 ## React Native
 
@@ -106,7 +172,12 @@ in a folder the user picked, adds reason `3B52.1` for file timestamps to its own
 manifest.
 
 Metro selects the React Native build through the package's `react-native` field and
-export condition. It contains no WebAssembly. The same JavaScript glue that drives the
+export condition. It contains no WebAssembly and never loads the package's WebAssembly
+files: the wallet engine (`dist/src/runtime/assets/wallet`, about 21 MB) and the codec
+capsules (`dist/src/runtime/*-capsule.mjs`, about 5 MB) still install with the SDK, because
+npm cannot leave files out of a package per platform, but Metro does not bundle them. (A
+separate runtime package would not help: npm installs dependencies, optional ones included,
+on every platform, and Node and browser installs would need it anyway.) The same JavaScript glue that drives the
 WebAssembly build calls the native library, which runs the same Rust core. Results,
 errors and storage behavior match the other platforms, and a native/WebAssembly parity
 suite checks this. Wallet calls (storage, scanning, proving, signers) run on the
@@ -209,11 +280,11 @@ copied again, so the JavaScript heap peaks well above 100 MB, enough to end the 
 low-memory Android device. Its `signal` cancels the download with `ABORTED` and leaves no
 partial file.
 
-`nativeProving` and `downloadProvingParameters` are exported from every entry but work
-only on React Native. On Node and in browsers `downloadProvingParameters` fails with
-`RUNTIME_UNAVAILABLE`, and `nativeProving(...)` returns options without error, but a
-proof made with them fails. Node and browser wallets use the bundled proving parameters; omit
-`proving` there.
+`nativeProving` is exported from every entry but works only on React Native: elsewhere
+`nativeProving(...)` returns options without error, but a proof made with them fails.
+`downloadProvingParameters` also works on Node (it fills the directory with `node:fs`) and
+fails with `RUNTIME_UNAVAILABLE` in browsers. On React Native, `downloadedProving` and
+`packagedProving` options fail the proof with `ASSET_UNAVAILABLE`: use `nativeProving`.
 
 Reloading the JavaScript bundle (Fast Refresh, `DevSettings.reload()`, `Updates.reloadAsync()`
 or an over-the-air update) destroys the native runtimes the old JavaScript runtime created.

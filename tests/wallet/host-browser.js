@@ -161,7 +161,7 @@ if (typeof process !== 'undefined' && process.versions?.node) {
     const crash=process.env.WALLET_CRASH_DATABASE?{name:`sdk-crash-${runRoot.split('/').at(-1)}`}:undefined;
     if(crash){assert.ok(process.env.WALLET_LOADER);assert.ok(!provingAssets.size&&!process.env.WALLET_WEBPACK_OUTPUT,'crash mode has no proving or Webpack workload');}
     if (defaultProving) {
-      assert.ok(!process.env.WALLET_LOADER && !runtimePacket && !provingAssets.size, 'default proof uses bundled runtime and proving assets');
+      assert.ok(!process.env.WALLET_LOADER && !runtimePacket && !provingAssets.size, 'default proof uses the bundled runtime and downloaded proving parameters');
       const bytes = await readFile(defaultProving);
       report.defaultProofFixtureSha256 = createHash('sha256').update(bytes).digest('hex');
       nativeFixture.pczt = JSON.parse(bytes).pczt;
@@ -213,6 +213,13 @@ if (typeof process !== 'undefined' && process.versions?.node) {
         assert.equal(bytes.length, inventory[name].byteLength, name);
         assert.equal(createHash('sha256').update(bytes).digest('hex'), inventory[name].sha256, name);
         assets.set(`/dist/src/runtime/assets/${name}`, bytes);
+      }
+      // The Sapling parameters, served by the app as a browser app serves its own copy (#275).
+      const { saplingAssets } = await import('../../dist/src/wallet/proving-assets.js');
+      for (const asset of saplingAssets) {
+        const bytes = await readFile(new URL(`../../.cache/proving/${asset.assetId}`, import.meta.url));
+        assert.equal(createHash('sha256').update(bytes).digest('hex'), asset.sha256, asset.assetId);
+        assets.set(`/zcash-params/${asset.assetId}`, bytes);
       }
     }
     if (process.env.WALLET_LOADER) {
@@ -348,7 +355,7 @@ if (typeof process !== 'undefined' && process.versions?.node) {
     if(process.env.WALLET_LOADER&&!crash&&!threadedPacket){assert.equal(answer.value.offlineSync,true);assert.equal(answer.value.memoryStorage,true);assert.equal(answer.value.publicSync,true);assert.equal(answer.value.emptyCompleted,true);assert.equal(answer.value.queries,true);assert.equal(answer.value.inventory,true);assert.equal(answer.value.pagination,true);assert.equal(answer.value.watchShared,true);assert.equal(answer.value.enhancementPending,true);assert.equal(answer.value.rewoundTo,99);assert.equal(answer.value.enhanced,true);}
     if (defaultProving) {
       assert.equal(answer.value.defaultProving, true);
-      assert.deepEqual(server.assetRequests, ['spend', 'output'].map(pool => `/dist/src/runtime/assets/proving/sapling-${pool}.params`));
+      assert.deepEqual(server.assetRequests, ['spend', 'output'].map(pool => `/zcash-params/sapling-${pool}.params`));
       assert.ok(server.calls.length && server.calls.every(call => call.closed && call.method !== 'SendTransaction'));
     } else if(storageLegacy){assert.equal(answer.value.storageFaults,true);assert.deepEqual(answer.value.results.map(r=>r.mode),['runtime','threaded']);for(const result of answer.value.results){assert.equal(result.quota.nativeQuota,true);assert.equal(result.write.paused,true);assert.equal(result.migration.paused,true);}}
     else if(threadedPacket){for(const key of ['threadedWallet','threadedScanParity','threadedSignerLifetime','threadedBootstrapCleanup'])assert.equal(answer.value[key],true);assert.ok(answer.value.workerDestructions>answer.value.computeWorkers&&answer.value.computeWorkers>=4);}else assert.equal(answer.value.workerDestructions, crash?1:process.env.WALLET_LOADER ? (provingAssets.size?43+Number(Boolean(report.supplementalFixture))*5:24)+Number(Boolean(process.env.WALLET_WEBPACK_OUTPUT)) : 2);

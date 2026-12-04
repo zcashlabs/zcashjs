@@ -18,7 +18,6 @@ test('asset generation replaces stale output and verifies notices, worker inputs
   await cp(new URL('../../scripts/bundled-assets.js', import.meta.url), join(root, 'scripts/bundled-assets.js'));
   await put('package.json', '{"type":"module"}');
   await put('src/runtime/bundled-assets.d.mts', '');
-  await put('dist/src/wallet/proving-assets.js', 'export const saplingAssets = [];');
   const worker = 'export const worker = true;';
   const inputs = JSON.stringify({ 'dist/src/runtime/wallet-worker.js': sha(worker) });
   const build = JSON.stringify({ workerInputsSha256: sha(inputs) });
@@ -35,10 +34,10 @@ test('asset generation replaces stale output and verifies notices, worker inputs
   await put('dist/src/runtime/wallet-worker.js', worker);
   await put('dist/src/runtime/assets/stale.txt', 'stale');
   const run = (...args) => spawnSync(process.execPath, ['scripts/bundled-assets.js', ...args], { cwd: root, encoding: 'utf8' });
-  let result = run('--generate', 'runtime', 'proving');
+  let result = run('--generate', 'runtime');
   assert.notEqual(result.status, 0); assert.match(result.stderr, /update root notice/);
   await put('licenses/NATIVE.txt', runtime['licenses/NATIVE.txt']);
-  result = run('--generate', 'runtime', 'proving');
+  result = run('--generate', 'runtime');
   assert.equal(result.status, 0, result.stderr);
   await assert.rejects(access(join(root, 'dist/src/runtime/assets/stale.txt')), { code: 'ENOENT' });
   await assert.rejects(access(join(root, 'src/runtime/assets')), { code: 'ENOENT' });

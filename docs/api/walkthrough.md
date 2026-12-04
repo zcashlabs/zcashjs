@@ -4,7 +4,7 @@ This example imports an existing mnemonic account, scans it, issues a receive ad
 
 Starting with a new wallet instead? Follow [create a new mnemonic account](accounts-signers.md#create-a-new-mnemonic-account) to generate and confirm a backup before receiving funds.
 
-Before running it, supply a matching network, a functioning light source and broadcaster, and a mnemonic account with sufficient eligible funds. The package supplies the baseline wallet runtime and local proving material by default. `sync()` discovers funds; it does not create them. The example assumes derivation index zero and uses a full scan for explicit recovery.
+Before running it, supply a matching network, a functioning light source and broadcaster, and a mnemonic account with sufficient eligible funds. The package supplies the baseline wallet runtime by default, and downloads the Sapling proving parameters on first use. `sync()` discovers funds; it does not create them. The example assumes derivation index zero and uses a full scan for explicit recovery.
 
 ```ts
 import { accountIndex, createWalletClient, formatZec, parseZec } from '@zcashlabs/zcash.js';

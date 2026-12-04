@@ -192,6 +192,11 @@ try {
   assert.ok(code.includes('The encoded data was not valid for encoding utf-8'), 'react-native setup was tree-shaken');
   assert.ok(!/\bWebAssembly\.(instantiate|compile|Module)\b|\bnew WebAssembly\./.test(code)
     || !/atob\('AGFzbQ/.test(code), 'react-native bundle embeds WebAssembly');
+  // The SDK package's WebAssembly (wallet engine, codec capsules) installs with it on React
+  // Native too, but the bundle never embeds or loads it, nor any parameter file (#275).
+  assert.ok(!/AGFzbQ|\0asm/.test(code), 'react-native bundle embeds WebAssembly bytes');
+  assert.ok(!/assets\/(wallet|proving)\/|-capsule\.mjs|\.wasm['"]\s*,\s*import\.meta/.test(code),
+    'react-native bundle references the package\'s WebAssembly or parameter files');
   // Top-level await is unsupported by Metro/Hermes.
   {
     const program = parseSync('index.js', code, { sourceType: 'module' }).program;

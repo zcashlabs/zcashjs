@@ -90,3 +90,8 @@ __pycache__/
 # scripts/build-react-native-package.js: only their package.json is committed.
 /packages/react-native-*/*
 !/packages/react-native-*/package.json
+
+# The Sapling parameters and their notices scripts/build-sapling-params-package.js copies
+# into packages/sapling-params at prepack: packed, never committed.
+/packages/sapling-params/*.params
+/packages/sapling-params/licenses/
