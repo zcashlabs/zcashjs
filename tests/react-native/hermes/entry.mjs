@@ -23,6 +23,14 @@ const directory = globalThis.__hostScratch;
   } finally {
     globalThis.__zakuraNative = transport;
   }
+  // A fake view whose offset or length is not a whole, finite, in-bounds number is
+  // refused before anything is read (#350): a NaN once passed every bounds check.
+  const view = (byteOffset, byteLength) => ({ buffer: new ArrayBuffer(8), byteOffset, byteLength });
+  results.fakeViews = [[NaN, 1], [0, NaN], [Infinity, 0], [0, Infinity], [0.5, 1], [-1, 1], [4, 5], [0, '8'], [2, 6]]
+    .map(([offset, length]) => {
+      try { return transport.call(0, 'identity', view(offset, length)) instanceof Uint8Array ? 'called' : 'other'; }
+      catch (error) { return error?.message ?? String(error); }
+    });
   results.viewing = await viewingChecks(sdk);
   results.birthday = await birthdayChecks(sdk);
   results.pczt = await pcztChecks(sdk);

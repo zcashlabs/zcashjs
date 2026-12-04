@@ -39,9 +39,18 @@ std::vector<uint8_t> bytesOf(jsi::Runtime &rt, const jsi::Value &value) {
   jsi::Value backing = view.getProperty(rt, "buffer");
   if (!backing.isObject() || !backing.asObject(rt).isArrayBuffer(rt)) throw jsi::JSError(rt, "INVALID_ARGUMENT");
   jsi::ArrayBuffer buffer = backing.asObject(rt).getArrayBuffer(rt);
-  const double offset = view.getProperty(rt, "byteOffset").asNumber();
-  const double length = view.getProperty(rt, "byteLength").asNumber();
-  if (offset < 0 || length < 0 || offset + length > static_cast<double>(buffer.size(rt))) {
+  const jsi::Value offsetValue = view.getProperty(rt, "byteOffset");
+  const jsi::Value lengthValue = view.getProperty(rt, "byteLength");
+  if (!offsetValue.isNumber() || !lengthValue.isNumber()) throw jsi::JSError(rt, "INVALID_ARGUMENT");
+  const double offset = offsetValue.asNumber();
+  const double length = lengthValue.asNumber();
+  // Whole, finite and in bounds: a NaN fails every comparison, and converting it (or
+  // an infinity) to size_t is undefined behaviour. A view object is app-supplied (any
+  // JS can call __zakuraNative), so nothing here is trusted (#350).
+  const double size = static_cast<double>(buffer.size(rt));
+  if (!std::isfinite(offset) || !std::isfinite(length) || std::floor(offset) != offset ||
+      std::floor(length) != length || !(offset >= 0) || !(length >= 0) || !(offset <= size) ||
+      !(length <= size - offset)) {
     throw jsi::JSError(rt, "INVALID_ARGUMENT");
   }
   const uint8_t *data = buffer.data(rt) + static_cast<size_t>(offset);
