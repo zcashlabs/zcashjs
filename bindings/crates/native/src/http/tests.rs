@@ -612,37 +612,117 @@ fn unusable_urls_and_untrusted_servers_fail_before_dispatch() {
     assert!(server.seen().is_empty());
 }
 
-/// The host's own GETs (#348): the status and body as received, a redirect returned
-/// unfollowed, no cookie stored or sent, the body limit kept, a refused URL reported.
+/// Starts the host's GET `id` for `url` and waits for its outcome.
+fn host_get(
+    id: &str,
+    url: String,
+    timeout: Duration,
+    client: &Arc<Client>,
+) -> Result<Vec<u8>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    start_get_with(id, url, timeout, Arc::clone(client), move |outcome| {
+        tx.send(outcome).unwrap()
+    });
+    rx.recv_timeout(Duration::from_secs(10)).unwrap()
+}
+
 #[test]
-fn the_hosts_gets_keep_the_drivers_properties() {
+fn host_gets_return_2xx_bodies_and_refuse_redirects_without_cookies() {
+    for mode in [Mode::Plain, Mode::Http2Tls] {
+        let server = server(mode);
+        let client = client();
+        let id = format!("gets-{mode:?}");
+        let url = |path: &str| format!("{}{path}", server.base);
+        // Twice under one id: it is free again once its GET has ended. The server set a
+        // cookie the first time; nothing sends it back.
+        for _ in 0..2 {
+            let body = host_get(&id, url("/bytes?n=5"), Duration::from_secs(10), &client);
+            assert_eq!(body.unwrap(), pattern(5, 7), "{mode:?}");
+        }
+        let error = host_get(&id, url("/redirect"), Duration::from_secs(10), &client).unwrap_err();
+        assert_eq!(
+            error,
+            format!("TRANSPORT_ERROR: {}: redirected.", url("/redirect"))
+        );
+        let error = host_get(&id, url("/missing"), Duration::from_secs(10), &client).unwrap_err();
+        assert_eq!(
+            error,
+            format!("TRANSPORT_ERROR: {}: HTTP 404", url("/missing"))
+        );
+        let seen = server.seen();
+        let paths: Vec<&str> = seen.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["/bytes", "/bytes", "/redirect", "/missing"],
+            "{mode:?}: a redirect was followed"
+        );
+        for request in &seen {
+            for name in ["cookie", "referer", "origin"] {
+                assert!(!request.headers.contains_key(name), "{mode:?}: {name} sent");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_host_get_stops_at_its_deadline_or_when_cancelled_by_its_id() {
     let server = server(Mode::Plain);
-    let got = |url: String, max: usize| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        super::get(url, Duration::from_secs(10), max, move |outcome| {
-            tx.send(outcome).unwrap()
-        });
-        rx.recv_timeout(Duration::from_secs(20)).unwrap()
-    };
-    let response = got(format!("{}/bytes?n={MIB}", server.base), 8 * MIB).unwrap();
-    assert_eq!((response.status, response.body), (200, pattern(MIB, 7)));
-    let response = got(format!("{}/redirect", server.base), MIB).unwrap();
-    assert_eq!(response.status, 302);
-    assert_eq!(
-        got(format!("{}/missing", server.base), MIB).unwrap().status,
-        404
-    );
-    let error = got(format!("{}/bytes?n={MIB}", server.base), MIB - 1).unwrap_err();
-    assert!(error.message.contains("exceeds"), "{error:?}");
-    let paths: Vec<String> = server.seen().iter().map(|s| s.path.clone()).collect();
-    assert_eq!(paths, ["/bytes", "/redirect", "/missing", "/bytes"]);
+    let client = client();
+    let never = format!("{}/never", server.base);
+    let started = Instant::now();
+    let error = host_get(
+        "deadline",
+        never.clone(),
+        Duration::from_millis(300),
+        &client,
+    )
+    .unwrap_err();
     assert!(
-        server
-            .seen()
-            .iter()
-            .all(|seen| !seen.headers.contains_key("cookie")),
-        "a cookie was sent"
+        error.starts_with(&format!("TRANSPORT_ERROR: {never}: ")),
+        "{error}"
     );
-    let error = got("ftp://example.invalid/".into(), MIB).unwrap_err();
-    assert_eq!(error.phase, RoutePhase::BeforeDispatch);
+    assert!(started.elapsed() < Duration::from_secs(3));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sender = tx.clone();
+    start_get_with(
+        "cancelled",
+        never.clone(),
+        Duration::from_secs(30),
+        Arc::clone(&client),
+        move |outcome| sender.send(outcome).unwrap(),
+    );
+    while server.seen().len() < 2 {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the GET never arrived"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // An id in use is refused.
+    let sender = tx.clone();
+    start_get_with(
+        "cancelled",
+        never.clone(),
+        Duration::from_secs(30),
+        Arc::clone(&client),
+        move |outcome| sender.send(outcome).unwrap(),
+    );
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Err("INVALID_ARGUMENT".into())
+    );
+    let cancelled = Instant::now();
+    assert!(cancel_get("cancelled"));
+    let error = rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        error.starts_with(&format!("TRANSPORT_ERROR: {never}: ")) && error.contains("cancelled"),
+        "{error}"
+    );
+    assert!(cancelled.elapsed() < Duration::from_secs(3));
+    // Ended: nothing is left to cancel.
+    assert!(!cancel_get("cancelled"));
 }

@@ -27,8 +27,10 @@ export interface VotingOptions {
   /** Scopes this wallet's voting state within the database. */
   walletId: string;
   /**
-   * Performs every request in place of the global `fetch`. On React Native the engine performs the round
-   * driver's requests itself unless this is given; given, they go through it, on the JavaScript thread.
+   * Performs every request in place of the global `fetch`. On React Native the engine performs every request
+   * itself (configs, rounds, the round list and the round driver's) unless this is given; given, they go through
+   * it, the driver's on the JavaScript thread. React Native's own `fetch` follows redirects and, on iOS, sends the
+   * app's cookies to the redirect target: pass one that follows no redirects and has no cookie store.
    */
   fetch?: typeof fetch;
   /**
@@ -79,6 +81,23 @@ export interface Round {
   status: RoundStatus;
 }
 export interface Choice { proposalId: number; option: number | null }
+/**
+ * The codes voting rejects with, the same on every platform (docs/api/voting.md#errors), for an
+ * exhaustive `switch` on `error.code`. `signer()` also rejects with the wallet's own codes (the
+ * SDK's `ErrorCode`), since it runs on the wallet's key authority.
+ */
+export type VotingErrorCode =
+  | 'INVALID_ARGUMENT' | 'TRANSPORT_ERROR' | 'CONFIG_INVALID' | 'PROTOCOL_MISMATCH' | 'NETWORK_MISMATCH'
+  | 'RUNTIME_UNAVAILABLE' | 'ASSET_UNAVAILABLE' | 'ABORTED' | 'CLOSED' | 'NOT_ELIGIBLE' | 'STORAGE_ERROR'
+  | 'STORAGE_BUSY' | 'RESOURCE_LIMIT' | 'WORKER_CRASHED' | 'RUNTIME_PANIC' | 'DOMAIN_INVALID' | 'VOTING_FAILED';
+/**
+ * A voting failure. `engineCode` is the engine's own code when it was reported under another
+ * (`VOTING_FAILED` for a code with no documented meaning, `CLOSED` for `STALE_HANDLE`).
+ */
+export interface VotingError extends Error {
+  readonly code: VotingErrorCode;
+  readonly engineCode?: string;
+}
 export interface Delegation { accountId: string; signerToken: number; treeState: Uint8Array; roundName?: string }
 /**
  * Why a round run stopped: what the app does next (zcash_voting's RoundQuiescenceKind).

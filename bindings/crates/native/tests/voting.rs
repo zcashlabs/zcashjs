@@ -785,3 +785,68 @@ fn round_building_calls_are_reachable() {
         "INVALID_ARGUMENT"
     );
 }
+
+/// Answers each connection on `listener` with the next of `replies`, and records each
+/// request's head.
+fn serve(
+    listener: std::net::TcpListener,
+    replies: Vec<&'static str>,
+) -> std::thread::JoinHandle<Vec<String>> {
+    use std::io::{Read, Write};
+    std::thread::spawn(move || {
+        let mut heads = Vec::new();
+        for reply in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                head.push(byte[0]);
+            }
+            heads.push(String::from_utf8(head).unwrap());
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+        heads
+    })
+}
+
+#[test]
+fn the_host_gets_configs_and_rounds_natively_refusing_redirects() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = serve(
+        listener,
+        vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nSet-Cookie: id=1\r\nConnection: close\r\n\r\nhello",
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ],
+    );
+    let get = |id: &str, path: &str| {
+        call(
+            0,
+            "voting_fetch",
+            &[s(id), s(&format!("{base}{path}")), Value::U32(10_000)],
+        )
+    };
+    assert_eq!(get("host-get", "/config").unwrap(), b(b"hello"));
+    assert_eq!(
+        get("host-get", "/round").unwrap_err(),
+        format!("TRANSPORT_ERROR: {base}/round: redirected.")
+    );
+    let heads = server.join().unwrap();
+    assert_eq!(heads.len(), 2, "the redirect was followed");
+    assert!(
+        heads
+            .iter()
+            .all(|head| !head.to_ascii_lowercase().contains("cookie"))
+    );
+    // Nothing in flight under an id: nothing to cancel.
+    assert_eq!(
+        call(0, "voting_fetch_cancel", &[s("host-get")]).unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        get("", "/config").unwrap_err(),
+        "INVALID_ARGUMENT",
+        "an empty id"
+    );
+}

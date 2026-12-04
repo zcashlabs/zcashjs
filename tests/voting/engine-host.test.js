@@ -14,19 +14,23 @@ const CONFIG = `https://config.invalid/static.json?checksum=sha256:${'0'.repeat(
 const roundId = 'aa'.repeat(32);
 const VOTING_RUNTIME = 7;
 const encoder = new TextEncoder();
+const frame = (status, text) => {
+  const encoded = encoder.encode(text), out = new Uint8Array(6 + encoded.length);
+  out[0] = status; out[1] = 2; new DataView(out.buffer).setUint32(2, encoded.length, true); out.set(encoded, 6);
+  return out;
+};
 const ok = value => {
   if (value === undefined) return Uint8Array.of(0, 0);
   const bytes = encoder.encode(JSON.stringify(value)), out = new Uint8Array(6 + bytes.length);
   out[1] = 2; new DataView(out.buffer).setUint32(2, bytes.length, true); out.set(bytes, 6);
   return out;
 };
-const bytesResult = bytes => {
-  const out = new Uint8Array(6 + bytes.length);
-  out[1] = 3; new DataView(out.buffer).setUint32(2, bytes.length, true); out.set(bytes, 6);
+const bytes = value => {
+  const out = new Uint8Array(6 + value.length);
+  out[1] = 3; new DataView(out.buffer).setUint32(2, value.length, true); out.set(value, 6);
   return out;
 };
-/** voting_get's result: the status (u16 LE), then the body. */
-const got = (status, body = Uint8Array.of(1)) => bytesResult(Uint8Array.from([status & 0xff, status >> 8, ...body]));
+const bytesResult = bytes;
 const configFetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
 
 /**
@@ -65,7 +69,9 @@ function nativeEngine({ advance, identity = { voting: true, votingHttp: true }, 
         waiters.add(waiter);
       });
     },
-    voting_get: () => got(200),
+    // The engine's own GET (#371): configs, rounds and the round list.
+    voting_fetch: () => bytes(Uint8Array.of(1)),
+    voting_fetch_cancel: () => Uint8Array.of(0, 4, 0),
     voting_close: () => ok(),
     ...driver,
     ...overrides,
@@ -191,39 +197,49 @@ test('a stopped native run cancels the driver and waits for it to end (#297, #34
   assert.ok(engine.calls.filter(c => c.name === 'voting_advance_result').length <= 4);
 });
 
-test('without options.fetch, a native engine performs the config, round and round-list GETs too (#348)', async () => {
-  const fetched = [];
-  const engine = nativeEngine({ advance: async () => ok({ quiescence: { kind: 'idle' } }),
-    overrides: { voting_open_rounds: () => ok([]) } });
-  await withGlobalFetch(async url => { fetched.push(url); return configFetch(); }, async () => {
-    const voting = await open(engine);
-    await voting.advance(roundId);
-    await voting.openRounds();
+test('a native engine also performs the config, round and round-list fetches; a signal cancels them (#371)', async () => {
+  let pending;
+  const engine = nativeEngine({
+    advance: () => new Promise(resolve => setTimeout(() => resolve(ok({ quiescence: { kind: 'idle' } })), 10)),
+    overrides: {
+      voting_open_rounds: () => ok([]),
+      voting_fetch: args => {
+        const [, url] = decodeArgs(args);
+        // The round list never answers until it is cancelled.
+        if (url.endsWith('/rounds')) return new Promise(resolve => { pending = () => resolve(frame(1, `TRANSPORT_ERROR: ${url}: the run was cancelled`)); });
+        return bytes(Uint8Array.of(1));
+      },
+      voting_fetch_cancel: () => { pending?.(); return Uint8Array.of(0, 4, 1); },
+    },
   });
-  assert.deepEqual(fetched, [], 'nothing went through fetch');
-  const gets = engine.calls.filter(c => c.name === 'voting_get');
-  assert.deepEqual(gets.map(c => c.args[0]), ['https://config.invalid/static.json', 'https://config.invalid/dynamic.json',
-    `https://vote.invalid/shielded-vote/v1/round/${roundId}`, 'https://vote.invalid/shielded-vote/v1/rounds/overview',
-    'https://vote.invalid/shielded-vote/v1/rounds']);
-  assert.ok(gets.every(c => c.runtime === 0 && c.args[1] === 30_000 && c.args[2] === 64 * 1024 * 1024));
-  // A redirect is never followed, an HTTP error or a failed request is a TRANSPORT_ERROR naming the URL.
-  for (const [answer, message] of [[() => got(302), /static\.json: redirected/], [() => got(404), /static\.json: HTTP 404/],
-    [() => bytesResult(Uint8Array.of(200)), /static\.json: Malformed engine result/]]) {
-    const failing = nativeEngine({ overrides: { voting_get: answer } });
-    await assert.rejects(open(failing), { code: 'TRANSPORT_ERROR', message });
-  }
-  const refused = nativeEngine({ overrides: { voting_get: () => {
-    const text = encoder.encode('TRANSPORT_ERROR: connection refused'), out = new Uint8Array(6 + text.length);
-    out[0] = 1; out[1] = 2; new DataView(out.buffer).setUint32(2, text.length, true); out.set(text, 6);
-    return out;
-  } } });
-  await assert.rejects(open(refused), { code: 'TRANSPORT_ERROR', message: /static\.json: connection refused/ });
-  // With the app's own fetch, every request goes through it.
-  const own = nativeEngine();
-  const viaFetch = [];
-  await open(own, { fetch: async url => { viaFetch.push(url); return configFetch(); } });
-  assert.ok(!own.calls.some(c => c.name === 'voting_get'));
-  assert.equal(viaFetch.length, 2);
+  await withGlobalFetch(() => assert.fail('React Native\'s fetch was used'), async () => {
+    const voting = await open(engine);
+    await voting.round(roundId);
+    await voting.advance(roundId);
+    const controller = new AbortController();
+    const listing = voting.openRounds({ signal: controller.signal });
+    setTimeout(() => controller.abort(), 20);
+    await assert.rejects(listing, { code: 'ABORTED' });
+  });
+  const fetches = engine.calls.filter(c => c.name === 'voting_fetch');
+  assert.deepEqual(fetches.map(c => c.args[1]), ['https://config.invalid/static.json', 'https://config.invalid/dynamic.json',
+    `https://vote.invalid/shielded-vote/v1/round/${roundId}`, 'https://vote.invalid/shielded-vote/v1/rounds']);
+  assert.ok(fetches.every(c => c.runtime === 0 && c.args[2] === 30_000));
+  assert.equal(new Set(fetches.map(c => c.args[0])).size, fetches.length, 'each GET has an id of its own');
+  const cancels = engine.calls.filter(c => c.name === 'voting_fetch_cancel');
+  assert.deepEqual(cancels.map(c => c.args[0]), [fetches.at(-1).args[0]]);
+});
+
+test('a native engine\'s GET failure reaches the app as TRANSPORT_ERROR; with options.fetch it is never used (#371)', async () => {
+  const engine = nativeEngine({ advance: () => ok({ quiescence: { kind: 'idle' } }), overrides: {
+    voting_fetch: args => frame(1, `TRANSPORT_ERROR: ${decodeArgs(args)[1]}: redirected.`) } });
+  await assert.rejects(open(engine), { code: 'TRANSPORT_ERROR', message: 'https://config.invalid/static.json: redirected.' });
+  const fetched = [];
+  const other = nativeEngine({ advance: () => ok({ quiescence: { kind: 'idle' } }) });
+  const voting = await open(other, { fetch: async url => { fetched.push(url); return configFetch(); } });
+  await voting.round(roundId);
+  assert.ok(!other.calls.some(c => c.name === 'voting_fetch'));
+  assert.equal(fetched.length, 3);
 });
 
 test('generateHotkey() returns bytes and clears every copy but the caller\'s (#348)', async () => {
