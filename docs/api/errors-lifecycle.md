@@ -46,6 +46,51 @@ text in `cause`. See [Coin-holder voting](voting.md#errors) for its codes.
 | `OBSERVATION_UNAVAILABLE` | Follow the recovery action; finite calls may exhaust coherent-read retries. Wallet payment events/wait keep polling through narrowly classified tip lag until cancellation or timeout |
 | `ABORTED`, `TIMEOUT` | Inspect progress and retained payment state before retrying |
 | `RECOVERY_REQUIRED` | Inspect recorded state and the indicated recovery action |
+| `INVALID_MNEMONIC` | Check the mnemonic's words, word count and checksum |
+| `ENTROPY_UNAVAILABLE` | The runtime has no secure randomness: fix the runtime before creating an account or transaction |
+| `PROTOCOL_MISMATCH` | A response or stored operation does not match the expected protocol; check the endpoint, and `detail` for the cause (such as `NATIVE_GRPC_ENDPOINT`) |
+| `UNSUPPORTED_POOL` | Use a pool the authority, signer or network supports |
+| `UNSUPPORTED_VERSION` | Use a data version or format this SDK supports |
+| `TARGET_PINNING_UNSUPPORTED` | The source cannot pin a sync target: use a light client that serves tree states, or sync without a pinned target |
+| `ACCOUNT_NOT_FOUND` | Use an account that exists in this wallet (`accounts.list()`) |
+| `ACCOUNT_KEY_MISMATCH` | Use the signer or mnemonic that belongs to this account |
+| `ACCOUNT_COLLISION` | The account already exists: use the existing account |
+| `FULL_VIEWING_KEY_REQUIRED` | Use a full viewing key or a spending account for this operation |
+| `INCOMING_ONLY_WALLET_UNSUPPORTED` | Import a full viewing key; incoming-only keys cannot create a wallet account |
+| `RECEIVER_UNAVAILABLE` | The authority lacks the requested receiver: request other receivers or another index |
+| `INVALID_DIVERSIFIER` | No Sapling address exists at this index: search with `addresses.find` |
+| `DIVERSIFIER_EXHAUSTED` | The diversifier index range is used up: start from a lower index |
+| `ADDRESS_SEARCH_LIMIT` | No address within `maxAttempts`: widen the search range |
+| `ADDRESS_ALREADY_EXPOSED` | Choose an unused address index |
+| `DISCOVERY_RANGE_UNSAFE` | Request a smaller range, within the supported discovery gap |
+| `SIGNER_CAPABILITY_MISMATCH` | Use a signer that can authorize this account, pool and operation |
+| `SIGNER_REJECTED` | The signer refused or failed: reattach it, then retry the authorization of the same operation |
+| `INVALID_AUTHORIZATION`, `REVIEW_MISMATCH` | Reserved: not currently emitted |
+| `INSUFFICIENT_FUNDS` | Reduce the amount, or wait for more funds to confirm and sync |
+| `NOTHING_TO_SHIELD` | No eligible transparent funds: wait for confirmations, or lower the shielding threshold |
+| `FEE_LIMIT_EXCEEDED` | Review the fee, then raise the configured maximum or reduce the payment |
+| `INPUT_LOCKED` | Another operation reserves an input: resolve that operation first |
+| `IDEMPOTENCY_CONFLICT` | The idempotency key belongs to another intent: use a new key, or the original intent |
+| `PCZT_MULTI_STEP_UNSUPPORTED` | Split the payment, or use the wallet's own send flow, which supports multi-step proposals |
+| `INVALID_PCZT` | Discard the PCZT; create it again from the wallet |
+| `PCZT_ASSOCIATION_MISMATCH` | Combine only PCZTs of the same transaction and wallet operation |
+| `ROLE_PRECONDITION` | Complete the earlier PCZT or payment steps first |
+| `PROOF_FAILED` | Check the transaction and proving parameters; recover the retained operation |
+| `NOT_FINALIZED` | Finalize the transaction before submitting it |
+| `OPERATION_NOT_FOUND` | Use an operation ID from this wallet (`operations.list()`) |
+| `PAYMENT_BLOCKED` | A dependency is not ready: inspect the retained operation and resume it later |
+| `TRANSACTION_EXPIRED` | Reconcile the retained operation before creating a replacement payment |
+| `SUBMISSION_REJECTED` | Inspect the retained operation before any further action; do not blindly resend |
+| `SUBMISSION_UNKNOWN` | Reconcile the same transaction before retrying; it may already be on chain |
+| `STORAGE_ERROR` | Storage failed or is damaged: check its availability; restore or rebuild the wallet if it stays damaged (`detail` names some causes) |
+| `STORAGE_QUOTA` | Free storage space, then reopen |
+| `STORAGE_KEY_MISMATCH` | Open the wallet with the key (or the no-key setting) it was created with |
+| `MIGRATION_REQUIRED` | The wallet was written by a newer schema: use a matching SDK version |
+| `RUNTIME_UNAVAILABLE` | The wallet, codec or native runtime is missing or failed: check its configuration (on React Native, the native package) and follow `recovery` |
+| `WORKER_CRASHED` | The runtime stopped: reopen the wallet; recover any retained operation |
+| `STALE_HANDLE` | Reopen the handle's owner, or obtain a fresh handle |
+| `WRONG_INSTANCE` | Use the proposal or handle with the wallet instance that created it |
+| `CLOSED` | The wallet or handle is closed: open it again |
 
 Setup failures identify endpoint requirements, transport policy fields, supported
 network presets, and canonical custom-network parameter requirements. Messages
