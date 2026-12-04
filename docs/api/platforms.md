@@ -220,6 +220,10 @@ limits the Android build to the 64-bit ABIs. Bare React Native apps set
 `reactNativeArchitectures=arm64-v8a,x86_64` in `android/gradle.properties`. 32-bit Android
 devices are not supported.
 
+The plugin of an `-android` or `-ios` package checks only that platform: the `-android`
+build never looks at the iOS deployment target, and the `-ios` build leaves the app's
+Android settings, `reactNativeArchitectures` among them, as they are.
+
 Tested versions: CI packs the SDK and the native package, installs them into the
 repository's Expo example, and runs its offline device checks (viewing keys, memory and
 encrypted wallets, reopening) on an Android 14 (API 34) `x86_64` emulator and an iOS
@@ -241,7 +245,8 @@ chooses. It declares the two categories of required-reason APIs the library's bu
 SQLite calls on the wallet database: file timestamps (`stat`, `fstat`, `lstat`; reason
 `C617.1`, files inside the app's containers) and disk space (`statfs`, `fstatfs`, which
 SQLite calls to read the file system type and read-only flag of the volume it writes
-to; reason `E174.1`). An app that keeps the wallet outside its containers, for example
+to; reason `E174.1`). The packaging check derives these categories from the library's
+undefined symbols, so the manifest follows the library. An app that keeps the wallet outside its containers, for example
 in a folder the user picked, adds reason `3B52.1` for file timestamps to its own
 manifest.
 
@@ -760,17 +765,22 @@ module.exports = {
 };
 ```
 
-Jest has no native module, so the native package throws when it loads (the SDK loads it
-on import). Mock the package the app installed:
+Jest has no native module. Mock the package the app installed (the SDK loads it on
+import):
 
 ```js
 jest.mock('@zcashlabs/zcash.js-native', () => ({ noBackupDirectory: () => '/tmp/zcash.js' }));
 ```
 
-Without the mock, importing the SDK throws the native package's `ZakuraNativeError`
-("the native module is not in the app"). With it, the SDK imports, but code that needs
-the native core (wallets, scanning, proving) cannot run under Jest. Mock the SDK calls
-your components make, or test that logic on Node, where the SDK runs on WebAssembly.
+Without the mock, what happens depends on the platform the Jest preset emulates
+(`jest-expo` and `jest-expo/ios` emulate iOS, `jest-expo/android` Android). A package
+that ships that platform throws its `ZakuraNativeError` ("the native module is not in
+the app") when the SDK is imported. A package built for the other platform only (an
+`-android` build under iOS, or an `-ios` build under Android) does nothing on load, so
+the import succeeds, and the SDK throws `RUNTIME_UNAVAILABLE` when code first needs the
+native core. With the mock, the SDK imports on either platform, but code that needs the
+native core (wallets, scanning, proving) cannot run under Jest. Mock the SDK calls your
+components make, or test that logic on Node, where the SDK runs on WebAssembly.
 
 ### Native crash symbolication
 

@@ -145,7 +145,13 @@ pub fn build(
     // silently skips the profile's LTO for a library with `rlib` among its crate types, which
     // also leaves LLVM bitcode in every object of the static library (#290). The host
     // build, for tests only, keeps `cargo build` of the library and the bridge binary.
-    let cargo = |run: &Runner, target: Option<&str>, crate_type: Option<&str>| -> Result<()> {
+    // `link_args` go to the linker of this crate's library only (`cargo rustc -- -C
+    // link-arg`), not to the other cdylibs of the graph.
+    let cargo = |run: &Runner,
+                 target: Option<&str>,
+                 crate_type: Option<&str>,
+                 link_args: &[String]|
+     -> Result<()> {
         let mut args = vec![
             if crate_type.is_some() {
                 "rustc"
@@ -166,6 +172,16 @@ pub fn build(
         if let Some(target) = target {
             args.extend(["--target", target]);
         }
+        let link_args: Vec<String> = link_args
+            .iter()
+            .map(|arg| format!("link-arg={arg}"))
+            .collect();
+        if !link_args.is_empty() {
+            args.push("--");
+            for arg in &link_args {
+                args.extend(["-C", arg]);
+            }
+        }
         run.run(root, "cargo", &args)
     };
     let built = |target: Option<&str>, file: &str| {
@@ -178,7 +194,7 @@ pub fn build(
     for target in targets {
         match target.as_str() {
             "host" => {
-                cargo(&run, None, None)?;
+                cargo(&run, None, None, &[])?;
                 let dir = output.join("host");
                 fs::create_dir_all(&dir)?;
                 let library = format!(
@@ -193,6 +209,7 @@ pub fn build(
             }
             "android" => {
                 let bin = ndk.as_deref().expect("checked by prerequisites()");
+                let exports = android_version_script(&cache)?;
                 for (triple, abi, clang) in ANDROID {
                     run.run(
                         root,
@@ -220,7 +237,25 @@ pub fn build(
                         &format!("CARGO_TARGET_{}_RUSTFLAGS", env_triple.to_uppercase()),
                         "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--build-id=sha1",
                     );
-                    cargo(&android, Some(triple), Some("cdylib"))?;
+                    // The version script keeps the dynamic symbol table to the C ABI (#345).
+                    // Only for this library: the other cdylibs of the graph (such as
+                    // zakura-lightwire's) do not define the names it hides, and rustc links
+                    // with --no-undefined-version.
+                    let version_script = format!("-Wl,--version-script={}", text(&exports));
+                    cargo(&android, Some(triple), Some("cdylib"), &[version_script])?;
+                    let linked = built(Some(triple), "libzcashjs_bindings_native.so");
+                    let dynamic = run.capture(
+                        root,
+                        text(&bin.join("llvm-nm")),
+                        &[
+                            "-D",
+                            "--defined-only",
+                            "--format=just-symbols",
+                            text(&linked),
+                        ],
+                    )?;
+                    check_android_exports(&dynamic)
+                        .map_err(|error| format!("{triple}: {error}"))?;
                     // The library as built, with its symbol table and line tables, goes to
                     // symbols/; jniLibs gets a copy without the debug sections (#291).
                     let name = "libzcashjs_bindings_native.so";
@@ -265,7 +300,7 @@ pub fn build(
                         "rustup",
                         &["target", "add", triple, "--toolchain", channel],
                     )?;
-                    cargo(&run, Some(triple), Some("staticlib"))?;
+                    cargo(&run, Some(triple), Some("staticlib"), &[])?;
                 }
                 // Each target's library as one object that exports only the C ABI (#282).
                 let staging = output.join("ios-staging");
@@ -439,6 +474,79 @@ pub fn build(
     fs::rename(temp.path(), &final_output)?; // On failure, dropping `temp` removes it.
     let _ = temp.keep();
     println!("Native mobile build complete: {}", final_output.display());
+    Ok(())
+}
+
+/// What the Android libraries export: the C ABI in include/zakura_native.h, as an ELF
+/// symbol pattern. The app's JSI module (packages/react-native/cpp) calls only these, and
+/// the library has no JNI entry points.
+pub const ANDROID_EXPORTS: &str = "zb_*";
+
+/// The `#[no_mangle]` functions of the library's dependencies. rustc's own version script
+/// for a cdylib exports every one of them by name, next to the crate's C ABI: the
+/// secp256k1-sys context and callback functions (#345). A `local: *` wildcard in a second
+/// version script cannot hide a name the first lists exactly; lld gives exact names
+/// precedence and applies exact `local:` names after exact `global:` ones (warning
+/// "attempt to reassign symbol ... to VER_NDX_GLOBAL"), so each is listed here.
+/// `check_android_exports` fails the build when a dependency adds one: list it here. A
+/// name no longer defined fails the link (rustc passes --no-undefined-version): remove it.
+pub const ANDROID_HIDDEN: &[&str] = &[
+    "rustsecp256k1_v0_14_context_create",
+    "rustsecp256k1_v0_14_context_destroy",
+    "rustsecp256k1_v0_14_default_error_callback_fn",
+    "rustsecp256k1_v0_14_default_illegal_callback_fn",
+];
+
+/// The linker version script of the Android libraries: the C ABI global, everything else
+/// local (see `ANDROID_HIDDEN`).
+pub fn android_version_script_text() -> String {
+    let mut script = format!("{{\n  global:\n    {ANDROID_EXPORTS};\n  local:\n");
+    for name in ANDROID_HIDDEN {
+        script.push_str(&format!("    {name};\n"));
+    }
+    script.push_str("    *;\n};\n");
+    script
+}
+
+/// Writes the version script into the build cache, named by its digest: Cargo does not
+/// track the contents of a file named in RUSTFLAGS, so a changed script gets a new path
+/// (and a relink), and an unchanged one keeps the path (and the cached build).
+fn android_version_script(cache: &Path) -> Result<PathBuf> {
+    let script = android_version_script_text();
+    let path = cache.join(format!(
+        "android-exports-{}.map",
+        &digest(script.as_bytes())[..16]
+    ));
+    fs::create_dir_all(cache)?;
+    fs::write(&path, script)?;
+    Ok(path)
+}
+
+/// Checks `llvm-nm -D --defined-only --format=just-symbols` output: the library's dynamic
+/// symbol table defines the C ABI and nothing else.
+pub fn check_android_exports(nm: &str) -> std::result::Result<(), String> {
+    let prefix = ANDROID_EXPORTS.trim_end_matches('*');
+    let symbols: Vec<&str> = nm
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let unexpected: Vec<&str> = symbols
+        .iter()
+        .copied()
+        .filter(|symbol| !symbol.starts_with(prefix))
+        .collect();
+    if !unexpected.is_empty() {
+        return Err(format!(
+            "exports {} symbols outside the C ABI ({ANDROID_EXPORTS}), such as {}; \
+             add them to ANDROID_HIDDEN in xtask/src/mobile.rs",
+            unexpected.len(),
+            unexpected[..unexpected.len().min(5)].join(", ")
+        ));
+    }
+    if !symbols.contains(&"zb_abi_version") {
+        return Err("does not export the C ABI (zb_abi_version)".into());
+    }
     Ok(())
 }
 
@@ -775,6 +883,34 @@ mod tests {
         assert_eq!(elf_build_id(b"!<arch>\n"), None);
         let truncated = elf(7, &notes);
         assert_eq!(elf_build_id(&truncated[..100]), None);
+    }
+
+    #[test]
+    fn android_libraries_export_only_the_c_abi() {
+        assert_eq!(
+            check_android_exports("zb_abi_version\nzb_call\nzb_buffer_free\n"),
+            Ok(())
+        );
+        let error =
+            check_android_exports("rustsecp256k1_v0_14_context_create\nzb_abi_version\nzb_call\n")
+                .unwrap_err();
+        assert!(error.contains("exports 1 symbols"), "{error}");
+        assert!(
+            error.contains("rustsecp256k1_v0_14_context_create"),
+            "{error}"
+        );
+        assert!(check_android_exports("")
+            .unwrap_err()
+            .contains("zb_abi_version"));
+        let script = android_version_script_text();
+        assert!(
+            script.starts_with("{\n  global:\n    zb_*;\n  local:\n"),
+            "{script}"
+        );
+        for name in ANDROID_HIDDEN {
+            assert!(script.contains(&format!("\n    {name};\n")), "{script}");
+        }
+        assert!(script.ends_with("    *;\n};\n"), "{script}");
     }
 
     #[test]

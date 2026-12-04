@@ -78,7 +78,7 @@ Add the config plugin of the native package you installed to your app config, th
 The plugin checks that the New Architecture is on for each platform the app builds, that the iOS deployment
 target is 15.1 or newer and the Android `minSdkVersion` 24 or newer (when `expo-build-properties` sets them),
 and that no other native package covers the same platform. It limits the Android build to the 64-bit ABIs this
-package ships. Bare React Native apps set
+package ships. The plugin of an `-android` or `-ios` build checks and changes only that platform. Bare React Native apps set
 `reactNativeArchitectures=arm64-v8a,x86_64` in `android/gradle.properties` instead.
 
 ## Use
