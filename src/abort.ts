@@ -1,4 +1,5 @@
 import { invalidArgument } from './errors.js';
+import { nodeBuiltins, reactNative } from './runtime/platform.js';
 
 const NativeController = AbortController;
 const nativeSignal = Object.getOwnPropertyDescriptor(AbortController.prototype, 'signal')!.get!;
@@ -25,11 +26,10 @@ export const currentRemoveListener: EventTarget['removeEventListener'] = functio
   return Reflect.apply(inherited<EventTarget['removeEventListener']>('removeEventListener'), this, args);
 };
 const signalReason = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason')?.get;
-const nodeHost = (globalThis as {
-  process?: { versions?: { node?: string }; getBuiltinModule(name: string): unknown };
-}).process;
-const getBuiltin = nodeHost?.getBuiltinModule?.bind(nodeHost);
-const nodeRuntime = typeof nodeHost?.versions?.node === 'string';
+// Node's builtins, never a React Native `process` shim's (#342).
+const nodeRuntime = nodeBuiltins;
+const nodeHost = (globalThis as { process?: { getBuiltinModule(name: string): unknown } }).process;
+const getBuiltin = nodeRuntime ? nodeHost!.getBuiltinModule.bind(nodeHost) : undefined;
 const describeFunction = Function.prototype.toString;
 /**
  * Whether an `AbortSignal.any` is known to hold its dependent signals weakly, as the DOM
@@ -41,7 +41,7 @@ const describeFunction = Function.prototype.toString;
  */
 function weakAny(any: unknown): any is typeof AbortSignal.any {
   if (typeof any !== 'function') return false;
-  if ((globalThis as { navigator?: { product?: unknown } }).navigator?.product === 'ReactNative') return false;
+  if (reactNative) return false;
   if (nodeRuntime) return true;
   try {
     return /\{\s*\[native code\]\s*\}\s*$/.test(Reflect.apply(describeFunction, any, []) as string);
