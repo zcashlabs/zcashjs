@@ -11,7 +11,11 @@
 //! Runtime 0 runs stateless functions on the calling thread, except network calls
 //! (the gRPC thread) and file and proving-parameter calls ([`OFF_THREAD`], one shared
 //! worker thread), so the caller (the JavaScript thread on React Native) never waits
-//! on the network or on disk (#281).
+//! on the network or on disk (#281). The rest stay on the calling thread (#350): the
+//! binding API they serve is synchronous, as it is in the WebAssembly build, so the
+//! caller would wait for them on any thread. Most are short; PCZT parsing, combining
+//! and redacting, `viewing_open` and `lightwire_decode` grow with their (bounded)
+//! inputs, and `grpc_open` only validates and queues its call for the gRPC thread.
 use crate::wire::{self, Args, Value};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -89,8 +93,9 @@ fn panic_message(_payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// Stateless calls that read or write files: `proving_load` reads and hashes about
-/// 50 MB, `file_sha256` a whole parameter file. `start` runs them in order on one
-/// worker thread, shared by every caller, instead of on the calling thread.
+/// 50 MB, `file_sha256` a whole parameter file, and `proving_unload` frees what the
+/// loads hold. `start` runs them in order on one worker thread, shared by every caller,
+/// instead of on the calling thread.
 const OFF_THREAD: &[&str] = &[
     "proving_load",
     "file_sha256",
@@ -98,6 +103,8 @@ const OFF_THREAD: &[&str] = &[
     "file_size",
     "file_remove",
     "file_commit",
+    // Frees about 51 MB of parameters, in order with the loads queued before it (#350).
+    "proving_unload",
 ];
 struct FileJob {
     name: String,

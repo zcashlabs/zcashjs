@@ -152,7 +152,8 @@ export function createStatelessBindings(transport) {
     // File and proving-parameter calls read or write disk (proving_load hashes ~50 MB):
     // the native library runs them on its file thread and they answer with a Promise.
     proving_load: (path, sha256, length) => later('proving_load', path, sha256, length),
-    proving_unload: () => call('proving_unload'),
+    // Frees ~51 MB on the file thread, after the loads queued before it (#350).
+    proving_unload: () => later('proving_unload'),
     file_sha256: path => later('file_sha256', path),
     file_append: (path, bytes) => later('file_append', path, bytes),
     file_size: path => later('file_size', path),

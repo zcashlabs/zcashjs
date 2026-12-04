@@ -257,8 +257,15 @@ errors and storage behavior match the other platforms, and a native/WebAssembly 
 suite checks this. Wallet calls (storage, scanning, proving, signers) run on the
 wallet's native thread, and proving-parameter file reads and checks on a native file
 thread, so none of them blocks the JavaScript thread; a call made while a scan or proof
-runs waits for it asynchronously. Short stateless calls (codecs, address and key
-parsing, hashing small inputs) run on the JavaScript thread.
+runs waits for it asynchronously. Network calls finish on a native network thread, and
+releasing the proving parameters runs on the file thread. The other stateless calls run
+on the JavaScript thread, because the binding API they share with the WebAssembly build
+is synchronous: on another thread the JavaScript thread would still wait for them. Most
+are short (address and key parsing, hashing small inputs, starting a network call).
+Some grow with their input: decoding a light-server message (up to its message limit,
+4 MiB at most), opening a viewing key, and parsing, combining or redacting a PCZT (up to
+the size the app allows). A large PCZT can take noticeable time on a low-end Android
+device, so avoid handling one during an animation.
 
 Storage is a directory in app storage, given as an absolute path:
 `{ kind: 'native-filesystem', path, encryptionKey? }`. Paths for storage and proving
