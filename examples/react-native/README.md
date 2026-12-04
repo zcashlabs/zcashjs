@@ -82,8 +82,9 @@ npm run android        # or: npm run ios
 are), plus `@zcashlabs/zcash.js-voting` and `expo-secure-store`, without changing
 `package.json`. Run `npm run setup` to go back to the wallet build. The config and
 lightwalletd endpoint are in `app.json` (`expo.extra.voting`). The screen needs the
-network; the voting hotkey is kept with `expo-secure-store` before the first delegation, so
-a vote resumes after a restart. The mnemonic you type is used for the eligibility check and
+network; the voting hotkey is derived from the account and round (`deriveHotkey`) and a
+copy is cached with `expo-secure-store`, so a vote resumes after a restart, and after an
+uninstall from the same mnemonic. The mnemonic you type is used for the eligibility check and
 the signer only, and is not stored.
 
 CI builds and packs the voting libraries for both platforms but runs only the wallet build
