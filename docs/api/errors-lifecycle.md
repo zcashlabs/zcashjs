@@ -57,6 +57,9 @@ A gRPC-Web request that a native gRPC server answers (a standard lightwalletd su
 Point that transport at a gRPC-Web endpoint or proxy instead; on React Native, omit
 `transportOptions.fetch` to use native gRPC. A native gRPC request that a gRPC-Web-only
 server answers fails with `detail: 'GRPC_WEB_ENDPOINT'`.
+On React Native, opening a wallet with JavaScript built for another revision of the native
+library (an over-the-air update that changed the SDK) fails with `PROTOCOL_MISMATCH` and
+`detail: 'NATIVE_REVISION_MISMATCH'`; see [upgrading](upgrading.md#over-the-air-updates).
 
 `STORAGE_BUSY` is `retryable` with recovery `none`: another connection holds a lock for a
 moment, so retry the call; there is nothing to reopen. Building a transaction reports
@@ -82,8 +85,9 @@ yet so the SDK creates it with mode `0700`, or restrict the directory to its own
 (see [Platforms](platforms.md#storage-directories-file-protection-and-background-work)).
 Opening a damaged wallet file (truncated, overwritten, or not a database) fails
 closed with `STORAGE_ERROR`: the file is left unchanged, and the fix is to restore it
-from a backup or rebuild the wallet from its seed. `MIGRATION_REQUIRED` means only that
-an intact wallet was written by a newer schema.
+from a backup or rebuild the wallet from its seed. `MIGRATION_REQUIRED` means that an
+intact wallet was written by a newer schema, or that a forward migration failed; see
+[upgrading](upgrading.md#wallet-database-across-sdk-versions).
 `accounts.remove` reports `ACCOUNT_BUSY` while a payment for the account is neither
 complete (every step mined) nor abandoned.
 `INVALID_AUTHORIZATION` and `REVIEW_MISMATCH` remain reserved for

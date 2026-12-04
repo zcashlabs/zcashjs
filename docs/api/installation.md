@@ -78,6 +78,9 @@ and proving parameters live in an app directory. The native library connects to
 standard lightwalletd endpoints such as `https://testnet.zec.rocks:443` directly. See
 [platforms](platforms.md#react-native).
 
+Change the SDK only in a native build: an over-the-air update that changes it breaks
+wallet opening on installed apps. See [upgrading](upgrading.md).
+
 ## Next steps
 
 - [Open a wallet](wallet-runtime.md) to create accounts and scan for funds.

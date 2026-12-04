@@ -45,6 +45,23 @@ test('storage, signer and proving-file calls never block the JavaScript thread (
   assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), { owner: true, files: true });
 });
 
+test('JavaScript from another native revision, and a newer wallet schema, are refused (#336)', { timeout: 1800000 }, () => {
+  assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
+  const mobile = buildMobileHost();
+  const output = execFileSync(process.execPath, ['--no-warnings', '--import', './register.mjs', 'upgrade-scenario.mjs'], {
+    cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 120000,
+    env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zcashjs-native-bridge'),
+      ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs') },
+  });
+  const newer = { code: 'MIGRATION_REQUIRED', unchanged: true };
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), {
+    otherRevision: { code: 'PROTOCOL_MISMATCH', detail: 'NATIVE_REVISION_MISMATCH' },
+    fresh: 'opened',
+    newer: { migration: newer, table: newer },
+    reopened: 'opened',
+  });
+});
+
 test('without the native package the React Native build reports RUNTIME_UNAVAILABLE (#302)', () => {
   assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
   const output = execFileSync(process.execPath, ['--import', './web-globals.mjs', 'missing-native-scenario.mjs'], {
