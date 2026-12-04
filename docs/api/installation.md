@@ -36,13 +36,21 @@ In `index.ts`:
 ```ts
 import { createLightClient } from '@zcashlabs/zcash.js';
 
-const light = await createLightClient('https://testnet.zec.rocks:443', {
-  network: 'testnet',
-});
+async function main() {
+  const light = await createLightClient('https://testnet.zec.rocks:443', {
+    network: 'testnet',
+  });
 
-const tip = await light.getTip();
-console.log(tip.height, tip.hash);
+  const tip = await light.getTip();
+  console.log(tip.height, tip.hash);
+}
+
+main().catch(console.error);
 ```
+
+The example awaits inside a function rather than at the top level of the module:
+React Native's Metro and Hermes do not support top-level `await`, so the same code
+works on every platform.
 
 Run this through your TypeScript project's usual build/run command. The endpoint
 above serves native gRPC for Node; browser requirements are below.
