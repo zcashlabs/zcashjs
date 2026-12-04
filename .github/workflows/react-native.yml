@@ -556,6 +556,8 @@ jobs:
           cd "$APP"
           npm install --no-audit --no-fund
           npm ls @zcashlabs/zcash.js @zcashlabs/zcash.js-native
+          # The Metro setting the docs give is an option of the Metro the app installed (#433).
+          node "$GITHUB_WORKSPACE/scripts/example-from-packs.js" --check-metro "$APP"
       - if: matrix.target == 'android'
         name: Release build (Gradle)
         working-directory: ${{ env.APP }}/android
