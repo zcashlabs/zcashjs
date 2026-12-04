@@ -38,8 +38,8 @@ text in `cause`. See [Coin-holder voting](voting.md#errors) for its codes.
 | `STALE_PROPOSAL` | Obtain a fresh proposal for review after resolving the retained intent |
 | `SIGNER_REQUIRED` | Attach or supply an appropriate signer |
 | `PROVING_MATERIAL_REQUIRED` | Configure matching local proof assets |
-| `ASSET_UNAVAILABLE` | A proving parameter file could not be read or downloaded: on React Native, run `downloadProvingParameters` for the `nativeProving` directory; otherwise check the network and retry |
-| `ASSET_INTEGRITY` | A proving parameter file has the wrong size or digest and was not used: download it again |
+| `ASSET_UNAVAILABLE` | A proving parameter file could not be read, downloaded or written: retry when `retryable` (no network, a server error); otherwise fix `baseUrl` or the directory (see `detail`). On React Native, run `downloadProvingParameters` for the `nativeProving` directory |
+| `ASSET_INTEGRITY` | A proving parameter file has the wrong size or digest and was not used: download it again. If a fresh download from the same host or package fails this way, use another one; retrying it does not help |
 | `STORAGE_BUSY` | Another connection or owner holds a lock for a moment: retry (`retryable`). If it persists, release the other owner |
 | `TRANSPORT_ERROR` | A server or network outage: retry (`retryable` when it comes from the wallet engine); check the endpoint if it persists |
 | `ACCOUNT_BUSY` | Let the account's unresolved payment complete, or abandon it, then remove the account |
@@ -101,7 +101,9 @@ Branch on `code`; message wording is diagnostic text, not a stable API.
 
 Where one public code groups several causes, `detail` carries the runtime's own tag:
 for example `SCAN_FAILED` or `CHAIN_MISMATCH` under `PROTOCOL_MISMATCH`, or `SIGNAL_PROXY`
-under `INVALID_ARGUMENT` for an `AbortSignal` wrapped in a `Proxy` on Node. It is a fixed
+under `INVALID_ARGUMENT` for an `AbortSignal` wrapped in a `Proxy` on Node, or
+`NETWORK_ERROR`, `HTTP_STATUS` and `FILE_ERROR` under `ASSET_UNAVAILABLE` from a
+proving-parameter download (see [proving parameters](platforms.md#proving-parameters)). It is a fixed
 vocabulary, never server or file text. Use it for diagnostics and support, and keep
 branching on `code`, except where this guide names a detail for a specific recovery
 (such as `NATIVE_REVISION_MISMATCH` below).
@@ -119,6 +121,11 @@ server answers fails with `detail: 'GRPC_WEB_ENDPOINT'`.
 On React Native, opening a wallet with JavaScript built for another revision of the native
 library (an over-the-air update that changed the SDK) fails with `PROTOCOL_MISMATCH` and
 `detail: 'NATIVE_REVISION_MISMATCH'`; see [upgrading](upgrading.md#over-the-air-updates).
+
+A proving-parameter download never lets the platform's own error escape: a `fetch` that
+rejects or a body that breaks off is `ASSET_UNAVAILABLE` with `detail: 'NETWORK_ERROR'`,
+`retryable` and recovery `none`, so an app that branches on `isZcashError` and `code`
+handles a phone without network like any other failure.
 
 `STORAGE_BUSY` is `retryable` with recovery `none`: another connection holds a lock for a
 moment, so retry the call; there is nothing to reopen. Building a transaction reports
@@ -168,7 +175,7 @@ Every error carries `recovery`, the next step the SDK expects. Its values:
 | `reconcile-exact-bytes` | Find out whether the exact signed transaction reached the chain before doing anything else; never sign a replacement. Reserved: the bundled runtime does not report it yet. |
 | `reopen` | The wallet is unusable: open it again with `createWalletClient`. |
 | `restore` | The wallet's data cannot be used: restore it from a backup, or recover the account from its seed. Reserved: the bundled runtime does not report it yet. |
-| `none` | Nothing to recover. The call was cancelled (`ABORTED`), the wallet is closed (`CLOSED`), or the failure is transient: retry when `retryable` is `true` (`STORAGE_BUSY`, `TRANSPORT_ERROR`). |
+| `none` | Nothing to recover. The call was cancelled (`ABORTED`), the wallet is closed (`CLOSED`), or the failure is transient: retry when `retryable` is `true` (`STORAGE_BUSY`, `TRANSPORT_ERROR`, `ASSET_UNAVAILABLE` from a network failure). |
 
 `recovery` is `reopen` when the wallet has been invalidated: the failing call ends it,
 calls already queued behind it fail with `WORKER_CRASHED` (also `reopen`), and later

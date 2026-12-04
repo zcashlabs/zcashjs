@@ -80,15 +80,46 @@ resumes it with an HTTP `Range` request, or starts over if the server ignores th
 Bytes that fail the check are deleted. Files already present and valid are not downloaded
 again. Browser fetches do not resume.
 
-**Errors.** A proof (or `downloadProvingParameters`) fails with:
+**Errors.** A proof (or `downloadProvingParameters`) fails with a `ZcashError` (stage
+`proving`), never the platform's own error: a `fetch` that rejects (iOS's "Could not
+connect to the server.", Node's `TypeError: fetch failed`) or a body that breaks off comes
+back coded like the rest. Branch on `code`, then `retryable` and `recovery`; `detail` says
+which step failed:
 
-- `ASSET_UNAVAILABLE` when the files cannot be fetched: no network, an HTTP error, a host
-  without CORS in a browser, a missing package file, or `downloadedProving` options on React
-  Native. Retry when the device is online; nothing unverified was kept.
-- `ASSET_INTEGRITY` when a downloaded or installed file does not match the pinned length and
-  SHA-256 (a broken mirror, a truncated or changed file), or the `-sapling-params` package is
-  for other parameters than the SDK's pins. The bad bytes are not used; a download deletes them.
-- `ABORTED` when the caller's `signal` cancels it.
+| `code` | `detail` | When | `retryable` | `recovery` |
+| --- | --- | --- | --- | --- |
+| `ASSET_UNAVAILABLE` | `NETWORK_ERROR` | No network, the connection refused or dropped, or the body broke off mid-download. A browser reports a host without CORS the same way | `true` | `none` |
+| `ASSET_UNAVAILABLE` | `HTTP_STATUS` | The host answered 408, 425, 429 or 5xx | `true` | `none` |
+| `ASSET_UNAVAILABLE` | `HTTP_STATUS` | Any other error status, such as 404 or 403: check `baseUrl` | `false` | `configure` |
+| `ASSET_UNAVAILABLE` | `FILE_ERROR` | The `directory` cannot be read or written: permissions, no space, a file in its place | `false` | `configure` |
+| `ASSET_UNAVAILABLE` | none | A missing package file, a browser response with no body, or `downloadedProving` options on React Native | `false` | `configure` |
+| `ASSET_INTEGRITY` | `SIZE_MISMATCH` | A downloaded body shorter or longer than the pinned length | `false` | `configure` |
+| `ASSET_INTEGRITY` | `DIGEST_MISMATCH` | A downloaded body of the right length with another SHA-256 | `false` | `configure` |
+| `ASSET_INTEGRITY` | none | An installed file that does not match the pins, or a `-sapling-params` package for other parameters than the SDK's | `false` | `configure` |
+| `ABORTED` | none | The caller's `signal` cancelled it | `false` | `none` |
+
+A network failure keeps the `.part` file, so retrying when the device is back online resumes
+it. Bytes that fail the integrity check are deleted and never used: a mirror that keeps
+serving them needs fixing, so retrying the same `baseUrl` will not help. Nothing unverified
+is ever renamed into place. The SDK does not attach the platform's error as `cause` (its
+errors carry fixed text only); log `detail` instead.
+
+```ts
+import { downloadProvingParameters, isZcashError } from '@zcashlabs/zcash.js';
+
+export async function prepareOrExplain(directory: string): Promise<string> {
+  try {
+    await downloadProvingParameters({ directory });
+    return 'ready';
+  } catch (error) {
+    if (!isZcashError(error)) throw error;
+    if (error.code === 'ABORTED') return 'cancelled';
+    if (error.retryable) return 'offline: try again when connected';
+    if (error.detail === 'FILE_ERROR') return 'cannot write the parameter directory';
+    return 'the parameter host or its files are wrong: check baseUrl';
+  }
+}
+```
 
 **First run.** About 51 MB is a large download on a phone plan. Before the first Sapling
 send, tell the user, suggest Wi-Fi, and download ahead of time rather than in the middle of a
