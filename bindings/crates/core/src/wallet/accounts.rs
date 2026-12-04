@@ -162,8 +162,10 @@ fn balance_amounts(
         "observedTotal":u64::from(observed).to_string(),
         "transparent":{"regular":balance_bucket(balance.unshielded_regular_balance()),"coinbase":balance_bucket(balance.unshielded_coinbase_balance())},
         "sapling":balance_bucket(balance.sapling_balance()),"ironwood":balance_bucket(balance.ironwood_balance()),
+        // The SDK spends no legacy Orchard note, for any account: like a view-only account's
+        // value it is reported pending spendability, never spendable or locked (#431).
         "unsupportedLegacy":if *legacy==zcash_client_backend::data_api::Balance::ZERO {Value::Null}
-            else {json!({"kind":"legacyOrchard","balance":balance_bucket(legacy)})}}),
+            else {json!({"kind":"legacyOrchard","balance":self::balance_bucket(legacy, true)})}}),
     )
 }
 fn stored_metadata(

@@ -1371,16 +1371,17 @@ fn policy_scan_matrix(legacy: bool) -> Vec<Value> {
                     std::num::NonZeroU32::new(trusted).unwrap(),std::num::NonZeroU32::new(untrusted).unwrap(),zero).unwrap();
                 let summary=db.get_wallet_summary(policy).unwrap().unwrap();
                 let b=&summary.account_balances()[&account_id];
-                let bucket=|b:&zcash_client_backend::data_api::Balance| {
+                let bucket_as=|b:&zcash_client_backend::data_api::Balance,view_only:bool| {
                     let (spendable,locked,pending)=(u64::from(b.spendable_value()),u64::from(b.locked_value()),u64::from(b.value_pending_spendability()));
                     let (spendable,locked,pending)=if view_only{(0,0,pending+spendable+locked)}else{(spendable,locked,pending)};
                     json!({"total":u64::from(b.total()).to_string(),"spendable":spendable.to_string(),
                     "locked":locked.to_string(),"changePendingConfirmation":u64::from(b.change_pending_confirmation()).to_string(),
                     "pendingSpendability":pending.to_string(),"uneconomic":u64::from(b.uneconomic_value()).to_string()})};
+                let bucket=|b:&zcash_client_backend::data_api::Balance|bucket_as(b,view_only);
                 json!({"accountId":account["id"],"amounts":{"total":"240000","uneconomic":"0","observedTotal":"240000",
                     "transparent":{"regular":bucket(b.unshielded_regular_balance()),"coinbase":bucket(b.unshielded_coinbase_balance())},
                     "sapling":bucket(b.sapling_balance()),"ironwood":bucket(b.ironwood_balance()),
-                    "unsupportedLegacy":{"kind":"legacyOrchard","balance":bucket(b.orchard_balance())}}})
+                    "unsupportedLegacy":{"kind":"legacyOrchard","balance":bucket_as(b.orchard_balance(),true)}}})
             });
                 let bytes = std::fs::read(&path).unwrap();
                 assert_eq!(balance_amount_fixture(g, args.clone()).unwrap(), native);
@@ -2242,9 +2243,15 @@ fn account_balance_policy_admission_and_native_bucket_extremes() {
     .enumerate()
     {
         let n = (i as u64 + 1) * 10_000;
+        // Legacy Orchard (i == 1) is never spendable, by any account (#431).
+        let (spendable, locked, pending) = if i == 1 {
+            (0, 0, 3 * n + 7)
+        } else {
+            (n + 1, n + 2, n + 4)
+        };
         assert_eq!(
             *b,
-            json!({"total":(4*n+10).to_string(),"spendable":(n+1).to_string(),"locked":(n+2).to_string(),"changePendingConfirmation":(n+3).to_string(),"pendingSpendability":(n+4).to_string(),"uneconomic":(n+5).to_string()})
+            json!({"total":(4*n+10).to_string(),"spendable":spendable.to_string(),"locked":locked.to_string(),"changePendingConfirmation":(n+3).to_string(),"pendingSpendability":pending.to_string(),"uneconomic":(n+5).to_string()})
         );
     }
     assert_eq!(amounts["total"], "600050");
@@ -2534,11 +2541,12 @@ fn balance_scanner_edge_cases() -> Vec<Value> {
                 }
                 let bucket=|b:&Balance|json!({"total":u64::from(b.total()).to_string(),"spendable":u64::from(b.spendable_value()).to_string(),"locked":u64::from(b.locked_value()).to_string(),"changePendingConfirmation":u64::from(b.change_pending_confirmation()).to_string(),"pendingSpendability":u64::from(b.value_pending_spendability()).to_string(),"uneconomic":u64::from(b.uneconomic_value()).to_string()});
                 let legacy=b.orchard_balance();
+                let legacy_bucket=|b:&Balance|json!({"total":u64::from(b.total()).to_string(),"spendable":"0","locked":"0","changePendingConfirmation":u64::from(b.change_pending_confirmation()).to_string(),"pendingSpendability":(u64::from(b.spendable_value())+u64::from(b.locked_value())+u64::from(b.value_pending_spendability())).to_string(),"uneconomic":u64::from(b.uneconomic_value()).to_string()});
                 json!({"accountId":account["id"],"amounts":{"total":u64::from(b.total()).to_string(),"uneconomic":u64::from(b.uneconomic_value()).to_string(),
                     "observedTotal":(u64::from(b.total())+u64::from(b.uneconomic_value())).to_string(),
                     "transparent":{"regular":bucket(b.unshielded_regular_balance()),"coinbase":bucket(b.unshielded_coinbase_balance())},
                     "sapling":bucket(b.sapling_balance()),"ironwood":bucket(b.ironwood_balance()),
-                    "unsupportedLegacy":if legacy.total()==zcash_protocol::value::Zatoshis::ZERO&&legacy.uneconomic_value()==zcash_protocol::value::Zatoshis::ZERO {Value::Null} else {json!({"kind":"legacyOrchard","balance":bucket(legacy)})}}})
+                    "unsupportedLegacy":if legacy.total()==zcash_protocol::value::Zatoshis::ZERO&&legacy.uneconomic_value()==zcash_protocol::value::Zatoshis::ZERO {Value::Null} else {json!({"kind":"legacyOrchard","balance":legacy_bucket(legacy)})}}})
             });
             let before = std::fs::read(&path).unwrap();
             assert_eq!(
