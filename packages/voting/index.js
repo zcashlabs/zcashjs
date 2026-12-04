@@ -1,8 +1,14 @@
 // Shielded coin-holder voting over Valar Group's zcash_voting, run inside the
 // wallet's own native engine (the voting build of @zcashlabs/zcash.js-native).
-// The engine opens no connections: every request it makes is performed here
-// with fetch, on this thread, while the round driver runs on a thread of its own.
+// The round driver runs on a thread of its own. On React Native the engine performs
+// the driver's requests itself (#346), and the config, round and round-list fetches
+// (#371); elsewhere (and with options.fetch) each is performed here with fetch, its
+// body passed as bytes, never as text.
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
+// Every error voting rejects with is a VotingError made here or by the engine entries (#332).
+import { engineError, isVotingError } from './engine/failure.js';
+
+export { isVotingError };
 // Made on first use, not at import: on React Native the SDK installs TextEncoder, and an
 // app may import this package before the SDK (#300).
 let encoder, decoder;
@@ -15,7 +21,7 @@ function encodeArgs(args) {
   args.forEach((v, i) => {
     if (v === undefined || v === null) chunks.push(Uint8Array.of(0));
     else if (typeof v === 'number') {
-      if (!Number.isInteger(v) || v < 0 || v > 0xffffffff) throw failure('INVALID_ARGUMENT', `Engine argument ${i} is not a u32: ${v}.`);
+      if (!Number.isInteger(v) || v < 0 || v > 0xffffffff) throw failure('INVALID_ARGUMENT', `Engine argument ${i} is not a u32.`);
       u32(1, v);
     } else if (typeof v === 'string') { const s = utf8(v); u32(2, s.length); chunks.push(s); }
     else if (v instanceof Uint8Array) { u32(3, v.length); chunks.push(v); } // concat copies it
@@ -51,11 +57,12 @@ function decodeResult(bytes, passthrough = false) {
   throw engineFailure(typeof value === 'string' ? value : 'RUNTIME_PANIC', passthrough);
 }
 
-// A code, `CODE: detail` (as the engine reports CONFIG_INVALID), or VOTING_FAILED with the text.
-function failure(code, message = code, cause) {
-  const [, known, detail] = /^([A-Z_]+)(?:: ([\s\S]*))?$/.exec(code) ?? [];
-  return Object.assign(new Error(known ? detail ?? message : code, cause === undefined ? undefined : { cause }),
-    { code: known ?? 'VOTING_FAILED' });
+/**
+ * A VotingError with `code`. `message` is fixed package text: never a supplied URL, server or
+ * engine text, or a secret (#332). Such text, when there is any, is in `cause`.
+ */
+function failure(code, message, cause, extra) {
+  return engineError(code, message, cause, extra);
 }
 // The codes voting rejects with (docs/api/voting.md#errors), the same on every platform (#300).
 const CODES = new Set(['INVALID_ARGUMENT', 'TRANSPORT_ERROR', 'CONFIG_INVALID', 'PROTOCOL_MISMATCH', 'NETWORK_MISMATCH',
@@ -68,18 +75,49 @@ const ALIASES = {
   // The voting database is encrypted with another key than the wallet's.
   KEY_MISMATCH: 'STORAGE_ERROR',
 };
+// Fixed messages for failures the engine reports; its own text is the error's `cause` (#332).
+const ENGINE_MESSAGES = {
+  INVALID_ARGUMENT: 'The voting engine refused an argument.',
+  CONFIG_INVALID: 'The voting config failed to decode or validate.',
+  PROTOCOL_MISMATCH: 'The voting engine reported a protocol mismatch.',
+  NETWORK_MISMATCH: 'The voting data is for another network.',
+  RUNTIME_UNAVAILABLE: 'The voting engine is unavailable.',
+  TRANSPORT_ERROR: 'A voting request failed.',
+  STORAGE_ERROR: 'The voting database could not be opened or written.',
+  STORAGE_BUSY: 'The voting database is open in another owner.',
+  RESOURCE_LIMIT: 'The voting engine has too many calls or runtimes open.',
+  ABORTED: 'The voting call was aborted.',
+  CLOSED: 'Voting, the wallet or the engine is closed.',
+  WORKER_CRASHED: 'The voting engine crashed: close it and create a new one.',
+  RUNTIME_PANIC: 'The native voting engine panicked: close voting and the wallet, then open both again.',
+  DOMAIN_INVALID: 'The wallet runtime panicked earlier: close voting and the wallet, then open both again.',
+  NOT_ELIGIBLE: 'The account has no eligible notes at the snapshot.',
+  VOTING_FAILED: 'The voting engine failed.',
+};
 /**
- * An engine failure as a documented code. Any other engine code becomes VOTING_FAILED, the engine's
- * own code kept as `engineCode` and in the message. `passthrough` keeps the wallet's codes (signer()).
+ * An engine failure (`CODE`, `CODE: detail` or plain text) as a documented code, with a fixed
+ * message and the engine's text as `cause`. Any other engine code becomes VOTING_FAILED (or the
+ * documented code it means), the engine's own code kept as `engineCode`. `passthrough` keeps the
+ * wallet's codes (signer()).
  */
-function engineFailure(text, passthrough = false) {
-  const error = failure(text);
-  if (passthrough || CODES.has(error.code)) return error;
-  const engineCode = /^[A-Z_]+$/.test(text.split(':')[0]) ? error.code : undefined;
-  if (engineCode && ALIASES[engineCode]) return Object.assign(error, { code: ALIASES[engineCode], engineCode });
-  if (!engineCode) return error;
-  return Object.assign(error, { code: 'VOTING_FAILED', engineCode,
-    message: error.message === engineCode ? engineCode : `${engineCode}: ${error.message}` });
+function engineFailure(text, passthrough = false, cause = new Error(text)) {
+  const [, tag] = /^([A-Z_]+)(?::|$)/.exec(text) ?? [];
+  const code = tag && (passthrough || CODES.has(tag)) ? tag : ALIASES[tag] ?? 'VOTING_FAILED';
+  const message = ENGINE_MESSAGES[code] ?? 'The wallet refused the signer call.';
+  return failure(code, message, cause, tag && tag !== code ? { engineCode: tag } : undefined);
+}
+/** The bytes `start()` (a `transport.start` call) resolves, decoded; a rejection that is not a VotingError becomes one. */
+async function started(start, passthrough = false) {
+  let bytes;
+  try { bytes = await start(); } catch (error) {
+    if (isVotingError(error)) throw error;
+    // A transport error with a documented `code`, or (React Native's) the code as its message.
+    // Read without invoking getters: it is a foreign value.
+    const own = key => { try { return Object.getOwnPropertyDescriptor(error, key)?.value; } catch { return undefined; } };
+    const tag = [own('code'), own('message')].find(value => typeof value === 'string' && /^[A-Z_]+$/.test(value));
+    throw engineFailure(tag ?? 'VOTING_FAILED', passthrough, error);
+  }
+  return decodeResult(bytes, passthrough);
 }
 const invalid = message => failure('INVALID_ARGUMENT', message);
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
@@ -102,7 +140,7 @@ function optionsOf(field, value) {
   if (typeof value !== 'object' || value === null) throw invalid(`${field} must be an object.`);
   return value;
 }
-/** A string or UTF-8 Uint8Array secret (as the SDK's accounts.import takes) as bytes, or INVALID_ARGUMENT naming its type (#213). */
+/** A UTF-8 Uint8Array secret (as the SDK's accounts.import takes) or a string, as bytes, or INVALID_ARGUMENT naming its type (#213). */
 function secretBytes(field, value, required = false) {
   const bytes = typeof value === 'string' ? utf8(value) : value instanceof Uint8Array ? value : undefined;
   if (!bytes) {
@@ -168,16 +206,17 @@ async function bytesFrom(fetchImpl, url, signal) {
   else signal?.addEventListener('abort', abort);
   const aborted = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(new Error('aborted'))));
   aborted.catch(() => {});
-  const failed = error => timedOut ? failure('TRANSPORT_ERROR', `${url}: no response within ${FETCH_TIMEOUT_MS} ms.`, error)
-    : signal?.aborted ? failure('ABORTED', `${url}: request aborted.`, error)
-      : failure('TRANSPORT_ERROR', `${url}: ${error?.message ?? error}`, error);
+  // No URL in the messages (#332): the platform's own error is the `cause`.
+  const failed = error => timedOut ? failure('TRANSPORT_ERROR', `A voting request had no response within ${FETCH_TIMEOUT_MS / 1000} seconds.`, error)
+    : signal?.aborted ? failure('ABORTED', 'A voting request was aborted.', error)
+      : failure('TRANSPORT_ERROR', 'A voting request failed.', error);
   try {
     let response;
     try {
       response = await Promise.race([fetchImpl(url, { ...PRIVATE, signal: controller.signal, redirect: 'error' }), aborted]);
     } catch (error) { throw failed(error); }
-    if (redirected(response, url)) throw failure('TRANSPORT_ERROR', `${url}: redirected.`);
-    if (!response.ok) throw failure('TRANSPORT_ERROR', `${url}: HTTP ${response.status}`);
+    if (redirected(response, url)) throw failure('TRANSPORT_ERROR', 'A voting request was redirected.');
+    if (!response.ok) throw failure('TRANSPORT_ERROR', 'A voting request returned an HTTP error.', undefined, { status: response.status });
     try {
       return new Uint8Array(await Promise.race([response.arrayBuffer(), aborted]));
     } catch (error) { throw failed(error); }
@@ -214,7 +253,10 @@ async function boundedBody(response, limit, abort) {
   return concat(chunks);
 }
 
-/** Performs one request for the engine and reports how it ended. */
+/**
+ * Performs one request for the engine and reports how it ended: `[meta, body]`, the reply's
+ * metadata and the response body's bytes (undefined for a failure).
+ */
 async function perform(fetchImpl, request, signal) {
   // Aborts at the request's deadline or when `signal` does; the timer is cleared however it ends (Hermes has
   // no AbortSignal.timeout). setTimeout fires at once past 2^31-1 ms, so clamp to that.
@@ -229,27 +271,27 @@ async function perform(fetchImpl, request, signal) {
         ...PRIVATE,
         method: request.method,
         headers: request.headers,
-        ...(request.body ? { body: unhex(request.body) } : {}),
+        ...(request.body.length ? { body: request.body } : {}),
         // The engine classifies redirects itself: never follow one.
         redirect: 'manual',
         signal: controller.signal,
       });
     } catch (error) {
       // fetch cannot say whether bytes left before it failed.
-      return { failure: 'after', message: String(error?.message ?? error) };
+      return [{ failure: 'after', message: String(error?.message ?? error) }];
     }
     // Browsers hide an unfollowed redirect (status 0, no headers) and React Native
     // follows it regardless; neither leaves a 3xx the engine could classify.
     if (response.type === 'opaqueredirect' || redirected(response, request.url)) {
       abort();
-      return { failure: 'read', message: 'redirect: the platform hides or follows it' };
+      return [{ failure: 'read', message: 'redirect: the platform hides or follows it' }];
     }
     try {
       const body = await boundedBody(response, request.maxResponseBytes, abort);
-      if (!body) return { failure: 'read', message: 'response body exceeds the limit' };
-      return { status: response.status, headers: [...response.headers.entries()], body: hex(body) };
+      if (!body) return [{ failure: 'read', message: 'response body exceeds the limit' }];
+      return [{ status: response.status, headers: [...response.headers.entries()] }, body];
     } catch (error) {
-      return { failure: 'read', message: String(error?.message ?? error) };
+      return [{ failure: 'read', message: String(error?.message ?? error) }];
     }
   } finally {
     clearTimeout(timer);
@@ -267,21 +309,48 @@ const MAX_CONCURRENT_REQUESTS = 16;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /**
+ * A request `voting_host_next` returned: a u32 LE length, that many bytes of JSON
+ * metadata, then the body's bytes (#346). Only the small metadata is decoded as text:
+ * bodies never pass through hex, JSON or a text decoder (a 1.6 MB PIR query took about
+ * 10 s on Hermes that way, whose fallback TextDecoder runs in JavaScript).
+ */
+function hostRequest(bytes) {
+  const malformed = cause => failure('PROTOCOL_MISMATCH', 'Malformed engine request.', cause);
+  if (!(bytes instanceof Uint8Array) || bytes.length < 4) throw malformed();
+  const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
+  if (length > bytes.length - 4) throw malformed();
+  let meta;
+  try { meta = JSON.parse((decoder ??= new TextDecoder('utf-8', { fatal: true })).decode(bytes.subarray(4, 4 + length))); }
+  catch (error) { throw malformed(error); }
+  if (typeof meta !== 'object' || meta === null) throw malformed();
+  return { ...meta, body: bytes.subarray(4 + length) };
+}
+
+/**
  * Serves the round driver running on `channel` until it ends, and returns its report.
  *
- * Each turn takes the requests the engine has queued, up to `limit` in flight, and
- * answers each as soon as it settles (#294); when nothing new was queued, it asks whether
- * the driver has ended (#296), then sleeps until a request settles or a timer fires,
- * polling fast while requests flow and backing off to 200 ms while the driver works.
+ * With `native`, the engine performs the driver's requests itself (#346): this only
+ * waits for the driver to report progress or end. Otherwise each turn takes the requests
+ * the engine has queued, up to `limit` in flight, and answers each as soon as it settles
+ * (#294), its body passed as bytes; when nothing new was queued, it asks whether the driver
+ * has ended (#296). Then it waits: on `wait` where the engine offers it (native engines:
+ * the engine resolves it once the driver queues a request, reports progress or ends, so
+ * nothing polls), racing a request settling here; otherwise on a timer, polling fast while
+ * requests flow and backing off to 200 ms while the driver works.
+ *
+ * `host` makes the per-turn calls, on the voting runtime: off the JavaScript thread on
+ * React Native (#346). `cancel` cancels the driver.
  *
  * Once `stop` aborts, the driver is cancelled (#297): requests in flight are aborted
  * through their signal, requests still queued are refused unperformed, and this keeps
- * serving until the driver has ended, so it never outlives advance().
+ * serving until the engine reports the driver's end. The native engine reports ABORTED
+ * at once and detaches (#366): a proof in progress finishes on its own thread and is
+ * kept for the next run, which the engine starts only once that proof is saved.
  *
  * `onTurn`, when given, runs at the start of every turn (advance() takes the driver's
  * progress events there, #295).
  */
-async function serveDriver({ call, fetchImpl, channel, limit, stop, onTurn }) {
+async function serveDriver({ host, wait, cancel, native, fetchImpl, channel, limit, stop, onTurn }) {
   // Aborts what is in flight when `stop` does, or once the driver has ended.
   const local = new AbortController();
   const active = new Set();
@@ -291,34 +360,46 @@ async function serveDriver({ call, fetchImpl, channel, limit, stop, onTurn }) {
   const arm = () => { woken = new Promise(resolve => { wake = resolve; }); };
   arm();
   let hostError, cancelled, ended = false;
-  const cancelDriver = () => { cancelled ??= call('voting_cancel', [channel]).catch(() => {}); };
+  const cancelDriver = () => { cancelled ??= cancel().catch(() => {}); };
   const onStop = () => { local.abort(); cancelDriver(); wake(); };
   if (stop.aborted) onStop();
   else stop.addEventListener('abort', onStop);
   const answer = async request => {
-    const reply = local.signal.aborted
-      ? { failure: 'before', message: 'advance() stopped' }
+    const [reply, body] = local.signal.aborted
+      ? [{ failure: 'before', message: 'advance() stopped' }]
       : await perform(fetchImpl, request, local.signal);
-    await call('voting_host_reply', [channel, String(request.id), JSON.stringify(reply)]);
+    await host('voting_host_reply', [channel, String(request.id), JSON.stringify(reply), body ?? null]);
   };
   // The driver's outcome: its report, undefined while it runs; a driver failure throws.
   const outcome = async () => {
     try {
-      const result = await call('voting_advance_result', [channel]);
+      const result = await host('voting_advance_result', [channel]);
       if (result !== undefined) ended = true;
       return result;
     } catch (error) { ended = true; throw error; }
+  };
+  // The engine's wait in progress, and whether it also ends on a queued request: one at a
+  // time, unless this side can take requests again and the one waiting would not end for them.
+  let waiting;
+  const engineWait = requests => {
+    if (!waiting || (requests && !waiting.requests)) {
+      // A wait the engine refuses falls back to a short timer rather than spinning.
+      const promise = wait(requests).then(() => true, () => sleep(10).then(() => true));
+      waiting = { requests, promise };
+      promise.then(() => { if (waiting?.promise === promise) waiting = undefined; });
+    }
+    return waiting.promise;
   };
   try {
     for (let delay = 10; ;) {
       await onTurn?.();
       let took = 0;
       // A stopped run refuses one queued request per turn: the cancelled engine queues no more.
-      while (local.signal.aborted ? !took : active.size < limit) {
-        const next = await call('voting_host_next', [channel]);
+      while (!native && (local.signal.aborted ? !took : active.size < limit)) {
+        const next = await host('voting_host_next', [channel]);
         if (next === undefined) break;
         took++;
-        const task = answer(json(next)).catch(error => { hostError ??= error; })
+        const task = answer(hostRequest(next)).catch(error => { hostError ??= error; })
           .finally(() => { active.delete(task); wake(); });
         active.add(task);
       }
@@ -326,6 +407,11 @@ async function serveDriver({ call, fetchImpl, channel, limit, stop, onTurn }) {
       if (took && !local.signal.aborted) { delay = 10; continue; }
       const report = await outcome();
       if (report !== undefined) return json(report);
+      if (wait) {
+        await Promise.race([engineWait(!native && !local.signal.aborted && active.size < limit), woken]);
+        arm();
+        continue;
+      }
       // Once stopped, every turn waits on a timer: the engine's calls can settle through
       // microtasks alone, and the driver ending needs timers to run (#194).
       const settled = await Promise.race([sleep(delay).then(() => false), ...(local.signal.aborted ? [] : [woken.then(() => true)])]);
@@ -339,7 +425,7 @@ async function serveDriver({ call, fetchImpl, channel, limit, stop, onTurn }) {
     // the engine itself has stopped answering.
     if (!ended) {
       cancelDriver();
-      try { while (await outcome() === undefined) await sleep(10); } catch {}
+      try { while (await outcome() === undefined) await (wait ? engineWait(false) : sleep(10)); } catch {}
     }
     await Promise.all(active);
     await cancelled;
@@ -357,6 +443,27 @@ async function serveDriver({ call, fetchImpl, channel, limit, stop, onTurn }) {
 // unique, not secret, so Math.random serves where Web Crypto is missing (Hermes).
 const instance = `${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`;
 let runCount = 0;
+let getCount = 0;
+
+/**
+ * `url`'s bytes, fetched by the native engine's own HTTP client (`voting_fetch`, #371),
+ * as bytesFrom() fetches them with fetch: a 2xx response only, TRANSPORT_ERROR after
+ * FETCH_TIMEOUT_MS, ABORTED when `signal` aborts. React Native's fetch follows a redirect
+ * whatever `redirect` asks, and on iOS sends the app's cookies with the redirected request;
+ * the engine's client follows none and has no cookie store.
+ */
+async function nativeBytes(call, url, signal) {
+  checkAborted(signal, `${url}: the request`);
+  const id = `${instance}-get-${++getCount}`;
+  const onAbort = () => { call('voting_fetch_cancel', [id]).catch(() => {}); };
+  signal?.addEventListener('abort', onAbort);
+  try {
+    return await call('voting_fetch', [id, url, FETCH_TIMEOUT_MS]);
+  } catch (error) {
+    if (signal?.aborted) throw failure('ABORTED', `${url}: request aborted.`, error);
+    throw error;
+  } finally { signal?.removeEventListener('abort', onAbort); }
+}
 
 /** A round's status on the vote chain (the vote chain's SessionStatus). */
 export const RoundStatus = Object.freeze({ ACTIVE: 1, TALLYING: 2, FINALIZED: 3, PENDING: 4, CEREMONY_FAILED: 5 });
@@ -398,7 +505,7 @@ function checkNetwork(wallet, network) {
   const walletNetwork = GENESIS[genesis];
   if (walletNetwork ? walletNetwork !== network : network === 'mainnet') {
     throw failure('NETWORK_MISMATCH', `options.network is ${network}, but the wallet is on `
-      + `${walletNetwork ?? `a custom network (${wallet.network.identity})`}.`);
+      + `${walletNetwork ?? 'a custom network'}.`);
   }
 }
 
@@ -435,13 +542,21 @@ export async function createVoting(wallet, options) {
   }
   checkNetwork(wallet, network);
   // Every call is asynchronous: in browsers the engine lives in a worker.
-  const call = async (name, args) => decodeResult(await transport.start(0, name, encodeArgs(args)));
+  const call = (name, args) => started(() => transport.start(0, name, encodeArgs(args)));
   const identity = json(await call('identity', []));
   if (identity.voting !== true) {
     throw failure('RUNTIME_UNAVAILABLE', 'The native engine was built without voting. On React Native, install '
       + '@zcashlabs/zcash.js-native-voting instead of @zcashlabs/zcash.js-native; on Node and browsers, pass the engine '
       + 'from @zcashlabs/zcash.js-voting/engine (as runtime.engine and options.engine).');
   }
+  // The native engine performs the round driver's requests itself (#346), unless the app
+  // passed its own fetch: then every request goes through it, as on every other platform.
+  const nativeHttp = identity.votingHttp === true && options.fetch === undefined;
+  // So does every config, round and round-list fetch (#371): none goes through React Native's fetch.
+  const get = nativeHttp ? (url, signal) => nativeBytes(call, url, signal) : (url, signal) => bytesFrom(fetchImpl, url, signal);
+  // Native engines resolve voting_wait when a run has something for this side, instead of
+  // this side polling on a timer (#346).
+  const engineWaits = identity.votingHttp === true;
   let closed = false;
   const open = () => { if (closed) throw failure('CLOSED', 'This voting instance is closed: create another with createVoting().'); };
   // Calls on the owner runtime, refused once close() has begun: a call that was waiting
@@ -451,15 +566,16 @@ export async function createVoting(wallet, options) {
     open();
     const encoded = encodeArgs(args);
     // Cleared once the call is over: arguments may carry a hotkey secret, mnemonic or passphrase (#300).
-    try { return decodeResult(await transport.start(engine.runtime, name, encoded), wallet); } finally { encoded.fill(0); }
+    try { return await started(() => transport.start(engine.runtime, name, encoded), wallet); } finally { encoded.fill(0); }
   };
   // Authenticating the config and binding rounds to it are pure, but the first takes about
   // a second for a large config (#298). They run on a runtime of their own, off the
   // JavaScript thread on React Native and Node and never queued behind the wallet's owner;
   // runtime 0 where the engine has no runtimes to give (browsers, whose engine is a worker).
+  // So do advance()'s per-turn calls, off the JavaScript thread while a driver runs (#346).
   let verifier = 0;
   try { verifier = transport.createRuntime?.() ?? 0; } catch { verifier = 0; }
-  const verify = async (name, args) => decodeResult(await transport.start(verifier, name, encodeArgs(args)));
+  const verify = (name, args) => started(() => transport.start(verifier, name, encodeArgs(args)));
   const release = () => { if (verifier) transport.destroyRuntime?.(verifier); verifier = 0; };
 
   // Static config (pinned by its source), then the first dynamic mirror that resolves.
@@ -471,7 +587,7 @@ export async function createVoting(wallet, options) {
     let lastError;
     for (const url of mirrors) {
       try {
-        const bytes = await bytesFrom(fetchImpl, url, signal);
+        const bytes = await get(url, signal);
         const resolved = json(await verify('voting_config_resolve', [source, staticBytes, bytes, null]));
         entries(resolved.vote_servers, 'vote servers');
         return { bytes, resolved };
@@ -481,7 +597,7 @@ export async function createVoting(wallet, options) {
   }
   let mirrors;
   try {
-    staticBytes = await bytesFrom(fetchImpl, staticUrl, signal);
+    staticBytes = await get(staticUrl, signal);
     const resolvedStatic = json(await call('voting_config_static', [source, staticBytes]));
     mirrors = entries(resolvedStatic.dynamic_config_urls, 'dynamic config URLs');
     ({ bytes: dynamicBytes, resolved: config } = await loadDynamic(mirrors, signal));
@@ -490,12 +606,11 @@ export async function createVoting(wallet, options) {
   const database = await owned('voting_open', [path ?? '', walletId, engine.generation]).catch(error => {
     release();
     if (error.code !== 'INVALID_ARGUMENT') throw error;
-    // The engine's own reason, when it gives one, follows the hint; the error is the cause.
-    const detail = error.message && error.message !== 'INVALID_ARGUMENT' ? ` (engine: ${error.message})` : '';
+    // The engine's own reason, when it gives one, is in the cause's cause (#332).
     throw failure('INVALID_ARGUMENT', (path === undefined
       ? 'The wallet has no directory for voting.db: pass options.path.'
       : 'options.path was refused: it must be an absolute path, and an encrypted wallet keeps its voting data '
-        + 'in its own directory (omit options.path).') + detail, error);
+        + 'in its own directory (omit options.path).'), error);
   });
   const rounds = new Map();
   // Running advance() calls, by their halt(): close() stops each.
@@ -550,7 +665,7 @@ export async function createVoting(wallet, options) {
     let lastFailure;
     for (const server of config.vote_servers) {
       try {
-        const response = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/round/${encodeURIComponent(roundId)}`, signal);
+        const response = await get(`${server.url.replace(/\/$/, '')}/shielded-vote/v1/round/${encodeURIComponent(roundId)}`, signal);
         const round = json(await verify('voting_round_trusted', [source, staticBytes, dynamicBytes, roundId, response]));
         await owned('voting_round_ensure', [database, network, source, staticBytes, dynamicBytes, roundId, response, round.title || roundId]);
         return { response, round };
@@ -605,7 +720,7 @@ export async function createVoting(wallet, options) {
       let lastFailure;
       for (const server of config.vote_servers) {
         try {
-          const list = await bytesFrom(fetchImpl, `${server.url.replace(/\/$/, '')}/shielded-vote/v1/rounds`, signal);
+          const list = await get(`${server.url.replace(/\/$/, '')}/shielded-vote/v1/rounds`, signal);
           open();
           return json(await verify('voting_open_rounds', [source, staticBytes, dynamicBytes, list, nowSeconds]))
             .map(({ roundId, round }) => Object.freeze({ roundId, round }));
@@ -718,7 +833,7 @@ export async function createVoting(wallet, options) {
       const drainProgress = async () => {
         if (!onProgress) return;
         let taken;
-        try { taken = await call('voting_progress_next', [channel]); } catch { return; }
+        try { taken = await verify('voting_progress_next', [channel]); } catch { return; }
         if (taken === undefined) return;
         const { events, dropped } = json(taken);
         if (dropped) notify({ kind: 'events_dropped', count: dropped });
@@ -738,6 +853,8 @@ export async function createVoting(wallet, options) {
           ...(nowSeconds === undefined ? {} : { nowSeconds }),
           ...(onProgress ? { progress: true } : {}),
           ...(maxProofConcurrency === undefined ? {} : { maxProofConcurrency }),
+          // The engine performs the run's requests itself, as many at once as the app allows (#346).
+          ...(nativeHttp ? { nativeHttp: true, maxConcurrentRequests } : {}),
           ...(delegation ? { delegation: {
             generation: engine.generation, accountUuid: delegation.accountId, signerToken: delegation.signerToken,
             roundName: delegation.roundName ?? (round.title || roundId), anchorTreeState,
@@ -750,7 +867,9 @@ export async function createVoting(wallet, options) {
           .catch(error => { throw stopReason ?? error; });
         let report;
         try {
-          report = await serveDriver({ call, fetchImpl, channel, limit: maxConcurrentRequests, stop: stop.signal,
+          report = await serveDriver({ host: verify, fetchImpl, channel, limit: maxConcurrentRequests, stop: stop.signal,
+            native: nativeHttp, cancel: () => call('voting_cancel', [channel]),
+            wait: engineWaits ? requests => call('voting_wait', [channel, requests ? 1 : 0]) : undefined,
             onTurn: drainProgress });
         } catch (error) { throw stopReason ?? error; } finally { await drainProgress(); }
         if (stopReason) throw stopReason;
@@ -803,7 +922,7 @@ export async function createVoting(wallet, options) {
       for (const halt of runs) halt(failure('CLOSED', 'Voting closed during advance().'));
       await Promise.all(inFlight);
       try {
-        decodeResult(await transport.start(engine.runtime, 'voting_close', encodeArgs([database])));
+        await started(() => transport.start(engine.runtime, 'voting_close', encodeArgs([database])));
       } catch (error) {
         // Closing the wallet (or the engine) closed the voting database with it: closed either way (#300).
         if (error?.code !== 'CLOSED') throw error;
@@ -815,13 +934,14 @@ export async function createVoting(wallet, options) {
 
 /**
  * Building a round (#95): the steps that need no chain writes or coordinator keys.
- * `engine`: the voting engine (as for createVoting); `fetch`: performs every request.
+ * `engine`: the voting engine (as for createVoting); `fetch`: performs every request (on React
+ * Native, the engine's own HTTP client does unless it is given).
  */
 export function createRoundBuilder(options) {
   const { engine, fetch: fetchImpl = globalThis.fetch } = optionsOf('options', options);
   const transport = engine ?? globalThis.__zakuraNative;
   if (typeof transport?.start !== 'function') throw failure('RUNTIME_UNAVAILABLE', 'Round building needs the voting engine.');
-  const call = async (name, args) => decodeResult(await transport.start(0, name, encodeArgs(args)));
+  const call = (name, args) => started(() => transport.start(0, name, encodeArgs(args)));
   const networks = { mainnet: 'main', testnet: 'test', regtest: 'test' };
   return Object.freeze({
     /**
@@ -835,10 +955,14 @@ export function createRoundBuilder(options) {
       if (typeof pir !== 'string' || !/^https?:\/\//.test(pir)) throw invalid('pir must be an http(s) URL.');
       if (!networks[network]) throw invalid('network must be mainnet, testnet or regtest.');
       if (typeof light?.getTreeState !== 'function') throw invalid('light must be a light client.');
-      const root = json(new TextDecoder().decode(await bytesFrom(fetchImpl, `${pir.replace(/\/+$/, '')}/root`, signal)),
+      const url = `${pir.replace(/\/+$/, '')}/root`;
+      // A native engine fetches it itself unless a fetch was passed, as createVoting does (#371).
+      const native = options?.fetch === undefined
+        && await call('identity', []).then(identity => json(identity).votingHttp === true, () => false);
+      const root = json(new TextDecoder().decode(native ? await nativeBytes(call, url, signal) : await bytesFrom(fetchImpl, url, signal)),
         'PIR snapshot (/root)');
       if (root.zcash_network !== networks[network]) {
-        throw failure('NETWORK_MISMATCH', `The PIR fleet serves the ${root.zcash_network} network.`);
+        throw failure('NETWORK_MISMATCH', 'The PIR fleet serves another network.');
       }
       if (root.nullifier_pool !== 'ironwood') throw failure('PROTOCOL_MISMATCH', 'The PIR fleet does not serve Ironwood nullifiers.');
       if (!Number.isSafeInteger(root.height) || !/^[0-9a-f]{64}$/.test(root.circuit_root ?? '')) {

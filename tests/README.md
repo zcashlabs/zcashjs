@@ -59,6 +59,11 @@ requires a fresh validated pass. Both retain transaction identity and attempts;
 the latter is not a simulated consensus reorg. The temporary copy is removed on
 exit. These checks require the public testnet endpoint, not recovery material.
 
+`node --test --test-force-exit tests/wallet/testnet-scan-budget.check.js` syncs two fresh testnet wallets
+across heights 4683842 and 4688444, whose busy blocks overrun the native per-batch
+note-commitment budget (#355), and requires each to reach its target. It needs the
+public testnet endpoint (or `ZCASHJS_TESTNET_ENDPOINT`).
+
 `npm run test:package:node` runs only the clean installed Node portion, without
 building or launching the browser application. To compare the same installed
 engine loaded locally versus externally, run

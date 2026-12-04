@@ -1,8 +1,9 @@
 // Error codes, request options and secret handling against a scripted engine (#300).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { driverCalls } from './driver.js';
-import { createVoting } from '../../packages/voting/index.js';
+import { driverCalls, hostRequest } from './driver.js';
+import { createVoting, isVotingError } from '../../packages/voting/index.js';
 
 const ENGINE = Symbol.for('@zcashlabs/zcash.js/native-engine');
 const TESTNET = { identity: 'zcash-testnet', genesisHash: '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38' };
@@ -65,15 +66,69 @@ test('engine codes reach the app only as documented codes, the same on every pla
     voting_ballot: failed('KEY_MISMATCH'),
     voting_advance: failed('SOMETHING_NEW: detail'),
   }));
-  await assert.rejects(voting.setupBundles(roundId, input), { code: 'NOT_ELIGIBLE', message: /no spendable/ });
+  // Fixed messages; the engine's text is the cause (#332).
+  await assert.rejects(voting.setupBundles(roundId, input), error => isVotingError(error) && error.code === 'NOT_ELIGIBLE'
+    && !/spendable/.test(error.message) && /no spendable/.test(error.cause.message));
   await assert.rejects(voting.eligibility(roundId, input), error => error.code === 'CLOSED' && error.engineCode === 'STALE_HANDLE');
   await assert.rejects(voting.ballot(roundId, [{ proposalId: 1, option: 0 }]),
     error => error.code === 'STORAGE_ERROR' && error.engineCode === 'KEY_MISMATCH');
   await assert.rejects(voting.advance(roundId),
-    error => error.code === 'VOTING_FAILED' && error.engineCode === 'SOMETHING_NEW' && error.message === 'SOMETHING_NEW: detail');
+    error => error.code === 'VOTING_FAILED' && error.engineCode === 'SOMETHING_NEW' && error.message === 'The voting engine failed.'
+      && error.cause.message === 'SOMETHING_NEW: detail');
   // The wallet's key authority keeps the wallet's own codes.
   const signer = await open(scripted({ signer_create_account: failed('SIGNER_REQUIRED: no key') }));
-  await assert.rejects(signer.signer('a', 'abandon art'), { code: 'SIGNER_REQUIRED' });
+  await assert.rejects(signer.signer('a', 'abandon art'), error => isVotingError(error) && error.code === 'SIGNER_REQUIRED');
+});
+
+test('voting errors are VotingErrors with fixed messages: no URL, server or engine text (#332)', async () => {
+  const secret = 'https://user:token@vote.invalid/private?k=SECRET';
+  const leaks = error => [secret, 'vote.invalid', 'SECRET', 'token'].some(text => String(error.message).includes(text));
+  const check = async (promise, code) => {
+    const error = await promise.then(() => assert.fail('resolved'), error => error);
+    assert.ok(isVotingError(error), `${code}: ${error?.stack}`);
+    assert.equal(error.name, 'VotingError');
+    assert.equal(error.code, code);
+    assert.ok(!leaks(error), `${code}: ${error.message}`);
+    return error;
+  };
+  // A fetch that fails with the URL in its own error: the error is the cause, not the message.
+  const failing = async url => { throw new Error(`connect failed: ${url} ${secret}`); };
+  const engine = scripted({ voting_config_static: () => ok({ dynamic_config_urls: [secret] }) });
+  const refused = await check(createVoting(wallet, { engine, config: CONFIG, network: 'testnet', walletId: 'w', fetch: failing }),
+    'TRANSPORT_ERROR');
+  assert.match(refused.cause.message, /connect failed/);
+  // An HTTP error keeps its status.
+  const status = await check(createVoting(wallet, { engine: scripted(), config: CONFIG, network: 'testnet', walletId: 'w',
+    fetch: async () => ({ ok: false, status: 503, headers: new Map() }) }), 'TRANSPORT_ERROR');
+  assert.equal(status.status, 503);
+  // Engine text, which may quote server data, stays in the cause.
+  await check(open(scripted({ voting_config_resolve: failed(`CONFIG_INVALID: bad mirror ${secret}`) })), 'CONFIG_INVALID');
+  const voting = await open(scripted({ voting_ballot: failed(`VOTING_FAILED ${secret}`) }));
+  await check(voting.ballot(roundId, [{ proposalId: 1, option: 0 }]), 'VOTING_FAILED');
+  // A transport that rejects with a plain Error, as the native module does, gives a VotingError too.
+  const plain = scripted();
+  const failingVoting = await open(plain);
+  plain.start = async () => { throw new Error('RESOURCE_LIMIT'); };
+  await check(failingVoting.eligibility(roundId, input), 'RESOURCE_LIMIT');
+  plain.start = async () => { throw new Error(`engine fault at ${secret}`); };
+  const fault = await check(failingVoting.eligibility(roundId, input), 'VOTING_FAILED');
+  assert.match(fault.cause.message, /engine fault/);
+  await check(failingVoting.ballot('nope', []), 'INVALID_ARGUMENT');
+  assert.equal(isVotingError(new Error('x')), false);
+  assert.equal(isVotingError(Object.assign(new Error('x'), { code: 'CLOSED', name: 'VotingError' })), false);
+});
+
+test('VotingErrorCode lists exactly the codes voting rejects with and the guide documents (#371)', () => {
+  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+  const quoted = text => [...text.matchAll(/'([A-Z_]+)'/g)].map(m => m[1]).sort();
+  const union = /export type VotingErrorCode =([^;]+);/.exec(read('../../packages/voting/index.d.ts'))?.[1];
+  const codes = /const CODES = new Set\(\[([^\]]+)\]\)/.exec(read('../../packages/voting/index.js'))?.[1];
+  const guide = read('../../docs/api/voting.md');
+  const table = guide.slice(guide.indexOf('## Errors'), guide.indexOf('\n## ', guide.indexOf('## Errors') + 1));
+  const documented = [...table.matchAll(/^\| `([A-Z_]+)` \|/gm)].map(m => m[1]).sort();
+  assert.ok(union && codes && documented.length);
+  assert.deepEqual(quoted(union), quoted(codes));
+  assert.deepEqual(quoted(union), documented);
 });
 
 test('close() resolves when the wallet or engine closed the voting database first', async () => {
@@ -94,7 +149,8 @@ test('requests send no cookies or referrer', async () => {
     voting_host_next: () => {
       if (served) return ok();
       served = true;
-      return ok({ id: 1, method: 'POST', url: 'https://helper.invalid/x', headers: [], body: '00', timeoutMs: 1000, maxResponseBytes: 64 });
+      return hostRequest({ id: 1, method: 'POST', url: 'https://helper.invalid/x', headers: [], timeoutMs: 1000, maxResponseBytes: 64 },
+        Uint8Array.of(0));
     },
     voting_host_reply: () => Uint8Array.of(0, 4, 1),
     voting_advance: () => new Promise(resolve => setTimeout(() => resolve(ok({ quiescence: { kind: 'no_work_left' } })), 50)),

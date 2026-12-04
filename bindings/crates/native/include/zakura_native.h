@@ -22,6 +22,7 @@ uint64_t zb_call_start(uint64_t runtime, const uint8_t *name, size_t name_len, c
 ZbBuffer zb_call_wait(uint64_t ticket);
 ZbBuffer zb_call_poll(uint64_t ticket);
 ZbBuffer zb_call(uint64_t runtime, const uint8_t *name, size_t name_len, const uint8_t *args, size_t args_len);
+/* Wipes the buffer, then frees it: a result can hold keys, PCZTs or a hotkey secret. */
 void zb_buffer_free(ZbBuffer buffer);
 /* Receives a zb_call_start_cb result; the callee owns `result` and frees it. */
 typedef void (*ZbCompletion)(void *context, ZbBuffer result);

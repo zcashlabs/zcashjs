@@ -280,7 +280,8 @@ async fn next(id: u32, call: Arc<Call>) -> Vec<u8> {
                 }
                 drop(state);
                 call.room.notify_one();
-                return wire::ok(Value::Bytes(batch));
+                // Chain data, not a secret: skip `ok`'s wipe of up to a megabyte.
+                return wire::encode_result(wire::OK, &Value::Bytes(batch));
             }
             if let Some(end) = state.end {
                 drop(state);

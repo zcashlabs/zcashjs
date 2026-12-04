@@ -2,7 +2,7 @@
 
 ## Install from npm
 
-Use Node **22.23.4+, 24.22.1+ or 26.12.1+**: the first versions on each line with the fix for the Brotli decoder flaw CVE-2026-111497, which is reachable through `fetch()` and `node:zlib`. The package's `engines` field is `>=22.3.0`, what the code itself needs, so that React Native apps built under any Node are not refused. On Node below the security floor the SDK runs but emits a `ZCASHJS_NODE_SECURITY` process warning; upgrade Node when you see it. CI tests all three lines. The repository pins 22.23.4 in `.nvmrc` for development.
+Use Node **22.23.4+, 24.22.1+ or 26.12.1+**: the first versions on each line with the fix for the Brotli decoder flaw CVE-2026-111497, which is reachable through `fetch()` and `node:zlib`. The package's `engines` field is `>=22.3.0`, what the code itself needs, so that React Native apps built under any Node are not refused. The React Native native packages declare the same `engines`. On Node below the security floor the SDK runs but emits a `ZCASHJS_NODE_SECURITY` process warning; upgrade Node when you see it. CI tests all three lines. The repository pins 22.23.4 in `.nvmrc` for development.
 
 ```sh
 npm install @zcashlabs/zcash.js@next
@@ -36,13 +36,21 @@ In `index.ts`:
 ```ts
 import { createLightClient } from '@zcashlabs/zcash.js';
 
-const light = await createLightClient('https://testnet.zec.rocks:443', {
-  network: 'testnet',
-});
+async function main() {
+  const light = await createLightClient('https://testnet.zec.rocks:443', {
+    network: 'testnet',
+  });
 
-const tip = await light.getTip();
-console.log(tip.height, tip.hash);
+  const tip = await light.getTip();
+  console.log(tip.height, tip.hash);
+}
+
+main().catch(console.error);
 ```
+
+The example awaits inside a function rather than at the top level of the module:
+React Native's Metro and Hermes do not support top-level `await`, so the same code
+works on every platform.
 
 Run this through your TypeScript project's usual build/run command. The endpoint
 above serves native gRPC for Node; browser requirements are below.
@@ -107,6 +115,9 @@ The SDK package still contains the WebAssembly build for Node and browsers (abou
 unpacked), which React Native never loads; npm cannot leave it out per platform. The native library connects to
 standard lightwalletd endpoints such as `https://testnet.zec.rocks:443` directly. See
 [platforms](platforms.md#react-native).
+
+Change the SDK only in a native build: an over-the-air update that changes it breaks
+wallet opening on installed apps. See [upgrading](upgrading.md).
 
 ## Next steps
 

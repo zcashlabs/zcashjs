@@ -44,6 +44,8 @@ const nativeCodes: Record<string, ErrorCode> = {
   UNSUPPORTED_POOL: 'UNSUPPORTED_POOL',
   PCZT_ASSOCIATION_MISMATCH: 'PCZT_ASSOCIATION_MISMATCH',
   RESOURCE_LIMIT: 'RESOURCE_LIMIT',
+  // A scan batch over a native count, byte or commitment budget; sync retries it smaller (#355).
+  SCAN_BATCH_LIMIT: 'RESOURCE_LIMIT',
   STALE_REVISION: 'CURSOR_STALE',
   CURSOR_STALE: 'CURSOR_STALE',
   RECOVERY_REQUIRED: 'RECOVERY_REQUIRED',

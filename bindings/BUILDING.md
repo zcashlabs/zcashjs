@@ -126,6 +126,12 @@ rusqlite's bundled SQLite, secp256k1 and the rest, which clash with, or bind to,
 own SQLite (expo-sqlite, op-sqlite, `-lsqlite3`). The build fails if `nm -g` shows any other
 symbol. `cargo xtask prelink-apple --target TRIPLE LIBRARY OUTPUT` runs the same step on
 any Apple staticlib, for example an `aarch64-apple-darwin` one on a Mac without the iOS SDK.
+
+Each Android library is linked with a version script that keeps its dynamic symbol table
+to the C ABI (`zb_*`): rustc's own version script for a cdylib also exports every
+dependency's `#[no_mangle]` function (secp256k1-sys's `rustsecp256k1_v0_14_*`), which only
+an exact `local:` name can hide (`ANDROID_HIDDEN` in `xtask/src/mobile.rs`). The build
+fails if `llvm-nm -D --defined-only` shows any other symbol.
 zcash.js packages the Android and iOS outputs as `@zcashlabs/zcash.js-native` with
 `scripts/build-react-native-package.js --require android,ios ANDROID_OUTPUT IOS_OUTPUT`;
 see [Build from source](../docs/api/building-locally.md#react-native).

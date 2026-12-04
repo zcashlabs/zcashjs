@@ -1,6 +1,6 @@
 // Sapling parameters fetched on first use (#275): one verified, resumable download for
 // React Native and Node, and the opt-in @zcashlabs/zcash.js-sapling-params package.
-import type { LocalProvingOptions } from '../types.js';
+import type { FetchLike, FetchLikeBody, FetchLikeResponse, LocalProvingOptions } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
 import { signalAborted } from '../abort.js';
 import { registerOwnedProving, saplingAssets } from '../wallet/proving-assets.js';
@@ -17,7 +17,24 @@ function checkpoint(signal?: AbortSignal) {
   if (signal !== undefined && signalAborted.call(signal)) throw aborted();
 }
 const unavailable = (message: string) => failure('ASSET_UNAVAILABLE', 'proving', 'configure', message);
-const integrity = (message: string) => failure('ASSET_INTEGRITY', 'proving', 'configure', message);
+const integrity = (message: string, detail: 'SIZE_MISMATCH' | 'DIGEST_MISMATCH' = 'SIZE_MISMATCH') =>
+  failure('ASSET_INTEGRITY', 'proving', 'configure', message, false, undefined, undefined, undefined, detail);
+// Every download failure is a ZcashError (#378). Foreign errors are dropped, not kept as
+// `cause`: SDK errors carry fixed text only, and `detail` says which step failed.
+/** No connection, or the transfer broke: transient, so retry when online. */
+const network = () => failure('ASSET_UNAVAILABLE', 'proving', 'none',
+  'Proving parameter download failed: network error.', true, undefined, undefined, undefined, 'NETWORK_ERROR');
+/** An HTTP error: a server or rate-limit status is transient; any other names the wrong host or files. */
+function httpFailure(status: number) {
+  const transient = status === 408 || status === 425 || status === 429 || status >= 500;
+  return failure('ASSET_UNAVAILABLE', 'proving', transient ? 'none' : 'configure',
+    'Proving parameter download failed: HTTP error.', transient, undefined, undefined, undefined, 'HTTP_STATUS');
+}
+/** The parameter directory could not be read or written (permissions, no space). */
+const fileFailure = () => failure('ASSET_UNAVAILABLE', 'proving', 'configure',
+  'Proving parameter files could not be written.', false, undefined, undefined, undefined, 'FILE_ERROR');
+/** Download failures as ZcashErrors: the SDK's own pass, anything else is the transfer's. */
+const downloadFailure = (error: unknown) => isZcashError(error) ? error : network();
 
 /** An `https:` directory URL, or `http:` on a loopback host (a local copy). */
 export function parametersBase(value: unknown): string {
@@ -43,18 +60,36 @@ export interface ParameterFiles {
   commit(from: string, to: string): Promise<void>;
 }
 
+/** `files` with each failure a ZcashError (`FILE_ERROR`): node:fs errors, native tags. */
+function guarded(files: ParameterFiles): ParameterFiles {
+  const run = async <T>(call: () => Promise<T>): Promise<T> => {
+    try {
+      return await call();
+    } catch (error) {
+      throw isZcashError(error) ? error : fileFailure();
+    }
+  };
+  return {
+    size: path => run(() => files.size(path)),
+    sha256: path => run(() => files.sha256(path)),
+    append: (path, bytes) => run(() => files.append(path, bytes)),
+    remove: path => run(() => files.remove(path)),
+    commit: (from, to) => run(() => files.commit(from, to)),
+  };
+}
+
 /** The `Content-Range` of a response resuming `asset` at `offset`: exactly the rest of it. */
-function resumes(response: Response, offset: number, length: number): boolean {
+function resumes(response: FetchLikeResponse, offset: number, length: number): boolean {
   if (response.status !== 206) return false;
-  const range = (response.headers as Headers | undefined)?.get?.('content-range');
+  const range = (response.headers as FetchLikeResponse['headers'] | undefined)?.get?.('content-range');
   const match = typeof range === 'string' ? /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range.trim()) : null;
   return match !== null && Number(match[1]) === offset && Number(match[2]) === length - 1
     && Number(match[3]) === length;
 }
 
-function discard(response: Response) {
+function discard(response: FetchLikeResponse) {
   try {
-    void (response.body as ReadableStream | null | undefined)?.cancel?.().catch(() => { });
+    void response.body?.cancel?.().catch(() => { });
   } catch { /* Nothing to release. */ }
 }
 
@@ -65,16 +100,17 @@ function discard(response: Response) {
 export async function downloadParameters(
   files: ParameterFiles,
   directory: string,
-  options: { fetch: typeof fetch; baseUrl: string; signal?: AbortSignal },
+  options: { fetch: FetchLike; baseUrl: string; signal?: AbortSignal },
   only?: string,
 ): Promise<void> {
   const { fetch: fetcher, baseUrl: base, signal } = options;
+  const store = guarded(files);
   for (const asset of saplingAssets) {
     if (only !== undefined && asset.assetId !== only) continue;
     checkpoint(signal);
     const target = `${directory}/${asset.assetId}`;
     const partial = `${target}.part`;
-    if (await files.size(target) === asset.byteLength && await files.sha256(target) === asset.sha256) continue;
+    if (await store.size(target) === asset.byteLength && await store.sha256(target) === asset.sha256) continue;
     const get = (offset: number) => fetcher(base + asset.assetId, {
       credentials: 'omit',
       redirect: 'follow',
@@ -85,21 +121,21 @@ export async function downloadParameters(
     const write = async (chunk: Uint8Array) => {
       written += chunk.length;
       if (written > asset.byteLength) throw integrity('Proving parameter size mismatch.');
-      await files.append(partial, chunk);
+      await store.append(partial, chunk);
     };
     try {
       // Resume an interrupted download (#285); anything that is not a strict prefix goes.
-      let offset = await files.size(partial) ?? 0;
+      let offset = await store.size(partial) ?? 0;
       if (offset >= asset.byteLength) {
-        await files.remove(partial);
+        await store.remove(partial);
         offset = 0;
       }
-      const failed = () => unavailable('Proving parameter download failed.');
       let response = await get(offset);
+      const failed = () => httpFailure(response.status);
       if (offset && !resumes(response, offset, asset.byteLength)) {
         if (!response.ok && response.status !== 416) throw failed();
         // The server ignored or refused the range: start over, from this body if it is whole.
-        await files.remove(partial);
+        await store.remove(partial);
         offset = 0;
         if (response.status !== 200) {
           discard(response);
@@ -108,7 +144,7 @@ export async function downloadParameters(
       }
       if (!response.ok) throw failed();
       written = offset;
-      const body = response.body as ReadableStream<Uint8Array> | null | undefined;
+      const body: FetchLikeBody | null | undefined = response.body;
       if (body && typeof body.getReader === 'function') {
         const reader = body.getReader();
         try {
@@ -125,18 +161,19 @@ export async function downloadParameters(
         const bytes = new Uint8Array(await response.arrayBuffer());
         for (let at = 0; at < bytes.length; at += 1 << 20) await write(bytes.subarray(at, at + (1 << 20)));
       }
-      if (written !== asset.byteLength || await files.sha256(partial) !== asset.sha256) {
-        throw integrity('Proving parameter integrity check failed.');
+      if (written !== asset.byteLength || await store.sha256(partial) !== asset.sha256) {
+        throw integrity('Proving parameter integrity check failed.',
+          written === asset.byteLength ? 'DIGEST_MISMATCH' : 'SIZE_MISMATCH');
       }
-      await files.commit(partial, target);
+      await store.commit(partial, target);
     } catch (error) {
       // Bytes that failed verification never stay; an interrupted transfer stays to resume.
       if (isZcashError(error) && error.code === 'ASSET_INTEGRITY') {
         try {
-          await files.remove(partial);
+          await store.remove(partial);
         } catch { /* Report the download failure. */ }
       }
-      throw abortedOr(error, signal);
+      throw abortedOr(downloadFailure(error), signal);
     }
   }
 }
@@ -225,11 +262,14 @@ async function readExact(n: Node, path: string, byteLength: number, signal?: Abo
 }
 
 /** Exactly `byteLength` bytes of a response body, into a fresh buffer nobody else holds. */
-async function readResponse(response: Response, byteLength: number, signal?: AbortSignal): Promise<Uint8Array> {
-  if (!response.ok || !response.body) {
+async function readResponse(
+  response: FetchLikeResponse, byteLength: number, signal?: AbortSignal,
+): Promise<Uint8Array> {
+  if (!response.ok) {
     discard(response);
-    throw unavailable('Proving parameter download failed.');
+    throw httpFailure(response.status);
   }
+  if (!response.body) throw unavailable('Proving parameter download failed.');
   const reader = response.body.getReader();
   const bytes = new Uint8Array(byteLength);
   let size = 0;
@@ -294,7 +334,7 @@ function provingFor(loadAsset: LocalProvingOptions['loadAsset']): LocalProvingOp
  *   with these options fails with `ASSET_UNAVAILABLE`.
  */
 export function downloadedProving(
-  options: { directory?: string; baseUrl?: string; fetch?: typeof fetch } = {},
+  options: { directory?: string; baseUrl?: string; fetch?: FetchLike } = {},
 ): LocalProvingOptions {
   if (!options || typeof options !== 'object') throw invalidArgument();
   const { directory, fetch: given } = options;
@@ -304,7 +344,7 @@ export function downloadedProving(
   if (directory !== undefined && (typeof directory !== 'string' || directory.includes('\0') || directory.length > 4096
     || !n?.path.isAbsolute(directory))) throw invalidArgument();
   const fetcher = () => {
-    const value = given ?? (globalThis as { fetch?: typeof fetch }).fetch;
+    const value = given ?? (globalThis as { fetch?: FetchLike }).fetch;
     if (typeof value !== 'function') throw unavailable('No fetch to download proving parameters with.');
     return value;
   };
@@ -328,7 +368,8 @@ export function downloadedProving(
         { fetch: fetcher(), baseUrl, ...(signal ? { signal } : {}) }, asset.assetId));
       return await readExact(n, target, asset.byteLength, signal);
     } catch (error) {
-      throw abortedOr(error, signal);
+      // A browser fetch that rejects or breaks mid-body is a network failure (#378).
+      throw abortedOr(n ? error : downloadFailure(error), signal);
     }
   });
 }
@@ -386,7 +427,7 @@ export function packagedProving(parameters: SaplingParams): LocalProvingOptions 
       if (!isZcashError(error) && (error as { code?: unknown })?.code === 'ENOENT') {
         throw unavailable('Packaged proving parameter missing.');
       }
-      throw abortedOr(error, signal);
+      throw abortedOr(url.protocol === 'file:' ? error : downloadFailure(error), signal);
     }
   });
 }

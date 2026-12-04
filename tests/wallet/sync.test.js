@@ -700,3 +700,69 @@ test('rewind refuses missing blocks, bad heights and a running sync (#29)', asyn
   await first;
   assert.deepEqual(state.rewinds, [40]);
 });
+
+// #355: busy testnet blocks (~300 actions each) overran the native 4096-commitment batch budget
+// at 16 blocks, and every later sync failed the same way, so the wallet never reached the tip.
+function budgetFixture({ weight = () => 300, tip = 60, completion } = {}) {
+  const hash = '03'.repeat(32), target = { height: tip, hash };
+  const control = { scanned: 0, revision: 0, batches: [], rejected: 0, heights: [] };
+  const limit = () => failure('RESOURCE_LIMIT', 'sync', 'configure', 'Over budget.', false,
+    undefined, undefined, undefined, 'SCAN_BATCH_LIMIT');
+  const session = { scan: {
+    async state() { return { revision: String(control.revision), maxScannedHeight: control.scanned || null, fullyScannedHeight: control.scanned || null }; },
+    async block({ height }) { return { revision: String(control.revision), point: height <= control.scanned ? { height, hash } : null }; },
+    async plan() { return { revision: String(control.revision), ranges: control.scanned === tip ? []
+      : [{ start: control.scanned + 1, endExclusive: tip + 1, priorState: { height: control.scanned, hash: null } }] }; },
+    async ingest({ revision, blocks }) {
+      assert.equal(revision, String(control.revision), 'a rejected batch leaves the plan current');
+      const heights = blocks.map(block => new DataView(block.buffer).getUint32(0));
+      assert.deepEqual(heights, heights.map((_, i) => control.scanned + 1 + i), 'contiguous from the scanned height');
+      if (heights.reduce((sum, height) => sum + weight(height), 0) > 4096) { control.rejected++; throw limit(); }
+      control.batches.push(blocks.length); control.heights.push(...heights);
+      control.scanned += blocks.length; control.revision++;
+    },
+    async complete() { return { revision: String(++control.revision) }; },
+  }, enhancement: { async requests() { return { revision: String(control.revision), requests: [] }; } } };
+  if (completion) session.completion = completion;
+  const light = {
+    async getTip() { return target; },
+    async getTreeState({ height }) { return { point: { height, hash }, encoded: new Uint8Array() }; },
+    async *streamCompactBlocks({ fromHeight, toHeight }) {
+      for (let height = fromHeight; height <= toHeight; height++) {
+        const encoded = new Uint8Array(4); new DataView(encoded.buffer).setUint32(0, height);
+        yield { point: { height, hash }, encoded };
+      }
+    },
+  };
+  return { control, session, light, target };
+}
+
+test('a batch over the native commitment budget is retried smaller and sync reaches the tip (#355)', async () => {
+  const f = budgetFixture();
+  assert.equal((await syncWallet(f.session, f.light, f.target)).fullyScannedHeight, 60);
+  assert.deepEqual(f.control.heights, Array.from({ length: 60 }, (_, i) => i + 1), 'every block scanned once, in order');
+  assert.ok(f.control.batches.every(size => size * 300 <= 4096));
+  assert.ok(f.control.rejected > 0 && f.control.rejected < f.control.batches.length, 'the batch size adapts instead of halving every time');
+  // A single block that alone fills the budget is scanned on its own.
+  const dense = budgetFixture({ weight: height => height === 30 ? 4096 : 300 });
+  assert.equal((await syncWallet(dense.session, dense.light, dense.target)).fullyScannedHeight, 60);
+  assert.ok(dense.control.batches.includes(1));
+});
+
+test('a block alone over the native budget fails with a detail and truthful recovery (#355)', async () => {
+  const f = budgetFixture({ weight: height => height === 5 ? 5000 : 1 });
+  const owner = new WalletSync(f.session, f.light, { pollIntervalMs: 5, maxBufferedUpdates: 8 });
+  await assert.rejects(owner.sync(), error => {
+    assert.deepEqual([error.code, error.detail, error.recovery, error.retryable],
+      ['RESOURCE_LIMIT', 'SCAN_BATCH_LIMIT', 'none', false]);
+    assert.equal(error.syncStatus.lastError.detail, 'SCAN_BATCH_LIMIT');
+    return true;
+  });
+  assert.equal(f.control.scanned, 4, 'blocks before it are committed');
+});
+
+test('a budget rejection with unknown completion is never replayed (#355)', async () => {
+  const f = budgetFixture({ completion: () => ({ completion: 'unknown' }) });
+  await assert.rejects(syncWallet(f.session, f.light, f.target), { code: 'RESOURCE_LIMIT' });
+  assert.equal(f.control.rejected, 1);
+});
