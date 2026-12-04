@@ -106,7 +106,7 @@ test('the guide\'s React Native modules run against the native library', { timeo
     ballotStatus: 'Offline: try again when back online',
     closedWithWallet: true, resumed: 'Open the ballot to finish voting', reopenedShared: true, storageBusy: 0, closed: true,
   });
-  assert.deepEqual(results.upgrade, { fresh: 'open', newer: 'newer-database', otherRevision: 'update-app' });
+  assert.deepEqual(results.upgrade, { opened: 'open', reopened: 'open', otherRevision: 'update-app' });
 });
 
 test('live: MobileWallet restores and creates accounts on testnet', {

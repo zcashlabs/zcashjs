@@ -8,7 +8,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
 
 const { ZAKURA_GUIDE_MODULES: compiled, ZAKURA_GUIDE_LIVE: live } = process.env;
 const check = (ok, label) => { if (!ok) throw Error(label); };
@@ -398,14 +397,11 @@ try {
         if (opened.kind === 'open') await opened.wallet.close();
         return opened.kind;
       };
-      const first = await kind(openWallet);
-      // What a newer SDK version leaves behind: a migration this version does not know.
-      const db = new DatabaseSync(join(path, 'wallet.db'));
-      db.exec('INSERT INTO schemer_migrations(id) VALUES (randomblob(16))');
-      db.close();
-      const newer = await kind(openWallet);
+      // An encrypted wallet: upgrade-scenario.mjs covers MIGRATION_REQUIRED on a plain one.
+      const opened = await kind(openWallet);
+      const reopened = await kind(openWallet);
       const other = await load('openWalletOtherRevision');
-      results.upgrade = { fresh: first, newer, otherRevision: await kind(other.openWallet, join(directory, 'other')) };
+      results.upgrade = { opened, reopened, otherRevision: await kind(other.openWallet, join(directory, 'other')) };
     }
   }
   console.log(JSON.stringify(results));
