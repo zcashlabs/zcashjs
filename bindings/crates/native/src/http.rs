@@ -688,7 +688,7 @@ impl Client {
         let failed = |what: &str, error: &dyn std::fmt::Display| {
             RouteError::before_dispatch(format!("{}:{} {what}: {error}", key.host, key.port))
         };
-        let tcp = tokio::net::TcpStream::connect((key.host.as_str(), key.port))
+        let tcp = crate::net::connect(&key.host, key.port)
             .await
             .map_err(|error| failed("connect", &error))?;
         let _ = tcp.set_nodelay(true);

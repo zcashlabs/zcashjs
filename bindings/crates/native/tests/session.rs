@@ -208,6 +208,23 @@ fn a_session_blocking_call_refuses_calls_that_finish_elsewhere() {
         call(session, 0, "file_size", std::slice::from_ref(&path)),
         refused
     );
+    // A voting fetch finishes on the HTTP thread, a wait when the run has news (#428).
+    #[cfg(feature = "voting")]
+    {
+        let fetch = [
+            Value::Str("session-fetch".into()),
+            Value::Str("http://127.0.0.1:9/".into()),
+            Value::U32(1000),
+        ];
+        assert_eq!(call(session, 0, "voting_fetch", &fetch), refused);
+        let wait = [Value::Str("session-no-run".into()), Value::U32(0)];
+        assert_eq!(call(session, 0, "voting_wait", &wait), refused);
+        // Started, a wait on a channel with no run resolves at once.
+        assert_eq!(
+            started(session, 0, "voting_wait", &wait),
+            wire::ok(Value::None)
+        );
+    }
     let runtime = zb_session_runtime_create(session);
     assert_eq!(call(session, runtime, "identity", &[]), refused);
     // Started instead, they run.

@@ -688,6 +688,9 @@ fn ready(channel: &str, requests: bool) -> bool {
     ended || progress::has_events(channel) || (requests && route::has_requests(channel))
 }
 
+/// The names [`deferred`] takes: the blocking `zb_call` refuses them (#428).
+pub const DEFERRED: &[&str] = &["voting_fetch", "voting_wait"];
+
 /// Calls that finish later, from another thread, so the calling (JavaScript) thread
 /// never blocks or polls (#346):
 ///

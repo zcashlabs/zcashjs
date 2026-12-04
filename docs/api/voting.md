@@ -487,7 +487,10 @@ can't take that many parallel requests: the driver sends a vote's helper shares 
 parallel, and a share answered after its deadline is retried.
 
 On React Native the engine performs these requests itself, over HTTP/1.1 or HTTP/2 with
-Mozilla's root certificates, the same set the native gRPC transport uses. Their bodies
+Mozilla's root certificates, the same set the native gRPC transport uses: device trust
+settings, MDM and user-installed CAs and system proxies are ignored
+([details](platforms.md#light-client-transports)); pass a `fetch` to go through the
+platform's networking instead. Their bodies
 (a PIR query is about 1.6 MB, a response up to 8 MiB) never reach the JavaScript thread,
 and `advance` wakes only when the driver reports progress or ends. With your own `fetch`,
 or on Node and in browsers, the package performs each request with `fetch`, and the

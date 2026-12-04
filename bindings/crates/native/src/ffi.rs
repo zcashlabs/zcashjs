@@ -188,7 +188,8 @@ pub unsafe extern "C" fn zb_session_call_start_cb(
 
 /// `zb_call` as a call of `session` (#350). Like `zb_call`, it refuses (unrun, with a
 /// fatal METHOD_NOT_SUPPORTED) a call that would block the caller on another thread: a
-/// runtime's call, `grpc_next`, or a file or proving-parameter call (#376). Start those
+/// runtime's call, `grpc_next`, `voting_fetch`, `voting_wait`, or a file or
+/// proving-parameter call (#376, #428). Start those
 /// with `zb_session_call_start_cb`.
 ///
 /// # Safety
@@ -259,7 +260,8 @@ pub extern "C" fn zb_call_poll(ticket: u64) -> ZbBuffer {
 
 /// Run a call that completes on the calling thread and return its result: a runtime-0
 /// stateless call other than the network and file calls. Anything else (a runtime's
-/// call, `grpc_next`, a file or proving-parameter call) would block the caller on another
+/// call, `grpc_next`, `voting_fetch`, `voting_wait`, a file or proving-parameter call)
+/// would block the caller on another
 /// thread, so it is refused with a fatal METHOD_NOT_SUPPORTED without running (#376):
 /// start it with `zb_call_start` or `zb_call_start_cb`.
 ///
@@ -341,6 +343,25 @@ mod tests {
             );
         }
         assert_eq!(call(0, "grpc_next", &[wire::Value::U32(1)]), refused);
+        #[cfg(feature = "voting")]
+        {
+            let fetch = [
+                wire::Value::Str("ffi-fetch".into()),
+                wire::Value::Str("http://127.0.0.1:9/".into()),
+                wire::Value::U32(1000),
+            ];
+            assert_eq!(call(0, "voting_fetch", &fetch), refused);
+            let wait = [wire::Value::Str("ffi-no-run".into()), wire::Value::U32(0)];
+            assert_eq!(call(0, "voting_wait", &wait), refused);
+            assert_eq!(
+                runtime::wait(runtime::start(
+                    0,
+                    "voting_wait".into(),
+                    wire::Args(wait.to_vec())
+                )),
+                wire::ok(wire::Value::None)
+            );
+        }
         let runtime = runtime::create().unwrap();
         assert_eq!(call(runtime, "identity", &[]), refused);
         // Started rather than called, the same calls run.

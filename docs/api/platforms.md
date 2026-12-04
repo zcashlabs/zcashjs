@@ -1041,10 +1041,26 @@ carries them. It reuses one connection per server, closes it after 30 seconds un
 applies the same deadlines, limits and cancellation as the other transports.
 
 TLS uses Mozilla's root certificates, built into the native library (`webpki-roots`), not
-the device's trust store. They are the same on every device and app. A certificate from a
-private CA, or one a user installed on the device, is not trusted by this transport; use
-gRPC-Web with a `fetch` for such a server. A plain `http://` endpoint uses HTTP/2 without
-TLS, as gRPC clients do; mobile platforms may block cleartext traffic.
+the device's trust store. They are the same on every device and app, and change only
+when the app ships a new release of the native package. The native transport ignores
+the device's trust and network settings:
+
+- CAs installed by MDM or by the user are not trusted, and the app's trust settings
+  (such as Android's Network Security Config) do not apply. Certificate revocation is
+  not checked.
+- System and per-network proxies (HTTP proxies, PAC files, VPN apps that work as a
+  proxy) are not used: connections go straight to the server.
+
+For a server behind a private CA, or a network that requires a proxy, use gRPC-Web with a
+custom `fetch` (`transportOptions.fetch`, below): the platform's networking stack honors
+these settings. The voting engine's own HTTP (see
+[Voting](voting.md)) uses the same TLS and has the same limits; give voting a `fetch`
+for the same workaround. A plain `http://` endpoint uses HTTP/2 without TLS, as gRPC
+clients do; mobile platforms may block cleartext traffic.
+
+A server name with several addresses (IPv6 and IPv4) is connected to as Happy Eyeballs
+(RFC 8305) does: the addresses are tried in parallel, each 250 ms after the last, so a
+network with broken IPv6 reaches the server over IPv4 without waiting out the call.
 
 gRPC-Web endpoints keep working: passing `transportOptions.fetch` selects gRPC-Web on
 every platform, including React Native. React Native's default `fetch` cannot stream.

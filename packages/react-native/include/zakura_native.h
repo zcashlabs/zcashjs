@@ -23,9 +23,9 @@ uint64_t zb_call_start(uint64_t runtime, const uint8_t *name, size_t name_len, c
 ZbBuffer zb_call_wait(uint64_t ticket);
 ZbBuffer zb_call_poll(uint64_t ticket);
 /* Runs a call that completes on the calling thread: a stateless call on runtime 0, other
- * than network (grpc_next) and file or proving-parameter calls. Any other call would wait
- * on another thread, so it is refused, unrun, with a fatal METHOD_NOT_SUPPORTED: start it
- * with zb_call_start or zb_call_start_cb. */
+ * than network (grpc_next, voting_fetch), voting_wait, and file or proving-parameter calls.
+ * Any other call would wait on another thread, so it is refused, unrun, with a fatal
+ * METHOD_NOT_SUPPORTED: start it with zb_call_start or zb_call_start_cb. */
 ZbBuffer zb_call(uint64_t runtime, const uint8_t *name, size_t name_len, const uint8_t *args, size_t args_len);
 /* Wipes the buffer, then frees it: a result can hold keys, PCZTs or a hotkey secret. */
 void zb_buffer_free(ZbBuffer buffer);

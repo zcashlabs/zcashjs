@@ -27,7 +27,8 @@
 //! A server behind a private CA can be reached through gRPC-Web with a custom `fetch`.
 //!
 //! All calls run on one Tokio thread (`zakura-grpc`) and share one HTTP/2 connection per
-//! origin, closed after 30 s unused or on a connection failure.
+//! origin, closed after 30 s unused or on a connection failure. A new connection races the
+//! server's addresses, Happy Eyeballs style (`net.rs`, #428).
 //!
 //! Keepalive (#375): a phone that changes networks, or sleeps its radio, leaves a
 //! connection half-open, where nothing fails and nothing arrives. Each connection sends
@@ -871,7 +872,7 @@ async fn connection(origin: &Origin) -> Result<(SendRequest<Bytes>, Lease), &'st
         entry.health.probe();
         return Ok(lease(entry));
     }
-    let tcp = tokio::net::TcpStream::connect((origin.host.as_str(), origin.port))
+    let tcp = crate::net::connect(&origin.host, origin.port)
         .await
         .map_err(|_| UNAVAILABLE)?;
     let _ = tcp.set_nodelay(true);

@@ -125,6 +125,12 @@ The native library speaks gRPC over HTTP/2, so queries and block streams reach a
 `transportOptions.fetch` switches the wallet to gRPC-Web, which a standard lightwalletd refuses with
 `PROTOCOL_MISMATCH` (`detail: 'NATIVE_GRPC_ENDPOINT'`).
 
+Native TLS uses Mozilla's root certificates compiled into the library, not the device's trust store, and connects
+directly: it ignores device trust settings, MDM and user-installed CAs, and system proxies, and its roots change only
+with an app release. For a server behind a private CA or a network that needs a proxy, use gRPC-Web with a custom
+`fetch` (`transportOptions.fetch`) that goes through the platform's networking. See
+[Light-client transports](https://zcashlabs.github.io/zcashjs/api/platforms.html#light-client-transports).
+
 A streaming `fetch` is needed only in two places. React Native's default `fetch` cannot stream, so give one such
 as `expo/fetch` to `downloadProvingParameters`, which writes the parameter files chunk by chunk. The SDK's `fetch`
 options take `FetchLike`, which `expo/fetch` satisfies:
