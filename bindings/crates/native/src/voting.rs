@@ -1,7 +1,8 @@
 //! Voting calls (feature `voting`), on the runtime's owner thread, where the
 //! wallet domain and the voting databases live. The round driver itself runs on
-//! a thread of its own (#296). Structured results are JSON; byte strings in JSON
-//! are hex.
+//! a thread of its own (#296), and on native targets performs its own HTTP
+//! (src/http.rs, #346). Structured results are JSON; byte strings in JSON are hex.
+//! Request and response bodies the host carries are bytes, never in JSON.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -9,14 +10,14 @@ use std::time::{Duration, Instant};
 
 use crate::wire::{Args, Value};
 use zcashjs_bindings_voting::zcash_voting::{
-    self, RouteResponse,
+    self, RouteFuture, RouteHttp, RouteRequest, RouteResponse,
     prelude::{
         ChainSubmissionControl, HelperHealth, NoopRoundDriveReporter, RoundDrivePolicy,
         RoundDriveReporter, RoundHostContext,
     },
     wire::{RoundRunReportView, ShareTrackingPassReportView},
 };
-use zcashjs_bindings_voting::{config, drive, progress, round, route, session};
+use zcashjs_bindings_voting::{config, drive, progress, round, route, session, stop::Stop, wake};
 
 type Outcome = Result<Value, String>;
 
@@ -55,17 +56,18 @@ thread_local! {
 /// keys are registered; once the wallet closes, a still-open handle would write its
 /// rollback journal in plaintext. Later calls on those handles get STALE_HANDLE.
 ///
-/// Drivers still running on those databases are cancelled first, and this waits for
-/// them to end until `deadline` (#350). A driver still running then (one mid-proof
-/// cannot stop until the proof ends) is detached: its outcome is dropped when it ends,
-/// and it cannot write after the wallet's keys are gone, because closing the wallet
-/// revokes them (`vfs::forget`), which fails every later read, write and open of the
-/// encrypted files (#296, #297). The wallet is then closed and can be reopened at once.
+/// Drivers still running on those databases (detached ones included) are stopped
+/// first, and this waits for them to end until `deadline` (#350): a proof in progress
+/// is persisted first, so this can wait out one proof. A driver still running then is
+/// left detached: its outcome is dropped when it ends, and it cannot write after the
+/// wallet's keys are gone, because closing the wallet revokes them (`vfs::forget`),
+/// which fails every later read, write and open of the encrypted files (#296, #297).
+/// The wallet is then closed and can be reopened at once.
 pub fn close_for_wallet(generation: u32, deadline: Instant) {
     let handles = BOUND
         .with(|b| b.borrow_mut().remove(&generation))
         .unwrap_or_default();
-    stop_drives(&handles, deadline);
+    stop_drives(&handles, Some(deadline));
     for handle in handles {
         let _ = session::close(handle);
     }
@@ -90,9 +92,11 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
             }
             Ok(Value::U32(handle))
         }),
+        // Detaches from the database's drivers instead of waiting out a proof (#366): each
+        // keeps the database open until its proof in progress is persisted, then ends.
         "voting_close" => a.check(1).and_then(|()| {
             let handle = a.u32(0)?;
-            stop_drives(&[handle], Instant::now() + STOP_WAIT);
+            stop_drives(&[handle], None);
             session::close(handle).map(|()| Value::None)
         }),
         // (database, network, source, staticConfig, dynamicConfig, roundId, roundResponse, roundName)
@@ -160,6 +164,80 @@ struct Context {
     /// Vote proofs (ZKP2, one per proposal) a vote batch proves at once (#295).
     #[serde(default)]
     max_proof_concurrency: Option<usize>,
+    /// The engine performs the run's requests itself instead of queueing them for the
+    /// host (#346); native targets only.
+    #[serde(default)]
+    native_http: bool,
+    /// Requests the engine performs at once with `nativeHttp` (#294): 1 to 256, default 16.
+    #[serde(default)]
+    max_concurrent_requests: Option<usize>,
+}
+
+/// Requests a run with `nativeHttp` performs at once unless the host says otherwise,
+/// as advance() does on the host (#294).
+const CONCURRENT_REQUESTS: usize = 16;
+
+/// The run's network: queued for the host, or performed by the engine itself (#346).
+enum Route {
+    Host(route::HostRoute<route::Queue>),
+    #[cfg(not(target_family = "wasm"))]
+    Native(crate::http::NativeRoute),
+}
+
+impl RouteHttp for Route {
+    fn execute<'a>(
+        &'a self,
+        request: RouteRequest<'a>,
+        on_dispatch: &'a (dyn Fn() + Send + Sync),
+    ) -> RouteFuture<'a> {
+        match self {
+            Route::Host(route) => route.execute(request, on_dispatch),
+            #[cfg(not(target_family = "wasm"))]
+            Route::Native(route) => route.execute(request, on_dispatch),
+        }
+    }
+
+    fn enforces_connect_timeout(&self) -> bool {
+        match self {
+            Route::Host(route) => route.enforces_connect_timeout(),
+            #[cfg(not(target_family = "wasm"))]
+            Route::Native(route) => route.enforces_connect_timeout(),
+        }
+    }
+}
+
+/// Cancels a run's own requests (the engine's HTTP, #346); the host's are cancelled
+/// through their channel.
+type Canceller = Arc<dyn Fn() + Send + Sync>;
+
+/// The route `context` asks for on `channel`, and what cancels its requests.
+fn route_for(context: &Context) -> Result<(Arc<Route>, Option<Canceller>), String> {
+    if !context.native_http {
+        if context.max_concurrent_requests.is_some() {
+            return Err("INVALID_ARGUMENT".into());
+        }
+        let queue = route::Queue::new(context.channel.clone());
+        return Ok((Arc::new(Route::Host(route::HostRoute::new(queue))), None));
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let limit = match context.max_concurrent_requests {
+            None => CONCURRENT_REQUESTS,
+            Some(n @ 1..=crate::http::MAX_CONCURRENCY) => n,
+            Some(_) => return Err("INVALID_ARGUMENT".into()),
+        };
+        let net = crate::http::Net::new(limit);
+        let cancel = Arc::clone(&net);
+        Ok((
+            Arc::new(Route::Native(crate::http::NativeRoute::new(net))),
+            Some(Arc::new(move || cancel.cancel())),
+        ))
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = CONCURRENT_REQUESTS;
+        Err("RUNTIME_UNAVAILABLE".into())
+    }
 }
 
 /// Vote proofs proved at once unless the host asks for more: one. Each proof is
@@ -181,26 +259,52 @@ struct Delegation {
 }
 
 /// Round drivers started on this process's owner threads, by request channel: each
-/// keeps the control that cancels it (#297) and, once it has ended, its outcome until
-/// the host takes it with `voting_advance_result`.
+/// keeps what stops it (#297) and, once it has ended, its outcome until the host takes
+/// it with `voting_advance_result`.
 struct Drive {
     owner: std::thread::ThreadId,
     /// The session that started it (#350), whose close cancels it.
     session: u64,
     database: u32,
-    control: ChainSubmissionControl,
-    outcome: Option<Outcome>,
-    /// Nobody will take the outcome (its database closed, or its session): the run
-    /// removes the drive when it ends instead of keeping the outcome.
-    detached: bool,
+    stop: Arc<Stop>,
+    /// Cancels the requests the engine performs itself, if it does (#346).
+    net: Option<Canceller>,
+    state: State,
+}
+
+enum State {
+    Running,
+    /// Cancelled, and the host detached (#366): its outcome is ABORTED, while the
+    /// driver finishes the proof in progress, persists it, and ends. The entry goes
+    /// when the driver ends.
+    Detached,
+    Ended(Outcome),
+}
+
+impl Drive {
+    fn running(&self) -> bool {
+        matches!(self.state, State::Running)
+    }
+
+    /// Cancels the driver and detaches from it (#297, #366): its requests fail at once,
+    /// and it stops as soon as no proof of its would be lost. Call with DRIVES held,
+    /// then [`wake::notify`] the channel once it is released.
+    fn cancel(&mut self, channel: &str) {
+        self.stop.request();
+        if let Some(net) = &self.net {
+            net();
+        }
+        route::cancel(channel);
+        self.state = State::Detached;
+    }
 }
 
 static DRIVES: Mutex<BTreeMap<String, Drive>> = Mutex::new(BTreeMap::new());
 /// Signalled whenever a driver ends.
 static ENDED: Condvar = Condvar::new();
-/// The longest closing a voting database or its wallet waits for its drivers to stop,
-/// well inside the 30 s a reopen waits for a destroyed runtime (`storage::DRAIN_WAIT`),
-/// so the wallet reopens after a reload even when a driver is mid-proof (#350).
+/// The longest closing a wallet waits for its voting drivers to stop, well inside the
+/// 30 s a reopen waits for a destroyed runtime (`storage::DRAIN_WAIT`), so the wallet
+/// reopens after a reload even when a driver is mid-proof (#350).
 pub const STOP_WAIT: Duration = Duration::from_secs(10);
 /// Running drivers plus outcomes not yet taken.
 const MAX_DRIVES: usize = 64;
@@ -226,85 +330,114 @@ impl Drop for Run {
         let mut drives = drives();
         // Under DRIVES, so a concurrent `voting_cancel` cannot reopen the channel.
         route::close(&self.channel);
-        let detached = drives.get(&self.channel).is_some_and(|d| d.detached);
+        let detached = drives
+            .get(&self.channel)
+            .is_some_and(|drive| matches!(drive.state, State::Detached));
         if self.started && !detached {
             let outcome = self
                 .outcome
                 .take()
                 .unwrap_or_else(|| Err("RUNTIME_PANIC".into()));
             if let Some(drive) = drives.get_mut(&self.channel) {
-                drive.outcome = Some(outcome);
+                drive.state = State::Ended(outcome);
             }
         } else {
+            // Nobody takes a detached run's outcome or events.
             drives.remove(&self.channel);
             if detached {
-                // Its progress events too: nobody is left to take them.
-                let _ = progress::take(&self.channel);
+                progress::forget(&self.channel);
             }
         }
         drop(drives);
         ENDED.notify_all();
+        // A host waiting on the run takes its outcome now (#346).
+        wake::notify(&self.channel);
     }
 }
 
-/// Cancels the drivers started on this owner thread over `handles`, and waits for
-/// them to end until `deadline`. Those still running then are detached (#350): their
-/// outcomes are dropped when they end.
-fn stop_drives(handles: &[u32], deadline: Instant) {
+/// Cancels the drivers started on this owner thread over `handles` and detaches from
+/// them; with a `deadline`, waits until then for every one of them (detached ones
+/// included) to end. Those still running after it stay detached (#350).
+fn stop_drives(handles: &[u32], deadline: Option<Instant>) {
     let owner = std::thread::current().id();
-    let ours = |drive: &Drive| {
-        drive.owner == owner
-            && handles.contains(&drive.database)
-            && drive.outcome.is_none()
-            && !drive.detached
-    };
+    let ours = |drive: &Drive| drive.owner == owner && handles.contains(&drive.database);
     let mut drives = drives();
-    for (channel, drive) in drives.iter() {
-        if ours(drive) {
-            drive.control.cancel();
-            route::cancel(channel);
+    let mut cancelled = Vec::new();
+    for (channel, drive) in drives.iter_mut() {
+        if ours(drive) && drive.running() {
+            drive.cancel(channel);
+            cancelled.push(channel.clone());
         }
     }
-    while drives.values().any(ours) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            drives
-                .values_mut()
-                .filter(|drive| ours(drive))
-                .for_each(|drive| drive.detached = true);
-            break;
+    drop(drives);
+    for channel in &cancelled {
+        wake::notify(channel);
+    }
+    if let Some(deadline) = deadline {
+        let mut drives = self::drives();
+        while drives
+            .values()
+            .any(|drive| ours(drive) && !matches!(drive.state, State::Ended(_)))
+        {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            drives = ENDED
+                .wait_timeout(drives, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
         }
-        drives = ENDED
-            .wait_timeout(drives, left)
-            .unwrap_or_else(|p| p.into_inner())
-            .0;
     }
 }
 
 /// Cancels the drivers `session` started and forgets their outcomes (#350): after a
 /// reload no JavaScript is left to take them. Running ones are detached and end on
-/// their own, at their next checkpoint.
+/// their own, once no proof of theirs would be lost.
 pub fn release_session(session: u64) {
     let mut drives = drives();
     let mut ended = Vec::new();
+    let mut cancelled = Vec::new();
     for (channel, drive) in drives.iter_mut().filter(|(_, d)| d.session == session) {
-        if drive.outcome.is_some() {
-            ended.push(channel.clone());
-        } else {
-            drive.detached = true;
-            drive.control.cancel();
-            route::cancel(channel);
+        match drive.state {
+            State::Ended(_) => ended.push(channel.clone()),
+            State::Running => {
+                drive.cancel(channel);
+                cancelled.push(channel.clone());
+            }
+            State::Detached => {}
         }
     }
-    for channel in ended {
-        drives.remove(&channel);
-        let _ = progress::take(&channel);
+    for channel in &ended {
+        drives.remove(channel);
+        progress::forget(channel);
+    }
+    drop(drives);
+    for channel in cancelled.iter().chain(&ended) {
+        wake::notify(channel);
+    }
+}
+
+/// Waits until no driver this host detached from is still running on `database`
+/// (#366): such a driver is finishing a proof and persisting it, and the run about to
+/// start resumes from that proof instead of proving it again.
+fn after_detached(database: u32, own: &str) {
+    let mut drives = drives();
+    while drives.iter().any(|(channel, drive)| {
+        channel != own && drive.database == database && matches!(drive.state, State::Detached)
+    }) {
+        drives = ENDED.wait(drives).unwrap_or_else(|p| p.into_inner());
     }
 }
 
 /// Reserves `channel` for a run on `database`: INVALID_ARGUMENT while another run holds
 /// it (or its outcome is not yet taken). The run frees the channel if it drops unstarted.
-fn reserve(channel: &str, database: u32, control: &ChainSubmissionControl) -> Result<Run, String> {
+fn reserve(
+    channel: &str,
+    database: u32,
+    stop: Arc<Stop>,
+    net: Option<Canceller>,
+) -> Result<Run, String> {
     let mut drives = drives();
     // Under DRIVES, so `release_session` finds every drive it allowed.
     let session = crate::session::current();
@@ -323,9 +456,9 @@ fn reserve(channel: &str, database: u32, control: &ChainSubmissionControl) -> Re
             owner: std::thread::current().id(),
             session,
             database,
-            control: control.clone(),
-            outcome: None,
-            detached: false,
+            stop,
+            net,
+            state: State::Running,
         },
     );
     Ok(Run {
@@ -335,15 +468,17 @@ fn reserve(channel: &str, database: u32, control: &ChainSubmissionControl) -> Re
     })
 }
 
-/// Runs `work` on a thread of its own as `run`'s driver, and returns once it has
-/// started. A spawn that fails drops `run` unstarted with the closure, freeing the channel.
-fn start(run: Run, work: impl FnOnce() -> Outcome + Send + 'static) -> Outcome {
+/// Runs `work` on a thread of its own as `run`'s driver over `database`, once no
+/// detached driver is still finishing a proof there, and returns once it has started.
+/// A spawn that fails drops `run` unstarted with the closure, freeing the channel.
+fn start(run: Run, database: u32, work: impl FnOnce() -> Outcome + Send + 'static) -> Outcome {
     std::thread::Builder::new()
         .name("zakura-voting-driver".into())
         .stack_size(DRIVER_STACK)
         .spawn(move || {
             let mut run = run;
             run.started = true;
+            after_detached(database, &run.channel);
             run.outcome = Some(work());
         })
         .map(|_| Value::None)
@@ -375,9 +510,9 @@ fn advance(a: &Args) -> Outcome {
     }
     let channel = context.channel.clone();
     let database = a.u32(0)?;
-    let control = ChainSubmissionControl::new(1);
-    let run = reserve(&channel, database, &control)?;
-    let route = Arc::new(route::HostRoute::new(route::Queue::new(channel)));
+    let stop = Stop::new(ChainSubmissionControl::new(1));
+    let (route, net) = route_for(&context)?;
+    let run = reserve(&channel, database, Arc::clone(&stop), net)?;
     // The app's hotkey secret, once votes may be cast: bytes, never text, so the argument
     // (zeroed when the call's arguments drop) is its only copy outside the driver's (#300).
     let hotkey = a.opt_bytes(7)?;
@@ -407,6 +542,8 @@ fn advance(a: &Args) -> Outcome {
     } else {
         Box::new(NoopRoundDriveReporter {})
     };
+    // The stop watches the run's proofs, so a cancel never discards one (#366).
+    let events = stop.reporter(events);
     let (ceremony, vote_end) = (trusted.ceremony_phase_start, trusted.vote_end_time);
     let now = context.now_seconds;
     let helpers = servers.clone();
@@ -427,7 +564,7 @@ fn advance(a: &Args) -> Outcome {
     };
     let voting_db = session::database(database)?;
     let binding = round::binding(&trusted, network, hotkey);
-    start(run, move || {
+    start(run, database, move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
@@ -441,7 +578,7 @@ fn advance(a: &Args) -> Outcome {
             binding,
             host,
             RoundDrivePolicy::default(),
-            &control,
+            stop.control(),
             events.as_ref(),
         ))?;
         let view = RoundRunReportView::try_from(report).map_err(|e| format!("{e:?}"))?;
@@ -467,10 +604,13 @@ fn track_shares(a: &Args) -> Outcome {
     let endpoints = chain_endpoints(source, static_bytes, dynamic_bytes)?;
     let voting_db = session::database(database)?;
     // Tracking takes no control of its own: cancelling the run cancels its requests.
-    let run = reserve(&context.channel, database, &ChainSubmissionControl::new(1))?;
-    let route = Arc::new(route::HostRoute::new(route::Queue::new(
-        context.channel.clone(),
-    )));
+    let (route, net) = route_for(&context)?;
+    let run = reserve(
+        &context.channel,
+        database,
+        Stop::new(ChainSubmissionControl::new(1)),
+        net,
+    )?;
     let now = context.now_seconds.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -479,7 +619,7 @@ fn track_shares(a: &Args) -> Outcome {
     });
     let round_id = trusted.params.vote_round_id.clone();
     let vote_end = (trusted.vote_end_time > 0).then_some(trusted.vote_end_time);
-    start(run, move || {
+    start(run, database, move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
@@ -494,32 +634,129 @@ fn track_shares(a: &Args) -> Outcome {
 }
 
 /// The outcome of the driver on `channel`: none while it runs; then, once, its JSON
-/// report or its error. STALE_HANDLE for a channel with no driver.
+/// report or its error. ABORTED from the moment it is cancelled (#366), even while it
+/// still finishes a proof. STALE_HANDLE for a channel with no driver.
 fn advance_result(channel: &str) -> Outcome {
     let mut drives = drives();
-    match drives.get(channel) {
+    match drives.get(channel).map(|drive| &drive.state) {
         None => Err("STALE_HANDLE".into()),
-        Some(Drive { outcome: None, .. }) => Ok(Value::None),
-        Some(_) => drives
-            .remove(channel)
-            .and_then(|drive| drive.outcome)
-            .unwrap_or_else(|| Err("STALE_HANDLE".into())),
+        Some(State::Running) => Ok(Value::None),
+        Some(State::Detached) => Err("ABORTED".into()),
+        Some(State::Ended(_)) => match drives.remove(channel).map(|drive| drive.state) {
+            Some(State::Ended(outcome)) => outcome,
+            _ => Err("STALE_HANDLE".into()),
+        },
     }
 }
 
-/// Cancels the driver on `channel` (#297): its pending and later requests fail at
-/// once, and it stops at its next checkpoint (between proofs and steps; a proof
-/// already running completes first). Whether a running driver was found.
+/// Cancels the driver on `channel` and detaches from it (#297, #366): its pending and
+/// later requests fail at once, its outcome is ABORTED at once, and it stops at its
+/// next checkpoint. A proof already running is not interrupted (zcash_voting cannot
+/// stop the prover): the driver finishes it on its worker, persists it, then stops, and
+/// the next run on the database waits for that and resumes from the proof. Whether a
+/// running driver was found.
 fn cancel(channel: &str) -> bool {
-    let drives = drives();
-    match drives.get(channel) {
-        Some(drive) if drive.outcome.is_none() => {
-            drive.control.cancel();
-            route::cancel(channel);
+    let mut drives = drives();
+    let found = match drives.get_mut(channel) {
+        Some(drive) if drive.running() => {
+            drive.cancel(channel);
             true
         }
         _ => false,
+    };
+    drop(drives);
+    if found {
+        wake::notify(channel);
     }
+    found
+}
+
+/// Whether a host waiting on `channel` has something to do: the driver has ended (or
+/// there is none), it reported progress, or, when `requests`, it queued a request.
+fn ready(channel: &str, requests: bool) -> bool {
+    let ended = drives().get(channel).is_none_or(|drive| !drive.running());
+    ended || progress::has_events(channel) || (requests && route::has_requests(channel))
+}
+
+/// Calls that finish later, from another thread, so the calling (JavaScript) thread
+/// never blocks or polls (#346):
+///
+/// - `voting_wait(channel, flags)` resolves (with none) once the driver on `channel` has
+///   something for the host: it ended (or there is no such driver), it reported
+///   progress, or, with flag 1, it queued a request for the host. At once if it already
+///   has. The host then takes what there is, and waits again.
+///
+/// Returns `finish` back for other names.
+pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
+    name: &str,
+    args: &Args,
+    finish: F,
+) -> Result<(), F> {
+    if name != "voting_wait" {
+        return Err(finish);
+    }
+    let parsed = args
+        .check(2)
+        .and_then(|()| Ok((args.str(0)?.to_owned(), args.u32(1)?)));
+    match parsed {
+        Ok((channel, flags)) if flags <= 1 => {
+            let requests = flags == 1;
+            let checked = channel.clone();
+            wake::wait(
+                &channel,
+                move || ready(&checked, requests),
+                Box::new(move || finish(crate::wire::ok(Value::None))),
+            );
+        }
+        Ok(_) => finish(crate::wire::error("INVALID_ARGUMENT")),
+        Err(code) => finish(crate::wire::error(code)),
+    }
+    Ok(())
+}
+
+/// A request for the host, as `voting_host_next` returns it (#346): a u32 LE length, the
+/// request's JSON metadata `{id, method, url, headers, timeoutMs, maxResponseBytes}`,
+/// then the body's bytes. The body never passes through JSON or text.
+fn host_request(id: u64, request: route::HostRequest) -> Value {
+    let meta = serde_json::json!({
+        "id": id, "method": request.method, "url": request.url, "headers": request.headers,
+        "timeoutMs": request.timeout_ms, "maxResponseBytes": request.max_response_bytes,
+    })
+    .to_string();
+    let mut out = Vec::with_capacity(4 + meta.len() + request.body.len());
+    out.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+    out.extend_from_slice(meta.as_bytes());
+    out.extend_from_slice(&request.body);
+    Value::Bytes(out)
+}
+
+/// The host's answer to a request (`voting_host_reply`): `meta` is `{status, headers}` with
+/// the body's bytes in `body`, or `{failure: "before"|"after"|"read", message}` and no body.
+fn host_reply(channel: &str, id: &str, meta: &str, body: Option<&[u8]>) -> Outcome {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reply {
+        status: Option<u16>,
+        #[serde(default)]
+        headers: Vec<(String, String)>,
+        failure: Option<String>,
+        #[serde(default)]
+        message: String,
+    }
+    let id: u64 = id.parse().map_err(|_| "INVALID_ARGUMENT")?;
+    let reply: Reply = serde_json::from_str(meta).map_err(|_| "INVALID_ARGUMENT")?;
+    let outcome = match (reply.failure.as_deref(), reply.status, body) {
+        (None, Some(status), body) => Ok(RouteResponse {
+            status,
+            headers: reply.headers,
+            body: body.unwrap_or_default().to_vec(),
+        }),
+        (Some("before"), None, None) => Err(route::HostFailure::BeforeDispatch(reply.message)),
+        (Some("after"), None, None) => Err(route::HostFailure::AfterDispatch(reply.message)),
+        (Some("read"), None, None) => Err(route::HostFailure::ResponseRead(reply.message)),
+        _ => return Err("INVALID_ARGUMENT".into()),
+    };
+    Ok(Value::Bool(route::reply(channel, id, outcome)))
 }
 
 /// Calls JavaScript makes on its own thread while the driver runs.
@@ -527,28 +764,57 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
     let r = match name {
         // Pure functions of their inputs: callable on runtime 0 and on owners.
         // Pure functions of their inputs: callable on runtime 0 and on owners.
-        "voting_config_static" => a.check(2).and_then(|()| text(config::resolve_static(a.str(0)?, a.bytes(1)?))),
+        "voting_config_static" => a
+            .check(2)
+            .and_then(|()| text(config::resolve_static(a.str(0)?, a.bytes(1)?))),
         "voting_config_resolve" => a.check(4).and_then(|()| {
-            text(config::resolve_dynamic(a.str(0)?, a.bytes(1)?, a.bytes(2)?, utf8(a.opt_bytes(3)?)?))
+            text(config::resolve_dynamic(
+                a.str(0)?,
+                a.bytes(1)?,
+                a.bytes(2)?,
+                utf8(a.opt_bytes(3)?)?,
+            ))
         }),
         "voting_round_trusted" => a.check(5).and_then(|()| {
-            text(round::trusted_round_json(a.str(0)?, a.bytes(1)?, a.bytes(2)?, a.str(3)?, a.bytes(4)?))
+            text(round::trusted_round_json(
+                a.str(0)?,
+                a.bytes(1)?,
+                a.bytes(2)?,
+                a.str(3)?,
+                a.bytes(4)?,
+            ))
         }),
         // (source, staticConfig, dynamicConfig, roundList, nowSeconds) -> JSON [{roundId, round}] (#298)
         "voting_open_rounds" => a.check(5).and_then(|()| {
-            text(round::open_rounds_json(a.str(0)?, a.bytes(1)?, a.bytes(2)?, a.bytes(3)?, a.u32(4)?.into()))
+            text(round::open_rounds_json(
+                a.str(0)?,
+                a.bytes(1)?,
+                a.bytes(2)?,
+                a.bytes(3)?,
+                a.u32(4)?.into(),
+            ))
         }),
         // Round building (#95). (treeState) -> JSON {height, snapshotBlockhash, ncRoot}
-        "voting_round_anchor" => a
-            .check(1)
-            .and_then(|()| text(zcashjs_bindings_voting::builder::anchor_from_tree_state(a.bytes(0)?))),
+        "voting_round_anchor" => a.check(1).and_then(|()| {
+            text(zcashjs_bindings_voting::builder::anchor_from_tree_state(
+                a.bytes(0)?,
+            ))
+        }),
         // (encodedProposals) -> hex SHA-256
         "voting_round_proposals_hash" => a.check(1).and_then(|()| {
-            Ok(Value::Str(zcashjs_bindings_voting::builder::proposals_hash(a.str(0)?)))
+            Ok(Value::Str(
+                zcashjs_bindings_voting::builder::proposals_hash(a.str(0)?),
+            ))
         }),
         // (roundIdHex, eaPk, layoutJson, keyId, secret) -> JSON {entry, publicKey}
         "voting_round_attest" => a.check(5).and_then(|()| {
-            text(zcashjs_bindings_voting::builder::attest_round(a.str(0)?, a.bytes(1)?, a.str(2)?, a.str(3)?, a.bytes(4)?))
+            text(zcashjs_bindings_voting::builder::attest_round(
+                a.str(0)?,
+                a.bytes(1)?,
+                a.str(2)?,
+                a.str(3)?,
+                a.bytes(4)?,
+            ))
         }),
         // {address, secret}: built in one exact allocation, the secret wiped (#349).
         "voting_hotkey_generate" => a.check(1).and_then(|()| {
@@ -566,136 +832,28 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
             Ok(Value::Str(json))
         }),
         // (channel) -> JSON {events: [RoundDriveEventView], dropped, ended} or none (#295)
-        "voting_progress_next" => a.check(1).and_then(|()| Ok(progress::take(a.str(0)?).map_or(Value::None, Value::Str))),
-        // (channel) -> JSON {id, method, url, headers, body (hex), timeoutMs, maxResponseBytes} or none
-        "voting_host_next" => a.check(1).and_then(|()| Ok(match route::next_request(a.str(0)?) {
-            Some((id, request)) => Value::Str(serde_json::json!({
-                "id": id, "method": request.method, "url": request.url, "headers": request.headers,
-                "body": hex::encode(&request.body), "timeoutMs": request.timeout_ms, "maxResponseBytes": request.max_response_bytes,
-            }).to_string()),
-            None => Value::None,
-        })),
+        "voting_progress_next" => a
+            .check(1)
+            .and_then(|()| Ok(progress::take(a.str(0)?).map_or(Value::None, Value::Str))),
+        // (channel) -> bytes: [u32 LE n][n bytes of JSON metadata][body] (see host_request), or none
+        "voting_host_next" => a.check(1).and_then(|()| {
+            Ok(match route::next_request(a.str(0)?) {
+                Some((id, request)) => host_request(id, request),
+                None => Value::None,
+            })
+        }),
         // (channel) -> none while the driver runs; then, once, its JSON report or its error (#296)
         "voting_advance_result" => a.check(1).and_then(|()| advance_result(a.str(0)?)),
         // (channel) -> whether a running driver was cancelled (#297)
         "voting_cancel" => a.check(1).and_then(|()| Ok(Value::Bool(cancel(a.str(0)?)))),
-        // (channel, id, replyJson): {status, headers, body (hex)} or {failure: "before"|"after"|"read", message}
-        "voting_host_reply" => a.check(3).and_then(|()| {
-            #[derive(serde::Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Reply { status: Option<u16>, #[serde(default)] headers: Vec<(String, String)>, #[serde(default)] body: String, failure: Option<String>, #[serde(default)] message: String }
-            let id: u64 = a.str(1)?.parse().map_err(|_| "INVALID_ARGUMENT")?;
-            let reply: Reply = serde_json::from_str(a.str(2)?).map_err(|_| "INVALID_ARGUMENT")?;
-            let outcome = match (reply.failure.as_deref(), reply.status) {
-                (None, Some(status)) => Ok(RouteResponse { status, headers: reply.headers, body: hex::decode(&reply.body).map_err(|_| "INVALID_ARGUMENT")? }),
-                (Some("before"), None) => Err(route::HostFailure::BeforeDispatch(reply.message)),
-                (Some("after"), None) => Err(route::HostFailure::AfterDispatch(reply.message)),
-                (Some("read"), None) => Err(route::HostFailure::ResponseRead(reply.message)),
-                _ => return Err("INVALID_ARGUMENT".into()),
-            };
-            Ok(Value::Bool(route::reply(a.str(0)?, id, outcome)))
-        }),
+        // (channel, id, replyJson, body): see host_reply
+        "voting_host_reply" => a
+            .check(4)
+            .and_then(|()| host_reply(a.str(0)?, a.str(1)?, a.str(2)?, a.opt_bytes(3)?)),
         _ => return None,
     };
     Some(r)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc;
-
-    /// A driver on `channel` over `database` that runs until the sender drops, as one
-    /// mid-proof runs until its proof ends whatever cancels it.
-    fn stuck(channel: &str, database: u32) -> (mpsc::Sender<()>, ChainSubmissionControl) {
-        let (tx, rx) = mpsc::channel::<()>();
-        let control = ChainSubmissionControl::new(1);
-        let run = reserve(channel, database, &control).unwrap();
-        start(run, move || {
-            let _ = rx.recv();
-            Ok(Value::None)
-        })
-        .unwrap();
-        (tx, control)
-    }
-
-    fn until(condition: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !condition() {
-            assert!(Instant::now() < deadline, "condition not reached");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    #[test]
-    fn a_stuck_driver_is_detached_once_the_wait_is_over() {
-        let (release, control) = stuck("test-stuck", 9001);
-        let started = Instant::now();
-        stop_drives(&[9001], Instant::now() + Duration::from_millis(100));
-        // The close goes on (and the wallet can reopen) while the driver still runs.
-        assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(control.is_cancelled());
-        assert!(drives()["test-stuck"].detached);
-        assert_eq!(advance_result("test-stuck"), Ok(Value::None));
-        // When it ends, its outcome is dropped and the channel is free again.
-        drop(release);
-        until(|| !drives().contains_key("test-stuck"));
-        assert_eq!(advance_result("test-stuck"), Err("STALE_HANDLE".into()));
-        let (release, _) = stuck("test-stuck", 9001);
-        drop(release);
-        until(|| {
-            drives()
-                .get("test-stuck")
-                .is_some_and(|d| d.outcome.is_some())
-        });
-        assert_eq!(advance_result("test-stuck"), Ok(Value::None));
-    }
-
-    #[test]
-    fn a_driver_that_stops_in_time_keeps_its_outcome() {
-        let (release, _) = stuck("test-prompt", 9002);
-        let stopper = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            drop(release);
-        });
-        stop_drives(&[9002], Instant::now() + Duration::from_secs(5));
-        stopper.join().unwrap();
-        assert!(!drives()["test-prompt"].detached);
-        assert_eq!(advance_result("test-prompt"), Ok(Value::None));
-    }
-
-    #[test]
-    fn closing_a_session_cancels_its_drivers_and_drops_their_outcomes() {
-        let session = crate::session::open().unwrap();
-        let (release, control) = crate::session::enter(session, || {
-            let (done, _) = stuck("test-session-ended", 9003);
-            drop(done);
-            stuck("test-session-running", 9003)
-        });
-        let (theirs, _) = stuck("test-session-other", 9003);
-        until(|| {
-            drives()
-                .get("test-session-ended")
-                .is_some_and(|d| d.outcome.is_some())
-        });
-        crate::session::close(session);
-        assert!(!drives().contains_key("test-session-ended"));
-        assert!(control.is_cancelled());
-        assert!(drives()["test-session-running"].detached);
-        assert!(!drives()["test-session-other"].detached);
-        drop(release);
-        until(|| !drives().contains_key("test-session-running"));
-        // A closed session starts no driver.
-        let refused = crate::session::enter(session, || {
-            reserve("test-session-late", 9003, &ChainSubmissionControl::new(1)).err()
-        });
-        assert_eq!(refused, Some("CLOSED".into()));
-        drop(theirs);
-        until(|| {
-            drives()
-                .get("test-session-other")
-                .is_some_and(|d| d.outcome.is_some())
-        });
-        assert_eq!(advance_result("test-session-other"), Ok(Value::None));
-    }
-}
+mod tests;
