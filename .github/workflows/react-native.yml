@@ -207,7 +207,8 @@ jobs:
   # The packages an app installs: the native packages assembled from both platforms'
   # libraries and packed with their prepack checks (the two-platform package and its
   # -android and -ios builds), and the SDK packed from the simulate job's build (its
-  # prepack would only build it again).
+  # prepack would only build it again). The symbols package, which no app installs, is
+  # packed as a dry run with its prepack check (#291).
   package:
     needs: [simulate, mobile]
     runs-on: ubuntu-24.04
@@ -240,6 +241,7 @@ jobs:
           for package in react-native react-native-android react-native-ios; do
             (cd "packages/$package" && npm pack --pack-destination "$RUNNER_TEMP/packs")
           done
+          (cd packages/react-native-symbols && npm pack --dry-run > /dev/null)
           ls -l "$RUNNER_TEMP/packs"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -249,8 +251,9 @@ jobs:
 
   # The voting build's packages, @zcashlabs/zcash.js-native-voting and its -android and
   # -ios packages, assembled from both voting builds (stripped, receipts merged) and
-  # packed with each package's prepack guard, and @zcashlabs/zcash.js-voting with the
-  # WASI engine the mobile job built.
+  # packed with each package's prepack guard, its -symbols package packed as a dry run
+  # with its prepack guard (#291), and @zcashlabs/zcash.js-voting with the WASI engine
+  # the mobile job built.
   voting-package:
     name: Native voting packages
     needs: [simulate, mobile]
@@ -290,6 +293,7 @@ jobs:
           for package in react-native-voting react-native-voting-android react-native-voting-ios; do
             (cd "packages/$package" && npm pack --pack-destination "$RUNNER_TEMP/packs")
           done
+          (cd packages/react-native-voting-symbols && npm pack --dry-run > /dev/null)
           (cd packages/voting && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/packs")
           ls -l "$RUNNER_TEMP/packs"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -199,6 +199,29 @@ fn open_rounds_keeps_the_active_signed_rounds_from_the_chains_list() {
         "[]"
     );
     assert!(open_rounds_json(SOURCE, STATIC, DYNAMIC, b"<html>", NOW).is_err());
+    // The vote server's overview (#348): only the rounds not yet finalized, as `current_rounds`,
+    // filtered the same way.
+    let overview = serde_json::to_vec(&serde_json::json!({
+        "current_rounds": [listed(|r| r["status"] = 4.into()), listed(open)],
+        "completed_round_count": 1679,
+    }))
+    .unwrap();
+    let rounds: Value =
+        serde_json::from_str(&open_rounds_json(SOURCE, STATIC, DYNAMIC, &overview, NOW).unwrap())
+            .unwrap();
+    assert_eq!(rounds.as_array().unwrap().len(), 1);
+    assert_eq!(rounds[0]["roundId"], round_id().as_str());
+    assert_eq!(
+        open_rounds_json(
+            SOURCE,
+            STATIC,
+            DYNAMIC,
+            br#"{"completed_round_count":1679}"#,
+            NOW
+        )
+        .unwrap(),
+        "[]"
+    );
 }
 
 #[test]

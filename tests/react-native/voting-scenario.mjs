@@ -57,7 +57,10 @@ try {
         'openRounds() lists the open signed round');
       check((await voting.generateHotkey()).secret.length === 64, 'hotkey secret');
       let refused = false;
-      try { await voting.ballot(ROUND_ID, [{ proposalId: 99, option: 0 }]); } catch (error) { refused = /99/.test(error.message); }
+      try { await voting.ballot(ROUND_ID, [{ proposalId: 99, option: 0 }]); } catch (error) {
+        // The engine's text, naming the proposal, is the cause; the message is fixed (#332).
+        refused = !/99/.test(error.message) && /99/.test(error.cause?.message);
+      }
       check(refused, 'unknown proposal refused');
       await voting.ballot(ROUND_ID, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
       const before = requests.length;

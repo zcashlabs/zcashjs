@@ -10,7 +10,9 @@
 //! (reported by `identity()`), and `native-build.json` records artifact hashes,
 //! toolchains and targets. `symbols/` keeps the unstripped Android libraries (with their
 //! GNU build-ids) and the iOS device library with its line tables, for symbolicating
-//! native crashes; the packages never ship them.
+//! native crashes; the native packages never ship them (the symbols packages do). The
+//! Android and iOS libraries name the checkout, crate sources, NDK and cache by fixed
+//! names (`path_maps`), so a build from another path is byte-identical.
 use crate::support::*;
 use serde_json::{json, Value};
 use std::{
@@ -90,6 +92,7 @@ pub fn build(
     }
     let ndk = prerequisites(targets)?;
     let Source { revision, commit } = source(root)?;
+    let maps = path_maps(root, &cache, ndk.as_deref().and_then(Path::parent))?;
     let toolchain: toml::Value = fs::read_to_string(root.join("rust-toolchain.toml"))?.parse()?;
     let channel = toolchain["toolchain"]["channel"]
         .as_str()
@@ -222,6 +225,7 @@ pub fn build(
                     let cc = bin.join(format!("{clang}{ANDROID_API}-clang"));
                     let env_triple = triple.replace('-', "_");
                     android.set(&format!("CC_{env_triple}"), &cc);
+                    android.set(&format!("CFLAGS_{env_triple}"), c_path_maps(&maps));
                     android.set(&format!("AR_{env_triple}"), bin.join("llvm-ar"));
                     android.set(
                         &format!("CARGO_TARGET_{}_LINKER", env_triple.to_uppercase()),
@@ -232,7 +236,10 @@ pub fn build(
                     // to the library's symbols (#291).
                     android.set(
                         &format!("CARGO_TARGET_{}_RUSTFLAGS", env_triple.to_uppercase()),
-                        "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--build-id=sha1",
+                        format!(
+                            "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--build-id=sha1 {}",
+                            rust_path_maps(&maps)
+                        ),
                     );
                     // The version script keeps the dynamic symbol table to the C ABI (#345).
                     // Only for this library: the other cdylibs of the graph (such as
@@ -305,7 +312,15 @@ pub fn build(
                         "rustup",
                         &["target", "add", triple, "--toolchain", channel],
                     )?;
-                    cargo(&run, Some(triple), Some("staticlib"), &[])?;
+                    // Path-independent, as the Android libraries.
+                    let mut ios = run.clone();
+                    let env_triple = triple.replace('-', "_");
+                    ios.set(&format!("CFLAGS_{env_triple}"), c_path_maps(&maps));
+                    ios.set(
+                        &format!("CARGO_TARGET_{}_RUSTFLAGS", env_triple.to_uppercase()),
+                        rust_path_maps(&maps),
+                    );
+                    cargo(&ios, Some(triple), Some("staticlib"), &[])?;
                 }
                 // Each target's library as one object that exports only the C ABI (#282).
                 let staging = output.join("ios-staging");
@@ -839,6 +854,51 @@ pub fn check_apple_exports(nm: &str) -> std::result::Result<(), String> {
 
 /// Checks the targets and the host tools they need before anything is built or
 /// written. Returns the NDK's LLVM `bin` directory when android is a target.
+/// The directories a build reads from, each with the fixed name it has in the Android and
+/// iOS libraries' panic messages and debug information: the checkout, Cargo's home (crate
+/// sources), the NDK's toolchain and the build cache (generated sources and C objects).
+/// Two builds of one revision from different paths are then byte-identical, GNU
+/// build-ids included, and the symbol files name no builder's directories (#291). A
+/// later map wins where two match, so the cache, by default inside the checkout, is last.
+fn path_maps(
+    root: &Path,
+    cache: &Path,
+    ndk: Option<&Path>,
+) -> Result<Vec<(PathBuf, &'static str)>> {
+    // Runner drops CARGO_HOME, so cargo reads crates from the default home.
+    let home = env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo"));
+    let mut maps = vec![(root.to_path_buf(), "/source")];
+    maps.extend(home.map(|home| (home, "/cargo")));
+    maps.extend(ndk.map(|ndk| (ndk.to_path_buf(), "/ndk")));
+    maps.push((cache.to_path_buf(), "/cache"));
+    // RUSTFLAGS and CFLAGS split on whitespace.
+    if let Some((path, _)) = maps
+        .iter()
+        .find(|(path, _)| text(path).contains(char::is_whitespace))
+    {
+        return Err(format!(
+            "build-mobile needs paths without spaces: {}",
+            path.display()
+        )
+        .into());
+    }
+    Ok(maps)
+}
+fn rust_path_maps(maps: &[(PathBuf, &str)]) -> String {
+    let flags: Vec<String> = maps
+        .iter()
+        .map(|(path, name)| format!("--remap-path-prefix={}={name}", path.display()))
+        .collect();
+    flags.join(" ")
+}
+fn c_path_maps(maps: &[(PathBuf, &str)]) -> String {
+    let flags: Vec<String> = maps
+        .iter()
+        .map(|(path, name)| format!("-ffile-prefix-map={}={name}", path.display()))
+        .collect();
+    flags.join(" ")
+}
+
 fn prerequisites(targets: &[String]) -> Result<Option<PathBuf>> {
     let mut ndk_bin = None;
     for target in targets {
@@ -929,6 +989,31 @@ pub fn graph_digest(tree: &str, root: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_paths_get_fixed_names_with_the_cache_last() -> Result<()> {
+        let maps = path_maps(
+            Path::new("/work/zcash.js/bindings"),
+            Path::new("/work/zcash.js/bindings/.cache/sdk"),
+            Some(Path::new("/ndk/toolchains/llvm/prebuilt/linux-x86_64")),
+        )?;
+        let names: Vec<&str> = maps.iter().map(|(_, name)| *name).collect();
+        assert_eq!(names, ["/source", "/cargo", "/ndk", "/cache"]);
+        let rust = rust_path_maps(&maps);
+        assert!(rust.starts_with("--remap-path-prefix=/work/zcash.js/bindings=/source "));
+        assert!(rust.ends_with(" --remap-path-prefix=/work/zcash.js/bindings/.cache/sdk=/cache"));
+        let c = c_path_maps(&maps);
+        assert!(c.contains("-ffile-prefix-map=/ndk/toolchains/llvm/prebuilt/linux-x86_64=/ndk "));
+        assert!(c.ends_with(" -ffile-prefix-map=/work/zcash.js/bindings/.cache/sdk=/cache"));
+        let error = path_maps(Path::new("/my work/bindings"), Path::new("/cache"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("paths without spaces: /my work/bindings"),
+            "{error}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn apple_targets_map_to_ld_names() {

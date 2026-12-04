@@ -75,6 +75,18 @@ test('engine codes reach the app only as documented codes, the same on every pla
   await assert.rejects(voting.advance(roundId),
     error => error.code === 'VOTING_FAILED' && error.engineCode === 'SOMETHING_NEW' && error.message === 'The voting engine failed.'
       && error.cause.message === 'SOMETHING_NEW: detail');
+  // An unsynced wallet and retryable engine failures have codes of their own (#348).
+  const distinct = await open(scripted({
+    voting_setup_bundles: failed('SYNC_REQUIRED: Invalid input: wallet is not synced to voting snapshot height 7. Fully scanned height is 0.'),
+    voting_eligibility: failed('SYNC_REQUIRED: Invalid input: wallet is not synced to voting snapshot height 7. Fully scanned height is 0.'),
+    voting_ballot: failed('RETRY_LATER: Voting database is busy: database is locked'),
+  }));
+  // Fixed messages, as for every code (#332): the engine's text is the cause.
+  const fixed = (code, engineText) => error => isVotingError(error) && error.code === code
+    && !/snapshot height 7|database is locked/.test(error.message) && engineText.test(error.cause.message);
+  await assert.rejects(distinct.setupBundles(roundId, input), fixed('SYNC_REQUIRED', /not synced to voting snapshot height 7/));
+  await assert.rejects(distinct.eligibility(roundId, input), fixed('SYNC_REQUIRED', /not synced to voting snapshot height 7/));
+  await assert.rejects(distinct.ballot(roundId, [{ proposalId: 1, option: 0 }]), fixed('RETRY_LATER', /database is locked/));
   // The wallet's key authority keeps the wallet's own codes.
   const signer = await open(scripted({ signer_create_account: failed('SIGNER_REQUIRED: no key') }));
   await assert.rejects(signer.signer('a', 'abandon art'), error => isVotingError(error) && error.code === 'SIGNER_REQUIRED');

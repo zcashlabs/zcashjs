@@ -84,13 +84,17 @@ fn a_round_is_resolved_registered_balloted_and_driven_through_the_native_runtime
         .map(|p| p["id"].as_u64().unwrap())
         .collect();
     assert!(!proposals.is_empty());
-    let hotkey = json(call(runtime, "voting_hotkey_generate", &[s("testnet")]).unwrap());
-    assert_eq!(
-        hex::decode(hotkey["secret"].as_str().unwrap())
-            .unwrap()
-            .len(),
-        64
-    );
+    // The hotkey comes back as bytes, the secret then the address, never as text (#348),
+    // on any runtime: it needs no wallet.
+    let hotkey = match call(runtime, "voting_hotkey_generate", &[s("testnet")]).unwrap() {
+        Value::Bytes(bytes) => bytes,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(hotkey.len(), 64 + 43);
+    assert!(matches!(
+        call(0, "voting_hotkey_generate", &[s("testnet")]).unwrap(),
+        Value::Bytes(other) if other.len() == 107 && other != hotkey
+    ));
 
     let root = std::env::temp_dir().join(format!("zcashjs-native-voting-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -159,7 +163,7 @@ fn a_round_is_resolved_registered_balloted_and_driven_through_the_native_runtime
         })
     };
     // The hotkey secret travels as bytes, before the context; never as text in it (#300).
-    let secret = hex::decode(hotkey["secret"].as_str().unwrap()).unwrap();
+    let secret = hotkey[..64].to_vec();
     let advance_args = |context: &str| {
         let mut args = round_args(s(context));
         args.insert(7, b(&secret));

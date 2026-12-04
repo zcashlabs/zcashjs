@@ -404,15 +404,54 @@ test('watch never cancels independently started finite sync; a tip sync joins a 
   assert.equal(f.aborted(), 0);
   await f.owner.stop(); assert.equal((await finite).activity, 'stopped');
   const next = f.owner.watchSync(); await next.next(); await until(() => f.calls() === 2);
-  // An explicit target cannot share the running tip pass: busy, but retryable.
-  await assert.rejects(f.owner.sync({ target: { height: 1, hash: '00'.repeat(32) } }),
-    error => error.code === 'STORAGE_BUSY' && error.retryable === true);
+  // An explicit target cannot share the running tip pass: it waits for it, then runs its own (#369).
+  let settled = false;
+  const target = { height: 1, hash: '03'.repeat(32) };
+  const targeted = f.owner.sync({ target }).finally(() => { settled = true; });
   // A tip sync joins the watch pass and settles with it, without a second pass.
   const joined = f.owner.sync();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(settled, false);
   await next.return();
-  await f.owner.stop();
+  const status = await targeted;
+  assert.equal(status.targetReached, true);
+  assert.deepEqual(status.target, target);
   assert.ok(await joined);
+  // The targeted pass pins its own point and never reads the tip.
   assert.equal(f.calls(), 2);
+  await f.owner.stop();
+});
+
+test('an explicit target queued behind a running pass is cancelled by its signal or by stop (#369)', async () => {
+  const target = { height: 1, hash: '03'.repeat(32) };
+  for (const how of ['signal', 'stop']) {
+    const f = observing(), controller = new AbortController();
+    const tip = f.owner.sync(); await until(() => f.calls() === 1);
+    const targeted = f.owner.sync({ target, signal: controller.signal });
+    if (how === 'signal') {
+      controller.abort();
+      await assert.rejects(targeted, { code: 'ABORTED' });
+      // Only the waiter detached: the running pass is untouched.
+      assert.equal(f.aborted(), 0);
+      await f.owner.stop();
+    } else {
+      await f.owner.stop();
+      await assert.rejects(targeted, { code: 'ABORTED' });
+    }
+    assert.equal((await tip).activity, 'stopped');
+    assert.equal((await f.owner.getSyncStatus()).target, null);
+  }
+});
+
+test('explicit targets queued behind a running pass each run their own pass in turn (#369)', async () => {
+  const f = recoveryFixture();
+  const first = f.owner.sync();
+  const [a, b] = [f.owner.sync({ target: { height: 1, hash: f.target.hash } }), f.owner.sync({ target: f.target })];
+  assert.equal((await first).targetReached, true);
+  const [left, right] = await Promise.all([a, b]);
+  assert.equal(left.targetReached, true); assert.equal(left.target.height, 1);
+  assert.equal(right.targetReached, true); assert.equal(right.target.height, 2);
+  assert.equal(f.control.tips, 1);
 });
 
 test('submission refresh joins finite sync without taking cancellation ownership', async () => {

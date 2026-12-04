@@ -1,7 +1,8 @@
-// advance() against a native engine (#346): the engine performs the driver's requests
-// itself unless the app passes its own fetch; the host waits on the engine (voting_wait)
-// instead of polling it on a timer; and advance()'s per-turn calls run on the voting
-// runtime, off runtime 0 (the JavaScript thread on React Native).
+// Voting against a native engine (#346, #348): the engine performs the driver's requests,
+// and this side's config, round and round-list GETs, itself unless the app passes its own
+// fetch; the host waits on the engine (voting_wait) instead of polling it on a timer; the
+// calls that need no wallet run on the voting runtime, off runtime 0 (the JavaScript
+// thread on React Native); and a new hotkey comes back as bytes.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { decodeArgs, driverCalls, hostRequest } from './driver.js';
@@ -29,6 +30,7 @@ const bytes = value => {
   out[1] = 3; new DataView(out.buffer).setUint32(2, value.length, true); out.set(value, 6);
   return out;
 };
+const bytesResult = bytes;
 const configFetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
 
 /**
@@ -144,15 +146,18 @@ test('with options.fetch, a native engine\'s requests go through it, still witho
   assert.ok(polls <= 6, `${polls} voting_host_next calls`);
 });
 
-test('advance()\'s per-turn calls run on the voting runtime, off runtime 0 (#346)', async () => {
+test('the per-turn calls, the static config and new hotkeys run on the voting runtime, off runtime 0 (#346, #348)', async () => {
   const engine = nativeEngine({
     advance: () => new Promise(resolve => setTimeout(() => resolve(ok({ quiescence: { kind: 'idle' } })), 50)),
-    overrides: { voting_progress_next: () => ok() },
+    overrides: { voting_progress_next: () => ok(),
+      voting_hotkey_generate: () => bytesResult(Uint8Array.from({ length: 107 }, (_, i) => i + 1)) },
   });
   const voting = await open(engine, { fetch: configFetch });
   await voting.advance(roundId, { onProgress: () => {} });
   const runtimes = name => [...new Set(engine.calls.filter(c => c.name === name).map(c => c.runtime))];
-  for (const name of ['voting_config_resolve', 'voting_host_next', 'voting_advance_result', 'voting_progress_next']) {
+  await voting.generateHotkey();
+  for (const name of ['voting_config_static', 'voting_config_resolve', 'voting_hotkey_generate', 'voting_host_next',
+    'voting_advance_result', 'voting_progress_next']) {
     assert.deepEqual(runtimes(name), [VOTING_RUNTIME], name);
   }
   // Registering a wait or a cancellation does no work on the calling thread.
@@ -218,7 +223,8 @@ test('a native engine also performs the config, round and round-list fetches; a 
   });
   const fetches = engine.calls.filter(c => c.name === 'voting_fetch');
   assert.deepEqual(fetches.map(c => c.args[1]), ['https://config.invalid/static.json', 'https://config.invalid/dynamic.json',
-    `https://vote.invalid/shielded-vote/v1/round/${roundId}`, 'https://vote.invalid/shielded-vote/v1/rounds']);
+    `https://vote.invalid/shielded-vote/v1/round/${roundId}`, 'https://vote.invalid/shielded-vote/v1/rounds/overview',
+    'https://vote.invalid/shielded-vote/v1/rounds']);
   assert.ok(fetches.every(c => c.runtime === 0 && c.args[2] === 30_000));
   assert.equal(new Set(fetches.map(c => c.args[0])).size, fetches.length, 'each GET has an id of its own');
   const cancels = engine.calls.filter(c => c.name === 'voting_fetch_cancel');
@@ -241,4 +247,27 @@ test('a native engine\'s GET failure reaches the app as TRANSPORT_ERROR; with op
   await voting.round(roundId);
   assert.ok(!other.calls.some(c => c.name === 'voting_fetch'));
   assert.equal(fetched.length, 3);
+});
+
+test('generateHotkey() returns bytes and clears every copy but the caller\'s (#348)', async () => {
+  const raw = [];
+  const secret = Uint8Array.from({ length: 64 }, (_, i) => i + 1), address = Uint8Array.from({ length: 43 }, (_, i) => 200 - i);
+  const engine = nativeEngine({ overrides: { voting_hotkey_generate: () => {
+    const result = bytesResult(Uint8Array.from([...secret, ...address]));
+    raw.push(result);
+    return result;
+  } } });
+  const voting = await open(engine, { fetch: configFetch });
+  const hotkey = await voting.generateHotkey();
+  assert.deepEqual([...hotkey.secret], [...secret]);
+  assert.deepEqual([...hotkey.address], [...address]);
+  assert.ok(raw[0].every(byte => byte === 0), 'the engine\'s result is cleared');
+  hotkey.secret.fill(0);
+  assert.ok(hotkey.secret.every(byte => byte === 0), 'the caller can clear its secret');
+  const malformed = nativeEngine({ overrides: { voting_hotkey_generate: () => bytesResult(new Uint8Array(64).fill(5)) } });
+  await assert.rejects((await open(malformed, { fetch: configFetch })).generateHotkey(), { code: 'PROTOCOL_MISMATCH' });
+  // A transport that rejects with a plain Error, as the native module does, gives a VotingError (#332).
+  const failing = nativeEngine({ overrides: { voting_hotkey_generate: () => { throw new Error('RESOURCE_LIMIT'); } } });
+  await assert.rejects((await open(failing, { fetch: configFetch })).generateHotkey(),
+    error => error.name === 'VotingError' && error.code === 'RESOURCE_LIMIT');
 });

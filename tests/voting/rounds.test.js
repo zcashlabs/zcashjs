@@ -20,7 +20,7 @@ const roundId = 'aa'.repeat(32);
 
 // A voting instance on a scripted engine whose round has `round()`'s fields and whose driver stops
 // with `kind`; records engine calls and fetched URLs.
-async function scripted({ round = () => ({ status: 1 }), kind = 'no_work_left', engineCalls = {}, runtimes } = {}) {
+async function scripted({ round = () => ({ status: 1 }), kind = 'no_work_left', engineCalls = {}, runtimes, body = () => new ArrayBuffer(1) } = {}) {
   const calls = [], fetched = [], onRuntime = [];
   const driver = driverCalls(() => ok({ quiescence: { kind } }));
   const engine = { start: async (runtime, name, args) => {
@@ -43,7 +43,8 @@ async function scripted({ round = () => ({ status: 1 }), kind = 'no_work_left', 
   const fetch = async url => {
     fetched.push(url);
     await new Promise(resolve => setTimeout(resolve, 5));
-    return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) };
+    const bytes = body(url);
+    return bytes ? { ok: true, status: 200, arrayBuffer: async () => bytes } : { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) };
   };
   const voting = await createVoting({ [ENGINE]: { runtime: 1, generation: 1 }, network: TESTNET }, { engine,
     config: CONFIG, network: 'testnet', walletId: 'w', fetch });
@@ -121,7 +122,9 @@ test('openRounds() lists the open rounds from one request, writing nothing (#298
   const rounds = await voting.openRounds({ nowSeconds: 1234 });
   assert.deepEqual(rounds, open);
   assert.ok(Object.isFrozen(rounds[0]));
-  assert.deepEqual(fetched.slice(before), ['https://vote.invalid/shielded-vote/v1/rounds']);
+  // This server answers the overview with something other than a JSON object: the full list (#348).
+  assert.deepEqual(fetched.slice(before), ['https://vote.invalid/shielded-vote/v1/rounds/overview',
+    'https://vote.invalid/shielded-vote/v1/rounds']);
   assert.ok(!calls.includes('voting_round_ensure') && !calls.includes('voting_round_trusted'), calls.join());
   // nowSeconds is the last argument, a u32.
   assert.deepEqual([...given.subarray(-5)], [1, 0xd2, 0x04, 0, 0]);
