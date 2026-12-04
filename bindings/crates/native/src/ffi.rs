@@ -206,7 +206,9 @@ pub unsafe extern "C" fn zb_session_call(
     if runtime != 0 || runtime::deferred(&name) {
         return buffer(wire::fatal("METHOD_NOT_SUPPORTED"));
     }
-    buffer(runtime::wait(runtime::start_in(session, 0, name, args, None)))
+    buffer(runtime::wait(runtime::start_in(
+        session, 0, name, args, None,
+    )))
 }
 
 /// Decode a call request. A null or oversized pointer, a bad name or a bad argument

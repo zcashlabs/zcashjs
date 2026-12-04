@@ -204,7 +204,10 @@ fn a_session_blocking_call_refuses_calls_that_finish_elsewhere() {
     assert_eq!(call(session, 0, "grpc_next", &[Value::U32(1)]), refused);
     assert_eq!(call(session, 0, "proving_unload", &[]), refused);
     let path = Value::Str("/nonexistent/zakura/sapling-spend.params".into());
-    assert_eq!(call(session, 0, "file_size", &[path.clone()]), refused);
+    assert_eq!(
+        call(session, 0, "file_size", std::slice::from_ref(&path)),
+        refused
+    );
     let runtime = zb_session_runtime_create(session);
     assert_eq!(call(session, runtime, "identity", &[]), refused);
     // Started instead, they run.
