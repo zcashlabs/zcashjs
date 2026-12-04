@@ -58,6 +58,9 @@ the server's next message, so a long block range completes as long as messages k
 arriving, and time your code spends between pulls is never counted. `streamMempool`
 is timed only until its response opens. After that it stays open until the server ends
 it at the next block, which can be minutes; cancel it with `signal` when you're done.
+On React Native's native gRPC, a stream or call whose connection a network change left
+dead fails with a `retryable` `TRANSPORT_ERROR` instead of waiting: open the stream again
+(see [connection keepalive](platforms.md#native-grpc-connection-keepalive)).
 
 Creation is lazy; the first use performs the handshake. Server identity and network evidence must match your configured network.
 

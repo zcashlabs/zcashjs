@@ -928,6 +928,25 @@ private CA, or one a user installed on the device, is not trusted by this transp
 gRPC-Web with a `fetch` for such a server. A plain `http://` endpoint uses HTTP/2 without
 TLS, as gRPC clients do; mobile platforms may block cleartext traffic.
 
+#### Native gRPC connection keepalive
+
+A phone that moves between Wi-Fi and cellular, or sleeps its radio, can leave the
+connection half-open: nothing arrives and nothing fails. The native library therefore
+sends an HTTP/2 PING after 15 seconds without hearing from the server, whether or not a
+call is open, and closes the connection if the server doesn't answer within 10 seconds.
+A call that reuses a connection that has been quiet for 3 seconds sends a PING at once.
+On a dead connection, every call fails within about 10 seconds with a `retryable`
+`TRANSPORT_ERROR` (gRPC `UNAVAILABLE`) instead of waiting out its deadline, and an open
+`streamMempool` ends with that error instead of hanging; the next call opens a new
+connection. Retry the call, or open the stream again.
+
+lightwalletd (grpc-go) closes a connection that receives more than three PINGs within
+5 minutes while the server itself sends nothing. So while a stream stays silent, such as
+`streamMempool` between transactions, the library sends three PINGs, then one every
+5 minutes. A connection that dies after that is found within about 5 minutes. If a server
+still closes a connection for too many PINGs, the library sends that server at most one
+PING every 5 minutes for the rest of the process.
+
 gRPC-Web endpoints keep working: passing `transportOptions.fetch` selects gRPC-Web on
 every platform, including React Native. React Native's default `fetch` cannot stream.
 Queries work with it, but block streams need a streaming implementation such as
