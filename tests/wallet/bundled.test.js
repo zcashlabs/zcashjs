@@ -108,3 +108,44 @@ test('bundled native mnemonic and duplicate-account failures preserve useful dia
     assert.equal((await wallet.accounts.list()).length,1);
   } finally {await signer?.dispose(); await wallet.close();}
 });
+
+test('create takes an explicit birthday before the first sync, and a partial address request names its cause (#356)', async t => {
+  t.mock.method(globalThis, 'fetch', () => { throw Error('creation with a birthday must not fetch'); });
+  const fixture = JSON.parse(await readFile(new URL('../fixtures/wallet/bundle/tests/views-fixture.json', import.meta.url)));
+  const network = await defineNetwork({ identity: 'create-birthday-test', genesisHash: '03'.repeat(32),
+    parametersFormat: 'zcash-js-network/1', parameters: new TextEncoder().encode('{"encoding":"regtest","Overwinter":10,"Sapling":20,"Blossom":30,"Heartwood":40,"Canopy":50,"Nu5":60,"Nu6":70,"Nu6_1":80,"Nu6_2":90,"Nu6_3":100}') });
+  const { firstScanHeight, priorTreeState } = fixture.import.birthday;
+  const birthday = { network, firstScanHeight, priorTreeState: Uint8Array.from(Buffer.from(priorTreeState, 'hex')), source: 'checkpoint' };
+  const wallet = await createWalletClient({ network, storage: { kind: 'memory' },
+    confirmations: { trusted: 1, untrusted: 1, allowZeroConfirmationShielding: true },
+    observation: { pollIntervalMs: 1000, maxBufferedUpdates: 16 }, recovery: { mode: 'offline' } });
+  // Public BIP39 test vector, never funded.
+  const mnemonic = new TextEncoder().encode('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about');
+  const signers = [];
+  try {
+    await assert.rejects(wallet.accounts.create({ mnemonic }), { code: 'SYNC_REQUIRED' });
+    await assert.rejects(wallet.accounts.create({ mnemonic, birthday: 'fullScan' }), { code: 'INVALID_ARGUMENT' });
+    const first = await wallet.accounts.create({ mnemonic, birthday, name: 'early' });
+    signers.push(first.signer);
+    assert.deepEqual([first.account.accountIndex, first.account.birthdayHeight, first.account.name], [0, firstScanHeight, 'early']);
+    const second = await wallet.accounts.create({ mnemonic, birthday });
+    signers.push(second.signer);
+    assert.equal(second.account.accountIndex, 1, 'create still picks the next index');
+    const accountId = first.account.id;
+    const before = await wallet.addresses.list({ accountId });
+    for (const request of [{ format: 'unified', sapling: 'require' }, { format: 'unified', transparent: 'omit', ironwood: 'require' }]) {
+      await assert.rejects(wallet.addresses.next({ accountId, request }),
+        { code: 'INVALID_ARGUMENT', detail: 'ADDRESS_REQUEST_INCOMPLETE', recovery: 'correct-input' });
+    }
+    assert.deepEqual(await wallet.addresses.list({ accountId }), before, 'a refused request exposes no address');
+    assert.deepEqual((await wallet.addresses.next({ accountId })).receiverTypes, ['p2pkh', 'sapling', 'orchard']);
+    const sapling = await wallet.addresses.next({ accountId,
+      request: { format: 'unified', transparent: 'omit', sapling: 'require', ironwood: 'omit' } });
+    assert.deepEqual(sapling.receiverTypes, ['sapling'], 'a Sapling receiver is available under the defaults');
+    assert.equal(mnemonic[0], 97);
+  } finally {
+    for (const signer of signers) await signer.dispose();
+    await wallet.close();
+    mnemonic.fill(0);
+  }
+});

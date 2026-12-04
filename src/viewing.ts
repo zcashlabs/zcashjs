@@ -134,7 +134,10 @@ function request(value: unknown): string {
   if (shape.format === 'transparent') {
     if (keys.length !== 1) throw invalidArgument();
   } else if (shape.format !== 'unified') throw invalidArgument();
-  else if (keys.length !== 1
+  // Naming any receiver means naming all three: an omitted one has no default (#356).
+  else if (keys.length !== 1 && ['transparent', 'sapling', 'ironwood'].some(name => !keys.includes(name))) {
+    throw invalidArgument('ADDRESS_REQUEST_INCOMPLETE');
+  } else if (keys.length !== 1
     && (keys.length !== 4
       || !['require', 'omit', 'allow'].includes(shape.transparent as string)
       || !['require', 'omit'].includes(shape.sapling as string)

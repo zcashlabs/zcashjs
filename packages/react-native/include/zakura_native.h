@@ -22,6 +22,7 @@ uint64_t zb_call_start(uint64_t runtime, const uint8_t *name, size_t name_len, c
 ZbBuffer zb_call_wait(uint64_t ticket);
 ZbBuffer zb_call_poll(uint64_t ticket);
 ZbBuffer zb_call(uint64_t runtime, const uint8_t *name, size_t name_len, const uint8_t *args, size_t args_len);
+/* Wipes the buffer, then frees it: a result can hold keys, PCZTs or a hotkey secret. */
 void zb_buffer_free(ZbBuffer buffer);
 /* Receives a zb_call_start_cb result; the callee owns `result` and frees it. */
 typedef void (*ZbCompletion)(void *context, ZbBuffer result);
@@ -33,6 +34,20 @@ typedef void (*ZbCompletion)(void *context, ZbBuffer result);
  * starts nothing. */
 void zb_call_start_cb(uint64_t runtime, const uint8_t *name, size_t name_len, const uint8_t *args, size_t args_len,
                       ZbCompletion done, void *context);
+/* Sessions: one per JavaScript runtime using the library. zb_session_open returns 0 when
+ * too many are open (calls with session 0 run as no session's, as zb_call_start does).
+ * The calls and runtimes of a session, and what they leave on runtime 0 (gRPC calls,
+ * native objects, voting drivers), are released by zb_session_close: it destroys the
+ * session's runtimes as zb_runtime_destroy does, cancels its gRPC calls and voting
+ * drivers and frees its objects. Later calls of a closed session fail with CLOSED.
+ * zb_session_close is idempotent. */
+uint64_t zb_session_open(void);
+void zb_session_close(uint64_t session);
+uint64_t zb_session_runtime_create(uint64_t session);
+void zb_session_call_start_cb(uint64_t session, uint64_t runtime, const uint8_t *name, size_t name_len,
+                              const uint8_t *args, size_t args_len, ZbCompletion done, void *context);
+ZbBuffer zb_session_call(uint64_t session, uint64_t runtime, const uint8_t *name, size_t name_len,
+                         const uint8_t *args, size_t args_len);
 #ifdef __cplusplus
 }
 #endif

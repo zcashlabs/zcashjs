@@ -376,7 +376,11 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(temp.path(), temp.path().join("alias"))?;
-            assert_eq!(absolute(&temp.path().join("alias/cache"))?, cache);
+            // The temp dir may itself sit behind a symlink (macOS: /var -> /private/var, #364).
+            assert_eq!(
+                absolute(&temp.path().join("alias/cache"))?,
+                temp.path().canonicalize()?.join("cache")
+            );
         }
         Ok(())
     }

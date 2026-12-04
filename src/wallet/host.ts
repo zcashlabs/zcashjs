@@ -170,7 +170,8 @@ export interface WalletQueueBudget {
 
 /** Packaging supplies an initialized private port, worker destruction, and calls crashed() on worker loss. */
 export function attachWalletWorker(port: MessagePort, destroy: () => Promise<void>,
-  limits: { maxQueuedJobs: number; maxQueuedBytes: number; maxPcztBytes?: number }, shared?: WalletQueueBudget) {
+  limits: { maxQueuedJobs: number; maxQueuedBytes: number; maxPcztBytes?: number }, shared?: WalletQueueBudget,
+  holdWhenIdle = true) {
   const { maxQueuedJobs, maxQueuedBytes, maxPcztBytes = 4 * 1024 * 1024 } = limits;
   if (![maxQueuedJobs, maxQueuedBytes, maxPcztBytes].every(
     n => Number.isSafeInteger(n) && n > 0,
@@ -207,6 +208,13 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
     port.onmessageerror = null;
     port.close();
   });
+  // Node only: a port that must not hold the process when idle is ref'd while it has work.
+  const hold = () => {
+    if (holdWhenIdle) return;
+    const node = port as unknown as { ref?(): void; unref?(): void };
+    if (queue.length || active) node.ref?.();
+    else node.unref?.();
+  };
   const reject = (job: Job, error: ZcashError, receipt: WalletCompletion) => {
     receipts.set(error, Object.freeze(receipt));
     job.reject(error);
@@ -224,6 +232,7 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
         for (const wake of shared.wake) wake();
       });
     }
+    queueMicrotask(hold);
     try {
       job.cleanup();
     } catch { /* Do not replace completion. */ }
@@ -300,6 +309,7 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
         reject: rejectPromise,
       };
       queue.push(job);
+      hold();
       bytes += job.size;
       if (shared && !close) {
         shared.jobs++;
@@ -411,6 +421,7 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
   port.onmessageerror = crashed;
   shared?.wake.add(pump);
   port.start();
+  hold();
   const submissions = new Set<string>();
   const reserveWorking = (bytes: number, cleanup: () => Promise<void>) => {
     if (stopped || closing) throw closedError();

@@ -172,12 +172,18 @@ package runs `check-react-native-package.js` (with `--variant voting` for the vo
 packages) first, and refuses unstripped libraries, a two-platform package without both
 platforms, libraries from another build, or an iOS archive that exports any symbol other
 than the C ABI's `zb_*` (such as its bundled SQLite, which would clash with an app's own)
-or that holds LLVM bitcode (left when the library was built without LTO).
+or that holds LLVM bitcode (left when the library was built without LTO), and an Android
+library whose dynamic symbol table defines anything other than `zb_*` or whose LOAD
+segments are not aligned for 16 KB pages.
 
 The check also refuses a package for iOS whose `ios/PrivacyInfo.xcprivacy` is missing,
 does not parse, declares tracking or collected data, gives a reason Apple does not list
-for a category, or leaves out a category the library uses (see
-[Platforms](platforms.md#react-native)), or whose podspec does not ship it.
+for a category, or declares other categories than the library uses (see
+[Platforms](platforms.md#react-native)), or whose podspec does not ship it. The check
+finds the categories in the iOS device library itself: its undefined symbols (what
+`nm -u` lists, such as `_stat` or `_statfs`) and Objective-C selectors, matched against
+Apple's list of required-reason APIs, plus any of those APIs the package's Objective-C++
+and C++ glue names.
 Outside this repository, where `../../scripts` is missing (a copy of a package
 directory, or a Git-URL install), `prepack` skips the check and says so instead of
 failing.
