@@ -166,14 +166,14 @@ pub fn run_stateless(name: &str, args: &Args) -> Vec<u8> {
         Ok(None) => {}
         Err(payload) => return wire::fatal(panic_message(&*payload)),
     }
+    // A panic here is RUNTIME_PANIC, as in the gRPC branch, never a fall-through to
+    // METHOD_NOT_SUPPORTED (#350).
     #[cfg(feature = "voting")]
-    if let Ok(Some(outcome)) =
-        catch_unwind(AssertUnwindSafe(|| crate::voting::stateless(name, args)))
-    {
-        return match outcome {
-            Ok(value) => wire::ok(value),
-            Err(code) => wire::error(code),
-        };
+    match catch_unwind(AssertUnwindSafe(|| crate::voting::stateless(name, args))) {
+        Ok(Some(Ok(value))) => return wire::ok(value),
+        Ok(Some(Err(code))) => return wire::error(code),
+        Ok(None) => {}
+        Err(payload) => return wire::fatal(panic_message(&*payload)),
     }
     match catch_unwind(AssertUnwindSafe(|| crate::dispatch::stateless(name, args))) {
         Ok(Some(Ok(Ok(value)))) => wire::ok(value),
