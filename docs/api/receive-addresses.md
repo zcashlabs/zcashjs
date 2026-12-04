@@ -20,6 +20,10 @@ This Ironwood-only address matches the endpoint wallet’s default spending poli
 
 Use `{ format: 'transparent' }` for a transparent address. Explicit unified receiver requirements can fail when the account lacks the required viewing components.
 
+Transparent addresses come from the unused indices within the gap limit: the 10 indices after the last one that received funds. When all of them are exposed, `next` fails with `DISCOVERY_RANGE_UNSAFE` (`detail: 'ADDRESS_GAP_LIMIT'`) until one receives funds, so that a wallet restored from the seed still finds every transparent address you handed out. An account's default address is derived from its key, not allocated, so it can sit past the gap (index 10 or more for about 0.3% of seeds). Such accounts import and create normally: the wallet stores and checks every transparent address up to the default's, as other librustzcash wallets do.
+
+A unified address that carries both a transparent and a Sapling receiver uses the same window: its index must be unexposed, inside the gap, and valid for Sapling (about half of indices are). This includes `next` with no receiver requirements, which asks for every receiver the account has. On any account it fails with `DISCOVERY_RANGE_UNSAFE` once those indices run out. On an account whose default address is past the gap, no index in the window is valid for Sapling, so it fails from the first call. Ask for the receivers separately instead: `{ format: 'unified', transparent: 'allow', sapling: 'require', ironwood: 'require' }` (or `transparent: 'omit'`) for a shielded address, and `{ format: 'transparent' }` for a transparent one. The window moves on once a transparent address in it receives funds. `list` still includes the account's default address, which has all its receivers.
+
 ## Derive without a wallet database
 
 ```ts

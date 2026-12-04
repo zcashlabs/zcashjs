@@ -18609,3 +18609,161 @@ SPDX-License-Identifier: Unicode-3.0
 Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
+Voting engine HTTP client (#346) dependency additions
+
+
+PACKAGE httparse 1.10.1
+SOURCE https://github.com/seanmonstar/httparse
+ARCHIVE SHA256 6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Sean McArthur <sean@seanmonstar.com>
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 391a5396cec6230bfabd4ef4eb2350eb895bc5efce377a2218f5702ed020d3e3
+
+PACKAGE hyper-util 0.1.21
+SOURCE https://github.com/hyperium/hyper-util
+ARCHIVE SHA256 ddc03d96684f9226b8a787cdb71488417b53ab5ea8fdb1dac946cb9431cc8bff
+DECLARED MIT
+SELECTED MIT
+AUTHORS Sean McArthur <sean@seanmonstar.com>
+NOTICE LICENSE SHA256 9e0a97848ea543aef745c98e84fde696a9a3e0735538f6daefdd3cb1942effc1
+
+PACKAGE hyper 1.13.0
+SOURCE https://github.com/hyperium/hyper
+ARCHIVE SHA256 229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3
+DECLARED MIT
+SELECTED MIT
+AUTHORS Sean McArthur <sean@seanmonstar.com>
+NOTICE LICENSE SHA256 2d01890414494742ba4a509fcec8efa40f6d8be22cbd72be7cff08d6fda4ec89
+
+PACKAGE try-lock 0.2.5
+SOURCE https://github.com/seanmonstar/try-lock
+ARCHIVE SHA256 e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b
+DECLARED MIT
+SELECTED MIT
+AUTHORS Sean McArthur <sean@seanmonstar.com>
+NOTICE LICENSE SHA256 c816a0749cdc6bf062a5111c159723de51b2bfac66a1dac2655abd9e6b1583eb
+
+PACKAGE want 0.3.2
+SOURCE https://github.com/seanmonstar/want
+ARCHIVE SHA256 ec4cdd0dd910afe868b7ef477227d8d538b46b3075031afee8a9f2acb0a2ed0b
+DECLARED MIT
+SELECTED MIT
+AUTHORS Sean McArthur <sean@seanmonstar.com>
+NOTICE LICENSE SHA256 a65f5d0a945d267751344c95665945b90c030ea107faf5c85d518929886187da
+
+
+===== NOTICE TEXT SHA256 2d01890414494742ba4a509fcec8efa40f6d8be22cbd72be7cff08d6fda4ec89 =====
+Copyright (c) 2014-2026 Sean McArthur
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+===== NOTICE TEXT SHA256 391a5396cec6230bfabd4ef4eb2350eb895bc5efce377a2218f5702ed020d3e3 =====
+Copyright (c) 2015-2025 Sean McArthur
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+
+===== NOTICE TEXT SHA256 9e0a97848ea543aef745c98e84fde696a9a3e0735538f6daefdd3cb1942effc1 =====
+Copyright (c) 2023-2025 Sean McArthur
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+===== NOTICE TEXT SHA256 a65f5d0a945d267751344c95665945b90c030ea107faf5c85d518929886187da =====
+Copyright (c) 2018-2019 Sean McArthur
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+
+===== NOTICE TEXT SHA256 c816a0749cdc6bf062a5111c159723de51b2bfac66a1dac2655abd9e6b1583eb =====
+Copyright (c) 2018-2023 Sean McArthur
+Copyright (c) 2016 Alex Crichton
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+

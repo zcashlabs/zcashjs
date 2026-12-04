@@ -9,9 +9,10 @@ Android) with `@zcashlabs/zcash.js-native-voting`, the voting build of the nativ
 isolation. The developer guide's [voting chapter](https://zcashlabs.github.io/zcashjs/api/voting.html) covers
 setup on each platform.
 
-Voting runs inside the engine the wallet runs on, so it uses the wallet database that engine already owns. The
-engine opens no connections: every request it makes (vote chain, helpers, vote-tree sync, PIR) is performed by
-this package with `fetch`.
+Voting runs inside the engine the wallet runs on, so it uses the wallet database that engine already owns. On
+React Native the engine performs the round driver's requests (vote chain, helpers, vote-tree sync, PIR) itself, off
+the JavaScript thread, with no cookie store and no redirects followed. On Node and in browsers, and on React Native
+when you pass `fetch`, this package performs them with `fetch`, passing bodies as bytes.
 
 ## Install
 
@@ -32,7 +33,7 @@ native package per platform, never two. With a wallet build, `createVoting` fail
 ## Flow
 
 ```ts
-import { createWalletClient, createLightClient } from '@zcashlabs/zcash.js';
+import { createWalletClient, createLightClient, nativeProving } from '@zcashlabs/zcash.js';
 import { createVoting } from '@zcashlabs/zcash.js-voting';
 
 /** The app's secure storage: Keychain or Keystore on React Native (e.g. expo-secure-store), the OS keychain elsewhere. */
@@ -42,6 +43,8 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
   // React Native: an absolute path in app storage. On Node and browsers, see "Engines" below.
   const wallet = await createWalletClient(endpoint, {
     network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
+    // React Native wallets name their proving parameter files; elsewhere, leave this out.
+    proving: nativeProving({ directory: `${directory}/zcash-params` }),
   });
   const light = await createLightClient(endpoint, { network: 'testnet' });
   const voting = await createVoting(wallet, {
@@ -63,6 +66,11 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
   const hotkeyKey = `voting-hotkey.main.${roundId}`;
   let hotkeySecret = await secrets.get(hotkeyKey);
   if (!hotkeySecret) {
+    // Nothing read is not proof nothing was stored: on Android, expo-secure-store returns null for an item it can
+    // no longer decrypt. A round the engine already bound to a hotkey cannot use a new one, so ask it first: a run
+    // without a hotkey drives only what needs none, and reports the round's plan.
+    const { plan } = await voting.advance(roundId) as { plan?: { hotkey_bound: boolean } };
+    if (plan?.hotkey_bound !== false) throw Error('The hotkey for this round is lost');
     hotkeySecret = (await voting.generateHotkey()).secret;
     await secrets.set(hotkeyKey, hotkeySecret);
   }
@@ -138,8 +146,10 @@ of that work and returns `next_delay_seconds` until the next. The developer guid
 every `quiescence.kind`, proof costs, and how to schedule share passes on React Native (AppState, iOS
 `BGTaskScheduler`, Android `WorkManager`).
 
-`advance(roundId, { signal })` rejects with `ABORTED` once the driver has stopped. `close()` stops running
-`advance()` calls (they reject with `CLOSED`), waits for every call in flight, then closes the voting database;
+`advance(roundId, { signal })` rejects with `ABORTED` at once, even mid-proof: a proof already running finishes
+on its own thread and is kept for the next run. `close()` stops running
+`advance()` calls (they reject with `CLOSED`), waits for every call in flight, then closes the voting database
+(without waiting for a proof in progress);
 calls still waiting when it runs, and later calls, reject with `CLOSED`. The `signal`
 option of `createVoting` covers only its own config fetches. Every call that can wait on the network takes a
 `signal` and rejects with `ABORTED` when it aborts: `round(roundId, { signal })`, `ballot(roundId, choices, { signal })`,
@@ -273,7 +283,8 @@ dry-run command and never broadcasts.
   config did not sign is refused. A round's `status` and `voteEndTime` are the vote server's, unsigned: a dishonest
   server can show an open round as closed or the reverse.
 - Requests carry no cookies (`credentials: 'omit'`) or referrer. Servers still see the device's address and timing;
-  route `fetch` through Tor or a proxy to hide it.
+  route `fetch` through Tor or a proxy to hide it (on React Native, passing `fetch` routes the round driver's
+  requests through it too).
 - The hotkey secret is app-owned, like a mnemonic: the engine never stores it. Store it per wallet and round before
   its first use and load it on every later run; a hotkey made again on a rerun cannot vote with the weight delegated to
   the first. The guide's voting chapter has a React Native example (secure storage, resume, progress, share passes,

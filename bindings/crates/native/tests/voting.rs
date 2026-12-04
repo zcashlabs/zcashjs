@@ -194,6 +194,34 @@ fn a_round_is_resolved_registered_balloted_and_driven_through_the_native_runtime
         report["quiescence"]["kind"], "needs_bundle_setup",
         "{report}"
     );
+    // The same run with the engine's own HTTP (#346), waited on instead of polled: the
+    // wait ends when the driver does, and its report is there to take.
+    for bad in [
+        r#"{"channel":"native-bad","maxConcurrentRequests":4}"#,
+        r#"{"channel":"native-bad","nativeHttp":true,"maxConcurrentRequests":0}"#,
+        r#"{"channel":"native-bad","nativeHttp":true,"maxConcurrentRequests":257}"#,
+    ] {
+        assert_eq!(
+            call(runtime, "voting_advance", &advance_args(bad)).unwrap_err(),
+            "INVALID_ARGUMENT",
+            "{bad}"
+        );
+    }
+    call(
+        runtime,
+        "voting_advance",
+        &advance_args(r#"{"channel":"native-http","nativeHttp":true,"maxConcurrentRequests":4}"#),
+    )
+    .unwrap();
+    assert_eq!(
+        call(0, "voting_wait", &[s("native-http"), Value::U32(1)]).unwrap(),
+        Value::None
+    );
+    let report = json(call(0, "voting_advance_result", &[s("native-http")]).unwrap());
+    assert_eq!(
+        report["quiescence"]["kind"], "needs_bundle_setup",
+        "{report}"
+    );
     let error = call(
         runtime,
         "voting_ballot",
@@ -323,7 +351,7 @@ fn the_driver_runs_while_the_owner_thread_is_busy() {
 /// #297: `voting_cancel` stops a running driver; closing its database cancels it and
 /// waits for it to end; a channel is never driven twice at once.
 #[test]
-fn drivers_are_cancelled_and_closing_waits_for_them() {
+fn drivers_are_cancelled_and_closing_detaches_from_them() {
     let runtime = zcashjs_bindings_native::runtime_create().unwrap();
     let root = std::env::temp_dir().join(format!(
         "zcashjs-native-voting-cancel-{}",
@@ -364,11 +392,25 @@ fn drivers_are_cancelled_and_closing_waits_for_them() {
         call(0, "voting_advance_result", &[s("cancel-none")]).unwrap_err(),
         "STALE_HANDLE"
     );
-    // A cancelled driver ends; cancelling one that has ended finds nothing.
+    // A cancelled driver's outcome is ABORTED at once (#366); once the driver has ended
+    // its channel is gone, and cancelling it again finds nothing.
     call(runtime, "voting_advance", &args("cancel-a")).unwrap();
     let cancelled = std::time::Instant::now();
     let _ = call(0, "voting_cancel", &[s("cancel-a")]).unwrap();
-    let _ = finish("cancel-a");
+    let deadline = cancelled + std::time::Duration::from_secs(120);
+    loop {
+        match call(0, "voting_advance_result", &[s("cancel-a")]) {
+            Err(code) if code == "ABORTED" => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the driver never ended"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(code) if code == "STALE_HANDLE" => break,
+            other => panic!("{other:?}"),
+        }
+    }
     eprintln!(
         "the cancelled driver ended {:?} after voting_cancel",
         cancelled.elapsed()
@@ -377,8 +419,9 @@ fn drivers_are_cancelled_and_closing_waits_for_them() {
         call(0, "voting_cancel", &[s("cancel-a")]).unwrap(),
         Value::Bool(false)
     );
-    // voting_close cancels a driver still running on its database and returns only once
-    // it has ended; a channel whose outcome is not yet taken is never driven again.
+    // voting_close cancels a driver still running on its database and detaches from it
+    // (#366): the driver's outcome is no longer pending; a channel still held is never
+    // driven again.
     call(runtime, "voting_advance", &args("cancel-b")).unwrap();
     assert_eq!(
         call(runtime, "voting_advance", &args("cancel-b")).unwrap_err(),
@@ -391,7 +434,7 @@ fn drivers_are_cancelled_and_closing_waits_for_them() {
             call(0, "voting_advance_result", &[s("cancel-b")]).unwrap_or(Value::Bool(true)),
             Value::None
         ),
-        "the driver had ended when voting_close returned"
+        "the driver was stopped when voting_close returned"
     );
     zcashjs_bindings_native::runtime_destroy(runtime);
     std::fs::remove_dir_all(&root).unwrap();
@@ -399,29 +442,117 @@ fn drivers_are_cancelled_and_closing_waits_for_them() {
 
 #[test]
 fn host_replies_are_validated() {
+    let reply = |id: &str, meta: &str, body: Value| {
+        call(0, "voting_host_reply", &[s("c"), s(id), s(meta), body])
+    };
     assert_eq!(
-        call(0, "voting_host_reply", &[s("c"), s("x"), s("{}")]).unwrap_err(),
+        reply("x", "{}", Value::None).unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        reply("1", r#"{"status":200,"failure":"after"}"#, Value::None).unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    // A failure has no body; the body is bytes, never in the JSON (#346).
+    assert_eq!(
+        reply("1", r#"{"failure":"after","message":"x"}"#, b(b"x")).unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        reply("1", r#"{"status":200,"body":"6869"}"#, Value::None).unwrap_err(),
         "INVALID_ARGUMENT"
     );
     assert_eq!(
         call(
             0,
             "voting_host_reply",
-            &[s("c"), s("1"), s(r#"{"status":200,"failure":"after"}"#)]
+            &[s("c"), s("1"), s(r#"{"status":200}"#)]
         )
         .unwrap_err(),
         "INVALID_ARGUMENT"
     );
     // Nothing waits for request 999999.
     assert!(matches!(
+        reply("999999", r#"{"status":200}"#, b(b"")).unwrap(),
+        Value::Bool(false)
+    ));
+}
+
+/// #346: the host's requests and replies carry their bodies as bytes (8 MiB each way here),
+/// never as hex in JSON.
+#[test]
+fn host_bodies_cross_as_bytes() {
+    use zcashjs_bindings_voting::route::{HostFetch, HostRequest, Queue};
+    let channel = "bytes-test";
+    // No driver on the channel: a wait ends at once.
+    assert_eq!(
+        call(0, "voting_wait", &[s(channel), Value::U32(1)]).unwrap(),
+        Value::None
+    );
+    assert_eq!(
+        call(0, "voting_wait", &[s(channel), Value::U32(2)]).unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    let upload: Vec<u8> = (0..8 * 1024 * 1024u32)
+        .map(|i| (i * 7 + (i >> 11)) as u8)
+        .collect();
+    let download: Vec<u8> = (0..8 * 1024 * 1024u32)
+        .map(|i| (i * 13 + (i >> 9)) as u8)
+        .collect();
+    let request = HostRequest {
+        method: "POST".into(),
+        url: "https://pir.invalid/query".into(),
+        headers: vec![("content-type".into(), "application/octet-stream".into())],
+        body: upload.clone(),
+        timeout_ms: 60_000,
+        max_response_bytes: 8 * 1024 * 1024,
+    };
+    let engine = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(Queue::new(channel).fetch(request))
+    });
+    // The host takes the request: its metadata as JSON, then the body's bytes.
+    let next = loop {
+        match call(0, "voting_host_next", &[s(channel)]).unwrap() {
+            Value::Bytes(bytes) => break bytes,
+            Value::None => std::thread::sleep(std::time::Duration::from_millis(2)),
+            other => panic!("{other:?}"),
+        }
+    };
+    let length = u32::from_le_bytes(next[..4].try_into().unwrap()) as usize;
+    let meta: serde_json::Value = serde_json::from_slice(&next[4..4 + length]).unwrap();
+    assert_eq!(meta["method"], "POST");
+    assert_eq!(meta["maxResponseBytes"], 8 * 1024 * 1024);
+    assert!(meta.get("body").is_none());
+    assert!(
+        next[4 + length..] == upload[..],
+        "the request body is intact"
+    );
+    let id = meta["id"].to_string();
+    assert_eq!(
         call(
             0,
             "voting_host_reply",
-            &[s("c"), s("999999"), s(r#"{"status":200,"body":""}"#)]
+            &[
+                s(channel),
+                s(&id),
+                s(r#"{"status":200,"headers":[["x-kind","pir"]]}"#),
+                b(&download)
+            ]
         )
         .unwrap(),
-        Value::Bool(false)
-    ));
+        Value::Bool(true)
+    );
+    let response = engine.join().unwrap().unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.headers,
+        [("x-kind".to_string(), "pir".to_string())]
+    );
+    assert!(response.body == download, "the response body is intact");
+    zcashjs_bindings_voting::route::close(channel);
 }
 
 const PARAMS: &str = r#"{"encoding":"regtest","Overwinter":10,"Sapling":20,"Blossom":30,"Heartwood":40,"Canopy":50,"Nu5":60,"Nu6":70,"Nu6_1":80,"Nu6_2":90,"Nu6_3":100}"#;

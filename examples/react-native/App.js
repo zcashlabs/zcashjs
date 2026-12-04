@@ -4,8 +4,9 @@ import { useEffect, useState } from 'react';
 import { ScrollView, Text } from 'react-native';
 // The wallet database and proving parameters go in a directory the OS keeps out of
 // iCloud, device and Android Auto Backup (Library/Application Support/zcash.js, excluded
-// from backup, on iOS; noBackupFilesDir/zcash.js on Android), not in Documents.
-import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
+// from backup, on iOS; noBackupFilesDir/zcash.js on Android), not in Documents. An app
+// imports it from its native package; ./native finds whichever the example has.
+import { noBackupDirectory } from './native';
 import * as zcash from '@zcashlabs/zcash.js';
 import { checks } from './checks';
 import { votingPackage } from './voting';

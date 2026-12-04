@@ -28,6 +28,7 @@ test('the React Native build runs the shared checks and native wallets without W
   assert.deepEqual(results.viewing, { operations: 7, independentAuthorities: 3, cancelled: 2, unknownReceivers: true });
   assert.ok(results.birthday && results.pczt && results.signer);
   assert.deepEqual(results.durable, { reopenedAccounts: 1 });
+  assert.deepEqual(results.provingRequired, { endpoint: true, options: true }, 'refused up front without proving (#330)');
   assert.deepEqual(results.unsafeDirectory, { code: 'STORAGE_ERROR', detail: 'STORAGE_DIRECTORY_UNSAFE' });
   assert.equal(results.restoreSigner, true, 'mnemonic signer restoration on the native engine (#110)');
   assert.equal(results.example, 4);
@@ -43,6 +44,23 @@ test('storage, signer and proving-file calls never block the JavaScript thread (
       ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs') },
   });
   assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), { owner: true, files: true });
+});
+
+test('JavaScript from another native revision, and a newer wallet schema, are refused (#336)', { timeout: 1800000 }, () => {
+  assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
+  const mobile = buildMobileHost();
+  const output = execFileSync(process.execPath, ['--no-warnings', '--import', './register.mjs', 'upgrade-scenario.mjs'], {
+    cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 120000,
+    env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zcashjs-native-bridge'),
+      ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs') },
+  });
+  const newer = { code: 'MIGRATION_REQUIRED', unchanged: true };
+  assert.deepEqual(JSON.parse(output.trim().split('\n').at(-1)), {
+    otherRevision: { code: 'PROTOCOL_MISMATCH', detail: 'NATIVE_REVISION_MISMATCH' },
+    fresh: 'opened',
+    newer: { migration: newer, table: newer },
+    reopened: 'opened',
+  });
 });
 
 test('without the native package the React Native build reports RUNTIME_UNAVAILABLE (#302)', () => {

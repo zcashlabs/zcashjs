@@ -198,6 +198,10 @@ Use the `next` tag for both: a bare `@zcashlabs/zcash.js` resolves an older vers
 without React Native support, which then conflicts with the native package's exact peer
 pin.
 
+The two packages change together: an over-the-air update (expo-updates, CodePush) must
+not change their version. See [upgrading](upgrading.md) for the `runtimeVersion` setup,
+and for the wallet database across SDK versions.
+
 The SDK's optional dependency `@grpc/grpc-js` (with `protobufjs`) is the Node gRPC
 transport. npm installs it in a React Native app too, but nothing loads it there: Metro
 bundles the SDK's React Native build, which uses the native library's gRPC instead. It
@@ -251,6 +255,10 @@ limits the Android build to the 64-bit ABIs. Bare React Native apps set
 `reactNativeArchitectures=arm64-v8a,x86_64` in `android/gradle.properties`. 32-bit Android
 devices are not supported.
 
+The plugin of an `-android` or `-ios` package checks only that platform: the `-android`
+build never looks at the iOS deployment target, and the `-ios` build leaves the app's
+Android settings, `reactNativeArchitectures` among them, as they are.
+
 Tested versions: CI packs the SDK and the native package, installs them into the
 repository's Expo example, and runs its offline device checks (viewing keys, memory and
 encrypted wallets, reopening) on an Android 14 (API 34) `x86_64` emulator and an iOS
@@ -272,7 +280,8 @@ chooses. It declares the two categories of required-reason APIs the library's bu
 SQLite calls on the wallet database: file timestamps (`stat`, `fstat`, `lstat`; reason
 `C617.1`, files inside the app's containers) and disk space (`statfs`, `fstatfs`, which
 SQLite calls to read the file system type and read-only flag of the volume it writes
-to; reason `E174.1`). An app that keeps the wallet outside its containers, for example
+to; reason `E174.1`). The packaging check derives these categories from the library's
+undefined symbols, so the manifest follows the library. An app that keeps the wallet outside its containers, for example
 in a folder the user picked, adds reason `3B52.1` for file timestamps to its own
 manifest.
 
@@ -309,13 +318,14 @@ It is a plain path (no `file://` scheme). Import it from the native package the 
 installed (`@zcashlabs/zcash.js-native`, `-native-voting`, or their `-android` and `-ios`
 builds); the app needs a native rebuild after upgrading to a version that has it.
 
-```ts
+```ts react-native
 import { createWalletClient, downloadProvingParameters, nativeProving } from '@zcashlabs/zcash.js';
 import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
+import { fetch } from 'expo/fetch';
 
-export async function openOnDevice(key: Uint8Array, streamingFetch: typeof fetch) {
+export async function openOnDevice(key: Uint8Array) {
   const directory = noBackupDirectory();
-  await downloadProvingParameters({ directory: `${directory}/zcash-params`, fetch: streamingFetch });
+  await downloadProvingParameters({ directory: `${directory}/zcash-params`, fetch });
   return createWalletClient('https://testnet.zec.rocks:443', {
     network: 'testnet',
     storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
@@ -349,9 +359,11 @@ gone, and its inputs stay spendable. Before a user moves to a new device, let pe
 payments complete, or abandon them. Handle a
 wallet directory the app has no key for the same way, for example one an earlier
 version left in a backed-up directory and a restore brought back (opening it with a new
-key fails with `STORAGE_KEY_MISMATCH`): remove the directory, then create the wallet
-again and recover the account. Do this only when the key is gone (the Keychain or
-Keystore has no such item), not when reading it fails while the device is locked. An app that kept its wallet in the documents
+key fails with `STORAGE_KEY_MISMATCH`): move the directory aside rather than delete it,
+then create the wallet again and recover the account. Do this only when the key is gone
+(the read resolves `null`; on Android that includes an item expo-secure-store can no longer
+decrypt), not when reading it fails while the device is locked (see
+[a wallet without a readable key](react-native-wallet.md#a-wallet-without-a-readable-key)). An app that kept its wallet in the documents
 directory moves the wallet directory, while no wallet has it open, into
 `noBackupDirectory()`; the files do not record their location.
 
@@ -790,17 +802,22 @@ module.exports = {
 };
 ```
 
-Jest has no native module, so the native package throws when it loads (the SDK loads it
-on import). Mock the package the app installed:
+Jest has no native module. Mock the package the app installed (the SDK loads it on
+import):
 
 ```js
 jest.mock('@zcashlabs/zcash.js-native', () => ({ noBackupDirectory: () => '/tmp/zcash.js' }));
 ```
 
-Without the mock, importing the SDK throws the native package's `ZakuraNativeError`
-("the native module is not in the app"). With it, the SDK imports, but code that needs
-the native core (wallets, scanning, proving) cannot run under Jest. Mock the SDK calls
-your components make, or test that logic on Node, where the SDK runs on WebAssembly.
+Without the mock, what happens depends on the platform the Jest preset emulates
+(`jest-expo` and `jest-expo/ios` emulate iOS, `jest-expo/android` Android). A package
+that ships that platform throws its `ZakuraNativeError` ("the native module is not in
+the app") when the SDK is imported. A package built for the other platform only (an
+`-android` build under iOS, or an `-ios` build under Android) does nothing on load, so
+the import succeeds, and the SDK throws `RUNTIME_UNAVAILABLE` when code first needs the
+native core. With the mock, the SDK imports on either platform, but code that needs the
+native core (wallets, scanning, proving) cannot run under Jest. Mock the SDK calls your
+components make, or test that logic on Node, where the SDK runs on WebAssembly.
 
 ### Native crash symbolication
 
@@ -858,8 +875,8 @@ App Store Connect asks every app about its use of encryption, unless the app's
 (in Expo, `ios.config.usesNonExemptEncryption` in the app config). What the library does:
 
 - It implements TLS itself (rustls with the `ring` library: AES-GCM, ChaCha20-Poly1305,
-  ECDHE) for HTTPS gRPC, instead of Apple's networking APIs. `fetch`, when you pass one,
-  is the app's.
+  ECDHE) for HTTPS gRPC and, in the voting build, for the voting round driver's HTTPS
+  requests, instead of Apple's networking APIs. `fetch`, when you pass one, is the app's.
 - It encrypts the wallet files with AES-256-GCM when the app gives a key
   ([at-rest encryption](wallet-runtime.md#encrypt-storage-at-rest)).
 - Zcash itself encrypts payment data: note and memo encryption uses ChaCha20-Poly1305,
@@ -966,7 +983,9 @@ Queries work with it, but block streams need a streaming implementation such as
 
 `expo/fetch` also works in a bare React Native app once Expo modules are installed
 (`npx install-expo-modules@latest`, then `npx expo install expo`). Any `fetch` works whose
-responses have a `ReadableStream` `body` that yields `Uint8Array` chunks.
+responses have a `ReadableStream` `body` that yields `Uint8Array` chunks. The `fetch`
+options take the exported `FetchLike` type, the part of `fetch` the SDK uses, which
+`expo/fetch` and the global `fetch` both satisfy.
 
 The SDK asks `fetch` not to follow redirects (`redirect: 'error'`). React Native's
 default `fetch` ignores that and follows them natively. The SDK then refuses the
@@ -991,6 +1010,47 @@ Finish or `return()` the light client's streams (a `for await` loop that ends or
 `break`s does this). Hermes has no `FinalizationRegistry`, so the SDK cannot notice a
 dropped iterator. Instead it cancels a native stream that has gone unread for 5 minutes,
 which closes its connection stream; reading it after that fails with `TIMEOUT`.
+
+## Node gRPC connection keepalive
+
+A laptop that sleeps or changes networks, or a NAT or load balancer that drops an idle
+flow, can leave the Node transport's HTTP/2 connection half-open: nothing arrives and
+nothing fails. The Node transport (`@grpc/grpc-js`) therefore sends an HTTP/2 PING every
+15 seconds while a call is open, and closes the connection if the server doesn't answer
+within 10 seconds. Its calls then fail with a `retryable` `TRANSPORT_ERROR` (gRPC
+`UNAVAILABLE`) instead of waiting out their deadline, an open `streamMempool` ends with
+that error instead of hanging, and the next call opens a new connection. Retry the call,
+or open the stream again. A call that ends because the server sent a GOAWAY, for any
+reason, fails with the same retryable error.
+
+This follows the timing of [React Native's native gRPC transport](#light-client-transports)
+as closely as `@grpc/grpc-js` allows. It differs in these ways:
+
+- `@grpc/grpc-js` sends a PING 15 seconds after the previous one was answered, whatever
+  the server sent in between, rather than after 15 seconds without hearing from the
+  server.
+- It sends no PINGs while no call is open; lightwalletd (grpc-go) counts those against
+  the client. A call that reuses a connection left unused for a full 15-second interval
+  sends a PING at once, so a dead one fails within 10 seconds. Otherwise a call on a dead
+  connection fails within 25 seconds, before the default 30-second deadline. The native
+  transport also checks idle connections, and any connection quiet for 3 seconds when a
+  call reuses it.
+- lightwalletd closes a connection that receives more than three PINGs within 5 minutes
+  while the server itself sends nothing. The native transport sends three PINGs, then one
+  every 5 minutes; `@grpc/grpc-js` cannot change its pace that way. So `streamMempool`,
+  which stays silent between transactions, gets a connection of its own that sends a
+  PING every 5 minutes 10 seconds from the start. A mempool stream whose connection dies
+  is found within about 5 minutes 20 seconds, where the native transport finds it within
+  25 seconds while the stream is new.
+- Any other call on the shared connection that waits about a minute with nothing from
+  the server would exceed that limit. With the default `timeoutMs` (30 seconds) none
+  does. With a longer one, lightwalletd may close the connection with a GOAWAY
+  (`ENHANCE_YOUR_CALM`), and the call fails with the retryable error.
+
+When a server closes a connection for too many PINGs, the transport sends that server at
+most one PING every 5 minutes 10 seconds for the rest of the process, as the native
+transport does. `@grpc/grpc-js` also logs one line about it to standard error
+(`rejected by server because of excess pings`).
 
 ## Logging
 
