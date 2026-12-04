@@ -169,3 +169,39 @@ fn wallet_sync_rewind_atomic_revision_fork_replay_and_reopen() {
     );
     crate::wallet::storage_close(g).unwrap();
 }
+
+// #430: a batch is no longer capped at 16 blocks, so durable storage commits once for the
+// fixture's 100 blocks instead of seven times. Scan state reports the backend's progress.
+#[test]
+fn wallet_sync_ingests_a_hundred_blocks_in_one_batch_and_reports_progress() {
+    let fixture = full_scan_fixture();
+    let (_path, g) = open();
+    let account = call(g, "account_import", fixture["import"].clone()).unwrap();
+    let before = sync(g, "scan_state", json!({})).unwrap();
+    assert_eq!(before["progress"], Value::Null, "no chain tip yet");
+    let target = fixture["target"].clone();
+    let batches = fixture["batches"].as_array().unwrap();
+    let blocks: Vec<Value> = batches
+        .iter()
+        .flat_map(|batch| batch["blocks"].as_array().unwrap().clone())
+        .collect();
+    assert_eq!(blocks.len(), 100);
+    let plan = scan(g, "scan_plan", json!({"target":target}));
+    let batch = json!({"revision":plan["revision"],"target":target,
+        "priorTreeState":batches[0]["priorTreeState"],"blocks":blocks});
+    let receipt = scan(g, "scan_ingest_batch", batch);
+    assert_eq!(
+        (receipt["start"].as_u64(), receipt["endExclusive"].as_u64()),
+        (Some(1), Some(101))
+    );
+    let state = sync(g, "scan_state", json!({})).unwrap();
+    assert_eq!(state["fullyScannedHeight"], 100);
+    assert!(state["progress"]["total"].as_u64().is_some(), "{state}");
+    assert_eq!(state["progress"]["completed"], state["progress"]["total"]);
+    let args = json!({"accountId":account["id"],"confirmations":{"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":true}});
+    assert_eq!(
+        call(g, "account_balance", args).unwrap()["amounts"],
+        fixture["expectedAmounts"]
+    );
+    crate::wallet::storage_close(g).unwrap();
+}

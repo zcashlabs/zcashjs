@@ -24,7 +24,8 @@ test('real native scan batches transfer to the worker, survive committed cancell
   };
   t.after(() => { MessagePort.prototype.postMessage = post; });
   const control = { ranges: [] };
-  const open = () => createWalletClient({ network, light: chain(control), recovery: { mode: 'offline' },
+  // 16-block batches: the default (1000) would take the 40-block chain in one (#430).
+  const open = () => createWalletClient({ network, light: chain(control), recovery: { mode: 'offline' }, runtime: { scanBatchSize: 16 },
     confirmations: { trusted: 1, untrusted: 1, allowZeroConfirmationShielding: true },
     observation: { pollIntervalMs: 1000, maxBufferedUpdates: 16 }, storage: { kind: 'node-filesystem', path } });
   let wallet = await open(), interrupted;

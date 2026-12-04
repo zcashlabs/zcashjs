@@ -35,6 +35,16 @@ export async function followSync(
 }
 ```
 
+For a progress bar or an estimate of the time left, use `status.workEstimate`. It counts the
+scan's work in note commitments, the unit that costs scanning time: `completed` of `total`
+(both `bigint`) Sapling and Orchard commitments between the accounts' birthdays and the
+wallet's tip, so `Number(completed) / Number(total)` is the fraction done. Ironwood
+outputs are not counted (`scope: 'backend-sapling-orchard-only'`). It is `null` while the
+wallet cannot measure the work, such as before its first sync or with no accounts.
+`scan.fullyScannedHeight` can stay
+`null` for a long restore, since it only moves once every block from the birthday up is
+scanned, so it is not a progress measure.
+
 `watchSync` starts lazily on the first read. Subscribers share background sync; keep consuming to avoid buffer overflow. Returning the last subscriber stops its background watcher. It does not cancel a separately started finite `sync()` operation.
 
 Unspent-address enhancement requires an inventory tied to the scanned tip. If

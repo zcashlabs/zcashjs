@@ -338,6 +338,10 @@ export interface RuntimeOptions {
   readonly maxMemoryBytes: number;
   readonly maxQueuedBytes: number;
   readonly maxQueuedJobs: number;
+  /**
+   * Most blocks sync scans and commits as one batch: 1000 by default, also the native
+   * ceiling. Batches also end before the native byte and note-commitment budgets.
+   */
   readonly scanBatchSize: number;
   readonly maxPcztBytes: number;
   /** Optional sanitized startup diagnostics; no wallet identifiers or payloads. */

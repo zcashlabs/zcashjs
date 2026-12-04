@@ -30,6 +30,13 @@ use zcash_client_backend::{
 /// block, and is under lightwire's 4 MiB message limit, through which every block arrives.
 const MAX_BLOCK_BYTES: usize = 2 * 2_000_000;
 const MAX_INPUT_BYTES: usize = 2 * MAX_BLOCK_BYTES + 140000;
+/// Blocks one batch may carry. Each batch is one synced commit, so few, large batches
+/// keep durable storage from bounding sync speed (#430); bytes and commitments still bound
+/// its memory. Recent mainnet blocks are a few hundred bytes each.
+const MAX_BATCH_BLOCKS: usize = 1000;
+// The input allowance past the blocks' hex covers the hex prior tree state (64 KiB of
+// bytes), three JSON bytes per block and the other fields.
+const _: () = assert!(2 * 65536 + 3 * MAX_BATCH_BLOCKS + 4096 <= 140000);
 /// Note commitments (Sapling outputs, Orchard and Ironwood actions) one batch may carry.
 const MAX_BATCH_COMMITMENTS: usize = 4096;
 /// A batch over a count, byte or commitment budget; reported as RESOURCE_LIMIT (#355).
@@ -77,7 +84,7 @@ fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
         // smaller batch (#355). One block always fits: consensus caps a block at 2 MB, and every
         // shielded output or action takes far over 488 bytes of it, so a block holds < 4096.
         if raw.is_empty() {return Err("RESOURCE_LIMIT".into());}
-        if raw.len()>16 {return Err(BATCH_LIMIT.into());}
+        if raw.len()>MAX_BATCH_BLOCKS {return Err(BATCH_LIMIT.into());}
         let mut bytes=0usize;
         let mut blocks=Vec::with_capacity(raw.len());
         for encoded in raw {

@@ -69,7 +69,10 @@ export interface NativeWalletCalls {
   account_get(args: Parameters<AccountsApi['get']>[0]): Awaited<ReturnType<AccountsApi['get']>>;
   scan_plan(args: { target: ScanTarget } & Op): ScanPlan;
   scan_ingest_batch(args: ScanBatch & Op): ScanReceipt;
-  scan_state(args: Op | undefined): ScanState;
+  scan_state(args: Op | undefined): ScanState & {
+    /** Backend scan work in Sapling and Orchard note commitments; null before a chain tip (#430). */
+    readonly progress?: { readonly completed: number; readonly total: number } | null;
+  };
   scan_block_hash(args: { height: number } & Op): ScanBlock;
   scan_rewind(args: ScanRewind & Op): ScanBlock;
   scan_complete(args: ScanCompletion & Op): { readonly revision: string };

@@ -112,7 +112,7 @@ export function runtimeOptions(value: unknown): RuntimeOptions {
     // A React screen mounting many queries at once needs room; each admitted call reserves
     // 8 KiB of control space, and maxQueuedBytes bounds their payloads (#343).
     maxQueuedJobs: 64,
-    scanBatchSize: 16,
+    scanBatchSize: 1000, // blocks per sync batch, the native ceiling (#430)
     maxPcztBytes: 4 * 1024 * 1024,
     onDiagnostic: undefined,
     engine: undefined as unknown,

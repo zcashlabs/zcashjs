@@ -800,8 +800,28 @@ December 2026 (not a full download):
 So a wallet created recently, with a birthday near the tip, downloads megabytes to a few
 hundred megabytes, while a mnemonic restored with a birthday before mid-2022 (or
 `'fullScan'`) downloads about 15 GB and trial-decrypts every output in it, which keeps
-the CPU busy for a long time. Proving parameters add about 51 MB, once. Sync time and
-battery use on a phone have not been measured.
+the CPU busy for a long time. Proving parameters add about 51 MB, once.
+
+Sync speed was measured on a desktop, not a phone, in December 2026: a new wallet with
+one mnemonic account, its birthday at height 3,636,000, synced to an explicit target
+2,000 blocks later from `zec.rocks` (about 12 ms away), on a shared 8-thread Intel Core
+i7-4770K with a SATA SSD (ext4). Each figure is one run, so take them as a rough guide:
+
+| Runtime and storage | Blocks per second | Opening a new wallet |
+| --- | --- | --- |
+| React Native native library (host build), `memory` | about 740 | 0.6 s |
+| React Native native library (host build), `native-filesystem` | about 390 | 0.4 s |
+| Node (WebAssembly), `memory` | about 245–275 | 0.9–1.0 s |
+| Node (WebAssembly), `node-filesystem` | about 200–240 | 0.9–1.3 s |
+
+Sync commits each batch of up to 1,000 blocks in one transaction, and streams the next
+batch while it scans the current one; a new wallet's database is written in one
+transaction. On `native-filesystem` the run above made 59 `fsync` calls in all. At these
+speeds a year of recent history (about 420,000 blocks) takes about 18–35 minutes on a
+desktop. A phone is slower, and
+blocks with many shielded outputs (the 2022–2023 spam) take far longer per block, since
+trial decryption, not storage, then sets the pace. Battery use on a phone has not been
+measured.
 
 Give the birthday the user's wallet really has, as late as possible
 (see [accounts](accounts-signers.md#recover-an-existing-mnemonic-account)). Before a large

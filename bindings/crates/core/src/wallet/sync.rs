@@ -65,11 +65,20 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                 active.wallet.transactionally_with_extension(|db,ext| -> Result<Value> {
                     // Scan completeness is upstream-owned and independent of per-account amount projection.
                     let summary=db.get_wallet_summary(ConfirmationsPolicy::MIN)?;
+                    // The backend's scan and recovery work, in Sapling and Orchard note
+                    // commitments since the birthday; none before the wallet knows a tip (#430).
+                    let progress=summary.as_ref().map(|s|{
+                        let (scan,recovery)=(s.progress().scan(),s.progress().recovery());
+                        let (done,total)=recovery.map_or((0,0),|r|(*r.numerator(),*r.denominator()));
+                        let total=total.saturating_add(*scan.denominator());
+                        json!({"completed":done.saturating_add(*scan.numerator()).min(total),"total":total})
+                    });
                     Ok(json!({"revision":super::revision::read(ext)?,
                         "tipHeight":db.chain_height()?.map(u32::from),
                         "fullyScannedHeight":db.block_fully_scanned()?.map(|b|u32::from(b.block_height())),
                         "maxScannedHeight":db.block_max_scanned()?.map(|b|u32::from(b.block_height())),
-                        "scanComplete":summary.as_ref().map(|s|s.is_synced())}))
+                        "scanComplete":summary.as_ref().map(|s|s.is_synced()),
+                        "progress":progress}))
                 })
             }
             "scan_block_hash" => {

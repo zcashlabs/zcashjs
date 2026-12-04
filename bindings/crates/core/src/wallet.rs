@@ -241,6 +241,66 @@ fn release(conn: &Connection) -> Result<(), String> {
         .map_err(|_| "STORAGE_INIT_FAILED".into())
 }
 
+/// The connection's storage policy: rollback journal, full sync, then the host's own.
+fn policy(conn: &Connection, memory: bool) -> Result<(), String> {
+    conn.execute_batch(if memory { "PRAGMA journal_mode=MEMORY; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON;" } else { "PRAGMA journal_mode=TRUNCATE; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON;" }).map_err(|_| "STORAGE_POLICY_FAILED")?;
+    let journal: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .map_err(|_| "STORAGE_POLICY_FAILED")?;
+    let synchronous: u32 = conn
+        .query_row("PRAGMA synchronous", [], |r| r.get(0))
+        .map_err(|_| "STORAGE_POLICY_FAILED")?;
+    let temp: u32 = conn
+        .query_row("PRAGMA temp_store", [], |r| r.get(0))
+        .map_err(|_| "STORAGE_POLICY_FAILED")?;
+    if journal != if memory { "memory" } else { "truncate" } || synchronous != 2 || temp != 2 {
+        return Err("STORAGE_POLICY_FAILED".into());
+    }
+    crate::host::host()
+        .configure(conn, memory)
+        .map_err(|_| "STORAGE_POLICY_FAILED")?;
+    rusqlite::vtab::array::load_module(conn).map_err(|_| "STORAGE_INIT_FAILED".into())
+}
+
+/// Creates, migrates or checks the wallet schema and extension tables.
+fn schema(
+    conn: &mut Connection,
+    document: &super::Document,
+    bytes: &[u8],
+    genesis: &[u8],
+    epoch: &[u8; 16],
+) -> Result<(), String> {
+    bind_network(conn, bytes, genesis)?;
+    // The backend's metadata initializer uses expect. Establish it via a
+    // fallible operation first, so ordinary setup I/O errors are returned.
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS schemer_migrations(id blob PRIMARY KEY)")
+        .map_err(|_| "STORAGE_INIT_FAILED")?;
+    {
+        let mut migrating = WalletDb::from_connection(
+            &mut *conn,
+            document.clone(),
+            HostClock,
+            rand_core::UnwrapErr(getrandom::SysRng),
+        );
+        WalletMigrator::new()
+            .init_or_migrate(&mut migrating)
+            .map_err(|_| "MIGRATION_REQUIRED")?;
+    }
+    // Bounded real schema read; never enumerate the wallet's accounts.
+    accounts::initialize(conn)?;
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM accounts LIMIT 1)", [], |r| {
+        r.get::<_, bool>(0)
+    })
+    .map_err(|_| "SCHEMA_MISMATCH")?;
+    revision::initialize(conn, epoch)?;
+    creation::initialize(conn)?;
+    proposal::initialize(conn)?;
+    pczt_build::initialize(conn)?;
+    pczt_import::initialize(conn)?;
+    pczt_finalize::initialize(conn)?;
+    payment::initialize(conn)
+}
+
 fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<u32, String> {
     if genesis.len() != 32 {
         return Err("INVALID_ARGUMENT".into());
@@ -250,64 +310,89 @@ fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<
     getrandom::fill(&mut epoch).map_err(|_| "ENTROPY_UNAVAILABLE")?;
     DOMAIN.with(|domain| {
         let mut domain = domain.try_borrow_mut().map_err(|_| "STORAGE_BUSY")?;
-        if domain.failed.is_some() { return Err("DOMAIN_INVALID".into()); }
-        if domain.active.len() >= 32 { return Err("RESOURCE_LIMIT".into()); }
+        if domain.failed.is_some() {
+            return Err("DOMAIN_INVALID".into());
+        }
+        if domain.active.len() >= 32 {
+            return Err("RESOURCE_LIMIT".into());
+        }
         domain.active.try_reserve(1).map_err(|_| "RESOURCE_LIMIT")?;
         let generation = domain.generation.checked_add(1).ok_or("DOMAIN_EXHAUSTED")?;
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = crate::host::host().open(path, flags).map_err(|_| "STORAGE_OPEN_FAILED")?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = crate::host::host()
+            .open(path, flags)
+            .map_err(|_| "STORAGE_OPEN_FAILED")?;
         let receipt = Rc::new(RefCell::new(CloseReceipt::default()));
-        let mut owned = OwnedConnection { connection: Some(conn), receipt: receipt.clone() };
+        let mut owned = OwnedConnection {
+            connection: Some(conn),
+            receipt: receipt.clone(),
+        };
         let prepared = (|| -> Result<(), String> {
             let conn = std::borrow::BorrowMut::<Connection>::borrow_mut(&mut owned);
             let memory = path == ":memory:";
-            if !memory { claim(conn)?; }
-            validate_schema(conn, bytes, genesis)?;
-            conn.execute_batch(if memory { "PRAGMA journal_mode=MEMORY; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON;" } else { "PRAGMA journal_mode=TRUNCATE; PRAGMA synchronous=FULL; PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON;" }).map_err(|_| "STORAGE_POLICY_FAILED")?;
-            let journal: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).map_err(|_| "STORAGE_POLICY_FAILED")?;
-            let synchronous: u32 = conn.query_row("PRAGMA synchronous", [], |r| r.get(0)).map_err(|_| "STORAGE_POLICY_FAILED")?;
-            let temp: u32 = conn.query_row("PRAGMA temp_store", [], |r| r.get(0)).map_err(|_| "STORAGE_POLICY_FAILED")?;
-            if journal != if memory { "memory" } else { "truncate" } || synchronous != 2 || temp != 2 { return Err("STORAGE_POLICY_FAILED".into()); }
-            crate::host::host().configure(conn, memory).map_err(|_| "STORAGE_POLICY_FAILED")?;
-            rusqlite::vtab::array::load_module(conn).map_err(|_| "STORAGE_INIT_FAILED")?;
-            bind_network(conn, bytes, genesis)?;
-            // The backend's metadata initializer uses expect. Establish it via a
-            // fallible operation first, so ordinary setup I/O errors are returned.
-            conn.execute_batch("CREATE TABLE IF NOT EXISTS schemer_migrations(id blob PRIMARY KEY)").map_err(|_| "STORAGE_INIT_FAILED")?;
-            {
-                let mut migrating = WalletDb::from_connection(&mut *conn, document.clone(), HostClock, rand_core::UnwrapErr(getrandom::SysRng));
-                WalletMigrator::new().init_or_migrate(&mut migrating).map_err(|_| "MIGRATION_REQUIRED")?;
+            if !memory {
+                claim(conn)?;
             }
-            // Bounded real schema read; never enumerate the wallet's accounts.
-            accounts::initialize(conn)?;
-            conn.query_row("SELECT EXISTS(SELECT 1 FROM accounts LIMIT 1)", [], |r| r.get::<_, bool>(0)).map_err(|_| "SCHEMA_MISMATCH")?;
-            revision::initialize(conn, &epoch)?;
-            creation::initialize(conn)?;
-            proposal::initialize(conn)?;
-            pczt_build::initialize(conn)?;
-            pczt_import::initialize(conn)?;
-            pczt_finalize::initialize(conn)?;
-            payment::initialize(conn)?;
-            if !memory { release(conn)?; }
+            let existing = validate_schema(conn, bytes, genesis)?;
+            policy(conn, memory)?;
+            if !memory && !existing {
+                // A new wallet file. Its setup is about a hundred transactions (one per
+                // migration), each a synced commit, which took seconds on a phone (#430).
+                // Build the schema in memory instead and write it with one transaction: an
+                // interruption leaves the file empty, and the next open starts again.
+                let mut scratch = crate::host::host()
+                    .open(":memory:", flags)
+                    .map_err(|_| "STORAGE_INIT_FAILED")?;
+                policy(&scratch, true)?;
+                schema(&mut scratch, &document, bytes, genesis, &epoch)?;
+                rusqlite::backup::Backup::new(&scratch, conn)
+                    .and_then(|backup| backup.step(-1))
+                    .map_err(|_| "STORAGE_INIT_FAILED")
+                    .and_then(|step| match step {
+                        rusqlite::backup::StepResult::Done => Ok(()),
+                        _ => Err("STORAGE_INIT_FAILED"),
+                    })?;
+            }
+            // Checks the copied schema (writing only the owner's revision epoch), or creates
+            // and migrates it in place for memory storage and older files.
+            schema(conn, &document, bytes, genesis, &epoch)?;
+            if !memory {
+                release(conn)?;
+            }
             Ok(())
         })();
         if let Err(error) = prepared {
             drop(owned);
-            if receipt.borrow().error.is_some() { domain.failed = Some(receipt); return Err("STORAGE_CLOSE_FAILED".into()); }
+            if receipt.borrow().error.is_some() {
+                domain.failed = Some(receipt);
+                return Err("STORAGE_CLOSE_FAILED".into());
+            }
             return Err(error);
         }
         // This runtime uses the application's configured public lightwallet transport.
-        let wallet = WalletDb::from_connection(owned, document, HostClock, rand_core::UnwrapErr(getrandom::SysRng))
-            .with_handle_modes(zcash_client_sqlite::WalletHandleModes {
-                status: zcash_client_backend::data_api::status::TransactionStatusMode::Public,
-                transparent_ledger: zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
-                enhancement: zcash_client_backend::data_api::enhance_pir::EnhancementMode::Standard,
-            });
+        let wallet = WalletDb::from_connection(
+            owned,
+            document,
+            HostClock,
+            rand_core::UnwrapErr(getrandom::SysRng),
+        )
+        .with_handle_modes(zcash_client_sqlite::WalletHandleModes {
+            status: zcash_client_backend::data_api::status::TransactionStatusMode::Public,
+            transparent_ledger:
+                zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+            enhancement: zcash_client_backend::data_api::enhance_pir::EnhancementMode::Standard,
+        });
         // Version 1 databases predate the view-only policy and may hold witness marks for
         // view-only notes. Remove them atomically with the version bump before exposure.
         let mut wallet = wallet;
         let migrated = wallet.transactionally_with_extension(|db, ext| -> accounts::Result<()> {
-            let version: u32 = ext.query_row("SELECT version FROM ext_viewing_version WHERE id=1", [], |r| r.get(0))?;
+            let version: u32 = ext.query_row(
+                "SELECT version FROM ext_viewing_version WHERE id=1",
+                [],
+                |r| r.get(0),
+            )?;
             if version == 1 {
                 view_only::drop_marks(db, ext)?;
                 ext.execute("UPDATE ext_viewing_version SET version=2 WHERE id=1", [])?;
@@ -316,13 +401,29 @@ fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<
         });
         if let Err(failure) = migrated {
             drop(wallet);
-            if receipt.borrow().error.is_some() { domain.failed = Some(receipt); return Err("STORAGE_CLOSE_FAILED".into()); }
+            if receipt.borrow().error.is_some() {
+                domain.failed = Some(receipt);
+                return Err("STORAGE_CLOSE_FAILED".into());
+            }
             // This step runs after the claim is released, as one transaction: another
             // initializer of the file can only make it busy (#411).
-            return Err(if failure.0 == "STORAGE_BUSY" { failure.0 } else { "VIEWING_SCHEMA_REQUIRED".into() });
+            return Err(if failure.0 == "STORAGE_BUSY" {
+                failure.0
+            } else {
+                "VIEWING_SCHEMA_REQUIRED".into()
+            });
         }
         domain.generation = generation;
-        domain.active.push(Active { transparent_checks:Default::default(), scan_plan:None, wallet, bytes: bytes.to_vec(), generation, receipt, #[cfg(feature = "voting")] path: path.to_string() });
+        domain.active.push(Active {
+            transparent_checks: Default::default(),
+            scan_plan: None,
+            wallet,
+            bytes: bytes.to_vec(),
+            generation,
+            receipt,
+            #[cfg(feature = "voting")]
+            path: path.to_string(),
+        });
         Ok(generation)
     })
 }
