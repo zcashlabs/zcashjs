@@ -1,5 +1,6 @@
 // Error codes, request options and secret handling against a scripted engine (#300).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { driverCalls, hostRequest } from './driver.js';
 import { createVoting } from '../../packages/voting/index.js';
@@ -74,6 +75,19 @@ test('engine codes reach the app only as documented codes, the same on every pla
   // The wallet's key authority keeps the wallet's own codes.
   const signer = await open(scripted({ signer_create_account: failed('SIGNER_REQUIRED: no key') }));
   await assert.rejects(signer.signer('a', 'abandon art'), { code: 'SIGNER_REQUIRED' });
+});
+
+test('VotingErrorCode lists exactly the codes voting rejects with and the guide documents (#371)', () => {
+  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+  const quoted = text => [...text.matchAll(/'([A-Z_]+)'/g)].map(m => m[1]).sort();
+  const union = /export type VotingErrorCode =([^;]+);/.exec(read('../../packages/voting/index.d.ts'))?.[1];
+  const codes = /const CODES = new Set\(\[([^\]]+)\]\)/.exec(read('../../packages/voting/index.js'))?.[1];
+  const guide = read('../../docs/api/voting.md');
+  const table = guide.slice(guide.indexOf('## Errors'), guide.indexOf('\n## ', guide.indexOf('## Errors') + 1));
+  const documented = [...table.matchAll(/^\| `([A-Z_]+)` \|/gm)].map(m => m[1]).sort();
+  assert.ok(union && codes && documented.length);
+  assert.deepEqual(quoted(union), quoted(codes));
+  assert.deepEqual(quoted(union), documented);
 });
 
 test('close() resolves when the wallet or engine closed the voting database first', async () => {

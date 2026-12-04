@@ -805,7 +805,8 @@ after asking the voter to unlock it; the session clears the bytes after `signer(
 
 ## Errors
 
-Failures are `Error`s with a `code`:
+Failures are `Error`s with a `code`. The package exports the codes as the
+`VotingErrorCode` type, and such an error as `VotingError`:
 
 | Code | Meaning |
 | --- | --- |
