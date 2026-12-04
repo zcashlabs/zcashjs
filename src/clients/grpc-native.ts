@@ -81,7 +81,12 @@ function decode(bytes: Uint8Array): undefined | number | Uint8Array | string {
   else if (tag === 1 && bytes.length === 6) value = view.getUint32(2, true);
   else if ((tag === 2 || tag === 3) && bytes.length >= 6 && view.getUint32(2, true) === bytes.length - 6) {
     const body = bytes.subarray(6);
-    value = tag === 3 ? body : String.fromCharCode(...body);
+    if (tag === 3) value = body;
+    else {
+      // Spread in chunks: Hermes V1 throws RangeError past about 130k arguments (#381).
+      value = '';
+      for (let i = 0; i < body.length; i += 8192) value += String.fromCharCode(...body.subarray(i, i + 8192));
+    }
   } else throw protocol();
   if (bytes[0] === 0) return value;
   if (bytes[0] === 1 && typeof value === 'string') throw nativeError(value);

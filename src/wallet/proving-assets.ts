@@ -3,6 +3,7 @@ import { snapshot, ownBytes } from '../clients/owned-plumbing.js';
 import { errorMessage, failure, invalidArgument, isZcashError } from '../errors.js';
 import { composedOperation, operation } from '../clients/light-chain-reads.js';
 import { sha256Hex } from '../hash.js';
+import { webPlatforms } from '../runtime/build-flavor.js';
 const fail = (code: 'ASSET_UNAVAILABLE' | 'ASSET_INTEGRITY' | 'RESOURCE_LIMIT') => failure(
   code,
   'proving',
@@ -329,6 +330,8 @@ export class ProvingAssets {
         await file.close();
       }
     }
+    // Cache Storage is a browser's; the React Native bundle carries none of this (#381).
+    if (!webPlatforms) throw fail('ASSET_UNAVAILABLE');
     const cache = await caches.open(name),
       response = await cache.match(new URL('/' + key, location.origin).href);
     if (!response) return;
@@ -370,6 +373,7 @@ export class ProvingAssets {
         await fs.unlink(temporary).catch(() => { });
       }
     } else {
+      if (!webPlatforms) throw fail('ASSET_UNAVAILABLE');
       const cache = await caches.open(name);
       this.check();
       await cache.put(

@@ -50,22 +50,9 @@ const virtual = {
   // (a JSI error, a crash) never is one, so it becomes RUNTIME_UNAVAILABLE whatever its
   // type, and catch-alls do not blame the caller's input for it (#343).
   '\0native-bindings': `import { createStatelessBindings } from ${JSON.stringify(nativeShim)};
-import { nativeTransport } from ${JSON.stringify(join(dist, 'runtime/platform.js'))};
+import { guardNativeTransport, nativeTransport } from ${JSON.stringify(join(dist, 'runtime/platform.js'))};
 let bindings, selected;
-const failed = () => new Error('RUNTIME_UNAVAILABLE');
-const guarded = native => ({
-  call(...args) { try { return native.call(...args); } catch { throw failed(); } },
-  ...(typeof native.start === 'function' ? {
-    start(...args) {
-      let pending;
-      try { pending = native.start(...args); } catch { throw failed(); }
-      return Promise.resolve(pending).catch(() => { throw failed(); });
-    },
-  } : {}),
-  createRuntime: () => native.createRuntime(),
-  destroyRuntime: id => native.destroyRuntime(id),
-});
-const transport = () => guarded(selected ?? nativeTransport());
+const transport = () => guardNativeTransport(selected ?? nativeTransport());
 const get = () => bindings ??= createStatelessBindings(transport());
 /** The engine for stateless calls when it is not the JSI module (runtime.engine). */
 export function useNativeTransport(native) {
@@ -98,6 +85,9 @@ export { createRuntimeBindings, createStatelessBindings } from ${JSON.stringify(
 export { useNativeTransport } from '\0native-bindings';
 export const expectedNativeRevision = ${JSON.stringify(revision)};
 `,
+  // Only Node and browsers run WebAssembly engines in workers, download artifacts or use
+  // Cache Storage: the bundler drops those paths (#381).
+  '\0build-flavor': 'export const webPlatforms = false;\n',
   // React Native ships no WASM/worker/proving assets inside the JS bundle.
   '\0bundled-assets': `export const bundledArtifact = Object.freeze({
   manifestUrl: 'https://react-native.invalid/zakura/manifest.json',
@@ -113,6 +103,7 @@ const replaced = {
   'runtime/transparent-address-capsule.mjs': '\0transparent-address-capsule',
   'runtime/native-glue.mjs': '\0native-glue',
   'runtime/bundled-assets.mjs': '\0bundled-assets',
+  'runtime/build-flavor.js': '\0build-flavor',
 };
 
 // Check the stub covers every export the real asset index provides.
@@ -222,6 +213,11 @@ try {
   assert.ok(!/AGFzbQ|\0asm/.test(code), 'react-native bundle embeds WebAssembly bytes');
   assert.ok(!/assets\/(wallet|proving)\/|-capsule\.mjs|\.wasm['"]\s*,\s*import\.meta/.test(code),
     'react-native bundle references the package\'s WebAssembly or parameter files');
+  // The browser and WebAssembly worker paths are not shipped to React Native (#381).
+  for (const [pattern, what] of [[/\bnew Worker\(/, 'a Worker'], [/\bWebAssembly\.(Module|Memory|instantiate|compile)\b/, 'WebAssembly'],
+    [/\bSharedArrayBuffer\b/, 'SharedArrayBuffer'], [/\bcaches\.open\b/, 'Cache Storage'], [/\bacquireArtifacts\b/, 'artifact downloads']]) {
+    assert.ok(!pattern.test(code), `react-native bundle carries ${what}`);
+  }
   // Top-level await is unsupported by Metro/Hermes.
   {
     const program = parseSync('index.js', code, { sourceType: 'module' }).program;

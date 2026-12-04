@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { build } from 'vite';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { Server, ServerCredentials, Metadata, status } from '@grpc/grpc-js';
 import { createGrpcNodeTransport } from '../../dist/src/clients/grpc-node.js';
 import { isGrpcNotFound } from '../../dist/src/clients/grpc-status.js';
@@ -251,4 +253,40 @@ test('streams time each message, not the stream or the consumer (#115)', async t
 test('a mempool stream that never opens still times out (#115)', async t => {
   const create = await fixture(t, () => {});
   await assert.rejects(create({ timeoutMs: 50 }).stream(args('GetMempoolStream')).next(), code('TIMEOUT'));
+});
+
+// A caller that reuses one long-lived signal must not leave a follower per call for GC
+// (#341): without AbortSignal.any, anySignal follows through WeakRefs and sweeps a source's
+// followers (deref() on each) once they reach 64, so 200 released calls never sweep.
+test('a call releases its follower of the caller signal when it ends (#341)', () => {
+  const script = `
+    delete AbortSignal.any;
+    let derefs = 0;
+    const Native = WeakRef;
+    globalThis.WeakRef = class extends Native { deref() { derefs++; return super.deref(); } };
+    const http2 = await import('node:http2');
+    const { createGrpcNodeTransport } = await import(${JSON.stringify(new URL('../../dist/src/clients/grpc-node.js', import.meta.url).href)});
+    const server = http2.createServer();
+    server.on('stream', stream => {
+      stream.on('error', () => { });
+      stream.on('data', () => { });
+      stream.respond({ ':status': 200, 'content-type': 'application/grpc' }, { waitForTrailers: true });
+      stream.on('wantTrailers', () => stream.sendTrailers({ 'grpc-status': '0' }));
+      stream.end(Buffer.from([0, 0, 0, 0, 1, 7]));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const transport = createGrpcNodeTransport('http://127.0.0.1:' + server.address().port, { sourceId: 'signal', timeoutMs: 10000 });
+    const { signal } = new AbortController();
+    for (let i = 0; i < 100; i++) {
+      if ((await transport.unary({ method: 'GetLatestBlock', request: new Uint8Array(), signal }))[0] !== 7) throw new Error('unary');
+      for await (const message of transport.stream({ method: 'GetMempoolStream', request: new Uint8Array(), signal })) {
+        if (message[0] !== 7) throw new Error('stream');
+      }
+    }
+    server.close();
+    console.log(JSON.stringify({ derefs }));
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 60_000 });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout.trim()), { derefs: 0 });
 });

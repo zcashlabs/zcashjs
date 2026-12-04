@@ -119,6 +119,13 @@ test('native error codes become the SDK errors the other transports report', asy
   }
 });
 
+test('a long string result decodes in chunks, not one spread call (#381)', async () => {
+  // Hermes V1 throws RangeError past about 130k spread arguments; V8 past its stack.
+  const transport = createGrpcNativeTransport(library([error('X'.repeat(1 << 20))]), 'http://127.0.0.1:1', options());
+  await assert.rejects(transport.unary({ method: 'GetLatestBlock', request: new Uint8Array() }),
+    e => typeof e.code === 'string' && !(e instanceof RangeError));
+});
+
 test('a mempool stream whose connection dies ends with a retryable error (#375)', async () => {
   // The native keepalive closes a connection whose PING goes unanswered: an open stream's
   // pending next resolves with STATUS_14 (UNAVAILABLE) instead of waiting forever.
