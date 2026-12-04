@@ -267,6 +267,23 @@ try {
       account.receive = await codeOf(() => wallet.receive()); // needs a sync first
       const address = TESTNET_TADDR;
       account.balance = await wallet.balance();
+      // A restored account's balance (seam): legacy Orchard counts in total, never in spendable,
+      // and neither do Sapling, transparent or pending Ironwood funds under the default policy.
+      const buckets = (total, spendable = total) => ({ total, spendable, locked: 0n, changePendingConfirmation: 0n,
+        pendingSpendability: total - spendable, uneconomic: 0n });
+      const restored = legacy => {
+        const total = 300000n + 50000n + 25000n + (legacy ? 1875000n : 0n);
+        return { total, uneconomic: 0n, observedTotal: total,
+          transparent: { regular: buckets(25000n), coinbase: buckets(0n) }, sapling: buckets(50000n),
+          ironwood: buckets(300000n, 200000n),
+          unsupportedLegacy: legacy ? { kind: 'legacyOrchard', balance: buckets(1875000n) } : null };
+      };
+      account.balances = [];
+      for (const legacy of [true, false]) {
+        globalThis.__guideBalance = balance => ({ ...balance, amounts: restored(legacy) });
+        account.balances.push(await wallet.balance());
+      }
+      globalThis.__guideBalance = undefined;
       SecureStore.answer = 'cancel';
       account.cancelled = await wallet.send(address, '0.001', 'payment-1');
       SecureStore.answer = 'accept';
