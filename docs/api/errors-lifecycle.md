@@ -52,6 +52,11 @@ under `INVALID_ARGUMENT` for an `AbortSignal` wrapped in a `Proxy` on Node. It i
 vocabulary, never server or file text. Use it for diagnostics and support, and keep
 branching on `code`.
 
+Sync splits a scan batch that exceeds a native budget (blocks, bytes or note commitments)
+and retries it smaller, down to one block. If a single block still exceeds it, which valid
+chain data cannot do, sync fails with `RESOURCE_LIMIT`, `detail: 'SCAN_BATCH_LIMIT'`,
+recovery `none` and `retryable: false`: no option changes that budget.
+
 A gRPC-Web request that a native gRPC server answers (a standard lightwalletd such as
 `testnet.zec.rocks`) fails with `PROTOCOL_MISMATCH` and `detail: 'NATIVE_GRPC_ENDPOINT'`.
 Point that transport at a gRPC-Web endpoint or proxy instead; on React Native, omit

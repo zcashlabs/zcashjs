@@ -78,6 +78,16 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
   gRPC-Web-only server answers fails with `PROTOCOL_MISMATCH`, detail `GRPC_WEB_ENDPOINT`
   (#217).
 
+### Wallet sync (#355)
+- Sync no longer stops for good at busy blocks. Sixteen testnet blocks near 4683842 or
+  4688444 (about 300 Orchard actions each) overran the native scan budget of 4096 note
+  commitments per batch, and every later `sync()` failed with `RESOURCE_LIMIT`. A batch
+  over a native budget is now retried smaller, down to one block, and the batch size
+  grows back afterwards.
+- That rejection carries `detail: 'SCAN_BATCH_LIMIT'`. A single block over the budget,
+  which valid chain data cannot produce, fails with recovery `none` instead of
+  `configure`: no option changes the budget. `sync()` errors and `lastError` keep `detail`.
+
 ### Light client
 - A gRPC-Web request that a native gRPC server answers (content-type `application/grpc`)
   fails with `PROTOCOL_MISMATCH`, detail `NATIVE_GRPC_ENDPOINT`, and a hint, instead of

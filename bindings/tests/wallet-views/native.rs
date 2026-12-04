@@ -2456,9 +2456,12 @@ fn persistent_scan_ingestion_plan_rollback_revision_and_reopen() {
                 bad["blocks"] = json!([hex::encode(b.encode_to_vec())]);
             }
         }
-        assert!(
-            scan(g, "scan_ingest_batch", bad).is_err(),
-            "corrupt case {corrupt}"
+        let error = scan(g, "scan_ingest_batch", bad).unwrap_err();
+        // Over-budget batches carry their own tag so the host retries them smaller (#355).
+        assert_eq!(
+            error == "SCAN_BATCH_LIMIT",
+            matches!(corrupt, 6 | 8),
+            "corrupt case {corrupt}: {error}"
         );
         assert_eq!(call(g, "account_balance", args.clone()).unwrap(), planned);
     }
