@@ -2,6 +2,7 @@
 use crate::{runtime, wire};
 use std::ffi::c_void;
 use std::slice;
+use zeroize::Zeroize;
 
 #[repr(C)]
 pub struct ZbBuffer {
@@ -9,8 +10,16 @@ pub struct ZbBuffer {
     pub len: usize,
 }
 
-fn buffer(bytes: Vec<u8>) -> ZbBuffer {
-    let boxed = bytes.into_boxed_slice();
+pub(crate) fn buffer(mut bytes: Vec<u8>) -> ZbBuffer {
+    // `into_boxed_slice` would reallocate a vector with spare capacity, freeing the old
+    // allocation unwiped: copy it into an exact one and wipe the original instead (#349).
+    let boxed: Box<[u8]> = if bytes.capacity() == bytes.len() {
+        bytes.into_boxed_slice()
+    } else {
+        let exact = Box::from(bytes.as_slice());
+        bytes.zeroize();
+        exact
+    };
     let len = boxed.len();
     ZbBuffer {
         ptr: Box::into_raw(boxed) as *mut u8,
@@ -18,6 +27,11 @@ fn buffer(bytes: Vec<u8>) -> ZbBuffer {
     }
 }
 
+/// Wipes the buffer, then frees it: results can hold exported keys, PCZTs and hotkey
+/// secrets. The wipe is `zeroize`'s volatile writes, which the optimizer must keep; plain
+/// stores right before the free were removed as dead (#349). `cargo xtask build-mobile`
+/// checks the built libraries still wipe here.
+///
 /// # Safety
 /// `buffer` must come from this library and be freed once. A null `ptr` is ignored.
 #[unsafe(no_mangle)]
@@ -27,7 +41,7 @@ pub unsafe extern "C" fn zb_buffer_free(buffer: ZbBuffer) {
     }
     let mut boxed =
         unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(buffer.ptr, buffer.len)) };
-    boxed.iter_mut().for_each(|b| *b = 0);
+    boxed.zeroize();
 }
 
 #[unsafe(no_mangle)]

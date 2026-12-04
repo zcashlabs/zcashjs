@@ -43,6 +43,8 @@ export default function VotingScreen({ zcash, directory }) {
       // A real app keeps this wallet encrypted, with its key in secure storage.
       const wallet = await zcash.createWalletClient(settings.lightwalletd, {
         network: 'testnet', storage: { kind: 'native-filesystem', path: `${directory}/zcash-example-voting` },
+        // Voting proves in its own engine; a send would need these files (downloadProvingParameters).
+        proving: zcash.nativeProving({ directory: `${directory}/zcash-params` }),
       });
       let light, session;
       try {

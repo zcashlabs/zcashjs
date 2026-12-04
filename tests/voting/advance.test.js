@@ -19,7 +19,7 @@ const frame = (status, text) => {
 };
 const ok = value => frame(0, value === undefined ? undefined : typeof value === 'string' ? value : JSON.stringify(value));
 
-function scriptedEngine({ advance }) {
+function scriptedEngine({ advance, detach = false }) {
   const answers = {
     identity: () => ok({ voting: true }),
     voting_config_static: () => ok({ dynamic_config_urls: ['https://config.invalid/dynamic.json'] }),
@@ -28,7 +28,8 @@ function scriptedEngine({ advance }) {
     voting_round_trusted: () => ok({ title: 'round', proposals: [] }),
     voting_round_ensure: () => ok(),
     voting_host_next: () => ok(),
-    ...driverCalls(advance),
+    voting_close: () => ok(),
+    ...driverCalls(advance, advance, { detach }),
   };
   return { start: async (_runtime, name, args) => answers[name](args) };
 }
@@ -44,7 +45,7 @@ test('a driver failure between host requests rejects advance (#101)', async () =
     const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
     const voting = await createVoting(wallet, { engine, config: CONFIG, network: 'testnet',
       walletId: 'w', fetch });
-    await assert.rejects(voting.advance('aa'.repeat(32)), /INVALID_ARGUMENT/);
+    await assert.rejects(voting.advance('aa'.repeat(32)), { code: 'INVALID_ARGUMENT' });
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(unhandled, []);
   } finally {
@@ -326,4 +327,41 @@ test('a stopped advance() cancels the driver, aborts what is in flight and perfo
   assert.equal(stats.aborted, 16, 'every request in flight was aborted');
   assert.equal(stats.started, 16, 'nothing was performed after the stop');
   assert.equal(calls.filter(name => name === 'voting_cancel').length, 1, 'the driver was cancelled once');
+});
+
+test('advance() rejects at once when stopped, and close() does not wait, while a proof finishes (#366)', async () => {
+  // The native engine detaches from a cancelled run: the proof in progress (which
+  // zcash_voting cannot interrupt) finishes on its worker and is kept for the next run.
+  const persisted = [];
+  const proofs = [];
+  const engine = scriptedEngine({ detach: true, advance: () => {
+    const proof = new Promise(resolve => setTimeout(() => {
+      persisted.push('proof');
+      resolve(ok({ quiescence: { kind: 'cancelled' } }));
+    }, 1500));
+    proofs.push(proof);
+    return proof;
+  } });
+  const fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(1) });
+  const voting = await createVoting({ [ENGINE]: { runtime: 1, generation: 1 }, network: TESTNET }, { engine,
+    config: CONFIG, network: 'testnet', walletId: 'w', fetch });
+
+  const controller = new AbortController();
+  const running = voting.advance('aa'.repeat(32), { signal: controller.signal });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  let asked = Date.now();
+  controller.abort();
+  await assert.rejects(running, { code: 'ABORTED' });
+  assert.ok(Date.now() - asked < 500, `advance() rejected ${Date.now() - asked} ms after the abort`);
+
+  const closing = voting.advance('aa'.repeat(32));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  asked = Date.now();
+  await voting.close();
+  await assert.rejects(closing, { code: 'CLOSED' });
+  assert.ok(Date.now() - asked < 500, `close() took ${Date.now() - asked} ms`);
+  assert.deepEqual(persisted, [], 'both proofs were still running');
+
+  await Promise.all(proofs);
+  assert.deepEqual(persisted, ['proof', 'proof'], 'and both finished');
 });

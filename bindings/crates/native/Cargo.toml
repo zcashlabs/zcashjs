@@ -40,6 +40,8 @@ aes-gcm = "0.10"
 hkdf = "0.12"
 hmac = "0.12"
 getrandom = { version = "=0.4.3", features = ["sys_rng"] }
+# Wipes secrets with volatile writes the optimizer keeps (#349); already in the graph.
+zeroize = "1.9.0"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 h2 = { version = "0.4.21", optional = true }
@@ -67,6 +69,10 @@ bytes = "1"
 hyper = { version = "1.13.0", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 http-body-util = "0.1.5"
+# src/voting/tests.rs: real proofs from the hermetic fixtures in crates/voting/tests/support (#366).
+voting-circuits = "=0.15.0"
+voting-crypto-deps = "=0.5.0"
+vote-commitment-tree = { git = "https://github.com/jp4g/zcash_voting", branch = "feat/optional-builtin-network", default-features = false, features = ["zakura"] }
 
 [[bin]]
 name = "zcashjs-native-bridge"

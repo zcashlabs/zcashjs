@@ -234,7 +234,13 @@ test('a native engine also performs the config, round and round-list fetches; a 
 test('a native engine\'s GET failure reaches the app as TRANSPORT_ERROR; with options.fetch it is never used (#371)', async () => {
   const engine = nativeEngine({ advance: () => ok({ quiescence: { kind: 'idle' } }), overrides: {
     voting_fetch: args => frame(1, `TRANSPORT_ERROR: ${decodeArgs(args)[1]}: redirected.`) } });
-  await assert.rejects(open(engine), { code: 'TRANSPORT_ERROR', message: 'https://config.invalid/static.json: redirected.' });
+  // The message is fixed text (#332); the engine's, which names the URL, is the cause.
+  await assert.rejects(open(engine), error => {
+    assert.equal(error.code, 'TRANSPORT_ERROR');
+    assert.ok(!error.message.includes('config.invalid'));
+    assert.match(String(error.cause?.message ?? error.cause), /https:\/\/config\.invalid\/static\.json: redirected\./);
+    return true;
+  });
   const fetched = [];
   const other = nativeEngine({ advance: () => ok({ quiescence: { kind: 'idle' } }) });
   const voting = await open(other, { fetch: async url => { fetched.push(url); return configFetch(); } });
@@ -260,4 +266,8 @@ test('generateHotkey() returns bytes and clears every copy but the caller\'s (#3
   assert.ok(hotkey.secret.every(byte => byte === 0), 'the caller can clear its secret');
   const malformed = nativeEngine({ overrides: { voting_hotkey_generate: () => bytesResult(new Uint8Array(64).fill(5)) } });
   await assert.rejects((await open(malformed, { fetch: configFetch })).generateHotkey(), { code: 'PROTOCOL_MISMATCH' });
+  // A transport that rejects with a plain Error, as the native module does, gives a VotingError (#332).
+  const failing = nativeEngine({ overrides: { voting_hotkey_generate: () => { throw new Error('RESOURCE_LIMIT'); } } });
+  await assert.rejects((await open(failing, { fetch: configFetch })).generateHotkey(),
+    error => error.name === 'VotingError' && error.code === 'RESOURCE_LIMIT');
 });

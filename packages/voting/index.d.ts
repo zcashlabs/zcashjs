@@ -81,24 +81,6 @@ export interface Round {
   status: RoundStatus;
 }
 export interface Choice { proposalId: number; option: number | null }
-/**
- * The codes voting rejects with, the same on every platform (docs/api/voting.md#errors), for an
- * exhaustive `switch` on `error.code`. `signer()` also rejects with the wallet's own codes (the
- * SDK's `ErrorCode`), since it runs on the wallet's key authority.
- */
-export type VotingErrorCode =
-  | 'INVALID_ARGUMENT' | 'TRANSPORT_ERROR' | 'CONFIG_INVALID' | 'PROTOCOL_MISMATCH' | 'NETWORK_MISMATCH'
-  | 'RUNTIME_UNAVAILABLE' | 'ASSET_UNAVAILABLE' | 'ABORTED' | 'CLOSED' | 'NOT_ELIGIBLE' | 'STORAGE_ERROR'
-  | 'STORAGE_BUSY' | 'RESOURCE_LIMIT' | 'WORKER_CRASHED' | 'RUNTIME_PANIC' | 'DOMAIN_INVALID' | 'VOTING_FAILED'
-  | 'SYNC_REQUIRED' | 'RETRY_LATER';
-/**
- * A voting failure. `engineCode` is the engine's own code when it was reported under another
- * (`VOTING_FAILED` for a code with no documented meaning, `CLOSED` for `STALE_HANDLE`).
- */
-export interface VotingError extends Error {
-  readonly code: VotingErrorCode;
-  readonly engineCode?: string;
-}
 export interface Delegation { accountId: string; signerToken: number; treeState: Uint8Array; roundName?: string }
 /**
  * Why a round run stopped: what the app does next (zcash_voting's RoundQuiescenceKind).
@@ -232,14 +214,15 @@ export interface Voting {
   /** An account `setupBundles` would refuse with `NOT_ELIGIBLE` resolves `{ eligible: false }` with zero counts. */
   eligibility(roundId: string, input: PipelineInput): Promise<Eligibility>;
   /**
-   * The signer token for `accountId`. `mnemonic` and `passphrase` are strings or UTF-8 bytes (as the
-   * SDK's `accounts.import` takes them); any other type rejects with `INVALID_ARGUMENT` naming it.
+   * The signer token for `accountId`. Pass `mnemonic` and `passphrase` as UTF-8 bytes, as the SDK's
+   * `accounts.import` takes them, and clear them after the call. Strings are accepted too but cannot
+   * be cleared; any other type rejects with `INVALID_ARGUMENT` naming it.
    */
   signer(accountId: string, mnemonic: string | Uint8Array, passphrase?: string | Uint8Array): Promise<number>;
   /**
-   * Rejects with `ABORTED` when `signal` aborts (or `CLOSED` when close() is called),
-   * once the round driver has stopped. The driver stops at its next checkpoint: a proof
-   * already running completes first.
+   * Rejects with `ABORTED` when `signal` aborts (or `CLOSED` when close() is called), at
+   * once. The driver stops at its next checkpoint; a proof already running finishes on its
+   * own thread and is kept for the next run, which waits for it to be saved (#366).
    */
   advance(roundId: string, input?: {
     hotkeySecret?: Uint8Array; delegation?: Delegation; nowSeconds?: number; signal?: AbortSignal;
@@ -256,7 +239,8 @@ export interface Voting {
   trackShares(roundId: string, options?: { signal?: AbortSignal; nowSeconds?: number }): Promise<ShareTrackingPass>;
   /**
    * Stops any running advance(), waits for every call in flight to end, then closes the voting
-   * database. Calls waiting when close() runs, and later calls, reject with `CLOSED`.
+   * database without waiting for a proof in progress (the engine closes it once the proof is
+   * saved). Calls waiting when close() runs, and later calls, reject with `CLOSED`.
    * Every close() returns the first one's promise. Resolves also when the wallet or engine
    * closed first (closing the wallet closes its voting database).
    */
@@ -264,6 +248,34 @@ export interface Voting {
 }
 
 export function createVoting(wallet: WalletClient, options: VotingOptions): Promise<Voting>;
+
+/**
+ * The codes voting rejects with, the same on every platform (see the voting guide's Errors section),
+ * for an exhaustive `switch` on `error.code`.
+ */
+export type VotingErrorCode =
+  | 'INVALID_ARGUMENT' | 'TRANSPORT_ERROR' | 'CONFIG_INVALID' | 'PROTOCOL_MISMATCH' | 'NETWORK_MISMATCH'
+  | 'RUNTIME_UNAVAILABLE' | 'ASSET_UNAVAILABLE' | 'ABORTED' | 'CLOSED' | 'NOT_ELIGIBLE' | 'STORAGE_ERROR'
+  | 'STORAGE_BUSY' | 'RESOURCE_LIMIT' | 'WORKER_CRASHED' | 'RUNTIME_PANIC' | 'DOMAIN_INVALID' | 'VOTING_FAILED'
+  | 'SYNC_REQUIRED' | 'RETRY_LATER';
+
+/**
+ * Every error this package and its engines reject with. `message` is fixed package text, never a
+ * supplied URL, path, server or engine text, or a secret; such text, when there is any, is in `cause`,
+ * for diagnostics only. Branch on `code`.
+ */
+export interface VotingError extends Error {
+  readonly name: 'VotingError';
+  /** A `VotingErrorCode`; from `signer()`, also one of the wallet's own codes. */
+  readonly code: VotingErrorCode | (string & {});
+  /** The engine's own code, when `code` is the documented code it maps to. For diagnostics only. */
+  readonly engineCode?: string;
+  /** The HTTP status of a `TRANSPORT_ERROR` or `ASSET_UNAVAILABLE` that returned one. */
+  readonly status?: number;
+}
+
+/** Whether `value` is an error voting made (like the SDK's `isZcashError`); it reads no property of a foreign value. */
+export function isVotingError(value: unknown): value is VotingError;
 
 /** PIR tree geometry the dynamic voting config advertises. */
 export interface PirLayout { pir_depth: number; tier0_layers: number; tier1_layers: number; poly_len: number }

@@ -3536,10 +3536,14 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tower",
+ "vote-commitment-tree",
+ "voting-circuits",
+ "voting-crypto-deps",
  "webpki-roots",
  "zakura-lightwire",
  "zcashjs-bindings-core",
  "zcashjs-bindings-voting",
+ "zeroize",
 ]
 
 [[package]]
