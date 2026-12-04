@@ -107,13 +107,19 @@ fn completions_run_once_for_stateless_owner_and_closed_calls() {
     assert!(String::from_utf8_lossy(&results[0]).contains("zakura-native/1"));
     assert_eq!(results[1][0], wire::ERROR);
     assert_eq!(results[2][0], wire::FATAL);
-    assert_eq!(results[3][0], wire::ERROR);
-    assert!(String::from_utf8_lossy(&results[3]).contains("STALE_HANDLE"));
+    // Destroyed right after it was queued: it ran, or failed with CLOSED unrun (#376).
+    let owner = String::from_utf8_lossy(&results[3]);
+    assert!(
+        (results[3][0] == wire::ERROR && owner.contains("STALE_HANDLE"))
+            || (results[3][0] == wire::FATAL && owner.contains("CLOSED")),
+        "{owner}"
+    );
     assert_eq!(results[4][0], wire::FATAL);
     assert!(String::from_utf8_lossy(&results[4]).contains("CLOSED"));
 }
 
 /// Calls still queued when their runtime is destroyed complete (once each); none is lost.
+/// Those the owner had not reached complete with CLOSED without running (#376).
 #[test]
 fn destroy_with_calls_in_flight_completes_each_once() {
     let (tx, rx) = channel();
@@ -130,7 +136,14 @@ fn destroy_with_calls_in_flight_completes_each_once() {
     }
     zcashjs_bindings_native::runtime_destroy(runtime);
     drop(tx);
-    for result in collect(rx, CALLS) {
+    let closed = wire::fatal("CLOSED");
+    let results = collect(rx, CALLS);
+    // In order: the calls that ran before the destroy, then only refusals.
+    let ran = results.iter().take_while(|r| **r != closed).count();
+    for result in &results[..ran] {
         assert_eq!(result[0], wire::ERROR, "{result:?}");
+    }
+    for result in &results[ran..] {
+        assert_eq!(*result, closed);
     }
 }

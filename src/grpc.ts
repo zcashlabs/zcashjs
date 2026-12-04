@@ -1,4 +1,5 @@
 import type {
+  FetchLike,
   GrpcTransport,
   TransportOptions,
   CustomLightTransport,
@@ -58,7 +59,7 @@ export function grpc(url: string, options: TransportOptions): GrpcTransport {
       maxResponseBytes: integer(input.maxResponseBytes, 1),
       readRetry: Object.freeze({ attempts: integer(retry.attempts, 1), delayMs: integer(retry.delayMs, 0) }),
       ...(input.headers === undefined ? {} : { headers: input.headers as NonNullable<TransportOptions['headers']> }),
-      ...(input.fetch === undefined ? {} : { fetch: input.fetch as typeof fetch }),
+      ...(input.fetch === undefined ? {} : { fetch: input.fetch as FetchLike }),
     });
     const transport = Object.freeze({}) as GrpcTransport;
     // Preserve the explicit authority/port; URL normalization drops default ports.

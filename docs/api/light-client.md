@@ -1,6 +1,6 @@
 # Query and stream lightwallet data
 
-`createLightClient` combines the network codecs with a lightwallet transport. `grpc` selects native gRPC on Node and React Native, and gRPC-Web in browsers or whenever `transportOptions.fetch` is supplied. The endpoint must serve the corresponding protocol. Native gRPC on Node uses `@grpc/grpc-js`, an optional dependency that npm installs by default; if it is missing (for example after `npm install --omit=optional`), the Node gRPC transport fails with `RUNTIME_UNAVAILABLE`.
+`createLightClient` combines the network codecs with a lightwallet transport. `grpc` selects native gRPC on Node and React Native, and gRPC-Web in browsers or whenever `transportOptions.fetch` is supplied. The endpoint must serve the corresponding protocol. Native gRPC on Node uses `@grpc/grpc-js`, an optional dependency that npm installs by default; if it is missing (for example after `npm install --omit=optional`), the Node gRPC transport fails with `RUNTIME_UNAVAILABLE`. On Node, a call or `streamMempool` whose connection stops answering fails with a `retryable` `TRANSPORT_ERROR`; see [Node gRPC connection keepalive](platforms.md#node-grpc-connection-keepalive).
 
 ```ts
 import { createLightClient } from '@zcashlabs/zcash.js';
@@ -58,6 +58,9 @@ the server's next message, so a long block range completes as long as messages k
 arriving, and time your code spends between pulls is never counted. `streamMempool`
 is timed only until its response opens. After that it stays open until the server ends
 it at the next block, which can be minutes; cancel it with `signal` when you're done.
+On React Native's native gRPC, a stream or call whose connection a network change left
+dead fails with a `retryable` `TRANSPORT_ERROR` instead of waiting: open the stream again
+(see [connection keepalive](platforms.md#native-grpc-connection-keepalive)).
 
 Creation is lazy; the first use performs the handshake. Server identity and network evidence must match your configured network.
 

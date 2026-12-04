@@ -134,6 +134,8 @@ try {
     console.error(`stalled native: abort settled in ${abortMs} ms, close in ${closeMs} ms`);
     assert.deepEqual(stalled, expectedStalledNative, '#381');
   }
+  // Only the last fake view (6 bytes at offset 2 of 8) is whole and in bounds.
+  assert.deepEqual(results.fakeViews, [...Array(8).fill('INVALID_ARGUMENT'), 'called']);
   writeFileSync(join(out, 'results.json'), JSON.stringify(results, null, 2));
   console.log(JSON.stringify(results));
   // 4. A JS reload with a wallet open and calls in flight (#279, #280): the old JS

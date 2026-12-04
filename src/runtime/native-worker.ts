@@ -65,10 +65,11 @@ export function startNativeWorker(control: LocalPort | MessagePort, native: Nati
   function initialize(data: Record<string, unknown>) {
     if (phase !== 'new') return fail(data.id, 'PROTOCOL_MISMATCH', true);
     const identity = nativeRuntimeIdentity(transport);
-    // The JS glue and the native library must come from the same bindings revision.
-    if (!identity.native.wallet || identity.native.abiVersion !== 1
-      || (expectedNativeRevision !== 'unversioned' && identity.native.revision !== expectedNativeRevision)) {
-      return fail(data.id, 'PROTOCOL_MISMATCH', true);
+    if (!identity.native.wallet || identity.native.abiVersion !== 1) return fail(data.id, 'PROTOCOL_MISMATCH', true);
+    // The JS glue and the native library must come from the same bindings revision: an
+    // over-the-air JS update that changed the SDK without a native rebuild lands here (#336).
+    if (expectedNativeRevision !== 'unversioned' && identity.native.revision !== expectedNativeRevision) {
+      return fail(data.id, 'PROTOCOL_MISMATCH', true, 'NATIVE_REVISION_MISMATCH');
     }
     runtimeId = transport.createRuntime();
     if (!runtimeId) return fail(data.id, 'RUNTIME_UNAVAILABLE', true);

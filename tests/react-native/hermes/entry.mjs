@@ -44,6 +44,14 @@ const directory = globalThis.__hostScratch;
   } finally {
     globalThis.__zakuraNative = transport;
   }
+  // A fake view whose offset or length is not a whole, finite, in-bounds number is
+  // refused before anything is read (#350): a NaN once passed every bounds check.
+  const view = (byteOffset, byteLength) => ({ buffer: new ArrayBuffer(8), byteOffset, byteLength });
+  results.fakeViews = [[NaN, 1], [0, NaN], [Infinity, 0], [0, Infinity], [0.5, 1], [-1, 1], [4, 5], [0, '8'], [2, 6]]
+    .map(([offset, length]) => {
+      try { return transport.call(0, 'identity', view(offset, length)) instanceof Uint8Array ? 'called' : 'other'; }
+      catch (error) { return error?.message ?? String(error); }
+    });
   // The app's native package loads its URL setup (packages/react-native/url.js).
   await import('../../../packages/react-native/url.js');
   // Test only: the shared checks pre-abort with AbortSignal.abort(), which React Native's
@@ -64,7 +72,9 @@ const directory = globalThis.__hostScratch;
   results.processShim = typeof process === 'object' ? process.versions.node : null;
   // Latency per call stays flat over many wallet calls, each composed with the wallet's
   // lifetime signal (and a long-lived caller signal), with no forced GC (#341).
-  const wallet = await sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', storage: { kind: 'memory' } });
+  // React Native wallets name their proving parameter files (#330); none of these calls proves.
+  const wallet = await sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', storage: { kind: 'memory' },
+    proving: sdk.nativeProving({ directory: '/nonexistent/zcash-params' }) });
   try {
     const caller = new AbortController();
     results.latency = {

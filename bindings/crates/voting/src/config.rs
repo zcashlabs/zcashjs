@@ -36,7 +36,8 @@ pub fn resolve_static(source: &str, static_bytes: &[u8]) -> Result<String, Strin
 pub struct SkippedRound {
     pub round_id: String,
     /// `malformed`: the entry or its key does not decode. `unauthenticated`: it
-    /// decodes, but no trusted key's signature covers it.
+    /// decodes, but no trusted key's signature covers it; `detail` says why, as far as
+    /// the entry shows (#348).
     pub reason: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -128,13 +129,72 @@ fn verify(
         // The fingerprint names the document as fetched, not the filtered copy.
         config.dynamic_config_fingerprint = hex::encode(Sha256::digest(dynamic_bytes));
     }
+    let explain = Unauthenticated::new(static_bytes, dynamic_bytes);
     skipped.extend(config.skipped_round_ids.iter().map(|id| SkippedRound {
         round_id: id.clone(),
         reason: "unauthenticated",
-        detail: None,
+        detail: Some(explain.detail(id)),
     }));
     config.skipped_round_ids = skipped.iter().map(|s| s.round_id.clone()).collect();
     Ok((config, skipped))
+}
+
+/// Why `zcash_voting` left a round out as unauthenticated (#348), from what its entry
+/// shows, so whoever runs the config can tell a legacy attestation from a key the
+/// static config does not trust. `zcash_voting` itself only reports the round ids.
+struct Unauthenticated {
+    rounds: Map<String, Value>,
+    trusted: Vec<String>,
+}
+
+impl Unauthenticated {
+    fn new(static_bytes: &[u8], dynamic_bytes: &[u8]) -> Self {
+        let parse = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap_or_default();
+        let trusted = parse(static_bytes)["trusted_keys"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|key| key["key_id"].as_str().map(str::to_owned))
+            .collect();
+        let rounds = match parse(dynamic_bytes)["rounds"].take() {
+            Value::Object(rounds) => rounds,
+            _ => Map::new(),
+        };
+        Self { rounds, trusted }
+    }
+
+    fn detail(&self, round_id: &str) -> String {
+        let Some(entry) = self.rounds.get(round_id) else {
+            return "no trusted key's signature verifies".into();
+        };
+        match entry["auth_version"].as_u64() {
+            Some(2) => {}
+            Some(version) => {
+                return format!(
+                    "auth_version {version}: only auth_version 2 attestations, which bind the \
+                     round to the PIR layout, are accepted"
+                );
+            }
+            None => return "no auth_version".into(),
+        }
+        let keys: Vec<&str> = entry["signatures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|signature| signature["key_id"].as_str())
+            .collect();
+        if keys.is_empty() {
+            "no signatures".into()
+        } else if !keys.iter().any(|key| self.trusted.iter().any(|t| t == key)) {
+            format!(
+                "signed only by keys the static config does not trust: {}",
+                keys.join(", ")
+            )
+        } else {
+            "no trusted key's signature verifies for this round id, election key and PIR layout"
+                .into()
+        }
+    }
 }
 
 /// Resolves the document without the round entries that fail to decode, or

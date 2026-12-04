@@ -44,6 +44,7 @@ const results = {};
 try {
   const wallet = await sdk.createWalletClient('http://127.0.0.1:1', {
     network: 'testnet', storage: { kind: 'native-filesystem', path: join(directory, 'wallet'), encryptionKey: new Uint8Array(32).fill(7) },
+    proving: sdk.nativeProving({ directory: join(directory, 'zcash-params') }),
   });
   try {
     const voting = await createVoting(wallet, { config: SOURCE, network: 'testnet', walletId: 'wallet-1', fetch: fetchStub });
@@ -56,7 +57,10 @@ try {
         'openRounds() lists the open signed round');
       check((await voting.generateHotkey()).secret.length === 64, 'hotkey secret');
       let refused = false;
-      try { await voting.ballot(ROUND_ID, [{ proposalId: 99, option: 0 }]); } catch (error) { refused = /99/.test(error.message); }
+      try { await voting.ballot(ROUND_ID, [{ proposalId: 99, option: 0 }]); } catch (error) {
+        // The engine's text, naming the proposal, is the cause; the message is fixed (#332).
+        refused = !/99/.test(error.message) && /99/.test(error.cause?.message);
+      }
       check(refused, 'unknown proposal refused');
       await voting.ballot(ROUND_ID, round.proposals.map(p => ({ proposalId: p.id, option: 0 })));
       const before = requests.length;
@@ -69,6 +73,19 @@ try {
     try { await createVoting({}, { config: SOURCE, network: 'testnet', path: 'x', walletId: 'w' }); } catch (error) { unavailable = error.code; }
     results.withoutEngine = unavailable;
   } finally { await wallet.close(); }
+  // What a background task's handler does (#347): a cold open of the wallet and voting on the
+  // same directory, no mnemonic and no hotkey, one share pass for the stored round, both closed.
+  const background = await sdk.createWalletClient('http://127.0.0.1:1', {
+    network: 'testnet', storage: { kind: 'native-filesystem', path: join(directory, 'wallet'), encryptionKey: new Uint8Array(32).fill(7) },
+    proving: sdk.nativeProving({ directory: join(directory, 'zcash-params') }), // required on React Native; never loaded here
+  });
+  try {
+    const voting = await createVoting(background, { config: SOURCE, network: 'testnet', walletId: 'wallet-1', fetch: fetchStub });
+    try {
+      const pass = await voting.trackShares(ROUND_ID);
+      results.backgroundPass = { cancelled: pass.cancelled, nextDelay: pass.next_delay_seconds, unconfirmed: pass.unconfirmed_at_entry };
+    } finally { await voting.close(); }
+  } finally { await background.close(); }
   results.votingHeader = readFileSync(join(directory, 'wallet', 'voting.db')).subarray(0, 9).toString('latin1');
 } finally {
   rmSync(directory, { recursive: true, force: true });

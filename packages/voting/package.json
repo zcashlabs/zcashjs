@@ -13,6 +13,9 @@
     "directory": "packages/voting"
   },
   "license": "MIT",
+  "engines": {
+    "node": ">=22.3.0"
+  },
   "type": "module",
   "main": "index.js",
   "types": "index.d.ts",
@@ -23,6 +26,8 @@
     "README.md",
     "engine/abi.js",
     "engine/failure.js",
+    "engine/packaged.js",
+    "engine/react-native.js",
     "engine/wasi.js",
     "engine/node.js",
     "engine/thread.js",
@@ -32,13 +37,10 @@
     "engine/browser-wasi.js",
     "engine/browser-fs.js",
     "engine/browser-host.js",
-    "engine/browser-thread.js",
-    "engine/engine.wasm",
-    "engine/build.json",
-    "licenses"
+    "engine/browser-thread.js"
   ],
-  "scripts": {
-    "prepack": "node ../../scripts/build-voting-package.js"
+  "dependencies": {
+    "@zcashlabs/zcash.js-voting-engine": "1.0.0-rc.2"
   },
   "peerDependencies": {
     "@zcashlabs/zcash.js": "1.0.0-rc.2",
@@ -54,11 +56,11 @@
     },
     "./engine": {
       "types": "./engine/index.d.ts",
+      "react-native": "./engine/react-native.js",
       "browser": "./engine/browser.js",
       "node": "./engine/node.js",
       "default": "./engine/browser.js"
     },
-    "./engine.wasm": "./engine/engine.wasm",
     "./package.json": "./package.json"
   },
   "peerDependenciesMeta": {

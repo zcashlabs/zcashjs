@@ -1,0 +1,43 @@
+{
+  "name": "@zcashlabs/zcash.js-voting-engine",
+  "version": "1.0.0-rc.2",
+  "publishConfig": {
+    "access": "public",
+    "tag": "next",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "description": "The voting engine of @zcashlabs/zcash.js-voting for Node and browsers: the voting build of the zcash.js native engine, compiled to WebAssembly (wasm32-wasip1-threads). Not for React Native.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zcashlabs/zcashjs.git",
+    "directory": "packages/voting-engine"
+  },
+  "license": "MIT AND Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND CDLA-Permissive-2.0 AND ISC AND Unicode-3.0 AND Zlib AND blessing AND Apache-2.0 WITH LLVM-exception",
+  "engines": {
+    "node": ">=22.3.0"
+  },
+  "type": "module",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "sideEffects": false,
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md",
+    "engine.wasm",
+    "build.json",
+    "licenses"
+  ],
+  "scripts": {
+    "prepack": "node -e \"const s='../../scripts/build-voting-package.js';if(require('fs').existsSync(s))process.exitCode=require('child_process').spawnSync(process.execPath,[s,'--check'],{stdio:'inherit'}).status??1;else console.error('Not checked: no '+s+' outside the zcash.js repository')\""
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./engine.wasm": "./engine.wasm",
+    "./build.json": "./build.json",
+    "./package.json": "./package.json"
+  }
+}

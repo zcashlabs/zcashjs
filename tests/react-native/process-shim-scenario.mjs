@@ -12,7 +12,10 @@ const code = async promise => {
   try { await promise; return 'resolved'; } catch (error) { return `${error.code}${error.detail ? ` ${error.detail}` : ''}`; }
 };
 try {
-  const wallet = await sdk.createWalletClient('http://127.0.0.1:1', { storage: { kind: 'memory' }, network: 'testnet' });
+  // React Native wallets name their proving parameter files (#330); none of these calls proves.
+  const wallet = await sdk.createWalletClient('http://127.0.0.1:1', {
+    storage: { kind: 'memory' }, network: 'testnet', proving: sdk.nativeProving({ directory: '/nonexistent/zcash-params' }),
+  });
   results.createWalletClient = 'resolved';
   try {
     results.bare = await code(wallet.accounts.list());
