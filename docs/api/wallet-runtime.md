@@ -98,7 +98,8 @@ runs inside the wallet's WebAssembly, since SQLite's file calls are synchronous 
 WebCrypto is not.
 
 Your application derives and protects the key, for example from a password with
-a memory-hard KDF. The SDK makes one copy of the key, moves it to the wallet worker,
+a memory-hard KDF. On React Native, where Hermes has none, use a random key held in
+secure storage ([why](react-native-wallet.md#password-derived-keys-on-hermes)). The SDK makes one copy of the key, moves it to the wallet worker,
 and clears it once storage is open, or as soon as opening fails. Storage clears its
 derived master copy when the wallet closes. The SDK never touches your array: clear it
 yourself when you no longer need it. JavaScript cannot guarantee that no other copy of

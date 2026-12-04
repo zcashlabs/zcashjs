@@ -19,6 +19,7 @@
 - [Errors and cleanup](errors-lifecycle.md)
 - [Wallet walkthrough](walkthrough.md)
 - [Platforms, React Native and limits](platforms.md)
+- [React Native wallet](react-native-wallet.md)
 - [API reference](reference.md)
 - [Native Regtest tests](testing.md)
 - [Build from source](building-locally.md)
