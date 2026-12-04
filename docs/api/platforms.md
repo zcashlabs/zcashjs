@@ -131,27 +131,32 @@ counts the chunks it reads needs no stream classes, which Hermes lacks:
 ```ts
 import { downloadProvingParameters } from '@zcashlabs/zcash.js';
 
+// The `fetch` the download takes, and the part of a response body it reads. Neither names
+// DOM types, which React Native's own TypeScript config does not have.
+type Fetch = NonNullable<Parameters<typeof downloadProvingParameters>[0]['fetch']>;
+type Body = { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(reason?: unknown): Promise<void> } };
+
 const TOTAL = 47_958_396 + 3_592_860;
 
-export async function prepareProving(directory: string, streamingFetch: typeof fetch,
+export async function prepareProving(directory: string, streamingFetch: Fetch,
   onProgress: (fraction: number) => void, signal?: AbortSignal) {
   let received = 0;
-  const counting = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const counting: Fetch = async (input, init) => {
     const response = await streamingFetch(input, init);
-    const reader = response.body?.getReader();
+    const reader = (response as { body?: Body | null }).body?.getReader();
     if (!reader) return response;
     const read = async () => {
       const chunk = await reader.read();
       if (!chunk.done) {
-        received += chunk.value.byteLength;
+        received += chunk.value?.byteLength ?? 0;
         onProgress(Math.min(received / TOTAL, 1));
       }
       return chunk;
     };
-    const body = { getReader: () => ({ read, cancel: (reason?: unknown) => reader.cancel(reason) }) };
+    const body: Body = { getReader: () => ({ read, cancel: reason => reader.cancel(reason) }) };
     return { ok: response.ok, status: response.status, headers: response.headers, body,
-      arrayBuffer: () => response.arrayBuffer() } as unknown as Response;
-  }) as typeof fetch;
+      arrayBuffer: () => response.arrayBuffer() } as unknown as typeof response;
+  };
   await downloadProvingParameters({ directory, fetch: counting, ...(signal ? { signal } : {}) });
 }
 ```
@@ -608,6 +613,9 @@ payment. After reopening, find it with `wallet.operations.list()` and continue w
 `wallet.operations.resume({ operationId })` (see [operations](operations.md#reopen-and-discover-work)).
 `close()` waits for a proof in progress, which can take longer than iOS allows in the
 background, so ask the user to stay in the app until a send has been broadcast.
+`ForegroundWallet` runs in this repository's tests, against the native library in a
+simulated React Native environment with a stand-in `AppState`
+(`tests/react-native/guide-modules.check.js`).
 
 #### iOS: finish in a background task
 
