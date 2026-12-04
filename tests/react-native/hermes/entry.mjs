@@ -71,7 +71,9 @@ const directory = globalThis.__hostScratch;
   results.processShim = typeof process === 'object' ? process.versions.node : null;
   // Latency per call stays flat over many wallet calls, each composed with the wallet's
   // lifetime signal (and a long-lived caller signal), with no forced GC (#341).
-  const wallet = await sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', storage: { kind: 'memory' } });
+  // React Native wallets name their proving parameter files (#330); none of these calls proves.
+  const wallet = await sdk.createWalletClient('http://127.0.0.1:1', { network: 'testnet', storage: { kind: 'memory' },
+    proving: sdk.nativeProving({ directory: '/nonexistent/zcash-params' }) });
   try {
     const caller = new AbortController();
     results.latency = {
