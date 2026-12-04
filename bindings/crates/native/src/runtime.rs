@@ -9,9 +9,10 @@
 //! A call started with a completion (`start_with`) has no ticket to wait on: its
 //! completion runs exactly once with the result, on the thread that finishes it.
 //! Runtime 0 runs stateless functions on the calling thread, except network calls
-//! (the gRPC thread) and file and proving-parameter calls ([`OFF_THREAD`], one shared
-//! worker thread), so the caller (the JavaScript thread on React Native) never waits
-//! on the network or on disk (#281).
+//! (the gRPC thread), file and proving-parameter calls ([`OFF_THREAD`], one shared
+//! worker thread) and `voting_wait` (finished by whatever ends the wait, #346), so the
+//! caller (the JavaScript thread on React Native) never waits on the network or on disk
+//! (#281).
 use crate::wire::{self, Args, Value};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -338,6 +339,16 @@ pub fn start_with(runtime: u64, name: String, args: Args, done: Option<Completio
         };
         #[cfg(not(all(feature = "grpc", not(target_family = "wasm"))))]
         let finish = Some(move |bytes: Vec<u8>| finish.call(bytes));
+        // A wait on a voting run finishes when the run has something for the host (#346).
+        #[cfg(feature = "voting")]
+        let finish = finish.and_then(|finish| {
+            match catch_unwind(AssertUnwindSafe(|| {
+                crate::voting::deferred(&name, &args, finish)
+            })) {
+                Ok(Err(finish)) => Some(finish),
+                Ok(Ok(())) | Err(_) => None,
+            }
+        });
         if let Some(finish) = finish {
             let job = FileJob {
                 name,

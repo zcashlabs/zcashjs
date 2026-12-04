@@ -15,123 +15,33 @@
 
 use std::time::Instant;
 
-use vote_commitment_tree::MemoryTreeServer;
 use voting_circuits::{
-    delegation::{
-        build_delegation_bundle, create_delegation_proof, verify_delegation_proof, ImtProvider,
-        RealNoteInput, SpacedLeafImtProvider,
-    },
-    ff::{Field, PrimeField},
-    group::{Curve, Group},
-    rand::{rngs::OsRng, Rng},
-    vote_proof::{
-        build_vote_proof_from_delegation, derive_vote_authority_transition, verify_vote_proof,
-    },
-    MAX_PROPOSAL_AUTHORITY, VOTE_COMM_TREE_DEPTH,
+    delegation::verify_delegation_proof,
+    ff::Field,
+    vote_proof::{derive_vote_authority_transition, verify_vote_proof},
+    MAX_PROPOSAL_AUTHORITY,
 };
-use voting_crypto_deps::{
-    composition::MERKLE_DEPTH_ORCHARD,
-    incrementalmerkletree::{Hashable, Level},
-    orchard::{
-        keys::{FullViewingKey, Scope, SpendingKey},
-        note::{ExtractedNoteCommitment, Note, NoteVersion, RandomSeed, Rho},
-        tree::{MerkleHashOrchard, MerklePath},
-        value::NoteValue,
-    },
-    pasta_curves::{arithmetic::CurveAffine, pallas},
-};
+use voting_crypto_deps::pasta_curves::{arithmetic::CurveAffine, pallas};
 use zcash_voting::BALLOT_DIVISOR;
 
-/// A V3 note (the version the delegation circuit takes) to `recipient`.
-fn ironwood_note(recipient: voting_crypto_deps::orchard::Address, value: u64) -> Note {
-    let mut rng = OsRng;
-    loop {
-        let mut bytes = [0u8; 32];
-        rng.fill_bytes(&mut bytes);
-        let Some(rho) = Option::<Rho>::from(Rho::from_bytes(&bytes)) else {
-            continue;
-        };
-        rng.fill_bytes(&mut bytes);
-        let Some(rseed) = Option::<RandomSeed>::from(RandomSeed::from_bytes(bytes, &rho)) else {
-            continue;
-        };
-        if let Some(note) = Option::<Note>::from(Note::from_parts(
-            recipient,
-            NoteValue::from_raw(value),
-            rho,
-            rseed,
-            NoteVersion::V3,
-        )) {
-            return note;
-        }
-    }
-}
-
-/// The note commitment tree with `note` as its only leaf (position 0): its root and the
-/// note's authentication path.
-fn single_leaf_tree(note: &Note) -> (pallas::Base, MerklePath) {
-    let leaf = MerkleHashOrchard::from_cmx(&ExtractedNoteCommitment::from(note.commitment()));
-    let mut path = [MerkleHashOrchard::empty_leaf(); MERKLE_DEPTH_ORCHARD];
-    let mut node = leaf;
-    for (level, sibling) in path.iter_mut().enumerate() {
-        let level = Level::from(level as u8);
-        *sibling = MerkleHashOrchard::empty_root(level);
-        node = MerkleHashOrchard::combine(level, &node, sibling);
-    }
-    let root = pallas::Base::from_repr(node.to_bytes()).expect("a tree root is a field element");
-    (root, MerklePath::from_parts(0, path))
-}
+#[path = "support/proving.rs"]
+mod proving;
 
 #[test]
 fn delegation_then_vote_proofs_verify_against_pinned_public_inputs() {
-    let mut rng = OsRng;
-    // The wallet's account, and the voting hotkey its weight is delegated to.
-    let wallet = SpendingKey::from_bytes([7; 32]).expect("spending key");
-    let wallet_fvk = FullViewingKey::from(&wallet);
-    let hotkey = SpendingKey::from_bytes([9; 32]).expect("spending key");
-    let hotkey_address = FullViewingKey::from(&hotkey).address_at(0u32, Scope::External);
-
     // Three ballots' worth, plus change that does not count.
     let value = 3 * BALLOT_DIVISOR + 1_000;
-    let note = ironwood_note(wallet_fvk.address_at(0u32, Scope::External), value);
-    let (nc_root, merkle_path) = single_leaf_tree(&note);
-    let imt = SpacedLeafImtProvider::new();
-    let nullifier = pallas::Base::from_repr(note.nullifier(&wallet_fvk).to_bytes())
-        .expect("a nullifier is a field element");
-    let imt_proof = imt
-        .non_membership_proof(nullifier)
-        .expect("the note is unspent in the IMT");
-
-    let round = pallas::Base::random(&mut rng);
-    let van_comm_rand = pallas::Base::random(&mut rng);
+    let (voter, delegation) = proving::delegation(value);
+    let (nc_root, imt_root, round) = (voter.nc_root, voter.imt_root, voter.round);
 
     // ZKP1: the delegation.
     let started = Instant::now();
-    let delegation = build_delegation_bundle(
-        vec![RealNoteInput {
-            note,
-            fvk: wallet_fvk.clone(),
-            merkle_path,
-            imt_proof,
-            scope: Scope::External,
-        }],
-        &wallet_fvk,
-        pallas::Scalar::random(&mut rng),
-        hotkey_address,
-        round,
-        nc_root,
-        van_comm_rand,
-        &imt,
-        &mut rng,
-        None,
-    )
-    .expect("delegation bundle");
     let instance = delegation.instance.clone();
     // The verifier pins these from the chain, not from the prover's bundle.
     assert_eq!(instance.nc_root, nc_root);
-    assert_eq!(instance.nf_imt_root, imt.root());
+    assert_eq!(instance.nf_imt_root, imt_root);
     assert_eq!(instance.vote_round_id, round);
-    let zkp1 = create_delegation_proof(delegation.circuit, &instance).expect("delegation proof");
+    let (zkp1, instance) = proving::prove_delegation(delegation);
     eprintln!("ZKP1: {} bytes in {:.1?}", zkp1.len(), started.elapsed());
     verify_delegation_proof(&zkp1, &instance).expect("the delegation proof verifies");
     for (field, tampered) in [
@@ -164,10 +74,10 @@ fn delegation_then_vote_proofs_verify_against_pinned_public_inputs() {
 
     // The delegation's output is the hotkey's fresh VAN, with full proposal authority.
     let transition = derive_vote_authority_transition(
-        &hotkey,
+        &voter.hotkey,
         0,
         value,
-        van_comm_rand,
+        voter.van_comm_rand,
         round,
         1,
         MAX_PROPOSAL_AUTHORITY,
@@ -175,34 +85,11 @@ fn delegation_then_vote_proofs_verify_against_pinned_public_inputs() {
     .expect("authority transition");
     assert_eq!(instance.van_comm, transition.vote_authority_note_old);
 
-    // The vote chain appends the VAN to its vote commitment tree.
-    let mut tree = MemoryTreeServer::empty();
-    let position = tree.append(instance.van_comm).expect("append the VAN");
-    let anchor_height = 1;
-    tree.checkpoint(anchor_height).expect("checkpoint");
-    let path = tree.path(position, anchor_height).expect("the VAN's path");
-    let auth_path: [pallas::Base; VOTE_COMM_TREE_DEPTH] = path.auth_path().map(|node| node.inner());
-
-    // ZKP2: a vote for option 1 on proposal 1, encrypted to the round's election key.
-    let ea_pk = (pallas::Point::generator() * pallas::Scalar::random(&mut rng)).to_affine();
+    // The vote chain appends the VAN to its vote commitment tree; a vote for option 1 on
+    // proposal 1, encrypted to the round's election key.
+    let (tree, position) = proving::vote_tree(instance.van_comm);
     let started = Instant::now();
-    let vote = build_vote_proof_from_delegation(
-        &hotkey,
-        0,
-        value,
-        van_comm_rand,
-        round,
-        auth_path,
-        u32::try_from(position).expect("position"),
-        anchor_height,
-        1,
-        1,
-        ea_pk,
-        pallas::Scalar::random(&mut rng),
-        MAX_PROPOSAL_AUTHORITY,
-        false,
-    )
-    .expect("vote proof");
+    let (vote, ea_pk) = proving::prove_vote(&voter, &tree, position);
     eprintln!(
         "ZKP2: {} bytes in {:.1?}",
         vote.proof.len(),

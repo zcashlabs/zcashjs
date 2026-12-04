@@ -17,8 +17,13 @@ An experimental TypeScript SDK for Zcash chain queries and local wallets on Node
 ```js
 import { createLightClient, createWalletClient } from '@zcashlabs/zcash.js';
 
-const light = await createLightClient('https://testnet.zec.rocks:443', { network: 'testnet' });
-// Use light.network and light when creating your wallet.
+async function main() {
+  const light = await createLightClient('https://testnet.zec.rocks:443', { network: 'testnet' });
+  // Use light.network and light when creating your wallet.
+}
+
+// An async function, not top-level await, which React Native's Metro and Hermes lack.
+main().catch(console.error);
 ```
 
 Install from the `next` tag; the companion packages share the SDK's version:

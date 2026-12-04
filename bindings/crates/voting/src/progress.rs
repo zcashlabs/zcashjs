@@ -54,6 +54,7 @@ impl Reporter {
         if let Some(channel) = channels().get_mut(&self.channel) {
             channel.ended = true;
         }
+        crate::wake::notify(&self.channel);
     }
 }
 
@@ -78,7 +79,16 @@ impl RoundDriveReporter for Reporter {
             }
             channel.events.push_back(json);
         }
+        // A host waiting on the channel takes the event now (#346).
+        crate::wake::notify(&self.channel);
     }
+}
+
+/// Whether `channel` has something for [`take`]: events, a count of dropped ones, or its end.
+pub fn has_events(channel: &str) -> bool {
+    channels()
+        .get(channel)
+        .is_some_and(|kept| !kept.events.is_empty() || kept.dropped > 0 || kept.ended)
 }
 
 /// The events kept on `channel` since the last call, as a JSON object
@@ -97,4 +107,10 @@ pub fn take(channel: &str) -> Option<String> {
         "{{\"events\":[{}],\"dropped\":{dropped},\"ended\":{ended}}}",
         events.into_iter().collect::<Vec<_>>().join(",")
     ))
+}
+
+/// Forgets `channel` and whatever it keeps: for a run its host has detached from
+/// (#366), whose events nobody will take.
+pub fn forget(channel: &str) {
+    channels().remove(channel);
 }

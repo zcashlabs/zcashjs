@@ -240,7 +240,7 @@ pub fn open(
         None => None,
         Some(mut key) => {
             let keys = crate::vfs::Keys::new(&key);
-            key.iter_mut().for_each(|b| *b = 0);
+            zeroize::Zeroize::zeroize(&mut key);
             Some(keys.ok_or("INVALID_ARGUMENT")?)
         }
     };

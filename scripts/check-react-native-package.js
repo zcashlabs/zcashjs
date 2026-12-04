@@ -2,9 +2,9 @@
 // files in the package are exactly the ones its native-build.json lists, by name and
 // SHA-256, from one build of the committed bindings/ with every platform the package
 // ships, in the package's variant, and stripped, with iOS archives that export only the
-// C ABI and hold no LLVM bitcode, and Android libraries that carry a GNU build-id. Six
-// packages, all assembled from packages/react-native by
-// scripts/build-react-native-package.js:
+// C ABI and hold no LLVM bitcode, and Android libraries that carry a GNU build-id, export
+// only the C ABI and align their LOAD segments to 16 KB pages. Six packages, all
+// assembled from packages/react-native by scripts/build-react-native-package.js:
 //
 //   variant  both platforms                     Android only             iOS only
 //   wallet   @zcashlabs/zcash.js-native         -native-android          -native-ios
@@ -145,6 +145,78 @@ export function elfBuildId(path) {
   return null;
 }
 
+/**
+ * The ELF reader of `elfDynamicExports` and `elfLoadAlignments`: the file's data and
+ * section headers, or undefined when it is not a 64-bit little-endian ELF file or its
+ * section headers are cut short.
+ */
+function elfFile(path) {
+  const data = readFileSync(path);
+  if (data.length < 64 || data.readUInt32BE(0) !== 0x7f454c46 || data[4] !== 2 || data[5] !== 1) return undefined;
+  const offset = Number(data.readBigUInt64LE(0x28)), size = data.readUInt16LE(0x3a), count = data.readUInt16LE(0x3c);
+  if (count && (size < 0x40 || offset + size * count > data.length)) return undefined; // Section headers cut short.
+  const section = index => {
+    const at = offset + index * size;
+    if (index >= count || at + 0x40 > data.length) return undefined;
+    return { type: data.readUInt32LE(at + 4), offset: Number(data.readBigUInt64LE(at + 0x18)),
+      size: Number(data.readBigUInt64LE(at + 0x20)), link: data.readUInt32LE(at + 0x28), entsize: Number(data.readBigUInt64LE(at + 0x38)) };
+  };
+  return { data, count, section };
+}
+
+/**
+ * The symbols an ELF shared library's dynamic symbol table defines with global, weak or
+ * unique binding: what `llvm-nm -D --defined-only` lists. Undefined when the file is not
+ * a 64-bit little-endian ELF file, or its .dynsym is malformed.
+ */
+export function elfDynamicExports(path) {
+  const elf = elfFile(path);
+  if (!elf) return undefined;
+  const { data, count, section } = elf;
+  const symbols = [];
+  for (let index = 0; index < count; index++) {
+    const table = section(index);
+    if (table?.type !== 11 /* SHT_DYNSYM */) continue;
+    const strings = section(table.link), entry = table.entsize || 24;
+    if (!strings || table.offset + table.size > data.length || strings.offset + strings.size > data.length) return undefined;
+    for (let at = table.offset + entry; at + 24 <= table.offset + table.size; at += entry) {
+      const name = data.readUInt32LE(at), binding = data[at + 4] >> 4, shndx = data.readUInt16LE(at + 6);
+      if (shndx === 0 /* SHN_UNDEF */ || ![1, 2, 10].includes(binding) /* GLOBAL, WEAK, GNU_UNIQUE */) continue;
+      if (name >= strings.size) return undefined;
+      const start = strings.offset + name, end = data.indexOf(0, start);
+      symbols.push(data.toString('latin1', start, end < 0 || end > strings.offset + strings.size ? strings.offset + strings.size : end));
+    }
+  }
+  return symbols.sort();
+}
+
+/**
+ * The `p_align` of each LOAD segment of an ELF file, in program-header order: what
+ * `llvm-readelf -l` prints as Align. Undefined when the file is not a 64-bit
+ * little-endian ELF file or its program headers are cut short.
+ */
+export function elfLoadAlignments(path) {
+  const elf = elfFile(path);
+  if (!elf) return undefined;
+  const { data } = elf;
+  const offset = Number(data.readBigUInt64LE(0x20)), size = data.readUInt16LE(0x36), count = data.readUInt16LE(0x38);
+  const alignments = [];
+  for (let index = 0; index < count; index++) {
+    const at = offset + index * size;
+    if (at + 0x38 > data.length) return undefined;
+    if (data.readUInt32LE(at) === 1 /* PT_LOAD */) alignments.push(Number(data.readBigUInt64LE(at + 0x30)));
+  }
+  return alignments;
+}
+
+// What the Android libraries may export: the C ABI of include/zakura_native.h. The JSI
+// module calls only these, and the library has no JNI entry points. `cargo xtask
+// build-mobile` links them with a version script that hides the rest (#345).
+export const ANDROID_EXPORTS = /^zb_\w+$/;
+// The page size the Android libraries' LOAD segments must be aligned to: 16 KB, which
+// devices with 16 KB pages need (and Google Play requires of apps targeting Android 15+).
+export const ANDROID_PAGE_SIZE = 0x4000;
+
 // What the iOS archives may export: the C ABI of include/zakura_native.h (Mach-O names
 // carry a leading underscore). Anything else, such as rusqlite's bundled SQLite, would
 // clash with or be bound to an app's own copy; `cargo xtask build-mobile` prelinks each
@@ -258,6 +330,64 @@ function machoBitcode(object) {
   return false;
 }
 
+/**
+ * What a static archive of 64-bit Mach-O objects takes from outside it, in every
+ * architecture of a universal file: the undefined external symbols (what `nm -u` lists)
+ * and the Objective-C selectors its objects send (their __objc_methname strings).
+ * Undefined when the file is not such an archive.
+ */
+export function machoArchiveImports(path) {
+  const archives = machoArchives(readFileSync(path));
+  if (!archives) return undefined;
+  const imports = new Set(), selectors = new Set();
+  for (const { data } of archives.flat()) {
+    const kind = machoKind(data);
+    if (kind === 'unsupported') return undefined;
+    if (kind !== 'macho') continue;
+    const found = machoUndefined(data);
+    if (!found) return undefined;
+    found.imports.forEach(symbol => imports.add(symbol));
+    found.selectors.forEach(selector => selectors.add(selector));
+  }
+  return { imports: [...imports].sort(), selectors: [...selectors].sort() };
+}
+
+// A 64-bit Mach-O object's undefined external symbols and __objc_methname strings.
+function machoUndefined(object) {
+  if (object.length < 32) return undefined;
+  const imports = [], selectors = [];
+  const name = offset => object.toString('latin1', offset, offset + 16).replace(/\0.*$/s, '');
+  for (let index = 0, command = 32, count = object.readUInt32LE(16); index < count; index++) {
+    if (command + 8 > object.length) return undefined;
+    const type = object.readUInt32LE(command), size = object.readUInt32LE(command + 4);
+    if (size < 8) return undefined;
+    if (type === 0x2 /* LC_SYMTAB */) {
+      if (command + 24 > object.length) return undefined;
+      const [symoff, nsyms, stroff, strsize] = [8, 12, 16, 20].map(field => object.readUInt32LE(command + field));
+      if (symoff + nsyms * 16 > object.length || stroff + strsize > object.length) return undefined;
+      for (let symbol = 0; symbol < nsyms; symbol++) {
+        const entry = symoff + symbol * 16, flags = object[entry + 4];
+        // External (N_EXT), not a debug entry (N_STAB), undefined (N_UNDF) and not common.
+        if ((flags & 0xe0) || !(flags & 0x01) || (flags & 0x0e) || object.readBigUInt64LE(entry + 8) !== 0n) continue;
+        const start = stroff + object.readUInt32LE(entry), end = object.indexOf(0, start);
+        imports.push(object.toString('latin1', start, end < 0 || end > stroff + strsize ? stroff + strsize : end));
+      }
+    }
+    if (type === 0x19 /* LC_SEGMENT_64 */ && command + 72 <= object.length) {
+      for (let section = 0, sections = object.readUInt32LE(command + 64); section < sections; section++) {
+        const at = command + 72 + section * 80;
+        if (at + 80 > object.length) break;
+        if (name(at) !== '__objc_methname') continue;
+        const offset = object.readUInt32LE(at + 48), length = Number(object.readBigUInt64LE(at + 40));
+        if (offset + length > object.length) return undefined;
+        selectors.push(...object.toString('latin1', offset, offset + length).split('\0').filter(Boolean));
+      }
+    }
+    command += size;
+  }
+  return { imports, selectors };
+}
+
 function machoExports(object) {
   if (object.length < 32) return undefined;
   const symbols = [];
@@ -293,12 +423,72 @@ export const PRIVACY_REASONS = {
   NSPrivacyAccessedAPICategoryActiveKeyboards: ['3EC4.1', '54BD.1'],
   NSPrivacyAccessedAPICategoryUserDefaults: ['CA92.1', '1C8F.1', 'C56D.1', 'AC6B.1'],
 };
-// The categories the iOS library uses (#289), all through its bundled SQLite: stat, fstat
-// and lstat (FileTimestamp) on the wallet database and its journals, and statfs and
-// fstatfs (DiskSpace), which SQLite calls to read the database volume's file system type
-// and read-only flag before it writes there. Nothing else in the library or its
-// Objective-C++ glue calls a required-reason API.
-export const PRIVACY_CATEGORIES = ['NSPrivacyAccessedAPICategoryFileTimestamp', 'NSPrivacyAccessedAPICategoryDiskSpace'];
+// Apple's required-reason APIs, by category, as they appear in a binary: C functions (as
+// undefined symbols, `_stat`), Foundation constants and classes (undefined symbols), and
+// Objective-C selectors (in __objc_methname), from "Describing use of required reason API"
+// (https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api).
+// Swift's names reach the binary as these too: URLResourceKey.creationDateKey is
+// NSURLCreationDateKey, ProcessInfo.systemUptime the systemUptime selector, and
+// UserDefaults Foundation's Swift class (`$s10Foundation12UserDefaultsC`).
+export const REQUIRED_REASON_APIS = {
+  NSPrivacyAccessedAPICategoryFileTimestamp: {
+    functions: ['stat', 'fstat', 'fstatat', 'lstat', 'getattrlist', 'getattrlistbulk', 'fgetattrlist', 'getattrlistat'],
+    symbols: ['NSURLCreationDateKey', 'NSURLContentModificationDateKey', 'NSFileCreationDate', 'NSFileModificationDate'],
+    selectors: ['creationDate', 'modificationDate', 'fileModificationDate'],
+  },
+  NSPrivacyAccessedAPICategorySystemBootTime: { functions: ['mach_absolute_time'], selectors: ['systemUptime'] },
+  NSPrivacyAccessedAPICategoryDiskSpace: {
+    functions: ['statfs', 'statvfs', 'fstatfs', 'fstatvfs', 'getattrlist', 'fgetattrlist', 'getattrlistat'],
+    symbols: ['NSURLVolumeAvailableCapacityKey', 'NSURLVolumeAvailableCapacityForImportantUsageKey',
+      'NSURLVolumeAvailableCapacityForOpportunisticUsageKey', 'NSURLVolumeTotalCapacityKey', 'NSFileSystemFreeSize', 'NSFileSystemSize'],
+    selectors: ['volumeAvailableCapacity', 'volumeAvailableCapacityForImportantUsage', 'volumeAvailableCapacityForOpportunisticUsage',
+      'volumeTotalCapacity', 'systemFreeSize', 'systemSize'],
+  },
+  NSPrivacyAccessedAPICategoryActiveKeyboards: { selectors: ['activeInputModes'] },
+  NSPrivacyAccessedAPICategoryUserDefaults: { symbols: ['OBJC_CLASS_$_NSUserDefaults', '$s10Foundation12UserDefaultsC*'] },
+};
+
+/**
+ * The required-reason API categories a binary uses, from its undefined symbols (Mach-O
+ * names, with their leading underscore, as `nm -u` lists them) and its Objective-C
+ * selectors: each category with the APIs found, in a Map.
+ */
+export function requiredReasonCategories({ imports = [], selectors = [] }) {
+  const names = new Set(imports.map(symbol => symbol.replace(/^_/, '').replace(/\$(?:INODE64|DARWIN_EXTSN|UNIX2003|NOCANCEL)+$/, '')));
+  const methods = new Set(selectors);
+  const found = new Map();
+  for (const [category, { functions = [], symbols = [], selectors: messages = [] }] of Object.entries(REQUIRED_REASON_APIS)) {
+    const apis = [
+      ...functions.filter(name => names.has(name)).map(name => `${name}()`),
+      ...symbols.filter(symbol => symbol.endsWith('*') ? [...names].some(name => name.startsWith(symbol.slice(0, -1))) : names.has(symbol)),
+      ...messages.filter(selector => methods.has(selector)).map(selector => `-${selector}`),
+    ];
+    if (apis.length) found.set(category, apis);
+  }
+  return found;
+}
+
+/**
+ * The required-reason APIs the package's own Objective-C++ and C++ glue (what the podspec
+ * compiles into the app with the library) names: each category with the APIs and files,
+ * in a Map. A word match, so a comment naming an API counts too.
+ */
+export function glueRequiredReasonCategories(pkg) {
+  const found = new Map();
+  const sources = ['ios', 'cpp'].flatMap(dir => existsSync(join(pkg, dir)) ? files(join(pkg, dir), pkg) : [])
+    .filter(path => /\.(h|mm|m|cpp|c)$/.test(path)).sort();
+  for (const path of sources) {
+    const text = readFileSync(join(pkg, path), 'utf8');
+    for (const [category, { functions = [], symbols = [], selectors = [] }] of Object.entries(REQUIRED_REASON_APIS)) {
+      const words = [...symbols.map(symbol => symbol.replace(/^OBJC_CLASS_\$_/, '').replace(/^\$s10Foundation12(\w+?)C\*$/, '$1')), ...selectors];
+      const apis = [...functions.filter(name => new RegExp(`\\b${name}\\s*\\(`).test(text)).map(name => `${name}()`),
+        ...words.filter(word => new RegExp(`\\b${word}\\b`).test(text))];
+      if (apis.length) found.set(category, [...found.get(category) ?? [], ...apis.map(api => `${api} in ${path}`)]);
+    }
+  }
+  return found;
+}
+
 export const PRIVACY_MANIFEST = 'ios/PrivacyInfo.xcprivacy';
 
 /**
@@ -360,11 +550,12 @@ export function parsePlist(text) {
 
 /**
  * Checks an iOS package's privacy manifest (#289): a property list that declares no
- * tracking and no collected data, and a valid reason for each required-reason API
- * category the library uses (and only valid reasons), shipped by the podspec as a
- * resource bundle.
+ * tracking and no collected data, valid reasons only, and (given `categories`, a Map of
+ * category to the APIs found, from `requiredReasonCategories`) exactly the
+ * required-reason API categories the library uses, shipped by the podspec as a resource
+ * bundle.
  */
-export function checkPrivacyManifest(pkg, label = pkg) {
+export function checkPrivacyManifest(pkg, label = pkg, categories = undefined) {
   const path = join(pkg, PRIVACY_MANIFEST);
   assert.ok(existsSync(path), `${label} has no ${PRIVACY_MANIFEST}, which App Store review requires of an iOS library that calls required-reason APIs`);
   let manifest;
@@ -388,7 +579,13 @@ export function checkPrivacyManifest(pkg, label = pkg) {
       assert.ok(PRIVACY_REASONS[category].includes(reason), `${where}: ${reason} is not a reason for ${category}`);
     }
   }
-  for (const category of PRIVACY_CATEGORIES) assert.ok(declared.has(category), `${where} does not declare ${category}`);
+  // Exactly the categories the library and its glue use, when they are known (#345).
+  for (const [category, apis] of categories ?? []) {
+    assert.ok(declared.has(category), `${where} does not declare ${category}, which the library uses (${apis.slice(0, 4).join(', ')})`);
+  }
+  for (const category of categories ? declared : []) {
+    assert.ok(categories.has(category), `${where} declares ${category}, which neither the library nor its glue uses`);
+  }
   const podspec = readFileSync(join(pkg, 'ZakuraNative.podspec'), 'utf8');
   assert.match(podspec, /^\s*s\.resource_bundles\s*=\s*\{\s*"ZakuraNativePrivacy"\s*=>\s*\["ios\/PrivacyInfo\.xcprivacy"\]\s*\}/m,
     `${label}/ZakuraNative.podspec does not ship ${PRIVACY_MANIFEST} as the ZakuraNativePrivacy resource bundle`);
@@ -463,8 +660,6 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
   for (const name of receipt.targets ?? []) {
     assert.ok(target.platforms.includes(name), `${dir} ships only ${target.platforms.join(' and ')}, not ${name}; ${hint}`);
   }
-  // An iOS-capable package carries the library's privacy manifest (#289).
-  if (target.platforms.includes('ios')) checkPrivacyManifest(pkg, dir);
   checkNotices(base, pkg, dir);
   const expected = new Map();
   for (const [name, hash] of Object.entries(receipt.artifacts ?? {})) {
@@ -499,6 +694,20 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
     assert.ok(!bitcode.length, `${dir}/${path} holds LLVM bitcode (__LLVM/__bitcode) in ${bitcode.length} objects, such as `
       + `${bitcode.slice(0, 3).join(', ')}; ${hint} from a build-mobile that builds the iOS libraries with LTO`);
   }
+  // An iOS-capable package carries the library's privacy manifest (#289), declaring the
+  // required-reason API categories that the device library's undefined symbols and
+  // selectors, and the package's glue sources, use: no more, no fewer (#345).
+  if (target.platforms.includes('ios')) {
+    const device = `${PLATFORMS.ios.package}ios-arm64/libzcashjs_bindings_native.a`;
+    let categories;
+    if (expected.has(device)) {
+      const imports = machoArchiveImports(join(pkg, device));
+      assert.ok(imports, `${dir}/${device} is not a static archive of 64-bit Mach-O objects; ${hint}`);
+      categories = requiredReasonCategories(imports);
+      for (const [category, apis] of glueRequiredReasonCategories(pkg)) categories.set(category, [...categories.get(category) ?? [], ...apis]);
+    }
+    checkPrivacyManifest(pkg, dir, categories);
+  }
   // Each Android library has a GNU build-id, so crash reports can be matched to its symbol
   // file, and it is the build-id of the symbol file the receipt names for its ABI (#291).
   for (const path of [...expected.keys()].filter(path => path.startsWith(PLATFORMS.android.package) && path.endsWith('.so'))) {
@@ -507,6 +716,18 @@ export function checkReactNativePackage({ base = root, variant = 'wallet', platf
     assert.ok(id, `${dir}/${path} has no GNU build-id, so its native crashes cannot be symbolicated; ${hint} from a build-mobile that links with --build-id`);
     const symbol = receipt.symbols?.[`symbols/android/${path.slice(PLATFORMS.android.package.length)}`];
     if (symbol) assert.equal(id, symbol.buildId, `${dir}/${path} is not the library of the symbol file its receipt names; ${hint}`);
+    // It exports the C ABI and nothing else, and loads on devices with 16 KB pages (#345).
+    const exports = elfDynamicExports(join(pkg, path));
+    assert.ok(exports, `${dir}/${path} has a malformed dynamic symbol table; ${hint}`);
+    const leaked = exports.filter(name => !ANDROID_EXPORTS.test(name));
+    assert.ok(!leaked.length, `${dir}/${path} exports ${leaked.length} symbols outside the C ABI (zb_*), such as `
+      + `${leaked.slice(0, 3).join(', ')}; ${hint} from a build-mobile that links the Android libraries with its version script`);
+    assert.ok(exports.includes('zb_abi_version'), `${dir}/${path} does not export the C ABI (zb_abi_version); ${hint}`);
+    const alignments = elfLoadAlignments(join(pkg, path));
+    assert.ok(alignments?.length, `${dir}/${path} has no LOAD segments; ${hint}`);
+    const small = alignments.filter(align => align < ANDROID_PAGE_SIZE);
+    assert.ok(!small.length, `${dir}/${path} has LOAD segments aligned to ${small.map(align => `0x${align.toString(16)}`).join(', ')}, `
+      + `below 16 KB pages (0x4000), so it does not load on 16 KB-page devices; ${hint} from a build-mobile that links with -z max-page-size=16384`);
   }
   // Shipped stripped: the receipt names the strip command per platform, and no Android
   // library keeps its symbol table or debug sections.
