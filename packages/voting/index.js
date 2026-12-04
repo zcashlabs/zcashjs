@@ -305,7 +305,9 @@ function hostRequest(bytes) {
  *
  * Once `stop` aborts, the driver is cancelled (#297): requests in flight are aborted
  * through their signal, requests still queued are refused unperformed, and this keeps
- * serving until the driver has ended, so it never outlives advance().
+ * serving until the engine reports the driver's end. The native engine reports ABORTED
+ * at once and detaches (#366): a proof in progress finishes on its own thread and is
+ * kept for the next run, which the engine starts only once that proof is saved.
  *
  * `onTurn`, when given, runs at the start of every turn (advance() takes the driver's
  * progress events there, #295).

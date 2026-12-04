@@ -465,28 +465,36 @@ import type { Voting } from '@zcashlabs/zcash.js-voting';
 export function advanceUntilStopped(voting: Voting, roundId: string, hotkeySecret: Uint8Array) {
   const controller = new AbortController();
   const run = voting.advance(roundId, { hotkeySecret, signal: controller.signal });
-  return { run, stop: () => controller.abort() }; // run rejects with ABORTED once the driver has stopped
+  return { run, stop: () => controller.abort() }; // run rejects with ABORTED at once
 }
 ```
 
-Stopping cancels the driver in the engine:
+Stopping cancels the driver in the engine, and `advance` rejects with `ABORTED` at once,
+even in the middle of a proof:
 
 - Requests in flight are aborted (through their `fetch` signal, or by the engine on
   React Native), and the driver never sends another.
 - The driver stops at its next checkpoint: between proofs, between steps, and in any
-  wait. A proof already running is not interrupted. It completes first, and its result
-  is kept for the next run.
-- So `advance` rejects within moments when the driver is between proofs or waiting on
-  the network. During a proof, it rejects when that proof ends. zcash_voting's own
-  timings on a desktop are up to about 8 s for a delegation proof and about 6.5 s for a
-  vote proof. A phone is likely several times slower.
+  wait. A proof already running can't be interrupted (`zcash_voting` has no way to stop
+  the prover). The engine lets it finish on its own thread and saves it, and the driver
+  stops after that. `advance` doesn't wait for this.
+- The next `advance()` on the same voting instance continues from that proof instead of
+  proving it again. If the proof is still running when that call starts, the call waits
+  for it to be saved first.
+- A proof the driver starts after the stop is discarded, not saved. (In a combined
+  delegation-and-vote step, a vote proof can start right after the delegation proof,
+  before the driver sees the stop.)
+- If the process ends before a proof is saved (the OS suspends or kills the app), that
+  proof is lost and the next run proves it again. Everything saved before it is safe.
 
-Closing the wallet while a run is in progress cancels the driver the same way, and
-`wallet.close()` waits for the driver to stop.
+Closing the wallet while a run is in progress cancels the driver the same way.
+`wallet.close()` waits for the driver to stop, including any proof in progress: the
+engine writes the encrypted voting database only while the wallet's keys are loaded.
 
 `voting.close()` stops every running `advance()`; those calls reject with `CLOSED`. It
-waits for every call in flight to end, so for a run that is proving, until the proof
-ends. Then it closes the voting database. Calls still
+waits for every call in flight to end (a stopped `advance()` ends at once), then closes
+the voting database. It doesn't wait for a proof in progress. The engine keeps the
+database open until that proof is saved, then closes it. Calls still
 waiting (on a round fetch, say) when it runs, and later calls, reject with `CLOSED`.
 Calling `close()` again returns the first call's promise. Closing the wallet closes its
 voting database too; `voting.close()` after that (or after the engine closed) still
@@ -644,17 +652,32 @@ resent. Make sure one runs in the last hours before the end.
 On React Native:
 
 - **Foreground.** Listen to `AppState`. On `active`, run the resume loop and start the
-  share timer for each round that needs it. On `background`, abort both: `advance()`
-  rejects with `ABORTED` once the driver has stopped, and the next resume continues
-  from the last saved step.
-- **Leaving the foreground mid-proof.** The OS suspends the app within seconds (iOS) or
-  may stop it later (Android). On iOS, `UIApplication.beginBackgroundTask` buys about 30
-  seconds to abort. That is not enough to finish a run, and maybe not enough for the
-  driver to stop: it stops once the proof in progress ends, which can take longer than
-  that on a slow phone (see [The round driver](#the-round-driver)). Durable state is safe
-  either way. On Android, a foreground service with a visible notification keeps the
-  process running while a long vote is proved, if the app wants voting to continue in
-  the background. Otherwise ask the voter to keep the app open until the vote is cast.
+  share timer for each round that needs it. On any other state, abort both, `inactive`
+  included: iOS reports `inactive` just before it moves the app to the background.
+  `advance()` rejects with `ABORTED` at once, and the next resume continues from the last
+  saved step.
+- **Don't start a proof on the way out.** The driver checks for a stop before each
+  proof, so aborting on `inactive` keeps it from starting a proof that the OS would cut
+  off. Don't call `advance()` (or `resume()`) unless `AppState.currentState` is
+  `active`, and not from a background task (see below).
+- **Leaving the foreground mid-proof.** Aborting doesn't wait for the proof in progress:
+  it finishes on the engine's own thread and is saved if the process keeps running long
+  enough. The OS suspends the app within seconds (iOS) or may stop it later (Android).
+  On iOS, `UIApplication.beginBackgroundTask` buys about 30 seconds, and
+  `UIApplication.backgroundTimeRemaining` says how much is left. Both need a small native
+  module; React Native doesn't expose them. If the app has one, start a background task
+  when it aborts, so the proof has time to finish. A stopped run reports no more
+  progress, so end the task after the time a proof takes on that device, or from the
+  task's expiration handler. If the proof doesn't finish, it is proved again on the next
+  resume. Durable state is safe either way.
+- **Gate long runs on time.** Before starting `advance()` where the app may not stay in
+  the foreground (a reminder notification that opens it, say), check that the time left
+  covers a proof on the device: a delegation proof per bundle, then a vote proof per
+  bundle and proposal ([Proof cost](#proof-cost); measure on the phones you support, since
+  phone timings aren't published here). Otherwise ask the voter to keep the app open
+  until the vote is cast. On Android, a foreground service with a visible notification
+  keeps the process running while a long vote is proved, if the app wants voting to
+  continue in the background.
 - **Shares while backgrounded.** Schedule a background task: `BGTaskScheduler`
   (`BGAppRefreshTask`) on iOS and `WorkManager` periodic work on Android, for example
   through Expo's `expo-background-task`. The system picks when it runs (on Android at
@@ -713,7 +736,7 @@ export class VotingSession {
     const session = new VotingSession(wallet, light, voting, status);
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') void session.resume();
-      else session.foreground.abort(); // runs stop; the next resume continues from the last saved step
+      else session.foreground.abort(); // runs stop at once; the next resume continues from the last saved step
     });
     session.close = async () => { subscription.remove(); session.foreground.abort(); await voting.close(); await wallet.close(); };
     void session.resume();

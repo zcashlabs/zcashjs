@@ -146,8 +146,10 @@ of that work and returns `next_delay_seconds` until the next. The developer guid
 every `quiescence.kind`, proof costs, and how to schedule share passes on React Native (AppState, iOS
 `BGTaskScheduler`, Android `WorkManager`).
 
-`advance(roundId, { signal })` rejects with `ABORTED` once the driver has stopped. `close()` stops running
-`advance()` calls (they reject with `CLOSED`), waits for every call in flight, then closes the voting database;
+`advance(roundId, { signal })` rejects with `ABORTED` at once, even mid-proof: a proof already running finishes
+on its own thread and is kept for the next run. `close()` stops running
+`advance()` calls (they reject with `CLOSED`), waits for every call in flight, then closes the voting database
+(without waiting for a proof in progress);
 calls still waiting when it runs, and later calls, reject with `CLOSED`. The `signal`
 option of `createVoting` covers only its own config fetches. Every call that can wait on the network takes a
 `signal` and rejects with `ABORTED` when it aborts: `round(roundId, { signal })`, `ballot(roundId, choices, { signal })`,
