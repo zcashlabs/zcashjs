@@ -383,7 +383,13 @@ or an over-the-air update) destroys the native runtimes the old JavaScript runti
 Each closes its wallets, releasing their directories, as soon as the call it is running
 finishes; results still on their way are dropped. The reloaded app then reopens the same
 wallet. If the old runtime is still in a long call, such as a proof, opening waits for it,
-up to 30 seconds, before failing with `STORAGE_BUSY`.
+up to 30 seconds, before failing with `STORAGE_BUSY`. A voting proof still running when its
+wallet closes does not hold the wallet that long: closing waits up to 10 seconds for it,
+then leaves it to end on its own, unable to read or write an encrypted wallet's files, and
+drops its result. The
+reload also releases what the old JavaScript held natively and can no longer release
+itself: its gRPC calls and streams are cancelled, its viewing-key and PCZT handles are
+freed, and its voting drivers are cancelled and their results dropped.
 
 Cancellation works with React Native's own `AbortController` and `AbortSignal` (checked on
 React Native 0.88). On Node, an `AbortSignal` wrapped in a `Proxy` is refused with

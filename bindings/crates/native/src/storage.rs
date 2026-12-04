@@ -303,8 +303,24 @@ pub fn open(
 
 /// Close a wallet opened by `open` (or memory storage) and release its directory.
 pub fn close(generation: u32) -> Result<(), String> {
+    close_by(generation, std::time::Instant::now() + STOP_WAIT)
+}
+
+/// The longest closing wallets waits for their voting drivers to stop (#350): well
+/// inside DRAIN_WAIT, so a reload's reopen does not fail with STORAGE_BUSY behind a
+/// driver that is mid-proof.
+#[cfg(feature = "voting")]
+const STOP_WAIT: std::time::Duration = crate::voting::STOP_WAIT;
+#[cfg(not(feature = "voting"))]
+const STOP_WAIT: std::time::Duration = std::time::Duration::ZERO;
+#[cfg(unix)]
+const _: () = assert!(STOP_WAIT.as_secs() * 2 < DRAIN_WAIT.as_secs());
+
+fn close_by(generation: u32, deadline: std::time::Instant) -> Result<(), String> {
     #[cfg(feature = "voting")]
-    crate::voting::close_for_wallet(generation);
+    crate::voting::close_for_wallet(generation, deadline);
+    #[cfg(not(feature = "voting"))]
+    let _ = deadline;
     let result = api::storage_close(generation);
     // A failed close leaves the database invalid; the lease is still released so the
     // directory can be reopened after the runtime is destroyed.
@@ -316,8 +332,10 @@ pub fn close(generation: u32) -> Result<(), String> {
 /// step, so its directories are released before its thread exits (#279).
 pub fn close_all() {
     let generations: Vec<u32> = LEASES.with(|l| l.borrow().keys().copied().collect());
+    // One wait for all of them, however many wallets the runtime had open.
+    let deadline = std::time::Instant::now() + STOP_WAIT;
     for generation in generations {
-        let _ = close(generation);
+        let _ = close_by(generation, deadline);
     }
 }
 

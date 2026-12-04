@@ -112,9 +112,15 @@ jsi::Function method(jsi::Runtime &rt, const char *name, unsigned arity, jsi::Ho
 // Promise resolvers stay in `pending_`, which only the JS thread touches. A completion
 // that finds the session closed or gone, or a post the CallInvoker drops, frees its
 // result and resolves nothing.
+//
+// The library knows the install as a session too (#350): every call names it, so the
+// state runtime 0 keeps for it (gRPC calls, native objects, voting drivers) is
+// released by zb_session_close when the install closes, as its JavaScript (gone after
+// a reload) never will.
 class Session {
  public:
-  explicit Session(std::shared_ptr<react::CallInvoker> invoker) : invoker_(std::move(invoker)) {}
+  explicit Session(std::shared_ptr<react::CallInvoker> invoker)
+      : invoker_(std::move(invoker)), id_(zb_session_open()) {}
   Session(const Session &) = delete;
   Session &operator=(const Session &) = delete;
   ~Session() {
@@ -126,7 +132,8 @@ class Session {
   }
 
   // Any thread. Destroys the runtimes this install created: each closes its wallets,
-  // releasing their directories, once its current call finishes. Results still on
+  // releasing their directories, once its current call finishes. Then closes the
+  // library session, releasing runtime 0's state for this install. Results still on
   // their way are dropped. Idempotent.
   void close() {
     std::vector<uint64_t> runtimes;
@@ -136,12 +143,15 @@ class Session {
       runtimes.swap(runtimes_);
     }
     for (uint64_t runtime : runtimes) zb_runtime_destroy(runtime);
+    zb_session_close(id_);
   }
+
+  uint64_t id() const { return id_; }
 
   uint64_t createRuntime() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (closed()) return 0;
-    const uint64_t runtime = zb_runtime_create();
+    const uint64_t runtime = zb_session_runtime_create(id_);
     if (runtime != 0) runtimes_.push_back(runtime);
     return runtime;
   }
@@ -170,8 +180,8 @@ class Session {
           self->pending_.emplace(call, executor[0].asObject(rt).asFunction(rt));
           return jsi::Value::undefined();
         }));
-    zb_call_start_cb(runtime, reinterpret_cast<const uint8_t *>(name.data()), name.size(), args, length,
-                     &Session::complete, new Completion{self, call});
+    zb_session_call_start_cb(self->id_, runtime, reinterpret_cast<const uint8_t *>(name.data()), name.size(), args,
+                             length, &Session::complete, new Completion{self, call});
     return result;
   }
 
@@ -210,6 +220,8 @@ class Session {
   }
 
   const std::shared_ptr<react::CallInvoker> invoker_;
+  // 0 if the library had no session to give: calls then run as no session's.
+  const uint64_t id_;
   std::mutex mutex_;
   std::atomic<bool> closed_{false};
   std::vector<uint64_t> runtimes_;
@@ -224,13 +236,13 @@ std::shared_ptr<Session> install(jsi::Runtime &rt, std::shared_ptr<react::CallIn
   jsi::Object native(rt);
 
   native.setProperty(rt, "call", method(rt, "call", 3,
-      [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
+      [session](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
         if (count != 3 || !args[1].isString()) throw jsi::JSError(rt, "INVALID_ARGUMENT");
         const uint64_t runtime = idOf(rt, args[0]);
         const std::string name = args[1].asString(rt).utf8(rt);
         const Secret bytes(bytesOf(rt, args[2]));
-        return toUint8Array(rt, std::make_shared<Result>(zb_call(runtime, reinterpret_cast<const uint8_t *>(name.data()),
-                                                                 name.size(), bytes.data(), bytes.size())));
+        return toUint8Array(rt, std::make_shared<Result>(zb_session_call(session->id(), runtime,
+            reinterpret_cast<const uint8_t *>(name.data()), name.size(), bytes.data(), bytes.size())));
       }));
 
   // Owner-thread and network calls: the library works on its own threads and completes

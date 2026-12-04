@@ -9,6 +9,7 @@ pub mod ffi;
 pub mod grpc;
 mod proving;
 mod runtime;
+mod session;
 #[cfg(feature = "wallet")]
 mod storage;
 #[cfg(feature = "wallet")]

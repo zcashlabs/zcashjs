@@ -69,6 +69,8 @@ struct Job {
 
 struct Runtime {
     jobs: Mutex<Option<Sender<Job>>>,
+    /// The session that created it (#350), whose close destroys it.
+    session: u64,
 }
 
 static RUNTIMES: Mutex<Option<HashMap<u64, Arc<Runtime>>>> = Mutex::new(None);
@@ -107,6 +109,7 @@ const OFF_THREAD: &[&str] = &[
     "proving_unload",
 ];
 struct FileJob {
+    session: u64,
     name: String,
     args: Args,
     finish: Box<dyn FnOnce(Vec<u8>) + Send>,
@@ -122,8 +125,14 @@ fn offload(job: FileJob) -> Result<(), FileJob> {
         let spawned = std::thread::Builder::new()
             .name("zakura-files".into())
             .spawn(move || {
-                for FileJob { name, args, finish } in rx {
-                    let result = run_stateless(&name, &args);
+                for FileJob {
+                    session,
+                    name,
+                    args,
+                    finish,
+                } in rx
+                {
+                    let result = crate::session::enter(session, || run_stateless(&name, &args));
                     drop(args);
                     finish(result);
                 }
@@ -194,7 +203,16 @@ pub fn run_stateless(name: &str, args: &Args) -> Vec<u8> {
 }
 
 pub fn create() -> Result<u64, &'static str> {
+    create_in(0)
+}
+
+/// Create a runtime for `session` (#350): its calls belong to the session, and closing
+/// the session destroys it.
+pub fn create_in(session: u64) -> Result<u64, &'static str> {
     let mut runtimes = RUNTIMES.lock().map_err(|_| "DOMAIN_INVALID")?;
+    if !crate::session::is_open(session) {
+        return Err("CLOSED");
+    }
     let runtimes = runtimes.get_or_insert_with(HashMap::new);
     if runtimes.len() >= MAX_RUNTIMES {
         return Err("RESOURCE_LIMIT");
@@ -205,33 +223,35 @@ pub fn create() -> Result<u64, &'static str> {
         .name("zakura-wallet-owner".into())
         .stack_size(OWNER_STACK)
         .spawn(move || {
-            for Job {
-                name,
-                mut args,
-                ticket,
-            } in rx
-            {
-                if flag.load(Ordering::Acquire) {
-                    ticket.finish(wire::fatal("DOMAIN_INVALID"));
-                    continue;
-                }
-                let outcome = catch_unwind(AssertUnwindSafe(|| owned(&name, &mut args)));
-                drop(args);
-                ticket.finish(match outcome {
-                    Ok(bytes) => bytes,
-                    Err(payload) => {
-                        flag.store(true, Ordering::Release);
-                        wire::fatal(panic_message(&*payload))
+            crate::session::enter(session, || {
+                for Job {
+                    name,
+                    mut args,
+                    ticket,
+                } in rx
+                {
+                    if flag.load(Ordering::Acquire) {
+                        ticket.finish(wire::fatal("DOMAIN_INVALID"));
+                        continue;
                     }
-                });
-            }
-            // Channel closed (destroyed): close the wallets now, releasing their
-            // directories before anyone waiting in `await_drained` retries them.
-            #[cfg(feature = "wallet")]
-            let _ = catch_unwind(crate::storage::close_all);
-            let mut draining = DRAINING.lock().unwrap_or_else(|p| p.into_inner());
-            *draining -= 1;
-            DRAINED.notify_all();
+                    let outcome = catch_unwind(AssertUnwindSafe(|| owned(&name, &mut args)));
+                    drop(args);
+                    ticket.finish(match outcome {
+                        Ok(bytes) => bytes,
+                        Err(payload) => {
+                            flag.store(true, Ordering::Release);
+                            wire::fatal(panic_message(&*payload))
+                        }
+                    });
+                }
+                // Channel closed (destroyed): close the wallets now, releasing their
+                // directories before anyone waiting in `await_drained` retries them.
+                #[cfg(feature = "wallet")]
+                let _ = catch_unwind(crate::storage::close_all);
+                let mut draining = DRAINING.lock().unwrap_or_else(|p| p.into_inner());
+                *draining -= 1;
+                DRAINED.notify_all();
+            })
         })
         .map_err(|_| "RUNTIME_UNAVAILABLE")?;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -239,6 +259,7 @@ pub fn create() -> Result<u64, &'static str> {
         id,
         Arc::new(Runtime {
             jobs: Mutex::new(Some(tx)),
+            session,
         }),
     );
     Ok(id)
@@ -280,6 +301,23 @@ pub fn destroy(id: u64) {
     }
 }
 
+/// Destroy every runtime `session` created (#350).
+pub fn destroy_session(session: u64) {
+    let ids: Vec<u64> = RUNTIMES
+        .lock()
+        .ok()
+        .and_then(|r| {
+            r.as_ref().map(|r| {
+                r.iter()
+                    .filter(|(_, rt)| rt.session == session)
+                    .map(|(id, _)| *id)
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    ids.into_iter().for_each(destroy);
+}
+
 /// Waits up to `timeout` for destroyed runtimes to finish closing their wallets.
 /// False at once if none is closing, so a directory busy for another reason is not
 /// waited on (a JS reload destroys the old runtimes just before reopening, #279).
@@ -312,6 +350,20 @@ pub fn start(runtime: u64, name: String, args: Args) -> u64 {
 /// `done` runs exactly once with the result: on the thread that finishes the call,
 /// which may be this one before `start_with` returns.
 pub fn start_with(runtime: u64, name: String, args: Args, done: Option<Completion>) -> u64 {
+    start_in(0, runtime, name, args, done)
+}
+
+/// Start a call of `session` (#350), as `start_with`. A closed session's call fails
+/// with CLOSED. Runtime 0's calls run as the session's, so the state they leave (gRPC
+/// calls, objects, voting drivers) is released when it closes; a runtime's calls are
+/// its creating session's.
+pub fn start_in(
+    session: u64,
+    runtime: u64,
+    name: String,
+    args: Args,
+    done: Option<Completion>,
+) -> u64 {
     // Admission comes first, so a refused call never runs with its result dropped.
     let tickets = TICKETS
         .lock()
@@ -332,35 +384,43 @@ pub fn start_with(runtime: u64, name: String, args: Args, done: Option<Completio
         COMPLETIONS.fetch_add(1, Ordering::AcqRel);
     }
     let ticket = Ticket::new(done);
-    if runtime == 0 {
-        // Network calls finish their ticket from the gRPC thread; the caller never blocks.
-        // A panic there (or here) drops `finish`, which then fails the ticket (#285).
-        let finish = Finish(Some(ticket.clone()));
-        #[cfg(all(feature = "grpc", not(target_family = "wasm")))]
-        let finish = match catch_unwind(AssertUnwindSafe(|| {
-            crate::grpc::deferred(&name, &args, move |bytes| finish.call(bytes))
-        })) {
-            Ok(Err(finish)) => Some(finish),
-            Ok(Ok(())) | Err(_) => None,
-        };
-        #[cfg(not(all(feature = "grpc", not(target_family = "wasm"))))]
-        let finish = Some(move |bytes: Vec<u8>| finish.call(bytes));
-        if let Some(finish) = finish {
-            let job = FileJob {
-                name,
-                args,
-                finish: Box::new(finish),
+    if !crate::session::is_open(session) {
+        ticket.finish(wire::fatal("CLOSED"));
+    } else if runtime == 0 {
+        crate::session::enter(session, || {
+            // Network calls finish their ticket from the gRPC thread; the caller never blocks.
+            // A panic there (or here) drops `finish`, which then fails the ticket (#285).
+            let finish = Finish(Some(ticket.clone()));
+            #[cfg(all(feature = "grpc", not(target_family = "wasm")))]
+            let finish = match catch_unwind(AssertUnwindSafe(|| {
+                crate::grpc::deferred(&name, &args, move |bytes| finish.call(bytes))
+            })) {
+                Ok(Err(finish)) => Some(finish),
+                Ok(Ok(())) | Err(_) => None,
             };
-            let local = if OFF_THREAD.contains(&job.name.as_str()) {
-                offload(job).err()
-            } else {
-                Some(job)
-            };
-            // A job the worker never ran drops its `Finish`, which fails the ticket.
-            if let Some(FileJob { name, args, finish }) = local {
-                finish(run_stateless(&name, &args));
+            #[cfg(not(all(feature = "grpc", not(target_family = "wasm"))))]
+            let finish = Some(move |bytes: Vec<u8>| finish.call(bytes));
+            if let Some(finish) = finish {
+                let job = FileJob {
+                    session,
+                    name,
+                    args,
+                    finish: Box::new(finish),
+                };
+                let local = if OFF_THREAD.contains(&job.name.as_str()) {
+                    offload(job).err()
+                } else {
+                    Some(job)
+                };
+                // A job the worker never ran drops its `Finish`, which fails the ticket.
+                if let Some(FileJob {
+                    name, args, finish, ..
+                }) = local
+                {
+                    finish(run_stateless(&name, &args));
+                }
             }
-        }
+        });
     } else {
         let target = RUNTIMES
             .lock()
