@@ -821,12 +821,17 @@ packages, so add `@zcashlabs` to the preset's `transformIgnorePatterns`:
 ```js
 // jest.config.js
 module.exports = {
-  preset: 'react-native', // or 'jest-expo': add |@zcashlabs/.* to its pattern the same way
+  preset: '@react-native/jest-preset', // or 'jest-expo': add |@zcashlabs/.* to its pattern the same way
   transformIgnorePatterns: [
     'node_modules/(?!((jest-)?react-native|@react-native(-community)?|@zcashlabs)/)',
   ],
 };
 ```
+
+React Native 0.88 has no `react-native` Jest preset: install `@react-native/jest-preset`
+(the React Native template lists it). Older React Native versions that still ship
+`react-native/jest-preset.js` use `preset: 'react-native'` with the same
+`transformIgnorePatterns`.
 
 Jest has no native module. Mock the package the app installed (the SDK loads it on
 import):

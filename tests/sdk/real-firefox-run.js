@@ -81,7 +81,7 @@ try {
   command('tar', ['-xzf', join(runRoot, pack.filename), '--strip-components=1', '-C', join(consumer, 'node_modules/@zcashlabs/zcash.js')]);
   const packageRoot = join(consumer, 'node_modules/@zcashlabs/zcash.js');
   const manifest = JSON.parse(await readFile(join(packageRoot, 'package.json')));
-  assert.deepEqual(Object.keys(manifest.exports), ['.', './grpc-node', './testing']);
+  assert.deepEqual(Object.keys(manifest.exports), ['.', './grpc-node', './testing', './engine-host', './package.json']);
   assert.equal(manifest.exports['.'].import, './dist/src/index.js');
   const lock = JSON.parse(await readFile(join(root, 'package-lock.json')));
   const grpc = '@grpc/grpc-js';
