@@ -34,6 +34,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once};
+use zeroize::{Zeroize, Zeroizing};
 
 pub const NAME: &str = "zakura-enc";
 pub const MAGIC: &[u8; 8] = b"ZJSWENC1";
@@ -65,8 +66,9 @@ pub struct Keys {
     master: [u8; 32],
 }
 impl Drop for Keys {
+    // `zeroize`: a plain store to a value about to be freed is removed as dead (#349).
     fn drop(&mut self) {
-        self.master = [0; 32];
+        self.master.zeroize();
     }
 }
 
@@ -143,17 +145,18 @@ fn seal(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, c_int> {
             .ok()
     });
     let Some(tag) = sealed else {
-        out.iter_mut().for_each(|b| *b = 0);
+        out.zeroize();
         return Err(IOERR);
     };
     out[NONCE + plain.len()..].copy_from_slice(&tag);
     Ok(out)
 }
 
-fn open_sealed(key: &[u8; 32], sealed: &[u8], aad: &[u8]) -> Option<Vec<u8>> {
+/// The plaintext, wiped when dropped, on every path (an early `?` return among them).
+fn open_sealed(key: &[u8; 32], sealed: &[u8], aad: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let length = sealed.len().checked_sub(NONCE + TAG)?;
     let cipher = Aes256Gcm::new_from_slice(key).ok()?;
-    let mut plain = sealed[NONCE..NONCE + length].to_vec();
+    let mut plain = Zeroizing::new(sealed[NONCE..NONCE + length].to_vec());
     let tag = Tag::from_slice(&sealed[NONCE + length..]);
     cipher
         .decrypt_in_place_detached(Nonce::from_slice(&sealed[..NONCE]), aad, &mut plain, tag)
@@ -223,7 +226,7 @@ pub fn admit(directory: &Path, kind: u8, header: &[u8]) -> Result<(), AdmitError
     registered(directory)
         .ok_or(AdmitError::Io)?
         .admit(kind, header)
-        .map(|mut key| key.fill(0))
+        .map(|mut key| key.zeroize())
 }
 fn wal_file(path: &Path) -> bool {
     path.file_name()
@@ -337,7 +340,7 @@ impl PageFile {
         if physical == 0 {
             // Truncated to nothing: the next write starts a new header.
             if let Some(key) = self.key.as_mut() {
-                *key = [0; 32];
+                key.zeroize();
             }
             self.key = None;
             self.length = 0;
@@ -359,10 +362,10 @@ impl PageFile {
     fn block_length(&self, index: u64) -> usize {
         BLOCK.min(self.length.saturating_sub(index * BLOCK)) as usize
     }
-    fn read_block(&self, real: &Real, index: u64) -> Result<Vec<u8>, c_int> {
+    fn read_block(&self, real: &Real, index: u64) -> Result<Zeroizing<Vec<u8>>, c_int> {
         let length = self.block_length(index);
         if length == 0 {
-            return Ok(Vec::new());
+            return Ok(Zeroizing::new(Vec::new()));
         }
         let mut sealed = vec![0u8; length + NONCE + TAG];
         if real.read(&mut sealed, HEADER as u64 + index * FRAME)? != sealed.len() {
@@ -395,7 +398,7 @@ impl PageFile {
             let count = (plain.len() - offset).min((end - position) as usize);
             target[(position - at) as usize..(position - at) as usize + count]
                 .copy_from_slice(&plain[offset..offset + count]);
-            plain.iter_mut().for_each(|b| *b = 0);
+            plain.zeroize();
             position += count as u64;
             done += count;
         }
@@ -417,13 +420,15 @@ impl PageFile {
             let to = ((end).min(start + BLOCK) - start) as usize;
             let existing = self.block_length(index);
             let mut plain = if from == 0 && to >= existing {
-                source[(position - at) as usize..(position - at) as usize + to].to_vec()
+                Zeroizing::new(
+                    source[(position - at) as usize..(position - at) as usize + to].to_vec(),
+                )
             } else {
-                let mut block = vec![0u8; existing.max(to)];
+                let mut block = Zeroizing::new(vec![0u8; existing.max(to)]);
                 if existing > 0 {
                     let mut old = self.read_block(real, index)?;
                     block[..old.len()].copy_from_slice(&old);
-                    old.iter_mut().for_each(|b| *b = 0);
+                    old.zeroize();
                 }
                 block[from..to].copy_from_slice(
                     &source[(position - at) as usize..(position - at) as usize + to - from],
@@ -432,7 +437,7 @@ impl PageFile {
             };
             self.write_block(real, index, &plain)?;
             self.length = self.length.max(start + plain.len() as u64);
-            plain.iter_mut().for_each(|b| *b = 0);
+            plain.zeroize();
             position = start + to as u64;
         }
         Ok(())
@@ -448,7 +453,7 @@ impl PageFile {
         if rest != 0 {
             let mut old = self.read_block(real, blocks)?;
             self.write_block(real, blocks, &old[..rest as usize])?;
-            old.iter_mut().for_each(|b| *b = 0);
+            old.zeroize();
             real.truncate(HEADER as u64 + blocks * FRAME + NONCE as u64 + rest + TAG as u64)?;
         } else {
             real.truncate(if self.key.is_some() {
@@ -464,7 +469,7 @@ impl PageFile {
 impl Drop for PageFile {
     fn drop(&mut self) {
         if let Some(k) = self.key.as_mut() {
-            *k = [0; 32];
+            k.zeroize();
         }
     }
 }
@@ -550,13 +555,13 @@ impl LogFile {
                 } else {
                     file.place(&plain, offset as usize);
                 }
-                plain.iter_mut().for_each(|b| *b = 0);
+                plain.zeroize();
                 file.sequence += 1;
                 file.end = frame_end as u64;
             }
             Ok(())
         })();
-        bytes.iter_mut().for_each(|b| *b = 0);
+        bytes.zeroize();
         parsed?;
         // Drop an unauthenticated tail so later appends follow the last valid frame.
         if file.end < physical && !read_only {
@@ -575,13 +580,13 @@ impl LogFile {
         }
         let mut next = vec![0u8; size.max(self.data.len() * 2).max(BLOCK as usize)];
         next[..self.length].copy_from_slice(&self.data[..self.length]);
-        self.data.iter_mut().for_each(|b| *b = 0);
+        self.data.zeroize();
         self.data = next;
     }
     fn resize(&mut self, size: usize) {
         self.reserve(size);
         if size < self.length {
-            self.data[size..self.length].iter_mut().for_each(|b| *b = 0);
+            self.data[size..self.length].zeroize();
         }
         self.length = size;
     }
@@ -624,7 +629,7 @@ impl LogFile {
         if size == 0 {
             real.truncate(0)?;
             if let Some(k) = self.key.as_mut() {
-                *k = [0; 32];
+                k.zeroize();
             }
             self.key = None;
             self.end = 0;
@@ -643,9 +648,9 @@ impl LogFile {
 impl Drop for LogFile {
     fn drop(&mut self) {
         if let Some(k) = self.key.as_mut() {
-            *k = [0; 32];
+            k.zeroize();
         }
-        self.data.iter_mut().for_each(|b| *b = 0);
+        self.data.zeroize();
     }
 }
 
@@ -1076,7 +1081,9 @@ mod tests {
         let key = [3u8; 32];
         let sealed = seal(&key, b"page", &5u64.to_le_bytes()).unwrap();
         assert_eq!(
-            open_sealed(&key, &sealed, &5u64.to_le_bytes()).unwrap(),
+            open_sealed(&key, &sealed, &5u64.to_le_bytes())
+                .unwrap()
+                .as_slice(),
             b"page"
         );
         assert!(open_sealed(&key, &sealed, &6u64.to_le_bytes()).is_none());

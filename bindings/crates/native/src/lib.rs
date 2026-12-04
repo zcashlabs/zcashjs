@@ -17,6 +17,8 @@ mod storage;
 mod vfs;
 #[cfg(feature = "voting")]
 mod voting;
+#[cfg(all(test, feature = "wallet"))]
+mod wipe_tests;
 pub mod wire;
 
 /// Version of the C ABI and argument encoding. Bump on incompatible change.
