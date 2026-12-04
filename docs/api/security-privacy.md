@@ -72,15 +72,5 @@ Endpoint construction defaults to offline recovery. In component construction, o
 
 ## Logging
 
-zcash.js writes no logs. The built SDK (`dist/`, for Node, browsers and React Native)
-and the React Native native packages' JavaScript make no `console` calls, and the native
-core installs no logger, so nothing it does reaches the browser console, `logcat` or
-the iOS unified log. Errors are returned to the app with fixed messages and codes, never
-keys, addresses, amounts or server responses (see [Errors](errors-lifecycle.md)). Two
-exceptions write to standard error, outside those logs: on Node, the
-`ZCASHJS_NODE_SECURITY` process warning names the running Node version; and a Rust
-panic in the native core, which the SDK reports to the app as `RUNTIME_UNAVAILABLE`
-with a fixed code, is also printed by Rust's default panic handler to the process's
-standard error, which neither Android nor iOS records in the system log (a debugger
-attached to the app shows it).
-What the app itself logs, and what a crash reporter it adds collects, is up to the app.
+zcash.js writes no logs; see [Logging](platforms.md#logging) for what that covers and
+its two exceptions.

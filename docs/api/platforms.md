@@ -566,6 +566,21 @@ Finish or `return()` the light client's streams (a `for await` loop that ends or
 dropped iterator. Instead it cancels a native stream that has gone unread for 5 minutes,
 which closes its connection stream; reading it after that fails with `TIMEOUT`.
 
+## Logging
+
+zcash.js writes no logs. The built SDK (`dist/`, for Node, browsers and React Native)
+and the React Native native packages' JavaScript make no `console` calls, and the native
+core installs no logger, so nothing it does reaches the browser console, `logcat` or
+the iOS unified log. Errors are returned to the app with fixed messages and codes, never
+keys, addresses, amounts or server responses (see [Errors](errors-lifecycle.md)). Two
+exceptions write to standard error, outside those logs: on Node, the
+`ZCASHJS_NODE_SECURITY` process warning names the running Node version; and a Rust
+panic in the native core, which the SDK reports to the app as `RUNTIME_UNAVAILABLE`
+with a fixed code, is also printed by Rust's default panic handler to the process's
+standard error, which neither Android nor iOS records in the system log (a debugger
+attached to the app shows it).
+What the app itself logs, and what a crash reporter it adds collects, is up to the app.
+
 ## Current limits
 
 The package is an experimental prerelease. Endpoint factories default to mainnet, but require an explicit provider endpoint (see [wallet defaults](wallet-runtime.md#defaults)). It has no managed artifact hosting, persistent secret vault, database backup API, remote proving integration, or concrete hardware signer integration. Node filesystem, OPFS and React Native storage can be [encrypted at rest](wallet-runtime.md#encrypt-storage-at-rest) with an application-supplied key; memory storage is not encrypted.
