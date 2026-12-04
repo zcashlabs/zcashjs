@@ -294,7 +294,8 @@ hotkey made on a rerun (after an app restart, say) loses the round's vote.
   `setupBundles` and the first `advance`.
 - On every later run, **load it**; never call `generateHotkey()` again for that round.
 - Keep it like a mnemonic: in the Keychain on iOS and Keystore-backed storage on Android
-  (for example `expo-secure-store`), the operating system's credential store on desktops.
+  (for example `expo-secure-store`, set up as in [Secrets](react-native-wallet.md#secrets)),
+  the operating system's credential store on desktops.
   Delete it once the round has ended and `advance` reports `no_work_left` or
   `round_closed`.
 
@@ -643,13 +644,14 @@ declare const SecureStore: {
   getItemAsync(key: string): Promise<string | null>;
   setItemAsync(key: string, value: string, options?: { keychainAccessible?: number }): Promise<void>;
   deleteItemAsync(key: string): Promise<void>;
-  WHEN_UNLOCKED_THIS_DEVICE_ONLY: number;
+  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: number;
 };
 declare const AppState: { addEventListener(type: 'change', listener: (state: string) => void): { remove(): void } };
 
 const CONFIG = 'https://voting.valargroup.dev/stage/static-voting-config.json?checksum=sha256:046758f8d1f1a74c7ea63461fd77101930c5df5817b74453ed81895c26bf988f';
 const WALLET_ID = 'main';
-const secure = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+// The background share task reads these on a locked phone; WHEN_UNLOCKED items are unreadable there.
+const secure = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16));
 
