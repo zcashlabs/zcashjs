@@ -884,7 +884,7 @@ ar x libzcashjs_bindings_native.a "$object"
 # nm prints Mach-O names with a leading underscore, which crash reports leave out.
 start=$(nm --defined-only "$object" | awk '$3 == "_zb_call" { print $1 }')
 atos -o "$object" -arch arm64 "$(printf '0x%x' $((0x$start + 12)))"
-# zb_call (in zcashjs_bindings_native-….rcgu.o) (ffi.rs:177)
+# zb_call (in zcashjs_bindings_native-….rcgu.o) (ffi.rs:191)
 ```
 
 The function's code is the same in the app as in this object, so its offset is too.
