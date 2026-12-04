@@ -20,6 +20,25 @@ This Ironwood-only address matches the endpoint wallet’s default spending poli
 
 Use `{ format: 'transparent' }` for a transparent address. Explicit unified receiver requirements can fail when the account lacks the required viewing components.
 
+### Receivers available by default
+
+A mnemonic account (`accounts.create` or `accounts.import` with a mnemonic) has all three receivers: transparent (P2PKH), Sapling and Ironwood (encoded as an Orchard receiver). `{ format: 'unified' }`, or no `request`, returns a unified address with all three. A viewing-key import has the receivers its key and `enabledPools` carry. The Ironwood-only default is the endpoint wallet's spending policy, not a limit on addresses: a Sapling receiver is available under the defaults.
+
+To choose receivers, name all three of `transparent`, `sapling` and `ironwood`; an omitted one has no default. A request that names only some, such as `{ format: 'unified', sapling: 'require' }`, fails with `INVALID_ARGUMENT` and `detail: 'ADDRESS_REQUEST_INCOMPLETE'`. Ask for a Sapling address this way:
+
+```ts
+import type { AccountRecord, WalletClient } from '@zcashlabs/zcash.js';
+
+export async function saplingAddress(wallet: WalletClient, account: AccountRecord) {
+  return wallet.addresses.next({
+    accountId: account.id,
+    request: { format: 'unified', transparent: 'omit', sapling: 'require', ironwood: 'omit' },
+  });
+}
+```
+
+At least one of `sapling` and `ironwood` must be `'require'`; `transparent` also accepts `'allow'`. Standalone `addresses.derive` and `addresses.find` apply the same rule.
+
 ## Derive without a wallet database
 
 ```ts

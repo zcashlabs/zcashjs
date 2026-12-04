@@ -334,11 +334,13 @@ export class MobileWallet {
   /** A new account, after the user has written down the phrase. False when they did not confirm. */
   async createAccount(confirmBackup: (phrase: string) => Promise<boolean>) {
     const wallet = this.opened();
-    const synced = await wallet.sync({ signal: this.foreground.signal }); // create() needs the chain state
-    if (!synced.targetReached) throw Error('Sync stopped before reaching its target');
+    // A birthday at the tip lets create() run before the first sync; without one it fails SYNC_REQUIRED.
+    const light = await createLightClient(ENDPOINT, { network: NETWORK });
+    const { signal } = this.foreground;
+    const birthday = await resolveBirthday({ light, firstScanHeight: (await light.getTip({ signal })).height, signal });
     const phrase = entropyToMnemonic(Crypto.getRandomBytes(32), wordlist); // 24 words
     if (!await confirmBackup(phrase)) return false;
-    await this.adopt(wallet, phrase, await withBytes(phrase, mnemonic => wallet.accounts.create({ mnemonic })));
+    await this.adopt(wallet, phrase, await withBytes(phrase, mnemonic => wallet.accounts.create({ mnemonic, birthday })));
     return true;
   }
 
@@ -498,7 +500,11 @@ scheduling a pass, iOS background time and an Android foreground service.
 ### First run, reinstall and new devices
 
 - **First run**: `storageKey` makes and stores a key, and the wallet opens empty
-  (`needs-account`). The UI offers `createAccount` or `restoreAccount`.
+  (`needs-account`). The UI offers `createAccount` or `restoreAccount`. Both work before
+  the wallet's first sync because both pass a birthday: `createAccount` resolves one at the
+  current tip. `accounts.create({ mnemonic })` without a birthday instead takes it from the
+  last completed sync and fails with `SYNC_REQUIRED` until one has run
+  (see [accounts and signers](accounts-signers.md#recover-an-existing-mnemonic-account)).
 - **A wallet directory without its key**: `storageKey` removes the directory and starts
   over, as [Platforms](platforms.md#react-native) describes. It does this only when the
   key is absent, never when reading it fails.

@@ -26,3 +26,10 @@ test('grouped codes keep the runtime tag as a sanitized detail (#125)', () => {
   assert.equal(errorInfo('PIR_UNAVAILABLE', 'pir_enhance_mode').invalid, false, 'a browser Enhance call never closes the wallet');
   assert.equal(errorInfo('scan failed: /home/x', 'payment_get').error.detail, undefined, 'only the fixed vocabulary');
 });
+
+test('a partial unified address request names its cause (#356)', () => {
+  const { error, invalid } = errorInfo('ADDRESS_REQUEST_INCOMPLETE', 'address_next');
+  assert.equal(invalid, false);
+  assert.deepEqual([error.code, error.detail, error.stage, error.recovery],
+    ['INVALID_ARGUMENT', 'ADDRESS_REQUEST_INCOMPLETE', 'validation', 'correct-input']);
+});

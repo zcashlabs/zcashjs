@@ -391,6 +391,31 @@ fn durable_addresses_use_exact_88_bit_indices_and_survive_reopen() {
         next["intendedPools"],
         json!(["transparent", "sapling", "ironwood"])
     );
+    // Naming some receivers but not all three is refused with its own tag (#356).
+    let before_partial = call(g, "address_list", args.clone()).unwrap();
+    for partial in [
+        json!({"format":"unified","sapling":"require"}),
+        json!({"format":"unified","transparent":"omit","ironwood":"require"}),
+    ] {
+        let mut request = args.clone();
+        request["request"] = partial;
+        assert_eq!(
+            call(g, "address_next", request).unwrap_err(),
+            "ADDRESS_REQUEST_INCOMPLETE"
+        );
+    }
+    assert_eq!(
+        call(g, "address_list", args.clone()).unwrap(),
+        before_partial
+    );
+    let mut sapling = args.clone();
+    sapling["request"] =
+        json!({"format":"unified","transparent":"omit","sapling":"require","ironwood":"omit"});
+    assert_eq!(
+        call(g, "address_next", sapling).unwrap()["receiverTypes"],
+        json!(["sapling"]),
+        "a Sapling receiver is available under the defaults"
+    );
     let mut exact = args.clone();
     exact["request"] =
         json!({"format":"unified","transparent":"omit","sapling":"omit","ironwood":"require"});
