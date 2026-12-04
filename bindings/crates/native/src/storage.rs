@@ -39,8 +39,33 @@ impl Host for NativeHost {
             conn.execute_batch("PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;")
                 .map_err(|_| ())?;
         }
+        // SQLite leaves a deleted row's bytes in the freed page (#350). In a plaintext
+        // database they stay readable on disk: overwrite freed content with zeros. An
+        // encrypted database (`vfs`) stores every page, freed ones too, sealed under the
+        // wallet's key, so there they are ciphertext and the extra writes buy nothing.
+        if !memory
+            && !conn
+                .path()
+                .is_some_and(|path| crate::vfs::encrypted(Path::new(path)))
+        {
+            conn.execute_batch("PRAGMA secure_delete=ON;")
+                .map_err(|_| ())?;
+        }
         Ok(())
     }
+}
+/// `secure_delete` for a plaintext voting database, as `NativeHost::configure` sets it
+/// for a plaintext wallet (#350).
+#[cfg(feature = "voting")]
+pub fn configure_voting(
+    database: &VotingDatabase,
+    conn: &rusqlite::Connection,
+) -> Result<(), String> {
+    if !database.encrypted {
+        conn.execute_batch("PRAGMA secure_delete=ON;")
+            .map_err(|_| "STORAGE_ERROR")?;
+    }
+    Ok(())
 }
 static HOST: NativeHost = NativeHost;
 
@@ -421,4 +446,36 @@ fn uri_path(path: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plaintext database zeroes what it frees (#350).
+    #[test]
+    fn plaintext_databases_overwrite_what_they_free() {
+        let dir = std::env::temp_dir().join(format!("zakura-secure-delete-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wallet.db");
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE;
+        let secure = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row("PRAGMA secure_delete", [], |r| r.get(0))
+                .unwrap()
+        };
+        let conn = HOST.open(path.to_str().unwrap(), flags).unwrap();
+        HOST.configure(&conn, false).unwrap();
+        assert_eq!(secure(&conn), 1);
+        // Freed rows leave no trace in the file.
+        let secret = "zakura-secure-delete-canary";
+        conn.execute_batch("CREATE TABLE t(x TEXT);").unwrap();
+        conn.execute("INSERT INTO t VALUES (?1)", [secret.repeat(64)])
+            .unwrap();
+        conn.execute_batch("DELETE FROM t;").unwrap();
+        drop(conn);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

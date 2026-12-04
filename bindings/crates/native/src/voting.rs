@@ -74,7 +74,9 @@ pub fn call(name: &str, a: &Args) -> Option<Outcome> {
             let generation = a.opt_u32(2)?;
             let target = crate::storage::voting_database(generation, a.str(0)?)?;
             let handle = session::open(&target.open_as, a.str(1)?)?;
-            if let Err(error) = crate::storage::voting_sealed(&target) {
+            if let Err(error) = crate::storage::voting_sealed(&target).and_then(|()| {
+                crate::storage::configure_voting(&target, &session::database(handle)?.conn())
+            }) {
                 let _ = session::close(handle);
                 return Err(error);
             }
