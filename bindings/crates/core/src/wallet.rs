@@ -94,16 +94,24 @@ pub struct ReaderSource {
 #[cfg(feature = "voting")]
 impl ReaderSource {
     pub fn open(&self) -> Result<WalletReader, String> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = crate::host::host()
-            .open(&self.path, flags)
-            .map_err(|_| "STORAGE_OPEN_FAILED")?;
         Ok(WalletDb::from_connection(
-            conn,
+            self.connection()?,
             self.params.clone(),
             HostClock,
             rand_core::UnwrapErr(getrandom::SysRng),
         ))
+    }
+    /// The read-only connection [`ReaderSource::open`] reads through. Temporary files
+    /// bypass an encrypted wallet's VFS, so it keeps sorts and temp b-trees in memory,
+    /// as the owner's connection does (#427).
+    pub fn connection(&self) -> Result<Connection, String> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = crate::host::host()
+            .open(&self.path, flags)
+            .map_err(|_| "STORAGE_OPEN_FAILED")?;
+        conn.execute_batch("PRAGMA temp_store=MEMORY;")
+            .map_err(|_| "STORAGE_POLICY_FAILED")?;
+        Ok(conn)
     }
 }
 /// The [`ReaderSource`] for the open wallet `generation`. Memory wallets have
