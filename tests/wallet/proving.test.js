@@ -4,7 +4,7 @@ import {readFile,rm,writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
-import {ProvingAssets,saplingAssets,installNativeProving,registerNativeProving,nativeResidencyPolicy} from '../../dist/src/wallet/proving-assets.js';
+import {ProvingAssets,provingOptions,saplingAssets,installNativeProving,registerNativeProving,nativeResidencyPolicy} from '../../dist/src/wallet/proving-assets.js';
 const requirements=saplingAssets.map((asset,i)=>({pool:asset.pool,circuitVersion:asset.circuitVersion,assetId:asset.assetId,format:asset.format,byteLength:asset.byteLength,digest:{algorithm:i?'blake2b512':'sha256',hex:i?asset.blake2b512:asset.sha256}}));
 const maximum=saplingAssets.reduce((sum,value)=>sum+value.byteLength,0);
 const options=(loadAsset,cache={kind:'memory',maxBytes:maximum})=>({kind:'local',assets:requirements,loadAsset,cache,maxConcurrentProofs:1});
@@ -90,6 +90,22 @@ test('natively loaded parameters are released only when no proof holds them (#28
     await assets.sapling();
     await assets.close();
     assert.deepEqual(events.splice(0), ['acquire', 'load', 'load', 'release'], 'close releases what is held');
+  } finally {
+    installNativeProving(undefined);
+  }
+});
+
+test('nativeProving options keep their directory through the copy createWalletClient makes', async () => {
+  const loads = [];
+  installNativeProving(path => { loads.push(path); return new Uint8Array(40); });
+  try {
+    const configured = registerNativeProving(options(() => { throw Error('not a native load'); }), '/params');
+    // createWalletClient checks and copies `proving` (provingOptions) before the wallet uses it.
+    const assets = new ProvingAssets(provingOptions(provingOptions(configured)));
+    try {
+      await assets.sapling();
+      assert.deepEqual(loads, saplingAssets.map(asset => `/params/${asset.assetId}`));
+    } finally { await assets.close(); }
   } finally {
     installNativeProving(undefined);
   }

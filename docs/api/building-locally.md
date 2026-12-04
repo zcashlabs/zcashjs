@@ -75,8 +75,11 @@ request: the SDK build always uses the committed `bindings/` tree of its own com
 Versions before 1.0.0-rc.1 were built from the separate `jp4g/zakura-wasm-bindings` repository
 (later `jp4g/zakura-bindings`), which was imported into `bindings/` with its history.
 
-Sapling parameters come from `https://download.z.cash/downloads/`, checked against
-the sizes and hashes in [proving-assets.ts](https://github.com/zcashlabs/zcashjs/blob/main/src/wallet/proving-assets.ts).
+The build keeps a copy of the Sapling parameters in `.cache/proving/` for the tests and
+`@zcashlabs/zcash.js-sapling-params`. They come from `https://download.z.cash/downloads/`,
+checked against the sizes and hashes (SHA-256 and BLAKE2b-512) in
+[proving-assets.ts](https://github.com/zcashlabs/zcashjs/blob/main/src/wallet/proving-assets.ts).
+The SDK package does not include them.
 Generated production assets stay out of Git; pinned test fixtures remain tracked.
 
 ## Cache recovery
@@ -104,14 +107,26 @@ mkdir -p /tmp/zcash-package
 npm pack --pack-destination /tmp/zcash-package
 ```
 
-`npm pack` builds and includes the JavaScript, declarations, WASM, workers, proving
-assets and licenses. Install the resulting tarball from your application:
+`npm pack` builds and includes the JavaScript, declarations, WASM, workers and
+licenses (about 9.4 MB packed, 32 MB unpacked), but not the Sapling parameters. Install
+the resulting tarball from your application:
 
 ```sh
 npm install /tmp/zcash-package/zcashlabs-zcash.js-1.0.0-rc.2.tgz
 ```
 
 Use the filename printed by `npm pack` for the current version.
+
+`@zcashlabs/zcash.js-sapling-params` carries the Sapling parameters for offline use. `npm
+pack` in `packages/sapling-params` runs `scripts/build-sapling-params-package.js` first,
+which copies the two files from `.cache/proving/` (downloading and checking them if
+missing) with their license notices, and stops if the files, `index.js` or `SHA256SUMS` do
+not match the pins in `proving-assets.ts`:
+
+```sh
+cd packages/sapling-params
+npm pack --pack-destination /tmp/zcash-package
+```
 
 ## React Native
 

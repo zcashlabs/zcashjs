@@ -12,7 +12,7 @@ import { NATIVE_NOTICES, NATIVE_NOTICES_README, NATIVE_PACKAGES, checkPrivacyMan
 
 const root = resolve(import.meta.dirname, '../..');
 const manifest = path => JSON.parse(readFileSync(join(root, path, 'package.json'), 'utf8'));
-const companions = ['.', ...NATIVE_PACKAGES.map(({ dir }) => dir), 'packages/voting'];
+const companions = ['.', ...NATIVE_PACKAGES.map(({ dir }) => dir), 'packages/voting', 'packages/sapling-params'];
 const sha = data => createHash('sha256').update(data).digest('hex');
 // A stand-in strip command: the synthetic libraries' text is "stripped" to upper case
 // (in an iOS archive, its text member's).
@@ -78,6 +78,9 @@ test('a companion peer pin on another SDK version is refused', () => {
       /the SDK's peer on @zcashlabs\/zcash.js-native must be optional/);
     refused('packages/voting', voting => { voting.peerDependencies['@zcashlabs/zcash.js-native-voting'] = '0.0.0'; },
       /packages\/voting peer pin on @zcashlabs\/zcash.js-native-voting/);
+    refused('packages/sapling-params', params => { params.version = '0.0.0'; }, /packages\/sapling-params version/);
+    refused('packages/sapling-params', params => { params.peerDependencies['@zcashlabs/zcash.js'] = '0.0.0'; },
+      /packages\/sapling-params peer pin on @zcashlabs\/zcash.js/);
     refused('packages/react-native-voting', native => { native.version = '0.0.0'; }, /packages\/react-native-voting version/);
     refused('packages/react-native-voting', native => { native.peerDependencies['@zcashlabs/zcash.js'] = '0.0.0'; },
       /packages\/react-native-voting peer pin on @zcashlabs\/zcash.js/);
@@ -138,7 +141,7 @@ test('a mobile build is checked for its variant, revision and artifacts', () => 
 
 test('the companion packages carry the SDK license', () => {
   const license = readFileSync(join(root, 'LICENSE'), 'utf8');
-  for (const path of ['packages/react-native', 'packages/voting']) {
+  for (const path of ['packages/react-native', 'packages/voting', 'packages/sapling-params']) {
     assert.equal(readFileSync(join(root, path, 'LICENSE'), 'utf8'), license, path);
   }
   assert.equal(manifest('packages/voting').license, 'MIT');

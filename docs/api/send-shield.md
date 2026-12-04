@@ -2,7 +2,7 @@
 
 Before sending, fund and sync the account, then attach a ready signer (or pass one
 explicitly). Endpoint-created wallets supply an Ironwood transaction policy,
-bundled proving assets, and a submission route. For explicit component setup,
+Sapling parameters fetched on first use, and a submission route. For explicit component setup,
 configure `transactionPolicy` and `broadcaster` yourself. See [Open a
 wallet](wallet-runtime.md) for defaults and overrides.
 

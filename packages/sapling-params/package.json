@@ -1,0 +1,45 @@
+{
+  "name": "@zcashlabs/zcash.js-sapling-params",
+  "version": "1.0.0-rc.2",
+  "publishConfig": {
+    "access": "public",
+    "tag": "next",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "description": "The Sapling proving parameters for @zcashlabs/zcash.js, with their SHA-256s, for offline and air-gapped wallets (Node and browsers).",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zcashlabs/zcashjs.git",
+    "directory": "packages/sapling-params"
+  },
+  "license": "MIT AND (MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "sideEffects": false,
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md",
+    "SHA256SUMS",
+    "sapling-spend.params",
+    "sapling-output.params",
+    "licenses"
+  ],
+  "scripts": {
+    "prepack": "node ../../scripts/build-sapling-params-package.js"
+  },
+  "peerDependencies": {
+    "@zcashlabs/zcash.js": "1.0.0-rc.2"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./sapling-spend.params": "./sapling-spend.params",
+    "./sapling-output.params": "./sapling-output.params",
+    "./SHA256SUMS": "./SHA256SUMS",
+    "./package.json": "./package.json"
+  }
+}

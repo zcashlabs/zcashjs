@@ -5,8 +5,6 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createWalletClient, defineNetwork } from '@zcashlabs/zcash.js';
-import { packageProving } from '../../dist/src/runtime/package-proving.js';
-import { ProvingAssets, saplingAssets } from '../../dist/src/wallet/proving-assets.js';
 
 test('endpoint wallet defaults open the bundled engine without contacting the endpoint', async () => {
   for (const network of [undefined, 'testnet']) {
@@ -20,56 +18,6 @@ test('endpoint wallet defaults open the bundled engine without contacting the en
       await assert.rejects(wallet.propose({ accountId: 'test', to: 'test', amount: 1n }), { code: 'SYNC_REQUIRED' });
     } finally { await wallet.close(); }
   }
-});
-
-test('bundled proving files load offline through the canonical integrity checks', async t => {
-  t.mock.method(globalThis, 'fetch', () => { throw Error('bundled proving must not fetch external assets'); });
-  const options = packageProving();
-  const assets = new ProvingAssets(options);
-  try {
-    const result = await assets.sapling();
-    assert.equal(result.spend.length, saplingAssets[0].byteLength);
-    assert.equal(result.output.length, saplingAssets[1].byteLength);
-  } finally { await assets.close(); }
-  const corrupt = new ProvingAssets({ ...options, async loadAsset(args) {
-    const bytes = await options.loadAsset(args);
-    bytes[0] ^= 1;
-    return bytes;
-  } });
-  try { await assert.rejects(corrupt.sapling(), { code: 'ASSET_INTEGRITY' }); }
-  finally { await corrupt.close(); }
-});
-
-test('default package proving adopts its freshly read buffers while custom loaders stay copied', async t => {
-  t.mock.method(globalThis, 'fetch', () => { throw Error('bundled proving must not fetch external assets'); });
-  const options = packageProving();
-  for (const packageOwned of [true, false]) {
-    const loaded = [];
-    const assets = new ProvingAssets({ ...options, async loadAsset(args) {
-      const bytes = await options.loadAsset(args);
-      loaded.push(bytes);
-      return bytes;
-    } }, packageOwned);
-    try {
-      const result = await assets.sapling();
-      assert.equal(loaded.length, 2);
-      assert.equal(result.spend.buffer === loaded[0].buffer, packageOwned);
-      assert.equal(result.output.buffer === loaded[1].buffer, packageOwned);
-      if (!packageOwned) {
-        loaded[0][0] ^= 1;
-        await assets.sapling();
-      }
-      result.spend[0] ^= 1;
-      await assert.rejects(assets.sapling(), { code: 'ASSET_INTEGRITY' });
-    } finally { await assets.close(); }
-  }
-  const corrupt = new ProvingAssets({ ...options, async loadAsset(args) {
-    const bytes = await options.loadAsset(args);
-    bytes[0] ^= 1;
-    return bytes;
-  } }, true);
-  try { await assert.rejects(corrupt.sapling(), { code: 'ASSET_INTEGRITY' }); }
-  finally { await corrupt.close(); }
 });
 
 test('root import opens the shipped engine offline and persists an account without runtime configuration', async t => {
