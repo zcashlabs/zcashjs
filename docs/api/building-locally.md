@@ -212,6 +212,15 @@ are not those of the variant's native packages of the same revision: each of the
 list the same symbol files and libraries for every platform it ships, and each of its
 Android libraries must have the build-id of its symbol file in the symbols package.
 
+The Android and iOS builds name the checkout, the crate sources in Cargo's home, the
+NDK and the build cache as `/source`, `/cargo`, `/ndk` and `/cache` in panic messages
+and debug information. Two builds of one revision from different paths are then
+byte-identical, build-ids included, and the symbol files name no directory of the
+machine that built them. The scheduled reproducible-build workflow checks this for both
+variants on both platforms. The one exception is the debug map in the iOS XCFramework's
+archives, which names their objects in the build cache (see below) and which packing
+strips: the workflow compares those archives as packed.
+
 On iOS the prelink keeps the line tables out of the prelinked object: it records a
 debug map that names the objects in the Cargo build cache (`--cache`) instead. An app
 links the packed archive, which `--strip-debug` leaves without that map, so the app's
