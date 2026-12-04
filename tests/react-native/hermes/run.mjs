@@ -15,6 +15,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { rolldown } from 'rolldown';
+import { expectedStalledNative } from '../stalled-native-checks.mjs';
 
 const here = import.meta.dirname, root = resolve(here, '../../..');
 const env = name => { const value = process.env[name]; assert.ok(value, `${name} is required`); return resolve(value); };
@@ -127,6 +128,11 @@ try {
   assert.equal(results.processShim, rnAbortApi ? '18.0.0' : null);
   for (const [label, latency] of Object.entries(results.latency)) {
     assert.equal(latency.flat, true, `${label}: ms per call as calls accumulate (#341): ${JSON.stringify(latency)}`);
+  }
+  {
+    const { abortMs, closeMs, ...stalled } = results.stalledNative;
+    console.error(`stalled native: abort settled in ${abortMs} ms, close in ${closeMs} ms`);
+    assert.deepEqual(stalled, expectedStalledNative, '#381');
   }
   writeFileSync(join(out, 'results.json'), JSON.stringify(results, null, 2));
   console.log(JSON.stringify(results));

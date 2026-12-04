@@ -14,6 +14,7 @@ import { verifiedPacket } from '../clients/public-transaction-reads-packet.js';
 const root = resolve(import.meta.dirname, '../..');
 const { buildMobileHost } = await import('../../scripts/build-native-wallet.js');
 const { rnAbortApi } = await import('./rn-abort-api.mjs');
+const { expectedStalledNative } = await import('./stalled-native-checks.mjs');
 
 test('the React Native build runs the shared checks and native wallets without WebAssembly', { timeout: 1800000 }, () => {
   assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
@@ -78,6 +79,19 @@ test('a faulty native module is not reported as the caller\'s mistake (#343)', (
     verdict: both('INVALID_ARGUMENT'),
     callerMistakes: ['INVALID_ARGUMENT', 'INVALID_ARGUMENT', 'INVALID_ARGUMENT'],
   });
+});
+
+test('a stalled native call does not wedge the wallet; native faults are the engine\'s (#381)', { timeout: 300000 }, () => {
+  assert.ok(existsSync(join(root, 'dist/react-native/index.js')), 'run npm run build first');
+  const mobile = buildMobileHost();
+  const output = execFileSync(process.execPath, ['--import', './register.mjs', 'stalled-native-scenario.mjs'], {
+    cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 240000,
+    env: { ...process.env, ZAKURA_NATIVE_BRIDGE: join(mobile, 'host/zcashjs-native-bridge'),
+      ZAKURA_FIFO_TRANSPORT: join(mobile, 'js/fifo-transport.mjs') },
+  });
+  const { abortMs, closeMs, ...results } = JSON.parse(output.trim().split('\n').at(-1));
+  console.log(`stalled native: abort settled in ${abortMs} ms, close in ${closeMs} ms`);
+  assert.deepEqual(results, expectedStalledNative);
 });
 
 test('wallet calls stay bounded under React Native 0.88\'s own AbortSignal.any (#301)', { timeout: 1800000 }, () => {

@@ -8,6 +8,7 @@ import { pcztChecks } from '../../sdk/pczt-checks.js';
 import { signerChecks } from '../../sdk/signer-checks.js';
 import { checks } from '../../../examples/react-native/checks/index.js';
 import { latencyCheck } from '../latency-check.mjs';
+import { stalledNativeChecks } from '../stalled-native-checks.mjs';
 
 const directory = globalThis.__hostScratch;
 (async () => {
@@ -73,6 +74,9 @@ const directory = globalThis.__hostScratch;
   } finally {
     await wallet.close();
   }
+  // A native call that never settles does not wedge the wallet, and native faults are the
+  // engine's, not the caller's input or the wallet's storage (#381).
+  results.stalledNative = await stalledNativeChecks(sdk);
   console.log(JSON.stringify(results));
   globalThis.__hostDone = true;
 })().catch(error => {
