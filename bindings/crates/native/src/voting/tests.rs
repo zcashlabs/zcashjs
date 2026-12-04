@@ -376,3 +376,51 @@ fn closing_a_session_cancels_its_drivers_and_drops_their_outcomes() {
     until(|| ended("test-session-other"));
     assert_eq!(advance_result("test-session-other"), Ok(Value::None));
 }
+
+/// #426: `voting_wait` with flag 2 resolves only once a driver the host detached from has
+/// ended (its proof saved), where flag 0 resolves at once for it; that is what lets the
+/// host wait for the proof before it closes the wallet.
+#[test]
+fn waiting_with_flag_2_lasts_until_a_detached_driver_ends() {
+    let (release, _) = stuck("test-saved", 9005);
+    assert!(cancel("test-saved"));
+    let wait = |flags: u32| {
+        let (tx, rx) = mpsc::channel();
+        let args = Args(vec![Value::Str("test-saved".into()), Value::U32(flags)]);
+        assert!(deferred("voting_wait", &args, move |bytes| tx.send(bytes).unwrap()).is_ok());
+        rx
+    };
+    let at_once = wait(0);
+    assert_eq!(
+        at_once.recv_timeout(Duration::from_secs(5)).unwrap(),
+        crate::wire::ok(Value::None),
+        "flag 0: a detached driver is not running"
+    );
+    let saved = wait(2);
+    assert!(
+        saved.recv_timeout(Duration::from_millis(200)).is_err(),
+        "flag 2 waits while the detached driver still runs"
+    );
+    drop(release);
+    assert_eq!(
+        saved.recv_timeout(Duration::from_secs(5)).unwrap(),
+        crate::wire::ok(Value::None)
+    );
+    assert!(!registered("test-saved"));
+    // With no driver on the channel, it resolves at once; a flag past 2 is refused.
+    assert_eq!(
+        wait(2).recv_timeout(Duration::from_secs(5)).unwrap(),
+        crate::wire::ok(Value::None)
+    );
+    assert_eq!(
+        wait(3).recv_timeout(Duration::from_secs(5)).unwrap(),
+        crate::wire::error("INVALID_ARGUMENT")
+    );
+}
+
+/// #426: the prepare entry that took the hotkey secret as hex in JSON is gone.
+#[test]
+fn voting_prepare_delegation_is_not_an_engine_entry() {
+    let args = Args(vec![Value::U32(1), Value::U32(1), Value::Str("{}".into())]);
+    assert!(call("voting_prepare_delegation", &args).is_none());
+}

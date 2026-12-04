@@ -98,6 +98,7 @@ export async function vote(endpoint: string, directory: string, key: Uint8Array,
         hotkeySecret,
         delegation: { accountId, signerToken, treeState },   // roundName defaults to the round title
       });
+      await voting.releaseSigner(signerToken);   // the account's spending key leaves the engine
       return report;
     } finally {
       await voting.close();
@@ -118,7 +119,8 @@ why), and one advertising versions this build does not support with `PROTOCOL_MI
 `createVoting` tries the dynamic config mirrors in order. When every mirror fails, it rejects with the last
 mirror's error: `TRANSPORT_ERROR` if it could not be fetched, `CONFIG_INVALID` or `PROTOCOL_MISMATCH` if it was
 refused. `round()` asks every vote server at once and uses the first, in config order, that answers; when none
-answers, it rejects with the last server's error.
+answers, it rejects with the last server's error. A round the config does not authenticate fails with
+`INVALID_ARGUMENT` before any request.
 
 `round.status` is a `RoundStatus` (`PENDING` 4, `ACTIVE` 1, `TALLYING` 2, `FINALIZED` 3, `CEREMONY_FAILED` 5);
 ballots are taken only while it is `ACTIVE` and before `voteEndTime`. `ballot` rejects with `INVALID_ARGUMENT` for an
@@ -128,7 +130,9 @@ empty `choices` (skip a proposal with `option: null`) or a closed round. After v
 `eligibility` resolves `{ eligible: false }` with zero counts when the account has no spendable notes at the snapshot
 (or too few to reach the minimum weight); `setupBundles` rejects with `NOT_ELIGIBLE` for it.
 `signer(accountId, mnemonic, passphrase?)` takes the mnemonic and passphrase as UTF-8 `Uint8Array`s, like the SDK's
-`accounts.import`; clear them after the call. It also accepts strings, which cannot be cleared.
+`accounts.import`; clear them after the call. It also accepts strings, which cannot be cleared. The token keeps the
+account's spending key in the engine until `releaseSigner(token)` or `close()`: release it once the delegation's
+`advance()` has returned.
 
 `openRounds({ signal?, nowSeconds?, fresh? })` fetches the vote server's overview of the rounds not yet finalized
 (`/shielded-vote/v1/rounds/overview`; the full list, `/shielded-vote/v1/rounds`, from a server without it), reuses it
@@ -162,13 +166,15 @@ every `quiescence.kind`, proof costs, and how to schedule share passes on React 
 
 `advance(roundId, { signal })` rejects with `ABORTED` at once, even mid-proof: a proof already running finishes
 on its own thread and is kept for the next run. `close()` stops running
-`advance()` calls (they reject with `CLOSED`), waits for every call in flight, then closes the voting database
-(without waiting for a proof in progress);
+`advance()` calls (they reject with `CLOSED`), waits for every call in flight, releases the `signer()` tokens still
+held, then closes the voting database (without waiting for a proof in progress: `whenProofsSaved()` waits for it,
+so call it before closing the wallet);
 calls still waiting when it runs, and later calls, reject with `CLOSED`. The `signal`
 option of `createVoting` covers only its own config fetches. Every call that can wait on the network takes a
 `signal` and rejects with `ABORTED` when it aborts: `round(roundId, { signal })`, `ballot(roundId, choices, { signal })`,
 `input.signal` for `eligibility` and `setupBundles`, `advance(roundId, { signal })` and `resolveAnchor({ …, signal })`.
-Every config, round and PIR request has a fixed 30-second timeout, after which it fails with `TRANSPORT_ERROR`.
+Every config and round request has a fixed 30-second timeout, after which it fails with `TRANSPORT_ERROR`; the
+driver's own requests (PIR among them) each have the deadline the driver gives them, up to 60 seconds for PIR.
 
 Every failure is a `VotingError` (test with `isVotingError`, as `isZcashError` does for the SDK): an `Error` with a
 `code` and a fixed message that never contains a URL, path, server or engine text, or a secret. Such text, when there

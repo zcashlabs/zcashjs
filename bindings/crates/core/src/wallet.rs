@@ -18,6 +18,10 @@ impl Clock for HostClock {
 struct CloseReceipt {
     failed: Option<Connection>,
     error: Option<String>,
+    /// Voting readers may hold the file (set by [`reader_source`]): the next write access
+    /// gives the owner's connection a busy timeout (#426).
+    #[cfg(feature = "voting")]
+    readers: bool,
 }
 #[doc(hidden)]
 pub struct OwnedConnection {
@@ -26,14 +30,35 @@ pub struct OwnedConnection {
 }
 impl std::borrow::Borrow<Connection> for OwnedConnection {
     fn borrow(&self) -> &Connection {
-        self.connection.as_ref().expect("owned connection")
+        let conn = self.connection.as_ref().expect("owned connection");
+        #[cfg(feature = "voting")]
+        await_readers(&self.receipt, conn);
+        conn
     }
 }
 impl std::borrow::BorrowMut<Connection> for OwnedConnection {
     fn borrow_mut(&mut self) -> &mut Connection {
-        self.connection.as_mut().expect("owned connection")
+        let conn = self.connection.as_mut().expect("owned connection");
+        #[cfg(feature = "voting")]
+        await_readers(&self.receipt, conn);
+        conn
     }
 }
+/// A voting reader holds a SHARED lock while it reads, on a connection of its own
+/// (#426). In rollback-journal mode a commit needs every reader gone, so with no busy
+/// timeout a sync batch committing during a delegation failed at once with
+/// STORAGE_BUSY. Once readers exist, the owner's connection waits for them instead.
+#[cfg(feature = "voting")]
+fn await_readers(receipt: &RefCell<CloseReceipt>, conn: &Connection) {
+    if let Ok(mut receipt) = receipt.try_borrow_mut()
+        && std::mem::take(&mut receipt.readers)
+    {
+        let _ = conn.busy_timeout(READER_WAIT);
+    }
+}
+/// How long the owner's commits wait for voting readers to finish a read (#426).
+#[cfg(feature = "voting")]
+const READER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 impl Drop for OwnedConnection {
     fn drop(&mut self) {
         if let Some(conn) = self.connection.take()
@@ -128,6 +153,11 @@ pub fn reader_source(generation: u32) -> Result<ReaderSource, String> {
         if active.path == ":memory:" {
             return Err("METHOD_NOT_SUPPORTED".into());
         }
+        active
+            .receipt
+            .try_borrow_mut()
+            .map_err(|_| "STORAGE_BUSY")?
+            .readers = true;
         Ok(ReaderSource {
             path: active.path.clone(),
             params: active.wallet.params().clone(),
