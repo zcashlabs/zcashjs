@@ -74,8 +74,8 @@ test('the guide\'s React Native modules run against the native library', { timeo
     states: ['opening', 'needs-account'], keyHex: 64, keyClass: 'after-first-unlock', walletCreated: true,
     createOffline: 'TRANSPORT_ERROR', restoreOffline: 'TRANSPORT_ERROR',
     locked: { states: ['opening', 'error'], walletKept: true, keyKept: true },
-    lost: { states: ['opening', 'needs-recovery'], setAside: 1, journalKept: true, newWallet: true, newKey: true,
-      discarded: true },
+    lost: { states: ['opening', 'needs-recovery'], setAside: 1, lostSends: ['payment-0'], resumable: 0, storedAfter: 0,
+      journalKept: true, newWallet: true, newKey: true, discarded: true },
   });
   assert.deepEqual(results.wallet.account, {
     opened: true, receive: 'SYNC_REQUIRED', balance: null, cancelled: { kind: 'cancelled' },
@@ -84,9 +84,18 @@ test('the guide\'s React Native modules run against the native library', { timeo
     afterBiometricChange: { kind: 'needs-mnemonic' }, relinkWrong: 'ACCOUNT_KEY_MISMATCH',
     relink: { deletedFirst: true, requireAuthentication: true, valid: true },
     sendAfterRelink: { kind: 'failed', code: 'SYNC_REQUIRED' }, promptsAfterRelink: 0,
+    storedAfterFinal: 0,
     pending: { kind: 'pending', operationId: 'op-1', code: 'TIMEOUT' }, pendingKey: 'payment-2',
+    pendingStored: { requestId: 'payment-2', sameTo: true, zec: '0.001', operationId: 'op-1' },
     invalidated: { kind: 'paused' }, reopen: { states: ['closed', 'opening'], reopened: true, again: false },
     invalidatedAgain: { kind: 'paused' }, stopped: 'closed', storageBusy: 0,
+  });
+  // A relaunch after a kill (#423): the stored sends come back, and finishing one with its
+  // requestId continues the same payment (one payment, op-1) and clears it; the paused one stays.
+  assert.deepEqual(results.wallet.relaunch, {
+    sends: ['payment-2', 'payment-3'], operations: 0, lost: 0, operationId: 'op-1',
+    resumed: { kind: 'confirmed', txids: ['tx-1'] }, payments: 1, storedFirst: [true, true],
+    storedAfter: ['payment-3'], sendsAfter: ['payment-3'],
   });
   assert.deepEqual(results.voting, {
     openOffline: 'Offline: voting opens when back online', voteOffline: 'Offline: try again when back online',
