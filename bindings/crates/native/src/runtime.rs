@@ -371,6 +371,8 @@ pub fn destroy_session(session: u64) {
 /// Waits up to `timeout` for destroyed runtimes to finish closing their wallets.
 /// False at once if none is closing, so a directory busy for another reason is not
 /// waited on (a JS reload destroys the old runtimes just before reopening, #279).
+/// Unix only: its one caller is the directory lock, which WASI does not take.
+#[cfg(unix)]
 pub fn await_drained(timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     let mut draining = DRAINING.lock().unwrap_or_else(|p| p.into_inner());
