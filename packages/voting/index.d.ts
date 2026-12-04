@@ -205,8 +205,9 @@ export interface Voting {
   /** An account `setupBundles` would refuse with `NOT_ELIGIBLE` resolves `{ eligible: false }` with zero counts. */
   eligibility(roundId: string, input: PipelineInput): Promise<Eligibility>;
   /**
-   * The signer token for `accountId`. `mnemonic` and `passphrase` are strings or UTF-8 bytes (as the
-   * SDK's `accounts.import` takes them); any other type rejects with `INVALID_ARGUMENT` naming it.
+   * The signer token for `accountId`. Pass `mnemonic` and `passphrase` as UTF-8 bytes, as the SDK's
+   * `accounts.import` takes them, and clear them after the call. Strings are accepted too but cannot
+   * be cleared; any other type rejects with `INVALID_ARGUMENT` naming it.
    */
   signer(accountId: string, mnemonic: string | Uint8Array, passphrase?: string | Uint8Array): Promise<number>;
   /**
@@ -238,6 +239,30 @@ export interface Voting {
 }
 
 export function createVoting(wallet: WalletClient, options: VotingOptions): Promise<Voting>;
+
+/** The codes voting rejects with (see the voting guide's Errors section). */
+export type VotingErrorCode =
+  | 'INVALID_ARGUMENT' | 'TRANSPORT_ERROR' | 'CONFIG_INVALID' | 'PROTOCOL_MISMATCH' | 'NETWORK_MISMATCH'
+  | 'RUNTIME_UNAVAILABLE' | 'ASSET_UNAVAILABLE' | 'ABORTED' | 'CLOSED' | 'NOT_ELIGIBLE' | 'STORAGE_ERROR'
+  | 'STORAGE_BUSY' | 'RESOURCE_LIMIT' | 'WORKER_CRASHED' | 'RUNTIME_PANIC' | 'DOMAIN_INVALID' | 'VOTING_FAILED';
+
+/**
+ * Every error this package and its engines reject with. `message` is fixed package text, never a
+ * supplied URL, path, server or engine text, or a secret; such text, when there is any, is in `cause`,
+ * for diagnostics only. Branch on `code`.
+ */
+export interface VotingError extends Error {
+  readonly name: 'VotingError';
+  /** A `VotingErrorCode`; from `signer()`, also one of the wallet's own codes. */
+  readonly code: VotingErrorCode | (string & {});
+  /** The engine's own code, when `code` is the documented code it maps to. For diagnostics only. */
+  readonly engineCode?: string;
+  /** The HTTP status of a `TRANSPORT_ERROR` or `ASSET_UNAVAILABLE` that returned one. */
+  readonly status?: number;
+}
+
+/** Whether `value` is an error voting made (like the SDK's `isZcashError`); it reads no property of a foreign value. */
+export function isVotingError(value: unknown): value is VotingError;
 
 /** PIR tree geometry the dynamic voting config advertises. */
 export interface PirLayout { pir_depth: number; tier0_layers: number; tier1_layers: number; poly_len: number }

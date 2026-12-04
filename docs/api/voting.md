@@ -51,7 +51,7 @@ SHA-256 and the `bindings/` revision it was built from.
 ```ts
 import { createWalletClient } from '@zcashlabs/zcash.js';
 import { createEngine } from '@zcashlabs/zcash.js-voting/engine';
-import { createVoting } from '@zcashlabs/zcash.js-voting';
+import { createVoting, isVotingError } from '@zcashlabs/zcash.js-voting';
 
 export async function openOnNode(endpoint: string, key: Uint8Array, config: string) {
   const engine = await createEngine({
@@ -140,12 +140,13 @@ one; wallet and voting databases are intact and reopen.
 - `RUNTIME_UNAVAILABLE`: no cross-origin isolation in a browser, a worker script that did
   not load (an unbundled engine), a `wasm` that is a WebAssembly module but not the
   voting engine, or an engine with another ABI version.
-- `ASSET_UNAVAILABLE` (browsers): fetching `wasm` failed or returned an HTTP error; the message
-  names the URL and status.
+- `ASSET_UNAVAILABLE`: reading `wasm` failed (Node), or fetching it failed or returned an
+  HTTP error (browsers; the status is `error.status`).
 - `STORAGE_ERROR`: the OPFS directory could not be opened.
 - `WORKER_CRASHED`: an engine thread crashed during startup.
 
-A `wasm` that is not WebAssembly at all rejects with the platform's `CompileError`.
+A `wasm` that is not WebAssembly at all rejects with `RUNTIME_UNAVAILABLE`, with the
+platform's `CompileError` as `cause`.
 
 `engine.start()` always returns a promise; on a closed or crashed engine it rejects with
 `CLOSED` or `WORKER_CRASHED`.
@@ -174,7 +175,7 @@ To build `-native-voting` from source, see [Build from source](building-locally.
 
 ```ts
 import type { WalletClient } from '@zcashlabs/zcash.js';
-import { createVoting } from '@zcashlabs/zcash.js-voting';
+import { createVoting, isVotingError } from '@zcashlabs/zcash.js-voting';
 
 export async function openVoting(wallet: WalletClient) {
   return createVoting(wallet, {
@@ -237,7 +238,7 @@ out of `rounds()`. `voting.skippedRounds()` lists it as
 `{ roundId, reason: 'malformed' | 'unauthenticated', detail? }`, and the other rounds stay
 usable. A static or dynamic config that fails to decode or validate, including one that
 lists no dynamic config URLs or no vote servers, rejects `createVoting` with
-`CONFIG_INVALID` (the message says why). One advertising versions this build does not
+`CONFIG_INVALID` (`error.cause` says why). One advertising versions this build does not
 support rejects with `PROTOCOL_MISMATCH`.
 
 `createVoting` tries the dynamic config mirrors in order and uses the first that fetches
@@ -376,15 +377,15 @@ instead) or a round that no longer takes ballots.
 
 Delegating the account's notes needs the account's ID, a signer token from its mnemonic,
 and the tree state at the round's snapshot height. The wallet must be synced at least to
-that height first: `eligibility` and `setupBundles` fail with `VOTING_FAILED` ("wallet is
-not synced to voting snapshot height") otherwise.
+that height first: `eligibility` and `setupBundles` fail with `VOTING_FAILED` otherwise
+(the engine's text, in `error.cause`, is "wallet is not synced to voting snapshot height").
 
 ```ts
 import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
 import type { Round, Voting } from '@zcashlabs/zcash.js-voting';
 
 export async function delegate(wallet: WalletClient, light: LightClient, voting: Voting,
-  roundId: string, round: Round, hotkeySecret: Uint8Array, mnemonic: string) {
+  roundId: string, round: Round, hotkeySecret: Uint8Array, mnemonic: Uint8Array) {
   const [account] = await wallet.accounts.list();
   if (!account) throw Error('The wallet has no account');
   const accountId = account.id;                                  // the wallet's account UUID
@@ -393,7 +394,8 @@ export async function delegate(wallet: WalletClient, light: LightClient, voting:
   await wallet.sync({ target: state.point });                    // scan at least to the snapshot
   const treeState = state.encoded;                               // TreeState protobuf bytes
 
-  const signerToken = await voting.signer(accountId, mnemonic);
+  let signerToken: number;
+  try { signerToken = await voting.signer(accountId, mnemonic); } finally { mnemonic.fill(0); }
   const eligibility = await voting.eligibility(roundId, { accountId, treeState });
   if (!eligibility.eligible) return undefined;                   // no eligible notes at the snapshot
   await voting.setupBundles(roundId, { accountId, treeState }); // the account's notes at the snapshot, in bundles
@@ -419,8 +421,9 @@ type fails with `INVALID_ARGUMENT` naming the field.
 `eligibility` resolves `{ eligible: false }` with zero counts for an account with no
 spendable notes at the snapshot, or whose notes do not reach the minimum voting weight;
 `setupBundles` rejects with `NOT_ELIGIBLE` for it. `signer(accountId, mnemonic, passphrase?)` takes the
-mnemonic and passphrase as strings or UTF-8 `Uint8Array`s, as `accounts.import` does;
-with bytes, clear them after the call.
+mnemonic and passphrase as UTF-8 `Uint8Array`s, like `accounts.import` and
+`restoreSigner`; clear them after the call, as the example does. It also accepts
+strings, but a string cannot be cleared, so pass bytes.
 
 `delegation.roundName` defaults to the round's title.
 
@@ -696,9 +699,9 @@ resuming rounds on start and foreground, progress, share passes, cancellation an
 errors. The UI calls `vote` from a ballot screen and shows `status`.
 
 ```ts
-import { createLightClient, createWalletClient, nativeProving } from '@zcashlabs/zcash.js';
+import { createLightClient, createWalletClient, isZcashError, nativeProving } from '@zcashlabs/zcash.js';
 import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
-import { createVoting } from '@zcashlabs/zcash.js-voting';
+import { createVoting, isVotingError } from '@zcashlabs/zcash.js-voting';
 import type { Choice, RoundEvent, RoundReport, Voting } from '@zcashlabs/zcash.js-voting';
 
 // In the app: `import * as SecureStore from 'expo-secure-store'` and `import { AppState } from 'react-native'`.
@@ -856,43 +859,77 @@ export class VotingSession {
   }
 
   private failed(error: unknown) {
-    const code = (error as { code?: string }).code;
+    if (isZcashError(error)) return this.status(`Wallet error (${error.code})`);   // sync, tree state
+    if ((error as { code?: unknown }).code === 'HOTKEY_LOST') {   // the session's own, from hotkey()
+      return this.status('This round\'s voting key is lost from secure storage: the vote cannot be completed');
+    }
+    if (!isVotingError(error)) throw error;                       // the app's own error, for its caller
+    const { code } = error;
     if (code === 'ABORTED' || code === 'CLOSED') return;          // left the foreground, or closing
     if (code === 'NOT_ELIGIBLE') return this.status('Not eligible in this round');
-    if (code === 'HOTKEY_LOST') return this.status('This round\'s voting key is lost from secure storage: the vote cannot be completed');
     if (code === 'TRANSPORT_ERROR') return this.status('Offline: will retry');
-    this.status(`Voting failed: ${(error as Error).message}`);
+    this.status(`Voting failed (${code})`);
   }
+}
+
+/** The mnemonic as UTF-8 bytes, for vote(), which clears them after signer(). */
+export async function loadMnemonic(): Promise<Uint8Array> {
+  // expo-secure-store returns a string, which cannot be cleared: keep it to this call.
+  const words = await SecureStore.getItemAsync('mnemonic');
+  if (words === null) throw Error('No mnemonic is stored');
+  return new TextEncoder().encode(words);
 }
 ```
 
 `SecureStore.getItemAsync` resolving `null` is not proof that an item was never written
 (see [The hotkey](#the-hotkey)), so the session treats it as unknown for both of its items.
-A missing hotkey for a round the engine has already bound to one fails with the app's own
-`HOTKEY_LOST`, never a new hotkey. A missing rounds list is rebuilt from the voting
+A missing hotkey for a round the engine has already bound to one fails with the session's own
+`HOTKEY_LOST`, never a new hotkey; `failed` checks for it before `isVotingError`, since it is
+not a `VotingError`. A missing rounds list is rebuilt from the voting
 database: every open round holding a ballot or more. Rounds past `voteEndTime` are left
 out, since `openRounds()` lists only rounds still taking ballots; the app can no longer act
 on those anyway. Each rebuild runs `advance` once per open round, without a hotkey.
 
-`loadMnemonic` is the app's own: it reads the mnemonic from secure storage as UTF-8
-bytes, for example `new TextEncoder().encode(await SecureStore.getItemAsync('mnemonic') ?? '')`
-after asking the voter to unlock it; the session clears the bytes after `signer()`. In a background task (see
+`loadMnemonic` stands for the app's own: it reads the mnemonic from secure storage as
+UTF-8 bytes, after asking the voter to unlock it, and refuses a missing one rather than
+passing an empty mnemonic. The session clears the bytes after `signer()`. In a background task (see
 [Delayed share work](#delayed-share-work)), open the wallet and voting the same way, call
 `trackShares` for each stored round, and close both.
 
 ## Errors
 
-Failures are `Error`s with a `code`:
+Every failure from `@zcashlabs/zcash.js-voting` and its engines is a `VotingError`: an
+`Error` with `name` `'VotingError'` and a `code`. Test for one with `isVotingError`, as
+`isZcashError` does for the SDK's errors (an SDK `ZcashError` is not a `VotingError`, and the
+reverse). Like the SDK's, the message is fixed package text: it never contains a URL, a
+path, server or engine text, or a secret, so it can go to telemetry. Text from elsewhere,
+such as the platform's `fetch` error (which may name the URL) or the engine's own message,
+is in `error.cause`, for diagnostics only: keep it out of telemetry. Branch on `code`;
+message wording is not a stable API.
+
+```ts
+import { isVotingError } from '@zcashlabs/zcash.js-voting';
+
+export async function attemptVoting<T>(work: () => Promise<T>) {
+  try {
+    return { ok: true as const, value: await work() };
+  } catch (error) {
+    if (!isVotingError(error)) throw error;
+    return { ok: false as const, code: error.code, engineCode: error.engineCode };
+  }
+}
+```
+
 
 | Code | Meaning |
 | --- | --- |
 | `INVALID_ARGUMENT` | A bad option or input; the message names the field. |
-| `TRANSPORT_ERROR` | A request failed, was redirected, returned an HTTP error or had no full response within 30 seconds; the message names the URL, with the original error as `cause`. Also the result when every dynamic config mirror fails to fetch. |
-| `CONFIG_INVALID` | A static or dynamic config fails to decode or validate (an empty mirror or vote-server list included), or the static checksum does not match. The message carries the detail. |
+| `TRANSPORT_ERROR` | A request failed, was redirected, returned an HTTP error (its status is `error.status`) or had no full response within 30 seconds. The original error is the `cause`. Also the result when every dynamic config mirror fails to fetch. |
+| `CONFIG_INVALID` | A static or dynamic config fails to decode or validate (an empty mirror or vote-server list included), or the static checksum does not match. The engine's detail is in `error.cause`. |
 | `PROTOCOL_MISMATCH` | A config version this build does not support, or a malformed engine result. From `resolveAnchor`: a PIR fleet that does not serve Ironwood, serves a malformed snapshot, an unsupported dataset version or no valid layout, or a tree state for another height. |
 | `NETWORK_MISMATCH` | `options.network` is not the wallet's network; or, from `resolveAnchor`, the PIR fleet serves another network. |
 | `RUNTIME_UNAVAILABLE` | The wallet does not run on a voting engine, the engine was built without voting, or `options.engine` is missing on Node or in a browser. From `createEngine`: no cross-origin isolation, an unbundled worker, a module that is not the voting engine, or an ABI mismatch. |
-| `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error; the message names the URL and status. |
+| `ASSET_UNAVAILABLE` | From `createEngine`: reading `wasm` failed (Node), or fetching it failed or returned an HTTP error (browsers; the status is `error.status`). |
 | `ABORTED` | A `signal` aborted the call. |
 | `CLOSED` | Voting, the wallet or the engine was closed, including a call that reached the voting database after its wallet closed it. |
 | `NOT_ELIGIBLE` | From `setupBundles`: the account has no spendable notes at the snapshot, or not enough to reach the minimum voting weight. (`eligibility` resolves `{ eligible: false }` instead.) |
@@ -902,14 +939,15 @@ Failures are `Error`s with a `code`:
 | `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked during the call. Later calls on that wallet's runtime fail with `DOMAIN_INVALID`; close voting and the wallet, then open both again. |
 | `DOMAIN_INVALID` | React Native: a call on a runtime that panicked earlier (see `RUNTIME_PANIC`). |
-| `VOTING_FAILED` | Any other engine failure, for example from the voting database or the round driver. The message is the engine's text. |
+| `VOTING_FAILED` | Any other engine failure, for example from the voting database or the round driver. The engine's text is in `error.cause`. |
 
 The codes are the same on every platform. An engine failure with a code of its own that
 is not in this table rejects with the documented code it means (or `VOTING_FAILED`), and
 keeps the engine's code as `error.engineCode`, for diagnostics only.
 
 `signer()` runs on the wallet's key authority, so it can also reject with the wallet's
-own codes (see [Errors and cleanup](errors-lifecycle.md)).
+own codes (see [Errors and cleanup](errors-lifecycle.md)), still as a `VotingError`.
+`resolveAnchor` passes on the light client's `ZcashError` when `light.getTreeState` fails.
 
 Known limitation: a wallet running on a different engine from `options.engine` is not
 detected.

@@ -410,7 +410,8 @@ nonconforming one. They are app-wide, so other code in the app sees them too:
   `AbortSignal.abort` are added.
 
 The native package also replaces React Native's partial `URL` and `URLSearchParams` with
-`react-native-url-polyfill` when it loads.
+`react-native-url-polyfill` when it loads, if the app's `URL` is incomplete (React Native's
+own throws "not implemented" for `hostname`, `pathname` and `port`). This is app-wide too.
 
 The repository's [Expo example](https://github.com/zcashlabs/zcashjs/tree/main/examples/react-native)
 runs offline checks on a device: viewing keys, memory and encrypted wallets, and reopening.
