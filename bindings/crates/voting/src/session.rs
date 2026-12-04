@@ -53,7 +53,7 @@ pub fn open(path: &str, wallet_id: &str) -> Result<u32, String> {
     if wallet_id.is_empty() {
         return Err("INVALID_ARGUMENT".into());
     }
-    let database = VotingDb::open(path).map_err(|e| e.to_string())?;
+    let database = VotingDb::open(path).map_err(coded)?;
     database.set_wallet_id(wallet_id);
     DOMAIN.with(|d| {
         let mut d = d.borrow_mut();
@@ -76,11 +76,13 @@ pub fn close(handle: u32) -> Result<(), String> {
 /// A new random voting hotkey: the 64-byte secret the app keeps in secure
 /// storage (as it keeps a mnemonic) and passes back for each operation, and
 /// the hotkey's Orchard address.
-pub fn generate_hotkey(network_name: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+pub fn generate_hotkey(
+    network_name: &str,
+) -> Result<(zeroize::Zeroizing<Vec<u8>>, Vec<u8>), String> {
     let hotkey = zcash_voting::hotkey::generate_random_voting_hotkey(network(network_name)?)
-        .map_err(|e| e.to_string())?;
+        .map_err(coded)?;
     Ok((
-        hotkey.stored_secret().to_vec(),
+        zeroize::Zeroizing::new(hotkey.stored_secret().to_vec()),
         hotkey.raw_orchard_address().to_vec(),
     ))
 }
@@ -123,14 +125,14 @@ pub fn prepare_delegation(
     let secret = zeroize::Zeroizing::new(
         hex::decode(&request.hotkey_secret).map_err(|_| "INVALID_ARGUMENT")?,
     );
-    let hotkey = VotingHotkey::from_stored_secret(&secret, network).map_err(|e| e.to_string())?;
+    let hotkey = VotingHotkey::from_stored_secret(&secret, network).map_err(coded)?;
     let lwd = DelegationLwdInputs::from_anchor_tree_state(
         network,
         request.round_params,
         &request.round_name,
         &anchor_tree_state,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(coded)?;
     let prepared = DOMAIN.with(|d| {
         let d = d.borrow();
         let voting_db = d
@@ -150,7 +152,7 @@ pub fn prepare_delegation(
                     bundle_policy: recoverable_bundle_policy_v1(),
                 },
             )
-            .map_err(|e| e.to_string())
+            .map_err(coded)
         })?
     })?;
     let summary = serde_json::json!({
@@ -214,7 +216,7 @@ pub fn delegation_pipeline(
         recoverable_bundle_policy_v1(),
         session,
     )
-    .map_err(|e| e.to_string())
+    .map_err(coded)
 }
 
 /// What the host supplies to bind the delegation pipeline to a round.
@@ -250,7 +252,7 @@ fn pipeline(
         Some(secret) => {
             let secret =
                 zeroize::Zeroizing::new(hex::decode(secret).map_err(|_| "INVALID_ARGUMENT")?);
-            Some(VotingHotkey::from_stored_secret(&secret, network).map_err(|e| e.to_string())?)
+            Some(VotingHotkey::from_stored_secret(&secret, network).map_err(coded)?)
         }
         None => None,
     };
@@ -260,7 +262,7 @@ fn pipeline(
         &request.round_name,
         &anchor_tree_state,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(coded)?;
     delegation_pipeline(
         generation,
         database,
@@ -271,17 +273,32 @@ fn pipeline(
     )
 }
 
-/// A pipeline failure as the host's error: `NOT_ELIGIBLE: <detail>` for an
-/// account with no spendable notes at the snapshot, or whose notes do not reach
-/// the minimum voting weight, so the host need not match message text (#213,
-/// #300); the engine's text otherwise.
-fn coded(error: VotingError) -> String {
-    match error.kind() {
+/// `zcash_voting`'s text for a wallet scanned short of the round's snapshot height, an
+/// `InvalidInput` with no kind of its own (`selection.rs`; `tests/session.rs` pins it, so
+/// an upstream rewording is caught).
+const NOT_SYNCED: &str = "wallet is not synced to voting snapshot height";
+
+/// A `zcash_voting` failure as the host's error, `CODE: <the engine's text>` where the
+/// host can act on it without matching message text (#213, #300, #348):
+///
+/// - `NOT_ELIGIBLE`: the account has no spendable notes at the snapshot, or not enough
+///   to reach the minimum voting weight.
+/// - `SYNC_REQUIRED`: the wallet has not scanned up to the round's snapshot height; sync
+///   it there and retry.
+/// - `RETRY_LATER`: what `zcash_voting` itself calls retryable: the voting state or
+///   database busy, a PIR server briefly unavailable. Nothing was lost; call again later.
+///
+/// The engine's text otherwise (`VOTING_FAILED` to the host).
+pub fn coded(error: VotingError) -> String {
+    let code = match error.kind() {
         VotingErrorKind::NoSpendableNotes | VotingErrorKind::InsufficientEligibility => {
-            format!("NOT_ELIGIBLE: {error}")
+            "NOT_ELIGIBLE"
         }
-        _ => error.to_string(),
-    }
+        VotingErrorKind::InvalidInput if error.to_string().contains(NOT_SYNCED) => "SYNC_REQUIRED",
+        _ if error.retryable() => "RETRY_LATER",
+        _ => return error.to_string(),
+    };
+    format!("{code}: {error}")
 }
 
 /// Whether the account can vote in the round, without persisting anything.
@@ -340,11 +357,11 @@ pub fn delegation_step_inputs<R: zcash_voting::RouteHttp>(
     .map_err(|_| "INVALID_ARGUMENT")?;
     let lwd =
         DelegationLwdInputs::from_anchor_tree_state(network, round_params, round_name, &tree_state)
-            .map_err(|e| e.to_string())?;
+            .map_err(coded)?;
     let hotkey = hotkey_secret
         .map(|s| VotingHotkey::from_stored_secret(s, network))
         .transpose()
-        .map_err(|e| e.to_string())?;
+        .map_err(coded)?;
     Ok(zcash_voting::vote_work::DelegationStepInputs {
         driver: Arc::new(delegation_pipeline(
             generation,
@@ -360,7 +377,7 @@ pub fn delegation_step_inputs<R: zcash_voting::RouteHttp>(
             account_uuid,
             network_name,
         )?,
-        pir: Arc::new(crate::route::pir_fleet(config, route).map_err(|e| e.to_string())?),
+        pir: Arc::new(crate::route::pir_fleet(config, route).map_err(coded)?),
     })
 }
 

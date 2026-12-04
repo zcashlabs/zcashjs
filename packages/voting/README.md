@@ -123,11 +123,12 @@ empty `choices` (skip a proposal with `option: null`) or a closed round. After v
 `signer(accountId, mnemonic, passphrase?)` takes the mnemonic and passphrase as UTF-8 `Uint8Array`s, like the SDK's
 `accounts.import`; clear them after the call. It also accepts strings, which cannot be cleared.
 
-`openRounds({ signal?, nowSeconds? })` fetches the vote chain's round list (`/shielded-vote/v1/rounds`) once and returns
-the rounds open for ballots, `[{ roundId, round }]`, each bound to the signed config; it writes nothing to the voting
-database. `round(roundId)` fetches one round and registers it. The engine authenticates the config once (in
-`createVoting`, on a runtime of its own, off the JavaScript thread on React Native and Node) and reuses that for the
-same bytes. `refresh()` fetches the dynamic config again, for rounds published since `createVoting`.
+`openRounds({ signal?, nowSeconds?, fresh? })` fetches the vote server's overview of the rounds not yet finalized
+(`/shielded-vote/v1/rounds/overview`; the full list, `/shielded-vote/v1/rounds`, from a server without it), reuses it
+for 60 seconds unless `fresh` is `true`, and returns the rounds open for ballots, `[{ roundId, round }]`, each bound
+to the signed config; it writes nothing to the voting database. `round(roundId)` fetches one round and registers it.
+The engine authenticates the config once (in `createVoting`, on a runtime of its own, off the JavaScript thread on
+React Native and Node) and reuses that for the same bytes. `refresh()` fetches the dynamic config again, for rounds published since `createVoting`.
 
 Round ids are 64 hex digits, as `rounds()` returns them; any other `roundId` fails with `INVALID_ARGUMENT`.
 
@@ -179,6 +180,8 @@ is any, is in `error.cause`, for diagnostics only.
 | `ABORTED` | A `signal` aborted the call. |
 | `CLOSED` | Voting, the wallet or the engine was closed. |
 | `NOT_ELIGIBLE` | From `setupBundles`: no spendable notes at the snapshot, or too few for the minimum weight. |
+| `SYNC_REQUIRED` | The wallet is not scanned to the round's snapshot height: sync it there, then call again. |
+| `RETRY_LATER` | The voting database is busy, a bundle is locked by another run, or a PIR server is briefly unavailable: call again later. |
 | `WORKER_CRASHED` | The WebAssembly engine aborted, during startup or later; create a new engine. |
 | `RUNTIME_PANIC` | React Native: the native engine panicked; later calls on that runtime fail with `DOMAIN_INVALID`. |
 | `DOMAIN_INVALID` | React Native: a call on a runtime that panicked earlier. |

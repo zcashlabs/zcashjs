@@ -1,10 +1,11 @@
 // Coin-holder voting on the voting build of the native core (`npm run setup:voting`):
 // the open rounds of a signed voting config, an account's eligibility at a round's snapshot,
-// and, with a funded account, a vote. Nothing here runs with the wallet build.
+// and, with a funded account, a vote and its delayed shares. Nothing here runs with the
+// wallet build.
 import { useEffect, useRef, useState } from 'react';
-import { Button, Text, TextInput, View } from 'react-native';
+import { AppState, Button, Text, TextInput, View } from 'react-native';
 import Constants from 'expo-constants';
-import { eligibility, openRounds, vote, votingPackage } from './voting';
+import { eligibility, trackShares, vote, votingPackage } from './voting';
 
 const settings = Constants.expoConfig?.extra?.voting ?? {};
 
@@ -16,11 +17,24 @@ export default function VotingScreen({ zcash, directory }) {
   const [eligible, setEligible] = useState(undefined);
   const [busy, setBusy] = useState(false);
   const context = useRef({});
+  // Aborted when the app goes to the background (iOS suspends it, and a proof or share pass
+  // would be cut off at a random point) or the screen closes: advance() and trackShares()
+  // stop at their next checkpoint. Only `background`: Face ID and keychain prompts make the
+  // app `inactive` for a moment, which must not stop a vote.
+  const foreground = useRef(new AbortController());
   const log = line => {
     console.log(`[zcash-example] voting: ${line}`);
     setLines(previous => [...previous, line]);
   };
-  const fail = error => log(`FAILED: ${error?.code ?? ''} ${error?.message ?? error}`);
+  const fail = error => {
+    if (error?.code === 'ABORTED') return log('Paused in the background');
+    log(`FAILED: ${error?.code ?? ''} ${error?.message ?? error}`);
+  };
+  // Share passes for a voted round, while the app is in the foreground.
+  const shares = roundId => {
+    const { session } = context.current;
+    trackShares({ session, roundId, signal: foreground.current.signal, log }).catch(fail);
+  };
 
   useEffect(() => {
     let closed = false;
@@ -46,12 +60,25 @@ export default function VotingScreen({ zcash, directory }) {
       // Left before it opened: the cleanup below found nothing to close.
       if (closed) return session.close().finally(() => wallet.close()).catch(() => {});
       log(`Signed config: ${session.rounds().length} rounds, ${session.skippedRounds().length} skipped`);
-      const open = await openRounds(session);
+      // One request for the vote server's open rounds, each bound to the signed config.
+      const open = await session.openRounds({ signal: foreground.current.signal });
       setRounds(open);
       log(open.length ? `Open rounds: ${open.map(({ round }) => round.title).join(', ')}` : 'No open round');
     })().catch(fail);
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'background') foreground.current.abort();
+      else if (state === 'active' && foreground.current.signal.aborted) {
+        foreground.current = new AbortController();
+        // Back in the foreground: shares resume on their own; a vote resumes from where it
+        // stopped when Vote is pressed again (advance() picks up the round's durable state).
+        const { voted } = context.current;
+        if (voted) shares(voted);
+      }
+    });
     return () => {
       closed = true;
+      subscription.remove();
+      foreground.current.abort();
       const { wallet, session } = context.current;
       session?.close().finally(() => wallet?.close()).catch(() => {});
     };
@@ -63,13 +90,25 @@ export default function VotingScreen({ zcash, directory }) {
   };
   const [first] = rounds ?? [];
   const checkEligibility = run(async () => {
-    const { result, ...rest } = await eligibility({ zcash, ...context.current, ...first, mnemonic, birthday: Number(birthday) });
-    context.current.account = rest;
-    setEligible(result.eligible);
-    log(result.eligible ? `Eligible: ${result.eligibleWeightZatoshi} zatoshi in ${result.distinctNotes} notes` : 'Not eligible at the snapshot');
+    // The mnemonic as bytes, cleared once the wallet has imported it and the signer token
+    // stands in for it. The typed text is dropped from the input too, though JavaScript
+    // has no way to clear a string's own copy.
+    const secret = new TextEncoder().encode(mnemonic.trim());
+    setMnemonic('');
+    try {
+      const { result, ...rest } = await eligibility({ zcash, ...context.current, ...first, mnemonic: secret, birthday: Number(birthday) });
+      context.current.account = rest;
+      setEligible(result.eligible);
+      log(result.eligible ? `Eligible: ${result.eligibleWeightZatoshi} zatoshi in ${result.distinctNotes} notes` : 'Not eligible at the snapshot');
+    } finally { secret.fill(0); }
   });
   const castVote = run(async () => {
-    log(`Voted: ${await vote({ ...context.current, ...context.current.account, ...first, mnemonic, log })}`);
+    const kind = await vote({ ...context.current, ...context.current.account, ...first, signal: foreground.current.signal, log });
+    log(`Voted: ${kind}`);
+    if (kind === 'background_share_work_only') {
+      context.current.voted = first.roundId;
+      shares(first.roundId);
+    }
   });
 
   return (

@@ -2,7 +2,8 @@
 //! wallet domain and the voting databases live. The round driver itself runs on
 //! a thread of its own (#296), and on native targets performs its own HTTP
 //! (src/http.rs, #346). Structured results are JSON; byte strings in JSON are hex.
-//! Request and response bodies the host carries are bytes, never in JSON.
+//! Request and response bodies the host carries, and the hotkey, are bytes, never in
+//! JSON (#346, #348).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -822,7 +823,8 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
                 a.bytes(4)?,
             ))
         }),
-        // (source, staticConfig, dynamicConfig, roundList, nowSeconds) -> JSON [{roundId, round}] (#298)
+        // (source, staticConfig, dynamicConfig, roundList or overview, nowSeconds)
+        //   -> JSON [{roundId, round}] (#298, #348)
         "voting_open_rounds" => a.check(5).and_then(|()| {
             text(round::open_rounds_json(
                 a.str(0)?,
@@ -854,20 +856,15 @@ pub fn stateless(name: &str, a: &Args) -> Option<Outcome> {
                 a.bytes(4)?,
             ))
         }),
-        // {address, secret}: built in one exact allocation, the secret wiped (#349).
+        // (network) -> bytes: the 64-byte secret, then the 43-byte address (#348). Bytes,
+        // never hex in JSON, so the host can clear every copy it holds; the secret's copies
+        // here are wiped (`zeroize`), in one allocation of the result's exact size.
         "voting_hotkey_generate" => a.check(1).and_then(|()| {
             let (secret, address) = session::generate_hotkey(a.str(0)?)?;
-            let secret = zeroize::Zeroizing::new(secret);
-            let mut json = String::with_capacity(2 * (address.len() + secret.len()) + 26);
-            json.push_str("{\"address\":\"");
-            json.push_str(&hex::encode(address));
-            json.push_str("\",\"secret\":\"");
-            for b in secret.iter() {
-                json.push(char::from(b"0123456789abcdef"[usize::from(b >> 4)]));
-                json.push(char::from(b"0123456789abcdef"[usize::from(b & 15)]));
-            }
-            json.push_str("\"}");
-            Ok(Value::Str(json))
+            let mut out = Vec::with_capacity(secret.len() + address.len());
+            out.extend_from_slice(&secret);
+            out.extend_from_slice(&address);
+            Ok(Value::Bytes(out))
         }),
         // (channel) -> JSON {events: [RoundDriveEventView], dropped, ended} or none (#295)
         "voting_progress_next" => a
