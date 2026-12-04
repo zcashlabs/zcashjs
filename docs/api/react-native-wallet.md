@@ -175,15 +175,14 @@ each `WalletState` it reports and calls the public methods.
 
 ```ts
 import {
-  accountIndex, createLightClient, createWalletClient, downloadProvingParameters, formatZec,
-  isZcashError, nativeProving, parseZec, resolveBirthday,
+  accountIndex, createLightClient, createWalletClient, formatZec, isZcashError, nativeProving, parseZec,
+  resolveBirthday,
 } from '@zcashlabs/zcash.js';
 import type { AccountRecord, CreatedAccount, MemorySigner, SignerBinding, SyncStatus, WalletClient } from '@zcashlabs/zcash.js';
 import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
 
 // In the app: `import * as SecureStore from 'expo-secure-store'`, `import * as Crypto from 'expo-crypto'`,
-// `import { Directory } from 'expo-file-system'`, `import { fetch as expoFetch } from 'expo/fetch'`,
-// `import { AppState } from 'react-native'`, `import { entropyToMnemonic } from '@scure/bip39'` and
+// `import { Directory } from 'expo-file-system'`, `import { AppState } from 'react-native'`, `import { entropyToMnemonic } from '@scure/bip39'` and
 // `import { wordlist } from '@scure/bip39/wordlists/english.js'`. Hermes provides TextEncoder.
 interface SecureStoreOptions { keychainAccessible?: number; requireAuthentication?: boolean; authenticationPrompt?: string }
 declare const SecureStore: {
@@ -195,9 +194,11 @@ declare const SecureStore: {
 };
 declare const Crypto: { getRandomBytes(byteCount: number): Uint8Array };
 declare class Directory { constructor(...uris: string[]); readonly exists: boolean; delete(): void }
-declare const expoFetch: typeof fetch;
 type AppStateStatus = 'active' | 'background' | 'inactive' | 'unknown' | 'extension';
-declare const AppState: { addEventListener(type: 'change', listener: (state: AppStateStatus) => void): { remove(): void } };
+declare const AppState: {
+  currentState: AppStateStatus;
+  addEventListener(type: 'change', listener: (state: AppStateStatus) => void): { remove(): void };
+};
 declare function entropyToMnemonic(entropy: Uint8Array, wordlist: string[]): string;
 declare const wordlist: string[];
 declare class TextEncoder { encode(input?: string): Uint8Array }
@@ -229,6 +230,8 @@ export type SendResult =
   | { kind: 'needs-mnemonic' }              // biometrics changed: ask for the backup, then relinkMnemonic
   | { kind: 'cancelled' }                   // the user dismissed the biometric prompt
   | { kind: 'failed'; code: string; operationId?: string };
+/** Another module that uses the open wallet, such as voting: told after each open and before each close. */
+export interface WalletUser { opened(wallet: WalletClient): void; closing(): Promise<void> }
 
 /** Encodes the phrase as UTF-8 bytes for one call and clears them afterwards. */
 async function withBytes<T>(phrase: string, use: (mnemonic: Uint8Array) => Promise<T>): Promise<T> {
@@ -255,16 +258,28 @@ export class MobileWallet {
   private watching: Promise<void> = Promise.resolve();
   private queue: Promise<void> = Promise.resolve();
   private subscription: { remove(): void } | null = null;
+  private readonly users = new Set<WalletUser>();
   constructor(private readonly report: (state: WalletState) => void) {}
 
-  /** Opens the wallet, then closes it in the background and reopens it in the foreground. */
+  /** Opens the wallet in the foreground, closes it in the background and reopens it on return. */
   start() {
     this.subscription = AppState.addEventListener('change', state => {
       // 'inactive' (a Face ID prompt, the app switcher, a call on iOS) is not 'background': keep going.
       if (state === 'active') void this.enqueue(() => this.open());
       else if (state === 'background') { this.foreground.abort(); void this.enqueue(() => this.close()); }
     });
-    return this.enqueue(() => this.open());
+    // Launched in the background (to run a background task): stay closed until 'active'.
+    return AppState.currentState === 'active' ? this.enqueue(() => this.open()) : this.queue;
+  }
+
+  /** The open wallet; null while the app is in the background, before an open and after a close. */
+  get current() { return this.wallet; }
+
+  /** Shares the open wallet with another module, such as voting. Returns the function that stops sharing. */
+  use(user: WalletUser) {
+    this.users.add(user);
+    if (this.wallet) user.opened(this.wallet);
+    return () => { this.users.delete(user); };
   }
 
   async stop() {
@@ -296,6 +311,7 @@ export class MobileWallet {
     const [account] = await wallet.accounts.list();
     this.account = account ?? null;
     if (account) this.follow(wallet); else this.report({ kind: 'needs-account' });
+    for (const user of this.users) user.opened(wallet);
   }
 
   private async close() {
@@ -306,6 +322,7 @@ export class MobileWallet {
     this.foreground.abort();               // ends watchSync, a send at its next safe point, and waits
     const signer = this.signer;
     this.signer = null;
+    await Promise.allSettled([...this.users].map(user => user.closing())); // they finish with the wallet first
     await this.watching;
     const held = await signer?.catch(() => undefined);
     try { await held?.binding.dispose(); } finally {
@@ -426,7 +443,6 @@ export class MobileWallet {
     if (!account) throw Error('The wallet has no account');
     const signal = this.foreground.signal;
     try {
-      await downloadProvingParameters({ directory: paths().params, fetch: expoFetch, signal }); // skips valid files
       await this.signing(wallet, account);
       const pending = await wallet.send({ accountId: account.id, to, amount: parseZec(zec), idempotencyKey: requestId, signal });
       const confirmed = await pending.wait({ confirmations: 1, timeoutMs: 900_000, signal }); // watchSync keeps scanning
@@ -458,9 +474,23 @@ The module keeps its secrets as [above](#secrets): the storage key is read on ev
 in the foreground or in a background task, and never needs a prompt; the mnemonic is
 read only to sign, behind biometrics, and its bytes are cleared after each call.
 
+### Proving parameters
+
+The module opens the wallet with the default Ironwood-only transaction policy, whose
+proofs never load the Sapling parameters, so `send` downloads nothing. `nativeProving`
+only names the directory where they would be. An app that opens the wallet with a
+`transactionPolicy` that sends from or to Sapling needs the parameters (about 51 MB)
+before its first Sapling proof, which otherwise fails with `ASSET_UNAVAILABLE`. Give such
+an app an explicit step, outside `send`, that tells the user, suggests Wi-Fi and calls
+`prepareProving` from [Platforms](platforms.md#proving-parameters) with the same
+directory, once. Files already there are not downloaded again.
+
 ### Foreground and background
 
-`start()` opens the wallet and listens to `AppState`:
+`start()` opens the wallet only if the app is in the foreground (`AppState.currentState`
+is `active`), and listens to `AppState`. When the OS starts the app in the background to run
+a background task, the module stays closed until the app becomes `active`, so the task can
+open the wallet itself.
 
 - **`background`**: the module aborts its foreground work and closes the wallet. Aborting
   ends `watchSync`, and stops a send at its next safe point and its wait for
@@ -477,6 +507,13 @@ read only to sign, behind biometrics, and its bytes are cleared after each call.
 
 After a reopen the account has no signer until the next send reads the mnemonic again.
 
+`current` is the open wallet, or `null` while the app is in the background. Code that
+uses the wallet takes it from `current` each time instead of keeping it. Another module
+that needs the wallet for longer, such as the [voting module](voting.md#react-native-example),
+calls `use()` instead of opening the wallet a second time (that would fail with
+`STORAGE_BUSY`): its `opened` runs after every open, and its `closing` runs, and is waited
+for, before every close, so it stops its work while the wallet is still open.
+
 A send interrupted by the background returns `{ kind: 'paused' }`. The payment is recorded
 in the wallet: call `send` again with the same `requestId`, `to` and amount to continue the
 same payment rather than starting a second one (see
@@ -486,8 +523,10 @@ the wait only; a timeout does not cancel the payment.
 ### Background tasks
 
 Background work (`expo-background-task`, `BGTaskScheduler` on iOS, `WorkManager` on Android)
-runs without UI. In the task, open the wallet with the storage key, run one
-`wallet.sync()`, and close it. It never reads the mnemonic and never sends. The key's
+runs without UI. In the task, open the wallet with the storage key and the same `proving`,
+run one `wallet.sync()`, and close it. It never reads the mnemonic and never sends.
+Pass `() => mobileWallet.current !== null` as `defineWalletSync`'s `inForeground`, so the
+task skips its pass while the module has the wallet open. The key's
 `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` class is what lets the task read it on a locked
 phone. When the app is also running, its module may hold the wallet open: opening it again
 in the task then fails with `STORAGE_BUSY`, and the task can skip its pass. See also

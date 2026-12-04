@@ -78,6 +78,11 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
   gRPC-Web-only server answers fails with `PROTOCOL_MISMATCH`, detail `GRPC_WEB_ENDPOINT`
   (#217).
 
+### Wallet sync
+- `sync({ target })` while another pass runs (a `watchSync` pass, say) waits for that pass
+  to settle and then runs its own, instead of failing with `STORAGE_BUSY`. Its `signal`,
+  or closing the wallet, ends the wait with `ABORTED` (#369).
+
 ### Light client
 - A gRPC-Web request that a native gRPC server answers (content-type `application/grpc`)
   fails with `PROTOCOL_MISMATCH`, detail `NATIVE_GRPC_ENDPOINT`, and a hint, instead of
@@ -97,6 +102,12 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
   `ASSET_UNAVAILABLE` / `ASSET_INTEGRITY` failures, and the first-run experience (suggest
   Wi-Fi, download ahead, show progress with a counting `fetch`). The security page notes
   that the download host sees the device's IP address (#335).
+- The React Native wallet module no longer downloads the Sapling parameters (about 51 MB)
+  before every first send: its Ironwood-only wallets never load them. It stays closed when
+  the app launches in the background, exposes the open wallet as `current`, and shares it
+  through `use()`. The voting module runs on that wallet (with its `proving`) instead of
+  opening the same directory again, which failed with `STORAGE_BUSY`, and closes voting
+  before the wallet closes in the background (#369).
 
 ## 1.0.0-rc.2
 
