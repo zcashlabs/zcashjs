@@ -153,10 +153,11 @@ each file natively and renames it into place, and resumes an interrupted downloa
 that are already present and valid are skipped (see
 [proving parameters](platforms.md#proving-parameters) for errors and first-run advice):
 
-```ts
+```ts react-native
 import { downloadProvingParameters } from '@zcashlabs/zcash.js';
+import type { FetchLike } from '@zcashlabs/zcash.js';
 
-export async function prepareProving(directory: string, streamingFetch: typeof fetch) {
+export async function prepareProving(directory: string, streamingFetch: FetchLike) {
   await downloadProvingParameters({ directory: `${directory}/zcash-params`, fetch: streamingFetch });
 }
 ```

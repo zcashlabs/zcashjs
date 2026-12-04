@@ -278,13 +278,14 @@ It is a plain path (no `file://` scheme). Import it from the native package the 
 installed (`@zcashlabs/zcash.js-native`, `-native-voting`, or their `-android` and `-ios`
 builds); the app needs a native rebuild after upgrading to a version that has it.
 
-```ts
+```ts react-native
 import { createWalletClient, downloadProvingParameters, nativeProving } from '@zcashlabs/zcash.js';
 import { noBackupDirectory } from '@zcashlabs/zcash.js-native';
+import { fetch } from 'expo/fetch';
 
-export async function openOnDevice(key: Uint8Array, streamingFetch: typeof fetch) {
+export async function openOnDevice(key: Uint8Array) {
   const directory = noBackupDirectory();
-  await downloadProvingParameters({ directory: `${directory}/zcash-params`, fetch: streamingFetch });
+  await downloadProvingParameters({ directory: `${directory}/zcash-params`, fetch });
   return createWalletClient('https://testnet.zec.rocks:443', {
     network: 'testnet',
     storage: { kind: 'native-filesystem', path: `${directory}/wallet`, encryptionKey: key },
@@ -935,7 +936,9 @@ Queries work with it, but block streams need a streaming implementation such as
 
 `expo/fetch` also works in a bare React Native app once Expo modules are installed
 (`npx install-expo-modules@latest`, then `npx expo install expo`). Any `fetch` works whose
-responses have a `ReadableStream` `body` that yields `Uint8Array` chunks.
+responses have a `ReadableStream` `body` that yields `Uint8Array` chunks. The `fetch`
+options take the exported `FetchLike` type, the part of `fetch` the SDK uses, which
+`expo/fetch` and the global `fetch` both satisfy.
 
 The SDK asks `fetch` not to follow redirects (`redirect: 'error'`). React Native's
 default `fetch` ignores that and follows them natively. The SDK then refuses the
