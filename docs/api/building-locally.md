@@ -189,7 +189,17 @@ directory, or a Git-URL install), `prepack` skips the check and says so instead 
 failing.
 
 The usage is
-`build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] OUTPUT...`.
+`build-react-native-package.js [--variant voting] [--require android,ios] [--no-strip] [--out DIR] OUTPUT...`.
+With `--out DIR` it writes the packages, the symbols package included, to
+`DIR/react-native[-voting][-android|-ios|-symbols]` instead of `packages/`, copies `packages/react-native`'s committed files there too, and
+changes nothing in the checkout, so a read-only checkout can be packaged. It checks each
+package it writes against the checkout. `npm pack` in such a directory runs the same
+check when `DIR/../scripts` is this repository's (for example `--out build-out` at the
+repository root), and otherwise skips it as above.
+
+Each package's `README.md` is `packages/react-native`'s, with the lines that name the
+package (its name, build and platforms, and the plugin and import examples) written for
+that package.
 
 Each `build-mobile` output also keeps symbol files for
 [native crash symbolication](platforms.md#native-crash-symbolication) in `symbols/`,
@@ -216,7 +226,8 @@ platforms, a symbol file that is missing, extra or has another SHA-256 than its
 receipt, an Android symbol file without the build-id its receipt names, or symbols that
 are not those of the variant's native packages of the same revision: each of them must
 list the same symbol files and libraries for every platform it ships, and each of its
-Android libraries must have the build-id of its symbol file in the symbols package.
+Android libraries must have the build-id of its symbol file in the symbols package. A
+symbols package that `--out` wrote is checked against the native packages beside it.
 
 Every native build (Android, iOS, the WASI engine and the SDK's WebAssembly) names the
 checkout, the crate sources in Cargo's home, rustup's home, the NDK and the build cache
@@ -227,8 +238,8 @@ under the builder's home directory as `~`. Two builds of one revision from diffe
 paths are then byte-identical, build-ids included, and neither the libraries nor the
 symbol files name a directory of the machine that built them. The build fails if a
 file it ships still contains `/home/`, `/Users/`, `.cargo/`, `.rustup/` or one of those
-directories, and so do the React Native packages' prepack guard and the voting
-package's build. The scheduled reproducible-build workflow checks both variants on
+directories, and so do the React Native packages' prepack guard and the voting engine
+package's build and prepack check. The scheduled reproducible-build workflow checks both variants on
 Android, iOS and WASI. The one exception is the debug map in the iOS XCFramework's
 archives, which names their objects on the machine that built them (see below) and which
 packing strips: the workflow compares those archives as packed, and the build checks
@@ -256,20 +267,25 @@ builds Hermes and installs React Native's Babel preset under `build/hermes-check
 
 ## Voting
 
-`@zcashlabs/zcash.js-voting` ships `engine/engine.wasm`, the voting build of the native
-engine for `wasm32-wasip1-threads`, and `createEngine` loads it by default. Build and add it with:
+`@zcashlabs/zcash.js-voting-engine` ships `engine.wasm`, the voting build of the native
+engine for `wasm32-wasip1-threads`, which `createEngine` from `@zcashlabs/zcash.js-voting/engine`
+loads by default. `@zcashlabs/zcash.js-voting` depends on it at the same version; React
+Native resolves the voting package to entries that never import it. Build and add it with:
 
 ```sh
 npm run build
 node scripts/build-voting-package.js          # builds the engine (or reuses .cache/native)
 node scripts/build-voting-package.js OUTPUT   # or uses an existing build-mobile output
+cd packages/voting-engine && npm pack
 ```
 
 The engine comes from `cargo xtask build-mobile --targets wasi --variant voting` on the
 committed `bindings/`. The script checks the build's receipt (the voting variant, the
-committed `bindings/` revision and the engine's SHA-256), then writes `engine/engine.wasm`,
-`engine/build.json` (revision and SHA-256) and the license notices into `packages/voting`.
-`npm pack` in `packages/voting` runs it first and stops if the check fails.
+committed `bindings/` revision and the engine's SHA-256) and that every crate of its
+dependency graph has license notices, then writes `engine.wasm`, `build.json` (revision
+and SHA-256) and the license notices into `packages/voting-engine`. `npm pack` there runs
+`build-voting-package.js --check`, which checks those files without building anything, and
+stops if the check fails. `@zcashlabs/zcash.js-voting` itself has no build step.
 
 `@zcashlabs/zcash.js-native-voting`, the React Native voting build, is generated from
 the same source as `@zcashlabs/zcash.js-native`. Build its libraries with

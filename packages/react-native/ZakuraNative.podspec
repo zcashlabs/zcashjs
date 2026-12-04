@@ -5,8 +5,10 @@ package = JSON.parse(File.read(File.join(__dir__, "package.json")))
 # The Android-only builds (-native-android, -native-voting-android) ship neither this
 # podspec nor the iOS library. packages/react-native assembled from an Android build only
 # has no iOS library either, and is not autolinked on iOS (react-native.config.js).
+# Named from package.json: every native package ships this file unchanged (#391).
 unless File.exist?(File.join(__dir__, "ios/ZakuraNative.xcframework"))
-  raise "#{package["name"]} has no iOS library: install @zcashlabs/zcash.js-native (or its -ios build) for iOS"
+  family = package["name"].sub(/-(android|ios)\z/, "")
+  raise "#{package["name"]} has no iOS library: install #{family} with an iOS build, or #{family}-ios, for iOS"
 end
 
 Pod::Spec.new do |s|

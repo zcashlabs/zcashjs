@@ -10,6 +10,7 @@
 // `native-filesystem`, paths inside the engine's directory) and as `engine` to createVoting.
 import { compile, engineError, failureLatch, startFailure } from './failure.js';
 import { declaredMemory, sharedMemory, validPages } from './abi.js';
+import { packagedEngine } from './packaged.js';
 
 const closedError = () => engineError('CLOSED', 'voting engine closed');
 
@@ -38,7 +39,8 @@ const once = (target, label, onmessage) => new Promise((resolve, reject) => {
 
 /**
  * Starts the engine. `wasm`: the engine module (URL, Response or bytes), by default
- * the one this package ships; `directory`: the OPFS directory the engine sees as `/`.
+ * the one @zcashlabs/zcash.js-voting-engine installs; `directory`: the OPFS directory
+ * the engine sees as `/`.
  */
 export function createEngine(options) {
   // Every rejection is a VotingError (#332).
@@ -48,8 +50,9 @@ export function createEngine(options) {
 async function start(options = {}) {
   const invalid = message => engineError('INVALID_ARGUMENT', `createEngine: ${message}`);
   if (typeof options !== 'object' || options === null) throw invalid('pass { directory } or nothing');
-  const { wasm = new URL('./engine.wasm', import.meta.url), directory = 'zcash-voting', maximumPages = 16384, initialPages } = options;
-  if (!(typeof wasm === 'string' || [URL, Response, Uint8Array, ArrayBuffer, WebAssembly.Module].some(type => wasm instanceof type))) {
+  const { wasm: given, directory = 'zcash-voting', maximumPages = 16384, initialPages } = options;
+  if (given !== undefined
+    && !(typeof given === 'string' || [URL, Response, Uint8Array, ArrayBuffer, WebAssembly.Module].some(type => given instanceof type))) {
     throw invalid('`wasm` must be a URL, Response, Uint8Array, ArrayBuffer or WebAssembly.Module');
   }
   if (typeof directory !== 'string' || directory === '') throw invalid('`directory` must be a non-empty string');
@@ -58,6 +61,7 @@ async function start(options = {}) {
   if (!globalThis.crossOriginIsolated) {
     throw engineError('RUNTIME_UNAVAILABLE', 'The voting engine needs cross-origin isolation (COOP and COEP headers) for shared memory.');
   }
+  const wasm = given ?? await packagedEngine();
   // Bytes, so the memory can meet the engine's own declared minimum (it grows as the engine
   // does). A precompiled module carries no bytes: pass `initialPages` with it, or the host
   // reserves a generous 1024 pages.

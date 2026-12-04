@@ -4,11 +4,12 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { createEngine } from '../../packages/voting/engine/node.js';
 import { isVotingError } from '../../packages/voting/index.js';
+import { engineConsumer } from './bundle-engine.js';
 
 // A minimal module importing shared memory of 1..2 pages: not an engine, so it fails
 // in startup after it is instantiated. With `spawns`, its _initialize starts one thread;
@@ -58,16 +59,34 @@ test('createEngine refuses bad options with INVALID_ARGUMENT (#153)', async t =>
     && error.code === 'INVALID_ARGUMENT' && !error.message.includes('secret-dir'));
 });
 
-test('wasm defaults to the engine/engine.wasm the package ships (#144)', async t => {
+test('wasm defaults to the engine.wasm of the installed @zcashlabs/zcash.js-voting-engine (#144, #391)', async t => {
   const root = mkdtempSync(join(tmpdir(), 'voting-engine-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const bundled = fileURLToPath(new URL('../../packages/voting/engine/engine.wasm', import.meta.url));
-  // Without a packed engine the default fails to read that file; with one, the engine starts.
-  const failure = await createEngine({ root }).then(engine => engine.close(), error => error);
-  if (failure) {
-    assert.equal(failure.code, 'ASSET_UNAVAILABLE');
-    assert.equal(failure.cause.path, bundled, failure.cause.message);
-  }
+  const consumer = engineConsumer();
+  t.after(() => { rmSync(root, { recursive: true, force: true }); rmSync(consumer, { recursive: true, force: true }); });
+  // Installed beside the voting package, the engine package's engine.wasm is the default:
+  // here a stand-in, which compiles and is then refused as no engine.
+  const installed = join(consumer, 'node_modules/@zcashlabs/zcash.js-voting');
+  const { createEngine: installedEngine } = await import(pathToFileURL(join(installed, 'engine/node.js')).href);
+  const engineWasm = join(consumer, 'node_modules/@zcashlabs/zcash.js-voting-engine/engine.wasm');
+  writeFileSync(engineWasm, module());
+  await assert.rejects(installedEngine({ root }), { code: 'RUNTIME_UNAVAILABLE', message: /not a WASI reactor/ });
+  rmSync(engineWasm);
+  // The installed copy has its own VotingError registry, so its errors are checked by shape.
+  await assert.rejects(installedEngine({ root }), error => error.name === 'VotingError' && error.code === 'ASSET_UNAVAILABLE'
+    && !error.message.includes(consumer) && error.cause.path === engineWasm);
+  // Without the engine package (a broken install; this checkout links none), no `wasm` is
+  // ASSET_UNAVAILABLE naming the package; a given `wasm` never needs it.
+  // The loader's error is the cause; the message is fixed text (#332).
+  await assert.rejects(createEngine({ root }), error => isVotingError(error) && error.code === 'ASSET_UNAVAILABLE'
+    && /^createEngine: the engine module is missing: @zcashlabs\/zcash\.js-voting-engine, a dependency of @zcashlabs\/zcash\.js-voting, did not load, so the install is broken; reinstall @zcashlabs\/zcash\.js-voting, or pass `wasm`\.$/.test(error.message)
+    && error.cause instanceof Error);
+  // An install without the engine package (a fresh one: module resolution is cached).
+  const bare = engineConsumer();
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  rmSync(join(bare, 'node_modules/@zcashlabs/zcash.js-voting-engine'), { recursive: true });
+  const { createEngine: bareEngine } = await import(pathToFileURL(join(bare, 'node_modules/@zcashlabs/zcash.js-voting/engine/node.js')).href);
+  await assert.rejects(bareEngine({ root }), { code: 'ASSET_UNAVAILABLE', message: /zcash\.js-voting-engine/ });
+  await assert.rejects(bareEngine({ wasm: module().buffer, root }), { code: 'RUNTIME_UNAVAILABLE', message: /not a WASI reactor/ });
 });
 
 test('createEngine takes ArrayBuffer bytes and keeps memory within the declared maximum (#153)', async t => {
