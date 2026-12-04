@@ -1,7 +1,7 @@
 // Assemble @zcashlabs/zcash.js-voting-engine (packages/voting-engine): the voting engine
 // (wasm32-wasip1-threads) that @zcashlabs/zcash.js-voting/engine loads on Node and in
-// browsers. It is a package of its own so that React Native apps, which install
-// @zcashlabs/zcash.js-voting but vote on the native core, never install the engine (#391).
+// browsers. @zcashlabs/zcash.js-voting depends on it; it is a package of its own so that
+// only that engine imports it, and React Native bundles never carry it (#391).
 //
 //   node scripts/build-voting-package.js            builds (or reuses from .cache/native) the engine
 //   node scripts/build-voting-package.js OUTPUT     takes an existing build-mobile output

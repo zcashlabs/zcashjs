@@ -6,7 +6,7 @@
     "tag": "next",
     "registry": "https://registry.npmjs.org/"
   },
-  "description": "Shielded coin-holder voting for @zcashlabs/zcash.js, over Valar Group's zcash_voting (React Native, Node and browsers). On Node and in browsers its engine is @zcashlabs/zcash.js-voting-engine.",
+  "description": "Shielded coin-holder voting for @zcashlabs/zcash.js, over Valar Group's zcash_voting (React Native, Node and browsers).",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/zcashlabs/zcashjs.git",
@@ -27,6 +27,7 @@
     "engine/abi.js",
     "engine/failure.js",
     "engine/packaged.js",
+    "engine/react-native.js",
     "engine/wasi.js",
     "engine/node.js",
     "engine/thread.js",
@@ -38,12 +39,14 @@
     "engine/browser-host.js",
     "engine/browser-thread.js"
   ],
+  "dependencies": {
+    "@zcashlabs/zcash.js-voting-engine": "1.0.0-rc.2"
+  },
   "peerDependencies": {
     "@zcashlabs/zcash.js": "1.0.0-rc.2",
     "@zcashlabs/zcash.js-native-voting": "1.0.0-rc.2",
     "@zcashlabs/zcash.js-native-voting-android": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-native-voting-ios": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-voting-engine": "1.0.0-rc.2"
+    "@zcashlabs/zcash.js-native-voting-ios": "1.0.0-rc.2"
   },
   "exports": {
     ".": {
@@ -53,6 +56,7 @@
     },
     "./engine": {
       "types": "./engine/index.d.ts",
+      "react-native": "./engine/react-native.js",
       "browser": "./engine/browser.js",
       "node": "./engine/node.js",
       "default": "./engine/browser.js"
@@ -67,9 +71,6 @@
       "optional": true
     },
     "@zcashlabs/zcash.js-native-voting-ios": {
-      "optional": true
-    },
-    "@zcashlabs/zcash.js-voting-engine": {
       "optional": true
     }
   }

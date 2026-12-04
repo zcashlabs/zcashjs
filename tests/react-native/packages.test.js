@@ -110,11 +110,11 @@ test('a companion peer pin on another SDK version is refused', () => {
       /the SDK's peer pin on @zcashlabs\/zcash.js-native-voting-ios/);
     refused('packages/voting', voting => { delete voting.peerDependenciesMeta['@zcashlabs/zcash.js-native-voting-android']; },
       /packages\/voting's peer on @zcashlabs\/zcash.js-native-voting-android must be optional/);
-    // The voting engine for Node and browsers: its own package, an optional exact peer (#391).
-    refused('packages/voting', voting => { voting.peerDependencies['@zcashlabs/zcash.js-voting-engine'] = '0.0.0'; },
-      /packages\/voting peer pin on @zcashlabs\/zcash.js-voting-engine/);
-    refused('packages/voting', voting => { delete voting.peerDependenciesMeta['@zcashlabs/zcash.js-voting-engine']; },
-      /packages\/voting's peer on @zcashlabs\/zcash.js-voting-engine must be optional/);
+    // The voting engine for Node and browsers: its own package, an exact dependency (#391).
+    refused('packages/voting', voting => { voting.dependencies['@zcashlabs/zcash.js-voting-engine'] = '^1.0.0-rc.2'; },
+      /packages\/voting depends on exactly @zcashlabs\/zcash.js-voting-engine/);
+    refused('packages/voting', voting => { delete voting.dependencies; },
+      /packages\/voting depends on exactly @zcashlabs\/zcash.js-voting-engine/);
     refused('packages/voting-engine', engine => { engine.version = '0.0.0'; }, /packages\/voting-engine version/);
     refused('packages/voting-engine', engine => { engine.name = '@zcashlabs/zcash.js-voting'; }, /packages\/voting-engine name/);
   } finally {
@@ -738,7 +738,45 @@ function hasTools(...tools) {
   return tools.every(tool => spawnSync('which', [tool]).status === 0) && process.platform === 'linux';
 }
 
-test('the voting engine is its own package, so React Native installs of the voting package never carry it (#391)', () => {
+// The modules a package entry imports, transitively, by relative path, with every bare
+// specifier and asset (`new URL('./x', import.meta.url)`) it names.
+function importGraph(entry) {
+  const seen = new Set(), bare = new Set(), assets = new Set();
+  const visit = path => {
+    if (seen.has(path)) return;
+    seen.add(path);
+    const code = readFileSync(path, 'utf8');
+    for (const [, spec] of code.matchAll(/(?:^\s*(?:import|export)\s[^;'"]*?\bfrom\s*|^\s*import\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)['"]([^'"]+)['"]/gm)) {
+      if (spec.startsWith('.')) visit(resolve(dirname(path), spec)); else bare.add(spec);
+    }
+    for (const [, spec] of code.matchAll(/new URL\(\s*['"]([^'"]+)['"]\s*,\s*import\.meta\.url/g)) assets.add(resolve(dirname(path), spec));
+  };
+  visit(entry);
+  return { modules: [...seen], bare: [...bare], assets: [...assets] };
+}
+
+test('React Native resolves the voting package to modules that never import the engine or its wasm (#391)', async () => {
+  const pkg = join(root, 'packages/voting'), voting = manifest('packages/voting');
+  // What Metro resolves: the `react-native` field and condition of each export.
+  const entries = [voting['react-native'], voting.exports['.']['react-native'], voting.exports['./engine']['react-native']];
+  assert.deepEqual(entries, ['index.js', './index.js', './engine/react-native.js']);
+  for (const entry of entries) {
+    const { modules, bare, assets } = importGraph(join(pkg, entry));
+    assert.deepEqual(bare, [], `${entry} imports ${bare.join()}`);
+    assert.deepEqual(assets, [], entry);
+    assert.ok(!modules.some(path => /engine\/(node|browser|packaged|wasi|thread)/.test(path)), `${entry}: ${modules.join()}`);
+  }
+  // The `react-native` condition comes first, before `browser` and `default` (Metro takes the first match).
+  assert.equal(Object.keys(voting.exports['./engine'])[1], 'react-native');
+  const { createEngine } = await import('../../packages/voting/engine/react-native.js');
+  await assert.rejects(createEngine({}), { code: 'RUNTIME_UNAVAILABLE', message: /On React Native, voting runs on @zcashlabs\/zcash.js-native-voting/ });
+  // Node and browsers do reach it, through the one literal import.
+  for (const entry of ['engine/node.js', 'engine/browser.js']) {
+    assert.ok(importGraph(join(pkg, entry)).bare.includes('@zcashlabs/zcash.js-voting-engine'), entry);
+  }
+});
+
+test('the voting engine is its own package, a dependency of the voting package (#391)', () => {
   const { base, cleanup } = packagingFixture();
   try {
     // The voting package packs its JavaScript only: no engine.wasm, no third-party notices.

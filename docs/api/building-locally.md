@@ -234,8 +234,8 @@ builds Hermes and installs React Native's Babel preset under `build/hermes-check
 
 `@zcashlabs/zcash.js-voting-engine` ships `engine.wasm`, the voting build of the native
 engine for `wasm32-wasip1-threads`, which `createEngine` from `@zcashlabs/zcash.js-voting/engine`
-loads by default. It is a package of its own, so React Native apps never install it. Build and
-add it with:
+loads by default. `@zcashlabs/zcash.js-voting` depends on it at the same version; React
+Native resolves the voting package to entries that never import it. Build and add it with:
 
 ```sh
 npm run build

@@ -134,7 +134,8 @@ export function platformManifest(manifest, platform = 'all') {
 /**
  * The companion packages publish in lockstep with the SDK: same version, registry and
  * tag, and exact peer pins on it; the SDK's optional peers on the native packages, and
- * the voting package's on the voting builds and the voting engine, pin the same version. The six native packages (the wallet and its voting build, each for
+ * the voting package's on the voting builds, pin the same version, as does the voting
+ * package's dependency on its engine. The six native packages (the wallet and its voting build, each for
  * both platforms or for one: packages/react-native[-voting][-android|-ios]) are
  * assembled from packages/react-native's sources: everything but their name,
  * description, repository directory and prepack flags matches, except that a package for
@@ -149,12 +150,13 @@ export function checkCompanionPackages(base = root) {
     flags: `${variant && ' --variant voting'}${platform && ` --platform ${platform.slice(1)}`}`, platform: platform.slice(1) || 'all',
   })));
   const votingNatives = natives.filter(({ name }) => name.includes('-voting')).map(({ name }) => name);
-  // The voting engine for Node and browsers, an optional peer of the voting package: React
-  // Native apps vote on the native core and never install it (#391).
-  const votingPeers = [...votingNatives, '@zcashlabs/zcash.js-voting-engine'];
+  // The voting engine for Node and browsers: a dependency of the voting package at the
+  // same version, so every install has it (#391).
   assert.equal(read('packages/voting-engine').name, '@zcashlabs/zcash.js-voting-engine', 'packages/voting-engine name');
+  assert.deepEqual(read('packages/voting').dependencies, { '@zcashlabs/zcash.js-voting-engine': sdk.version },
+    'packages/voting depends on exactly @zcashlabs/zcash.js-voting-engine, at its own version');
   for (const [path, peers] of [...natives.map(({ dir }) => [dir, ['@zcashlabs/zcash.js']]),
-    ['packages/voting', ['@zcashlabs/zcash.js', ...votingPeers]], ['packages/voting-engine', []],
+    ['packages/voting', ['@zcashlabs/zcash.js', ...votingNatives]], ['packages/voting-engine', []],
     ['packages/sapling-params', ['@zcashlabs/zcash.js']]]) {
     const companion = read(path);
     assert.equal(companion.version, sdk.version, `${path} version must match the SDK`);
@@ -163,7 +165,7 @@ export function checkCompanionPackages(base = root) {
   }
   // React Native loads whichever native package the app has: optional peers.
   for (const [manifest, peers, label] of [[sdk, natives.map(({ name }) => name), "the SDK's"],
-    [read('packages/voting'), votingPeers, "packages/voting's"]]) {
+    [read('packages/voting'), votingNatives, "packages/voting's"]]) {
     for (const peer of peers) {
       assert.equal(manifest.peerDependencies?.[peer], sdk.version, `${label} peer pin on ${peer}`);
       assert.equal(manifest.peerDependenciesMeta?.[peer]?.optional, true, `${label} peer on ${peer} must be optional`);

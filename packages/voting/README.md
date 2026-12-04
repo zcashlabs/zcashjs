@@ -15,12 +15,12 @@ this package with `fetch`.
 
 ## Install
 
-This package, the SDK, the engine (on Node and browsers) and the native core (on React Native) share one
-version, install from the `next` tag, and pin each other's exact version:
+This package, the SDK and (on React Native) the native core share one version, install from the `next` tag,
+and pin each other's exact version:
 
 ```sh
 # Node and browsers
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next @zcashlabs/zcash.js-voting-engine@next
+npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next
 # React Native
 npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native-voting@next @zcashlabs/zcash.js-voting@next
 ```
@@ -156,7 +156,7 @@ Errors carry a `code`:
 | `PROTOCOL_MISMATCH` | An unsupported config version, a malformed engine result, or (from `resolveAnchor`) a PIR fleet that is not Ironwood or serves a malformed or unsupported snapshot. |
 | `NETWORK_MISMATCH` | `options.network` is not the wallet's network; or, from `resolveAnchor`, the PIR fleet serves another network. |
 | `RUNTIME_UNAVAILABLE` | No voting engine: the wallet is not on one, it was built without voting, or `options.engine` is missing. From `createEngine`: no cross-origin isolation, an unbundled worker, a module that is not the voting engine, or an ABI mismatch. |
-| `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error (the message names the URL and status). On both hosts: no `wasm` was given and `@zcashlabs/zcash.js-voting-engine` is not installed. |
+| `ASSET_UNAVAILABLE` | From `createEngine` in a browser: fetching `wasm` failed or returned an HTTP error (the message names the URL and status). On both hosts: no `wasm` was given and the engine package, `@zcashlabs/zcash.js-voting-engine`, did not load: a broken install. |
 | `STORAGE_ERROR` | The voting database is encrypted with another key than the wallet's; from `createEngine` in a browser, the OPFS directory could not be opened. |
 | `STORAGE_BUSY` | The voting database is open in another owner. |
 | `RESOURCE_LIMIT` | Too many engine calls or runtimes open; retry later. |
@@ -192,9 +192,10 @@ export async function openOnNode(root: string, endpoint: string, config: string)
 ```
 
 `createEngine` returns a promise on both hosts, and `close()` does too. The engine (`engine.wasm`, about 34 MB)
-is in `@zcashlabs/zcash.js-voting-engine`, a package of its own so that React Native apps never install it, and
-is the default; without that package and without `wasm`, `createEngine` rejects with `ASSET_UNAVAILABLE`. Its
-`build.json` records the engine's SHA-256 and source revision. Pass
+is in `@zcashlabs/zcash.js-voting-engine`, a dependency this package installs, and is the default. It is a package
+of its own so that only Node and browser code imports it: React Native resolves this package to entries that
+never do, so an app bundle carries no `engine.wasm`. If it does not load, the install is broken, and `createEngine`
+without `wasm` rejects with `ASSET_UNAVAILABLE`. Its `build.json` records the engine's SHA-256 and source revision. Pass
 `wasm` (a path, URL or bytes; in browsers also a `Response` or compiled `WebAssembly.Module`) to load it from
 elsewhere, for example a CDN; on Node, `wasm` must be a path, `file:` URL or bytes, and an `http(s)` URL fails
 with `INVALID_ARGUMENT`. The file is also exported as `@zcashlabs/zcash.js-voting-engine/engine.wasm`. This

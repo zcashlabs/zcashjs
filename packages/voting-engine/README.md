@@ -4,23 +4,23 @@ The voting engine of [`@zcashlabs/zcash.js-voting`](https://github.com/zcashlabs
 browsers: the voting build of the zcash.js native engine, compiled to WebAssembly for `wasm32-wasip1-threads`
 (`engine.wasm`, about 34 MB). `createEngine` from `@zcashlabs/zcash.js-voting/engine` loads it.
 
-**Platforms:** Node and browsers. React Native apps do not install this package: they vote on
-`@zcashlabs/zcash.js-native-voting`, the voting build of the native core.
+**Platforms:** Node and browsers. React Native apps vote on `@zcashlabs/zcash.js-native-voting`, the voting
+build of the native core: React Native resolves `@zcashlabs/zcash.js-voting` to modules that never import this
+package, so an app bundle carries no `engine.wasm`.
 
 ## Install
 
-This package, `@zcashlabs/zcash.js-voting` and the SDK share one version, install from the `next` tag, and the
-voting package pins this one's exact version:
+Do not install it yourself: `@zcashlabs/zcash.js-voting` depends on it at its own exact version.
 
 ```sh
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next @zcashlabs/zcash.js-voting-engine@next
+npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next
 ```
 
 ## Use
 
-Nothing to import: with this package installed, `createEngine({ root })` (Node) or `createEngine({ directory })`
-(browsers) loads its `engine.wasm`. Without it, and without a `wasm` option, `createEngine` rejects with
-`ASSET_UNAVAILABLE`. In browsers the bundler (webpack 5, Vite) emits `engine.wasm` as an asset.
+Nothing to import: `createEngine({ root })` (Node) or `createEngine({ directory })` (browsers) loads its
+`engine.wasm`. If this package does not load, the install is broken, and `createEngine` without a `wasm` option
+rejects with `ASSET_UNAVAILABLE`. In browsers the bundler (webpack 5, Vite) emits `engine.wasm` as an asset.
 
 To pass the module yourself, `wasm` (a `file:` URL on Node, the asset's URL in a bundle) is exported:
 

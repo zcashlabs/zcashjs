@@ -63,11 +63,11 @@ test('wasm defaults to the engine.wasm of the installed @zcashlabs/zcash.js-voti
   await assert.rejects(installedEngine({ root }), { code: 'RUNTIME_UNAVAILABLE', message: /not a WASI reactor/ });
   rmSync(engineWasm);
   await assert.rejects(installedEngine({ root }), { code: 'ENOENT', path: engineWasm });
-  // Without the engine package (this checkout installs none), no `wasm` is ASSET_UNAVAILABLE
-  // naming the package; a given `wasm` never needs it.
+  // Without the engine package (a broken install; this checkout links none), no `wasm` is
+  // ASSET_UNAVAILABLE naming the package; a given `wasm` never needs it.
   await assert.rejects(createEngine({ root }), { code: 'ASSET_UNAVAILABLE',
-    message: /^createEngine: no engine module: install @zcashlabs\/zcash\.js-voting-engine/ });
-  // An app with the voting package only (a fresh one: module resolution is cached).
+    message: /^createEngine: the engine module is missing: @zcashlabs\/zcash\.js-voting-engine, a dependency of @zcashlabs\/zcash\.js-voting, did not load, so the install is broken/ });
+  // An install without the engine package (a fresh one: module resolution is cached).
   const bare = engineConsumer();
   t.after(() => rmSync(bare, { recursive: true, force: true }));
   rmSync(join(bare, 'node_modules/@zcashlabs/zcash.js-voting-engine'), { recursive: true });
