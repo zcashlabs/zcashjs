@@ -84,12 +84,12 @@ const directory = globalThis.__hostScratch;
   } finally {
     await wallet.close();
   }
-  // A native call that never settles does not wedge the wallet, and native faults are the
-  // engine's, not the caller's input or the wallet's storage (#381).
-  results.stalledNative = await stalledNativeChecks(sdk);
   // An AbortController (and AbortSignal) installed after the SDK loads, as a polyfill imported
   // later does: HTTP calls still work, on the SDK's own controllers (#434).
   results.lateAbortController = await lateAbortController(sdk);
+  // A native call that never settles does not wedge the wallet, and native faults are the
+  // engine's, not the caller's input or the wallet's storage (#381).
+  results.stalledNative = await stalledNativeChecks(sdk);
   console.log(JSON.stringify(results));
   globalThis.__hostDone = true;
 })().catch(error => {
@@ -118,17 +118,22 @@ async function lateAbortController(sdk) {
     return { ok: true, status: 200, url, redirected: false, headers: { get: () => null },
       arrayBuffer: async () => encoded(JSON.stringify({ jsonrpc: '2.0', id, result: hash })) };
   };
-  const transport = () => sdk.httpTransport('https://rpc.example:8232/', { fetch, readRetry: { attempts: 2, delayMs: 1 } });
-  const { AbortController: controller, AbortSignal: signal } = globalThis;
+  const transport = () => sdk.httpTransport('https://rpc.example:8232/',
+    { fetch, sourceId: 'late-abort', timeoutMs: 1000, maxResponseBytes: 1024, readRetry: { attempts: 2, delayMs: 1 } });
+  // React Native installs fetch's Headers (whatwg-fetch); this host has none.
+  const { AbortController: controller, AbortSignal: signal, Headers: headers } = globalThis;
+  globalThis.Headers ??= class extends Map {};
   const outcome = run => run().then(value => value === hash ? 'hash' : String(value), error => error?.code ?? String(error));
   try {
-    globalThis.AbortController = PolyfillController;
     const late = [await outcome(() => sdk.readGenesisHash(transport()))];
+    globalThis.AbortController = PolyfillController;
+    late.push(await outcome(() => sdk.readGenesisHash(transport())));
     globalThis.AbortSignal = PolyfillSignal;
     late.push(await outcome(() => sdk.readGenesisHash(transport())));
     return late;
   } finally {
     globalThis.AbortController = controller;
     globalThis.AbortSignal = signal;
+    globalThis.Headers = headers;
   }
 }
