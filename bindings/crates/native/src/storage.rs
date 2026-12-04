@@ -14,7 +14,8 @@ use zcashjs_bindings_core::{api, host::Host};
 
 pub const KEY_MISMATCH: &str = "STORAGE_KEY_MISMATCH";
 /// An existing storage directory that is a symlink, another user's, or open to group or
-/// world access (a STORAGE_ERROR detail).
+/// world access (a STORAGE_ERROR detail). Unix only: WASI has no owner or mode bits.
+#[cfg(unix)]
 pub const DIRECTORY_UNSAFE: &str = "STORAGE_DIRECTORY_UNSAFE";
 
 struct NativeHost;
