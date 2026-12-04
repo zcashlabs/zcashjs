@@ -129,7 +129,8 @@ fn hostile_wire_rejected_before_decode() {
     assert!(decode_response("GetLightdInfo", &[10, 1, 255]).is_err());
     assert!(decode_response("SendTransaction", &[8, 128, 128, 128, 128, 16]).is_err());
     assert!(decode_response("GetTreeState", &[32, 128, 128, 128, 128, 16]).is_err());
-    assert!(decode_response("GetLatestBlock", &[8, 0].repeat(8193)).is_err());
+    // Duplicate scalars allocate nothing, so only the byte limit bounds them.
+    assert!(decode_response("GetLatestBlock", &[8, 0].repeat(8193)).is_ok());
     assert!(decode_response("GetLatestBlock", &vec![0; 4 * 1024 * 1024 + 1]).is_err());
 }
 #[test]
@@ -258,16 +259,19 @@ fn independent_malformed_prefixes() {
 #[test]
 fn duplicated_nested_messages_cannot_amplify_without_a_bound() {
     use zakura_lightwire::{decode_item, decode_response};
-    // Each empty transaction allocates a message even though its encoded body is empty.
-    assert!(decode_item("GetBlockRange", &[58, 0].repeat(8192)).is_ok());
-    assert!(decode_item("GetBlockRange", &[58, 0].repeat(8193)).is_err());
+    // Each empty transaction allocates a message even though its encoded body is empty, so it
+    // charges the smallest whole transaction (60 bytes) against the 2,000,000-byte block after
+    // the 140-byte header: exactly 33,331 fit.
+    assert!(decode_item("GetBlockRange", &[58, 0].repeat(33_331)).is_ok());
+    assert!(decode_item("GetBlockRange", &[58, 0].repeat(33_332)).is_err());
     // Duplicate singular chain metadata messages merge, preserving earlier distinct fields.
     let v: serde_json::Value =
         serde_json::from_str(&decode_item("GetBlockRange", &[66, 2, 8, 1, 66, 2, 16, 2]).unwrap())
             .unwrap();
     assert_eq!(v["chain_metadata"]["sapling_commitment_tree_size"], 1);
     assert_eq!(v["chain_metadata"]["orchard_commitment_tree_size"], 2);
-    assert!(decode_item("GetBlockRange", &[66, 2, 8, 1].repeat(4097)).is_err());
+    // Merging allocates nothing more, so duplicates cost only their bytes.
+    assert!(decode_item("GetBlockRange", &[66, 2, 8, 1].repeat(4097)).is_ok());
     // Unknown nested groups count toward the same recursion/field budgets.
     let mut groups = [163, 6].repeat(17);
     groups.extend([164, 6].repeat(17));
@@ -308,4 +312,139 @@ fn tree_state_response_encoding_preserves_pinned_fields_and_bounds() {
         ))
         .is_err()
     );
+}
+
+// Protobuf builders for the synthetic blocks below.
+fn varint(mut n: u64, out: &mut Vec<u8>) {
+    while n > 127 {
+        out.push((n as u8 & 127) | 128);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+fn scalar(tag: u64, n: u64, out: &mut Vec<u8>) {
+    if n != 0 {
+        varint(tag << 3, out);
+        varint(n, out);
+    }
+}
+fn nested(tag: u64, body: &[u8], out: &mut Vec<u8>) {
+    varint(tag << 3 | 2, out);
+    varint(body.len() as u64, out);
+    out.extend_from_slice(body);
+}
+/// A compact transaction shaped like lightwalletd's: index, txid, then Sapling spends (a
+/// nullifier) and outputs (cmu, ephemeral key, 52-byte ciphertext prefix).
+fn shielded_tx(index: u64, spends: usize, outputs: usize) -> Vec<u8> {
+    let mut tx = Vec::new();
+    scalar(1, index, &mut tx);
+    nested(2, &[3; 32], &mut tx);
+    let mut spend = Vec::new();
+    nested(1, &[4; 32], &mut spend);
+    let mut output = Vec::new();
+    nested(1, &[5; 32], &mut output);
+    nested(2, &[6; 32], &mut output);
+    nested(3, &[7; 52], &mut output);
+    for _ in 0..spends {
+        nested(4, &spend, &mut tx);
+    }
+    for _ in 0..outputs {
+        nested(5, &output, &mut tx);
+    }
+    tx
+}
+fn block(height: u64, time: u64, metadata: (u64, u64), txs: &[Vec<u8>]) -> Vec<u8> {
+    let mut block = Vec::new();
+    scalar(2, height, &mut block);
+    nested(3, &[1; 32], &mut block);
+    nested(4, &[2; 32], &mut block);
+    scalar(5, time, &mut block);
+    for tx in txs {
+        nested(7, tx, &mut block);
+    }
+    let mut meta = Vec::new();
+    scalar(1, metadata.0, &mut meta);
+    scalar(2, metadata.1, &mut meta);
+    nested(8, &meta, &mut block);
+    block
+}
+fn outputs(json: &str) -> usize {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap();
+    v["vtx"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tx| tx["outputs"].as_array().unwrap().len())
+        .sum()
+}
+
+#[test]
+fn spam_era_mainnet_block_shapes_decode() {
+    use zakura_lightwire::decode_item;
+    // Mainnet 1800051 as zec.rocks serves it: five transactions, each one spend and 344, 310,
+    // 295, 483 and 648 outputs (2,080), and the same encoded length, with synthetic bytes. Its
+    // 8,350+ protobuf items stopped sync under the old fixed 8,192-item cap (#429).
+    let txs: Vec<_> = [(9, 344), (10, 310), (11, 295), (12, 483), (13, 648)]
+        .iter()
+        .map(|&(index, n)| shielded_tx(index, 1, n))
+        .collect();
+    let wire = block(1_800_051, 1_662_533_937, (52_370_298, 4_523_511), &txs);
+    assert_eq!(wire.len(), 258_390);
+    assert_eq!(
+        outputs(&decode_item("GetBlockRange", &wire).unwrap()),
+        2_080
+    );
+    // Mainnet 1750000: two coinbase-like single-output transactions and 20 spam transactions,
+    // 2,024 outputs and about 10,000 items.
+    let mut txs = vec![shielded_tx(12, 0, 1), shielded_tx(13, 0, 1)];
+    for (k, n) in [
+        104, 102, 98, 102, 100, 99, 100, 99, 99, 102, 98, 103, 103, 98, 101, 101, 104, 99, 99, 111,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        txs.push(shielded_tx(21 + k as u64, 1, n));
+    }
+    let wire = block(1_750_000, 1_658_762_619, (17_067_001, 1_571_843), &txs);
+    assert_eq!(wire.len(), 252_643);
+    assert_eq!(
+        outputs(&decode_item("GetBlockRange", &wire).unwrap()),
+        2_024
+    );
+}
+
+#[test]
+fn every_consensus_sized_block_decodes_and_one_more_element_fails() {
+    use zakura_lightwire::decode_item;
+    // A 948-byte Sapling output: 140 header bytes, a 10-byte transaction frame and 2,109
+    // outputs fit a 2,000,000-byte block; 2,110 cannot, so their compact block is refused.
+    let full = block(1, 0, (0, 0), &[shielded_tx(1, 0, 2_109)]);
+    assert_eq!(
+        outputs(&decode_item("GetBlockRange", &full).unwrap()),
+        2_109
+    );
+    let over = block(1, 0, (0, 0), &[shielded_tx(1, 0, 2_110)]);
+    assert!(decode_item("GetBlockRange", &over).is_err());
+    // The cheapest valid element is a 9-byte transparent output (value, empty script). One
+    // transaction may fill the block, so its compact form (2 MB, 666,000+ items) exceeds the
+    // 1 MiB byte-field limit and still decodes.
+    let txout = |n: usize| {
+        let mut tx = Vec::new();
+        nested(2, &[3; 32], &mut tx);
+        for _ in 0..n {
+            nested(8, &[8, 1, 18, 3, 0x51, 0x51, 0x51], &mut tx);
+        }
+        block(1, 0, (0, 0), &[tx])
+    };
+    let fits = txout(222_205);
+    assert!(fits.len() > 1024 * 1024);
+    let json = decode_item("GetBlockRange", &fits).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["vtx"][0]["vout"].as_array().unwrap().len(), 222_205);
+    assert!(decode_item("GetBlockRange", &txout(222_206)).is_err());
+    // An adversary's cheapest allocation, empty transactions, is bounded the same way above;
+    // byte fields stay capped (a 1 MiB + 1 header fails).
+    let mut header = Vec::new();
+    nested(6, &vec![0; 1024 * 1024 + 1], &mut header);
+    assert!(decode_item("GetBlockRange", &header).is_err());
 }

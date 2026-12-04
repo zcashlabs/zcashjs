@@ -55,18 +55,119 @@ impl Host for NativeHost {
         Ok(())
     }
 }
-/// `secure_delete` for a plaintext voting database, as `NativeHost::configure` sets it
-/// for a plaintext wallet (#350).
+/// Every voting connection keeps SQLite's temporary data (temp tables, large sorts,
+/// statement journals) in memory, as the wallet's does (#427): temporary files bypass
+/// the encryption VFS, so an encrypted voting database would otherwise spill plaintext
+/// pages to disk. A plaintext one also gets `secure_delete`, as `NativeHost::configure`
+/// sets it for a plaintext wallet (#350).
 #[cfg(feature = "voting")]
 pub fn configure_voting(
     database: &VotingDatabase,
     conn: &rusqlite::Connection,
 ) -> Result<(), String> {
+    conn.execute_batch("PRAGMA temp_store=MEMORY;")
+        .map_err(|_| "STORAGE_ERROR")?;
+    let temp: u32 = conn
+        .query_row("PRAGMA temp_store", [], |r| r.get(0))
+        .map_err(|_| "STORAGE_ERROR")?;
+    if temp != 2 {
+        return Err("STORAGE_ERROR".into());
+    }
     if !database.encrypted {
         conn.execute_batch("PRAGMA secure_delete=ON;")
             .map_err(|_| "STORAGE_ERROR")?;
     }
     Ok(())
+}
+#[cfg(all(test, feature = "voting", unix))]
+mod configure_voting_tests {
+    use zcashjs_bindings_voting::session;
+
+    const PARAMS: &str = r#"{"encoding":"regtest","Overwinter":10,"Sapling":20,"Blossom":30,"Heartwood":40,"Canopy":50,"Nu5":60,"Nu6":70,"Nu6_1":80,"Nu6_2":90,"Nu6_3":100}"#;
+
+    /// How many deleted-but-open regular files of this process (SQLite's temporary
+    /// files) hold `canary`.
+    fn plaintext_temp_files(canary: &[u8]) -> usize {
+        let mut found = 0;
+        for fd in 0..4096 {
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstat(fd, &mut st) } != 0
+                || st.st_mode & libc::S_IFMT != libc::S_IFREG
+                || st.st_nlink != 0
+            {
+                continue;
+            }
+            let mut bytes = vec![0u8; st.st_size as usize];
+            let read = unsafe { libc::pread(fd, bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+            if read > 0
+                && bytes[..read as usize]
+                    .windows(canary.len())
+                    .any(|w| w == canary)
+            {
+                found += 1;
+            }
+        }
+        found
+    }
+
+    /// #427: a keyed voting connection keeps its temporary data in memory, so a temp
+    /// b-tree too big for the cache never reaches a plaintext temporary file.
+    #[test]
+    fn an_encrypted_voting_database_never_spills_plaintext_temp_files() {
+        let root = std::env::temp_dir().join(format!("zakura-voting-temp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let wallet = root.join("wallet");
+        let generation = super::open(
+            wallet.to_str().unwrap(),
+            "zcash-js-network/1",
+            PARAMS.as_bytes(),
+            &[3; 32],
+            Some(vec![7; 32]),
+        )
+        .unwrap();
+        let target = super::voting_database(Some(generation), "").unwrap();
+        assert!(target.encrypted);
+        let handle = session::open(&target.open_as, "wallet-1").unwrap();
+        super::voting_sealed(&target).unwrap();
+        let database = session::database(handle).unwrap();
+        {
+            let conn = database.conn();
+            super::configure_voting(&target, &conn).unwrap();
+            let temp: u32 = conn
+                .query_row("PRAGMA temp_store", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(temp, 2, "temp_store=MEMORY");
+            // About 8 MB of temporary rows: far over the temp database's page cache.
+            let canary = "zakura-voting-temp-store-canary";
+            conn.execute_batch("CREATE TEMP TABLE spill(x TEXT);")
+                .unwrap();
+            conn.execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) \
+                 INSERT INTO temp.spill SELECT ?1 || hex(randomblob(2000)) FROM n",
+                [canary],
+            )
+            .unwrap();
+            let sorted: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM (SELECT x FROM temp.spill ORDER BY x DESC)",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(sorted, 2000);
+            assert_eq!(
+                plaintext_temp_files(canary.as_bytes()),
+                0,
+                "plaintext temp file"
+            );
+            conn.execute_batch("DROP TABLE temp.spill;").unwrap();
+        }
+        drop(database);
+        session::close(handle).unwrap();
+        super::close(generation).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
 static HOST: NativeHost = NativeHost;
 
