@@ -124,7 +124,9 @@ covers setup, storage paths and backups, proving parameters and streaming `fetch
 [app lifecycle and background sync](https://zcashlabs.github.io/zcashjs/api/platforms.html#app-lifecycle-and-background-sync)
 (AppState, iOS background tasks, Android background work, first-sync data use), and
 [store submission](https://zcashlabs.github.io/zcashjs/api/platforms.html#store-submission) (export
-compliance, Data safety, store policies, app size), and
+compliance, Data safety, store policies, app size).
+[Upgrading](https://zcashlabs.github.io/zcashjs/api/upgrading.html) covers over-the-air updates, which must not
+change this package's version, and the wallet database across versions.
 [Coin-holder voting](https://zcashlabs.github.io/zcashjs/api/voting.html#react-native) covers voting. The
 [full guide](https://zcashlabs.github.io/zcashjs/) covers the SDK itself.
 

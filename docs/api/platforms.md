@@ -167,6 +167,10 @@ Use the `next` tag for both: a bare `@zcashlabs/zcash.js` resolves an older vers
 without React Native support, which then conflicts with the native package's exact peer
 pin.
 
+The two packages change together: an over-the-air update (expo-updates, CodePush) must
+not change their version. See [upgrading](upgrading.md) for the `runtimeVersion` setup,
+and for the wallet database across SDK versions.
+
 The SDK's optional dependency `@grpc/grpc-js` (with `protobufjs`) is the Node gRPC
 transport. npm installs it in a React Native app too, but nothing loads it there: Metro
 bundles the SDK's React Native build, which uses the native library's gRPC instead. It
