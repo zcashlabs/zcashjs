@@ -223,7 +223,8 @@ test('a native engine also performs the config, round and round-list fetches; a 
   });
   const fetches = engine.calls.filter(c => c.name === 'voting_fetch');
   assert.deepEqual(fetches.map(c => c.args[1]), ['https://config.invalid/static.json', 'https://config.invalid/dynamic.json',
-    `https://vote.invalid/shielded-vote/v1/round/${roundId}`, 'https://vote.invalid/shielded-vote/v1/rounds']);
+    `https://vote.invalid/shielded-vote/v1/round/${roundId}`, 'https://vote.invalid/shielded-vote/v1/rounds/overview',
+    'https://vote.invalid/shielded-vote/v1/rounds']);
   assert.ok(fetches.every(c => c.runtime === 0 && c.args[2] === 30_000));
   assert.equal(new Set(fetches.map(c => c.args[0])).size, fetches.length, 'each GET has an id of its own');
   const cancels = engine.calls.filter(c => c.name === 'voting_fetch_cancel');

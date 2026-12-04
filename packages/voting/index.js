@@ -148,8 +148,6 @@ const PRIVATE = Object.freeze({ credentials: 'omit', referrerPolicy: 'no-referre
 
 /** How long one config, round or PIR request may take, body included, before it fails (#197). */
 const FETCH_TIMEOUT_MS = 30_000;
-/** The largest config, round or round list a native engine fetches for this side (#348). */
-const MAX_GET_BYTES = 64 * 1024 * 1024;
 /** How long openRounds() reuses the vote chain's round list before fetching it again (#348). */
 const ROUND_LIST_TTL_MS = 60_000;
 /** Whether `bytes` start, after whitespace, as a JSON object. */
@@ -528,19 +526,7 @@ export async function createVoting(wallet, options) {
   // Native engines resolve voting_wait when a run has something for this side, instead of
   // this side polling on a timer (#346).
   const engineWaits = identity.votingHttp === true;
-  // The config, round and round-list GETs, through the engine's own HTTP where the driver's
-  // requests go (#348): on React Native, whose fetch keeps a cookie jar (iOS re-attaches its
-  // cookies on a followed redirect) and follows redirects whatever `redirect` says, these
-  // then carry no cookies and never follow a redirect either. A fetch-shaped stand-in, so
-  // bytesFrom() applies the same checks, deadline and abort to both. An aborted GET is
-  // left to end at its deadline on the engine's HTTP thread; its result is dropped.
-  const getImpl = !nativeHttp ? fetchImpl : async url => {
-    const result = await call('voting_get', [url, FETCH_TIMEOUT_MS, MAX_GET_BYTES]);
-    if (!(result instanceof Uint8Array) || result.length < 2) throw failure('PROTOCOL_MISMATCH', 'Malformed engine result.');
-    const status = result[0] | (result[1] << 8);
-    return { ok: status >= 200 && status < 300, status, url, redirected: status >= 300 && status < 400,
-      arrayBuffer: async () => result.buffer.slice(result.byteOffset + 2, result.byteOffset + result.length) };
-  };
+
   let closed = false;
   const open = () => { if (closed) throw failure('CLOSED', 'This voting instance is closed: create another with createVoting().'); };
   // Calls on the owner runtime, refused once close() has begun: a call that was waiting
@@ -687,37 +673,43 @@ export async function createVoting(wallet, options) {
   // fetch. Each server is asked first for its overview (`/rounds/overview`: only the rounds
   // not yet finalized or failed, a few bytes where the full list is megabytes), and for the
   // full list (`/rounds`) only when it has no overview.
+  // A caller's `signal` ends its own wait, and the fetch once no caller is left waiting
+  // (as for a round); on React Native that cancels the engine's GET (#371). close() ends it.
   let listCache;
-  const listStop = new AbortController();
   function roundList(signal, fresh) {
     const now = Date.now();
     if (fresh || !listCache || (!listCache.pending && now - listCache.at >= ROUND_LIST_TTL_MS)) {
-      const entry = listCache = { pending: true, at: now };
-      entry.promise = fetchRoundList().then(bytes => { entry.pending = false; entry.at = Date.now(); return bytes; },
+      const entry = listCache = { pending: true, at: now, waiting: 0, controller: new AbortController() };
+      entry.promise = fetchRoundList(entry.controller.signal).then(bytes => { entry.pending = false; entry.at = Date.now(); return bytes; },
         error => { if (listCache === entry) listCache = undefined; throw error; });
       entry.promise.catch(() => {});
     }
-    const { promise } = listCache;
-    if (!signal) return promise;
+    const entry = listCache;
+    if (!entry.pending) return entry.promise;
+    entry.waiting++;
+    if (!signal) return entry.promise;
     return new Promise((resolve, reject) => {
-      const onAbort = () => reject(failure('ABORTED', 'The round list fetch was aborted.', signal.reason));
+      const onAbort = () => {
+        if (--entry.waiting === 0 && entry.pending) entry.controller.abort();
+        reject(failure('ABORTED', 'The round list fetch was aborted.', signal.reason));
+      };
       signal.addEventListener('abort', onAbort);
-      promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+      entry.promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
     });
   }
-  // Not tied to one caller's signal (others may share it); FETCH_TIMEOUT_MS bounds it, close() ends it.
-  async function fetchRoundList() {
+  async function fetchRoundList(signal) {
     let lastFailure;
     for (const server of config.vote_servers) {
       const base = `${server.url.replace(/\/$/, '')}/shielded-vote/v1/rounds`;
       for (const url of [`${base}/overview`, base]) {
         try {
-          const bytes = await bytesFrom(getImpl, url, listStop.signal);
+          const bytes = await get(url, signal);
           // A server without the overview may answer 200 with its web app's HTML: only a JSON object counts.
           if (url !== base && !isJsonObject(bytes)) throw failure('PROTOCOL_MISMATCH', 'The vote server has no round overview.');
           return bytes;
         } catch (error) {
           open();
+          if (signal.aborted) throw error;
           lastFailure = error;
         }
       }
@@ -951,7 +943,7 @@ export async function createVoting(wallet, options) {
       closed = true;
       // Round fetches stop at once: their callers then reject with CLOSED.
       for (const entry of rounds.values()) entry.controller.abort();
-      listStop.abort();
+      listCache?.controller.abort();
       for (const halt of runs) halt(failure('CLOSED', 'Voting closed during advance().'));
       await Promise.all(inFlight);
       try {

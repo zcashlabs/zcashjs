@@ -726,3 +726,33 @@ fn a_host_get_stops_at_its_deadline_or_when_cancelled_by_its_id() {
     // Ended: nothing is left to cancel.
     assert!(!cancel_get("cancelled"));
 }
+
+/// The host's GETs (#348, #371) carry bodies of every size the driver's do intact, never
+/// send a cookie the server set, and refuse a URL the client cannot use before sending.
+#[test]
+fn host_gets_carry_large_bodies_and_refuse_unusable_urls() {
+    let server = server(Mode::Plain);
+    let client = client();
+    for (id, path) in [("large", "bytes"), ("chunked", "chunked")] {
+        let body = host_get(
+            id,
+            format!("{}/{path}?n={}", server.base, 8 * MIB),
+            Duration::from_secs(10),
+            &client,
+        );
+        assert_eq!(body.unwrap(), pattern(8 * MIB, 7), "{path}");
+    }
+    assert!(
+        server
+            .seen()
+            .iter()
+            .all(|seen| !seen.headers.contains_key("cookie"))
+    );
+    let url = "ftp://example.invalid/".to_string();
+    let error = host_get("unusable", url.clone(), Duration::from_secs(10), &client).unwrap_err();
+    assert!(
+        error.starts_with(&format!("TRANSPORT_ERROR: {url}: ")),
+        "{error}"
+    );
+    assert_eq!(server.seen().len(), 2, "nothing else was sent");
+}

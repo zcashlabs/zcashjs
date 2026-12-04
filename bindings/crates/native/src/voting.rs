@@ -588,12 +588,6 @@ fn ready(channel: &str, requests: bool) -> bool {
 ///   URL; a redirect is refused, never followed, and no cookie is sent (#371).
 ///   `voting_fetch_cancel(id)` stops it.
 ///
-/// - `voting_get(url, timeoutMs, maxBytes)` performs one GET over the engine's own HTTP
-///   (#348): the host's config, round and round-list fetches on React Native, which
-///   then, like the driver's requests, carry no cookies and never follow a redirect. It
-///   resolves with bytes, the status (u16 LE) then the body, whatever the status; a
-///   request that fails rejects with `TRANSPORT_ERROR: <why>`.
-///
 /// Returns `finish` back for other names.
 pub fn deferred<F: FnOnce(Vec<u8>) + Send + 'static>(
     name: &str,

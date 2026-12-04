@@ -96,27 +96,6 @@ fn a_round_is_resolved_registered_balloted_and_driven_through_the_native_runtime
         Value::Bytes(other) if other.len() == 107 && other != hotkey
     ));
 
-    // The host's own GET (#348), finished from the engine's HTTP thread like a wait: a
-    // request that fails rejects with TRANSPORT_ERROR, and bad arguments are refused.
-    let refused = call(
-        0,
-        "voting_get",
-        &[
-            s("http://127.0.0.1:1/"),
-            Value::U32(5_000),
-            Value::U32(1024),
-        ],
-    )
-    .unwrap_err();
-    assert!(refused.starts_with("TRANSPORT_ERROR: "), "{refused}");
-    for bad in [
-        vec![s("http://127.0.0.1:1/"), Value::U32(0), Value::U32(1024)],
-        vec![s("http://127.0.0.1:1/"), Value::U32(5_000), Value::U32(0)],
-        vec![s("http://127.0.0.1:1/"), Value::U32(5_000)],
-    ] {
-        assert_eq!(call(0, "voting_get", &bad).unwrap_err(), "INVALID_ARGUMENT");
-    }
-
     let root = std::env::temp_dir().join(format!("zcashjs-native-voting-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();

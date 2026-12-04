@@ -89,7 +89,8 @@ export interface Choice { proposalId: number; option: number | null }
 export type VotingErrorCode =
   | 'INVALID_ARGUMENT' | 'TRANSPORT_ERROR' | 'CONFIG_INVALID' | 'PROTOCOL_MISMATCH' | 'NETWORK_MISMATCH'
   | 'RUNTIME_UNAVAILABLE' | 'ASSET_UNAVAILABLE' | 'ABORTED' | 'CLOSED' | 'NOT_ELIGIBLE' | 'STORAGE_ERROR'
-  | 'STORAGE_BUSY' | 'RESOURCE_LIMIT' | 'WORKER_CRASHED' | 'RUNTIME_PANIC' | 'DOMAIN_INVALID' | 'VOTING_FAILED';
+  | 'STORAGE_BUSY' | 'RESOURCE_LIMIT' | 'WORKER_CRASHED' | 'RUNTIME_PANIC' | 'DOMAIN_INVALID' | 'VOTING_FAILED'
+  | 'SYNC_REQUIRED' | 'RETRY_LATER';
 /**
  * A voting failure. `engineCode` is the engine's own code when it was reported under another
  * (`VOTING_FAILED` for a code with no documented meaning, `CLOSED` for `STALE_HANDLE`).
