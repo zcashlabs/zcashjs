@@ -744,10 +744,13 @@ test('the prepack guard runs the check in the repository and skips outside it (#
   }
 });
 
-test('the native packages declare the Node their build tooling needs and a podspec source CocoaPods can fetch (#292)', () => {
+test('the native packages declare the Node their build tooling needs and a podspec source CocoaPods can fetch (#292, #345)', () => {
   for (const { dir, name } of NATIVE_PACKAGES) {
-    // React Native 0.79's own minimum: app.plugin.js and react-native.config.js run in the app's tooling.
-    assert.deepEqual(manifest(dir).engines, { node: '>=18' }, dir);
+    // The SDK's own requirement: app.plugin.js and react-native.config.js run in the app's
+    // tooling, which installs the SDK beside the native package (its peer), so the SDK's
+    // engines are the app's floor; a lower one here would only promise what the install refuses.
+    assert.deepEqual(manifest(dir).engines, manifest('.').engines, dir);
+    assert.deepEqual(manifest(dir).engines, { node: '>=22.3.0' }, dir);
     assert.equal(manifest(dir).peerDependencies['react-native'], '>=0.79.0', dir);
     assert.equal(manifest(dir).name, name);
   }
