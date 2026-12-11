@@ -46,6 +46,10 @@ name = "transaction"
 path = "../../tests/transaction.rs"
 
 [[test]]
+name = "transaction_v7"
+path = "../../tests/transaction_v7.rs"
+
+[[test]]
 name = "viewing"
 path = "../../tests/viewing.rs"
 
