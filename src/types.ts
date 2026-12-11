@@ -40,6 +40,8 @@ export interface NetworkParameters {
   readonly Nu6_3: number | null;
   /** Omit for a legacy version-1 schedule; null explicitly disables NU7 in version 2. */
   readonly Nu7?: number | null;
+  /** Omit for a version-1 or version-2 schedule; null explicitly disables NU8 in version 3 (requires Nu7). */
+  readonly Nu8?: number | null;
 }
 export interface NetworkDefinition {
   readonly identity: string;
