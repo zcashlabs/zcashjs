@@ -11,7 +11,7 @@ writable initialization; integer exhaustion rejects and rolls back mutations.
 
 The contract is the schema produced by the existing host from an empty database,
 with its own version-1 binding marker and the locked `zakura-client-sqlite
-0.1.0-rc9.8` migrations, Orchard and transparent inputs enabled. Native SQLite is
+0.2.0-alpha.1` migrations (wallet-libraries d654dc9; previously 0.1.0-rc9.8), Orchard and transparent inputs enabled. Native SQLite is
 3.50.2 from locked rusqlite 0.37.0. The WASM build uses the same vendored SQLite
 with the approved host compile flags; its real Node/Firefox checks remain a
 separate acceptance gate. This is structural admission, not general wallet
@@ -48,8 +48,8 @@ recovery scenario.
 
 ## Source effects, not sampled schemas
 
-`tests/wallet-schema-source.json` records all 91 pinned source hashes, IDs,
-direct dependencies, source SQL block lines and the 498 projected statements.
+`tests/wallet-schema-source.json` records all 96 pinned source hashes, IDs,
+direct dependencies, source SQL block lines and the 529 projected statements.
 The source checker verifies those source bytes, IDs, edges and rendered
 statements. Its lexical extraction is a consistency check for the frozen audited
 blocks, **not a completeness proof from a regex inventory**. A new source hash
@@ -178,6 +178,53 @@ minimal and maximal dependency contexts. Interrupted migration tests cover all
 88 committed prefixes. Schema rejection tests retain exact input bytes on
 failure. These native checks do not qualify browser storage or a live payment.
 
+## NU8 dependency upgrade (zakura-client-sqlite 0.2.0-alpha.1, wallet-libraries d654dc9)
+
+The 91 existing migration projections retain exactly the same SQL. 23 modules
+changed bytes (tests, comments, helper wiring); only `ufvk_support` and
+`full_account_ids` shifted source lines, and `db.rs` changed outside the two
+audited constants (`transparent_activity_metadata`, `transparent_shared_derivations`),
+whose extracted SQL is unchanged. Existing rc9.8/NU7-era wallets therefore keep
+admission before the backend applies five added migrations. They form one chain
+off the previous leaf `addresses_account_scope_child_index`, so the incomparable
+pair count stays 396 and every new migration is ordered after all prior ones.
+`user_version` stays 8. No other new upstream module (`note_locking`, Ironwood
+modules already catalogued) is in `all_migrations` beyond these five.
+
+- `pq_transparent_keys` creates four tables from module constants placed after
+  `down()`; the projector reads past `down()` for it.
+- `pq_transparent_payments` creates two tables from constants after `down()` and
+  an inline index that executes after them; the projection orders the index last.
+- `pq_transparent_schema_repair` (DML-only for admitted wallets). Its drop and
+  recreate branches run only when the key or payment group is not stored exactly
+  as the two preceding migrations create it (unpublished `bonsai_*` or other
+  development shapes). The admitted producer always creates the published text,
+  so `stored_as_published` holds and only row deletion of deleted accounts,
+  note-lock release and `initial_scan_required` resets run. Its frozen
+  `SchemaObject` copies and drop constants are listed as source lines but project
+  no statements, as with `orchard_ironwood_migration_anchor_interval`. The `\0`
+  byte-string lock prefix required a lexer escape fix only.
+- `pq_transparent_coin_storage` replaces `pq_transparent_receipts` and
+  `pq_transparent_transactions` via `_new` tables and renames under
+  `PRAGMA legacy_alter_table = ON`, issued as standalone strings; those PRAGMAs are
+  projected so the rename text matches the backend. Its connection-local
+  `TEMP` table `pq_transparent_stale_keys` is created and dropped inside the
+  migration and is excluded from persistent effects.
+- `pq_transparent_key_path_reset` is **destructive**: it deletes every stored PQ
+  transparent key, coin and transaction row, retires unsigned payment requests,
+  blanks signed envelopes, strips PQ receivers from saved addresses, and replaces
+  `pq_transparent_key_pools` with `pq_transparent_accounts` and scoped
+  `pq_transparent_keys`/`pq_transparent_receipts`. Upstream justifies this as the
+  provisional unscoped derivation never having been deployed. For SDK wallets
+  that were rc9.8/NU7-era, no PQ table existed, so the reset runs over empty
+  tables freshly created by the chain; nothing user-visible is lost. A wallet
+  that issued PQ receivers on an unpinned development build would lose them,
+  which is outside the admitted producer scope.
+
+Legacy NU6/NU7 wallets carry only prefixes of the 91 earlier migrations; the
+dependency-closed prefix rule admits them unchanged and the backend applies the
+remaining migrations on open.
+
 ## Qualification and reproduction
 
 Use the commands and exact outcomes in the authorized-r3 REPORT/CLIresult.
@@ -303,3 +350,8 @@ Full hashes and UUIDs are in the source JSON. Lines refer to the pinned migratio
 | `one_time_pir` | 15, 192, 307 | 9 |
 | `transparent_txid_enhancement` | 29 | 4 |
 | `transparent_detail_content_failures` | 39 | 1 |
+| `pq_transparent_keys` | 40, 59, 72, 84 | 8 |
+| `pq_transparent_payments` | 32, 42, 54 | 5 |
+| `pq_transparent_schema_repair` | frozen constants / data only for admitted shapes | 0 |
+| `pq_transparent_coin_storage` | 42, 138, 140, 143, 146 | 3 |
+| `pq_transparent_key_path_reset` | 110, 119, 133, 140, 157, 169 | 5 |

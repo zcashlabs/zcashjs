@@ -57,12 +57,12 @@
     "dependencies": [
       "bc4f5e57d6004b6c990fb3538f0bfce1"
     ],
-    "source_sha256": "ec59b9cad641fd047758dbd3eec752a19d48183c439d0825a73ff0406284c881",
+    "source_sha256": "4aded0a28920e1a3a79ed171ae6a0270b9ce36c305135357a6243cbd9cde2c24",
     "source_sql_lines": [
       63,
-      196,
-      206,
-      292
+      198,
+      208,
+      294
     ],
     "statements": [
       {
@@ -70,23 +70,23 @@
         "sql": "CREATE TABLE accounts_new (\n                account INTEGER PRIMARY KEY,\n                ufvk TEXT NOT NULL,\n                address TEXT,\n                transparent_address TEXT\n            );"
       },
       {
-        "line": 196,
+        "line": 198,
         "sql": "DROP TABLE accounts;"
       },
       {
-        "line": 196,
+        "line": 198,
         "sql": "\n            ALTER TABLE accounts_new RENAME TO accounts;"
       },
       {
-        "line": 206,
+        "line": 208,
         "sql": "CREATE TABLE sent_notes_new (\n                id_note INTEGER PRIMARY KEY,\n                tx INTEGER NOT NULL,\n                output_pool INTEGER NOT NULL ,\n                output_index INTEGER NOT NULL,\n                from_account INTEGER NOT NULL,\n                address TEXT NOT NULL,\n                value INTEGER NOT NULL,\n                memo BLOB,\n                FOREIGN KEY (tx) REFERENCES transactions(id_tx),\n                FOREIGN KEY (from_account) REFERENCES accounts(account),\n                CONSTRAINT tx_output UNIQUE (tx, output_pool, output_index)\n            );"
       },
       {
-        "line": 292,
+        "line": 294,
         "sql": "DROP TABLE sent_notes;"
       },
       {
-        "line": 292,
+        "line": 294,
         "sql": "\n            ALTER TABLE sent_notes_new RENAME TO sent_notes;"
       }
     ]
@@ -97,7 +97,7 @@
     "dependencies": [
       "be57ef3b388e42ea97e2678dafcf9754"
     ],
-    "source_sha256": "c486064c25444121712edfbbf23a9d7b772cc532dcc948f392a12e6dca2186d7",
+    "source_sha256": "2a08fec4213bc41531459b55533e4c31e7eee9d38f8ee2b9b7e4f00b60eecb6d",
     "source_sql_lines": [
       51,
       171
@@ -128,7 +128,7 @@
       "a2e0ed2e8852475eb0a4f154b15b9dbe",
       "d956978c9c874d6e815dfb8f088d094c"
     ],
-    "source_sha256": "5bad41bd91ac61eaec248fc9efcf1be9046bffc9faa0f66a1739926a7424e355",
+    "source_sha256": "479499faa27821bb17ae3cee24d21ee4f2aaf035fce1a5ffe5afac58c6f91006",
     "source_sql_lines": [
       53,
       91,
@@ -186,7 +186,7 @@
       "761884d630d844efb2040b82551c4ca1",
       "0ddbe561825942129ab766fdc4a74e1d"
     ],
-    "source_sha256": "d4063973e8204d8be29a1cadb9bb68a3f056628b2b03cc81b6d2e233704a23ca",
+    "source_sha256": "3e14ac1fb6bfd691ef499d9421c866e8e0f0996bf680e24ba2bf5decf4c02958",
     "source_sql_lines": [
       63,
       139,
@@ -218,7 +218,7 @@
     "dependencies": [
       "282fad2e83724ca08bed71821320909f"
     ],
-    "source_sha256": "172a8826dd668ff31d70ce6deea2aca08bd0aebe3b1df2fa79aa8852acaa2348",
+    "source_sha256": "d179e3deab55532d7a38c7e95021a5a75d8ab5a35f9c1edbdb516803c1bf5a3e",
     "source_sql_lines": [
       56,
       61,
@@ -253,7 +253,7 @@
     "dependencies": [
       "2aa4d24f51aa4a4c8d9be5b8a762865f"
     ],
-    "source_sha256": "f1cf1704d1e4ad38d040f03b89c314d76d68c58d5cc3d93b0a5621441867d8aa",
+    "source_sha256": "8a064d2ac0fd20b3fb989a0a8e6c0828e60cf20c10d51299957cb5386c25f2bb",
     "source_sql_lines": [
       41,
       62,
@@ -399,7 +399,7 @@
     "dependencies": [
       "7da6489de83546578be5f512bcce6cbf"
     ],
-    "source_sha256": "b9bbaffcd5692e0ace89042923a8209568803aec74a080e8559ce3359856548b",
+    "source_sha256": "98ff9705fc11c971e63857f49af11c53432f0404c1b3ba61f8a7ca4d92e1160b",
     "source_sql_lines": [
       110
     ],
@@ -416,7 +416,7 @@
     "dependencies": [
       "7da6489de83546578be5f512bcce6cbf"
     ],
-    "source_sha256": "7584f087b0796a566cac0fe0f2e2e225171a297cabe5310739a0f9662f871e42",
+    "source_sha256": "cc61a445fde82083f74e08d3038ef345fcde995f86bc444a27a5c3f9c3dd34a4",
     "source_sql_lines": [
       41
     ],
@@ -546,7 +546,7 @@
     "dependencies": [
       "b8fe51124365473c8b422b07c0f0adaf"
     ],
-    "source_sha256": "b65d5011432cd0444da7526b495ef5b449acc035fd5fd5a9a8c9851f71ae08e3",
+    "source_sha256": "08d4a40c040bab27f78ecf3c11cae7eb9e26c5595fbb5aeb69a77dbc6a758a82",
     "source_sql_lines": [
       40
     ],
@@ -619,11 +619,11 @@
       "dba47c8613b5460194b20cde0abe1e45",
       "c5bf7f71229741ff89e175e07c4e8838"
     ],
-    "source_sha256": "a7b2cf55603034c52ae20df73aaa4c6319954f504d44ef5811b2c55178d6bce2",
+    "source_sha256": "dc3d1a2e97795b5d15273c66703f173c30064e56876320199cb1bd6713523e02",
     "source_sql_lines": [
       69,
-      249,
-      411
+      254,
+      416
     ],
     "statements": [
       {
@@ -643,123 +643,123 @@
         "sql": "\n            CREATE UNIQUE INDEX accounts_ufvk ON accounts_new (ufvk);"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n            PRAGMA legacy_alter_table = ON;"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n\n            DROP TABLE accounts;"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n            ALTER TABLE accounts_new RENAME TO accounts;"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n\n            -- Migrate addresses table\n            CREATE TABLE addresses_new (\n                account_id INTEGER NOT NULL,\n                diversifier_index_be BLOB NOT NULL,\n                address TEXT NOT NULL,\n                cached_transparent_receiver_address TEXT,\n                FOREIGN KEY (account_id) REFERENCES accounts(id),\n                CONSTRAINT diversification UNIQUE (account_id, diversifier_index_be)\n            );"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n            CREATE INDEX \"addresses_accounts\" ON \"addresses_new\" (\n                \"account_id\" ASC\n            );"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n\n            DROP TABLE addresses;"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n            ALTER TABLE addresses_new RENAME TO addresses;"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n\n            -- Migrate sapling_received_notes table\n            CREATE TABLE sapling_received_notes_new (\n                id INTEGER PRIMARY KEY,\n                tx INTEGER NOT NULL,\n                output_index INTEGER NOT NULL,\n                account_id INTEGER NOT NULL,\n                diversifier BLOB NOT NULL,\n                value INTEGER NOT NULL,\n                rcm BLOB NOT NULL,\n                nf BLOB UNIQUE,\n                is_change INTEGER NOT NULL,\n                memo BLOB,\n                commitment_tree_position INTEGER,\n                recipient_key_scope INTEGER,\n                FOREIGN KEY (tx) REFERENCES transactions(id_tx),\n                FOREIGN KEY (account_id) REFERENCES accounts(id),\n                CONSTRAINT tx_output UNIQUE (tx, output_index)\n            );"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n            CREATE INDEX \"sapling_received_notes_account\" ON \"sapling_received_notes_new\" (\n                \"account_id\" ASC\n            );"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n            CREATE INDEX \"sapling_received_notes_tx\" ON \"sapling_received_notes_new\" (\n                \"tx\" ASC\n            );"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n\n            -- Replace the `spent` column in `sapling_received_notes` with a junction table between\n            -- received notes and the transactions that spend them. This is necessary as otherwise\n            -- we cannot compute the correct value of transactions that expire unmined.\n            CREATE TABLE sapling_received_note_spends (\n                sapling_received_note_id INTEGER NOT NULL,\n                transaction_id INTEGER NOT NULL,\n                FOREIGN KEY (sapling_received_note_id)\n                    REFERENCES sapling_received_notes(id)\n                    ON DELETE CASCADE,\n                FOREIGN KEY (transaction_id)\n                    -- We do not delete transactions, so this does not cascade\n                    REFERENCES transactions(id_tx),\n                UNIQUE (sapling_received_note_id, transaction_id)\n            );"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n\n            DROP TABLE sapling_received_notes;"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n            ALTER TABLE sapling_received_notes_new RENAME TO sapling_received_notes;"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n\n            -- Migrate sent_notes table\n            CREATE TABLE sent_notes_new (\n                id INTEGER PRIMARY KEY,\n                tx INTEGER NOT NULL,\n                output_pool INTEGER NOT NULL,\n                output_index INTEGER NOT NULL,\n                from_account_id INTEGER NOT NULL,\n                to_address TEXT,\n                to_account_id INTEGER,\n                value INTEGER NOT NULL,\n                memo BLOB,\n                FOREIGN KEY (tx) REFERENCES transactions(id_tx),\n                FOREIGN KEY (from_account_id) REFERENCES accounts(id),\n                FOREIGN KEY (to_account_id) REFERENCES accounts(id),\n                CONSTRAINT tx_output UNIQUE (tx, output_pool, output_index),\n                CONSTRAINT note_recipient CHECK (\n                    (to_address IS NOT NULL) OR (to_account_id IS NOT NULL)\n                )\n            );"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n            CREATE INDEX sent_notes_tx ON sent_notes_new (tx);"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n            CREATE INDEX sent_notes_from_account ON sent_notes_new (from_account_id);"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n            CREATE INDEX sent_notes_to_account ON sent_notes_new (to_account_id);"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n\n            DROP TABLE sent_notes;"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n            ALTER TABLE sent_notes_new RENAME TO sent_notes;"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n\n            -- No one uses this table any more, and it contains a reference to columns we renamed.\n            DROP TABLE sapling_witnesses;"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n\n            -- Migrate utxos table\n            CREATE TABLE utxos_new (\n                id INTEGER PRIMARY KEY,\n                received_by_account_id INTEGER NOT NULL,\n                address TEXT NOT NULL,\n                prevout_txid BLOB NOT NULL,\n                prevout_idx INTEGER NOT NULL,\n                script BLOB NOT NULL,\n                value_zat INTEGER NOT NULL,\n                height INTEGER NOT NULL,\n                FOREIGN KEY (received_by_account_id) REFERENCES accounts(id),\n                CONSTRAINT tx_outpoint UNIQUE (prevout_txid, prevout_idx)\n            );"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n            CREATE INDEX utxos_received_by_account ON utxos_new (received_by_account_id);"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n\n            -- Replace the `spent_in_tx` column in `utxos` with a junction table between received\n            -- outputs and the transactions that spend them. This is necessary as otherwise we\n            -- cannot compute the correct value of transactions that expire unmined.\n            CREATE TABLE transparent_received_output_spends (\n                transparent_received_output_id INTEGER NOT NULL,\n                transaction_id INTEGER NOT NULL,\n                FOREIGN KEY (transparent_received_output_id)\n                    REFERENCES utxos(id)\n                    ON DELETE CASCADE,\n                FOREIGN KEY (transaction_id)\n                    -- We do not delete transactions, so this does not cascade\n                    REFERENCES transactions(id_tx),\n                UNIQUE (transparent_received_output_id, transaction_id)\n            );"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n\n            DROP TABLE utxos;"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n            ALTER TABLE utxos_new RENAME TO utxos;"
       },
       {
-        "line": 249,
+        "line": 254,
         "sql": "\n\n            PRAGMA legacy_alter_table = OFF;"
       },
       {
-        "line": 411,
+        "line": 416,
         "sql": "\n            DROP VIEW v_transactions;"
       },
       {
-        "line": 411,
+        "line": 416,
         "sql": "\n            CREATE VIEW v_transactions AS\n            WITH\n            notes AS (\n                SELECT sapling_received_notes.id             AS id,\n                       sapling_received_notes.account_id     AS account_id,\n                       transactions.block                    AS block,\n                       transactions.txid                     AS txid,\n                       2                                     AS pool,\n                       sapling_received_notes.value          AS value,\n                       CASE\n                            WHEN sapling_received_notes.is_change THEN 1\n                            ELSE 0\n                       END AS is_change,\n                       CASE\n                            WHEN sapling_received_notes.is_change THEN 0\n                            ELSE 1\n                       END AS received_count,\n                       CASE\n                         WHEN (sapling_received_notes.memo IS NULL OR sapling_received_notes.memo = X'F6')\n                           THEN 0\n                         ELSE 1\n                       END AS memo_present\n                FROM sapling_received_notes\n                JOIN transactions\n                     ON transactions.id_tx = sapling_received_notes.tx\n                UNION\n                SELECT utxos.id                      AS id,\n                       utxos.received_by_account_id  AS account_id,\n                       utxos.height                  AS block,\n                       utxos.prevout_txid            AS txid,\n                       0                             AS pool,\n                       utxos.value_zat               AS value,\n                       0                             AS is_change,\n                       1                             AS received_count,\n                       0                             AS memo_present\n                FROM utxos\n                UNION\n                SELECT sapling_received_notes.id             AS id,\n                       sapling_received_notes.account_id     AS account_id,\n                       transactions.block                    AS block,\n                       transactions.txid                     AS txid,\n                       2                                     AS pool,\n                       -sapling_received_notes.value         AS value,\n                       0                             AS is_change,\n                       0                             AS received_count,\n                       0                             AS memo_present\n                FROM sapling_received_notes\n                JOIN sapling_received_note_spends\n                     ON sapling_received_note_id = sapling_received_notes.id\n                JOIN transactions\n                     ON transactions.id_tx = sapling_received_note_spends.transaction_id\n                UNION\n                SELECT utxos.id                      AS id,\n                       utxos.received_by_account_id  AS account_id,\n                       transactions.block            AS block,\n                       transactions.txid             AS txid,\n                       0                             AS pool,\n                       -utxos.value_zat              AS value,\n                       0                             AS is_change,\n                       0                             AS received_count,\n                       0                             AS memo_present\n                FROM utxos\n            JOIN transparent_received_output_spends txo_spends\n                 ON txo_spends.transparent_received_output_id = txos.id\n            JOIN transactions\n                 ON transactions.id_tx = txo_spends.transaction_id\n            ),\n            sent_note_counts AS (\n                SELECT sent_notes.from_account_id AS account_id,\n                       transactions.txid       AS txid,\n                       COUNT(DISTINCT sent_notes.id) as sent_notes,\n                       SUM(\n                         CASE\n                           WHEN (sent_notes.memo IS NULL OR sent_notes.memo = X'F6' OR sapling_received_notes.tx IS NOT NULL)\n                             THEN 0\n                           ELSE 1\n                         END\n                       ) AS memo_count\n                FROM sent_notes\n                JOIN transactions\n                     ON transactions.id_tx = sent_notes.tx\n                LEFT JOIN sapling_received_notes\n                          ON (sent_notes.tx, sent_notes.output_pool, sent_notes.output_index) =\n                             (sapling_received_notes.tx, 2, sapling_received_notes.output_index)\n                WHERE COALESCE(sapling_received_notes.is_change, 0) = 0\n                GROUP BY account_id, txid\n            ),\n            blocks_max_height AS (\n                SELECT MAX(blocks.height) as max_height FROM blocks\n            )\n            SELECT notes.account_id                  AS account_id,\n                   notes.block                       AS mined_height,\n                   notes.txid                        AS txid,\n                   transactions.tx_index             AS tx_index,\n                   transactions.expiry_height        AS expiry_height,\n                   transactions.raw                  AS raw,\n                   SUM(notes.value)                  AS account_balance_delta,\n                   transactions.fee                  AS fee_paid,\n                   SUM(notes.is_change) > 0          AS has_change,\n                   MAX(COALESCE(sent_note_counts.sent_notes, 0))  AS sent_note_count,\n                   SUM(notes.received_count)         AS received_note_count,\n                   SUM(notes.memo_present) + MAX(COALESCE(sent_note_counts.memo_count, 0)) AS memo_count,\n                   blocks.time                       AS block_time,\n                   (\n                        blocks.height IS NULL\n                        AND transactions.expiry_height BETWEEN 1 AND blocks_max_height.max_height\n                   ) AS expired_unmined\n            FROM notes\n            LEFT JOIN transactions\n                 ON notes.txid = transactions.txid\n            JOIN blocks_max_height\n            LEFT JOIN blocks ON blocks.height = notes.block\n            LEFT JOIN sent_note_counts\n                      ON sent_note_counts.account_id = notes.account_id\n                      AND sent_note_counts.txid = notes.txid\n            GROUP BY notes.account_id, notes.txid;"
       },
       {
-        "line": 411,
+        "line": 416,
         "sql": "\n\n            DROP VIEW v_tx_outputs;"
       },
       {
-        "line": 411,
+        "line": 416,
         "sql": "\n            CREATE VIEW v_tx_outputs AS\n            SELECT transactions.txid                   AS txid,\n                   2                                   AS output_pool,\n                   sapling_received_notes.output_index AS output_index,\n                   sent_notes.from_account_id          AS from_account_id,\n                   sapling_received_notes.account_id   AS to_account_id,\n                   NULL                                AS to_address,\n                   sapling_received_notes.value        AS value,\n                   sapling_received_notes.is_change    AS is_change,\n                   sapling_received_notes.memo         AS memo\n            FROM sapling_received_notes\n            JOIN transactions\n                 ON transactions.id_tx = sapling_received_notes.tx\n            LEFT JOIN sent_notes\n                      ON (sent_notes.tx, sent_notes.output_pool, sent_notes.output_index) =\n                         (sapling_received_notes.tx, 2, sent_notes.output_index)\n            UNION\n            SELECT utxos.prevout_txid           AS txid,\n                   0                            AS output_pool,\n                   utxos.prevout_idx            AS output_index,\n                   NULL                         AS from_account_id,\n                   utxos.received_by_account_id AS to_account_id,\n                   utxos.address                AS to_address,\n                   utxos.value_zat              AS value,\n                   0                            AS is_change,\n                   NULL                         AS memo\n            FROM utxos\n            UNION\n            SELECT transactions.txid                 AS txid,\n                   sent_notes.output_pool            AS output_pool,\n                   sent_notes.output_index           AS output_index,\n                   sent_notes.from_account_id        AS from_account_id,\n                   sapling_received_notes.account_id AS to_account_id,\n                   sent_notes.to_address             AS to_address,\n                   sent_notes.value                  AS value,\n                   0                                 AS is_change,\n                   sent_notes.memo                   AS memo\n            FROM sent_notes\n            JOIN transactions\n                 ON transactions.id_tx = sent_notes.tx\n            LEFT JOIN sapling_received_notes\n                      ON (sent_notes.tx, sent_notes.output_pool, sent_notes.output_index) =\n                         (sapling_received_notes.tx, 2, sapling_received_notes.output_index)\n            WHERE COALESCE(sapling_received_notes.is_change, 0) = 0;"
       }
     ]
@@ -827,7 +827,7 @@
     "dependencies": [
       "51d7a273aa194109932580e4a5545048"
     ],
-    "source_sha256": "7121c596da1299416addd29a41d0a6e518e89c008724697cfe3bce62c5e7364e",
+    "source_sha256": "b52be422a60950dbfb68d6fde8f48c363917f2652bd5c138fdca4b82ac7addad",
     "source_sql_lines": [],
     "statements": []
   },
@@ -926,7 +926,7 @@
     "dependencies": [
       "3a2562b3f17446a1aa8c1d122ca2e884"
     ],
-    "source_sha256": "dcb44684f8e56e14716bb5738d1b7d71a7ce065a7601416e1a710f4a6123e03e",
+    "source_sha256": "ac0c556ae94556818aa0990d0543cb0fda6a96ce0595dae3aaa655da179faf0b",
     "source_sql_lines": [
       108
     ],
@@ -1056,7 +1056,7 @@
     "dependencies": [
       "156d8c8f21734b5989b675697d5a2103"
     ],
-    "source_sha256": "fe76c5b6749a1a6538b9ed4676d1e7076996d989a1aaa229d58e16ec3469d657",
+    "source_sha256": "d6da63cb513d35ba80c7ceeec61c6fd31e4e9728ef46c2bb633c4da90c95d05d",
     "source_sql_lines": [],
     "statements": []
   },
@@ -1171,7 +1171,7 @@
     "dependencies": [
       "cccc623f324343c7b884ceef25149e04"
     ],
-    "source_sha256": "4127d8c0ca4892b11804024636bd05439360da1285539d41061f0d7189b88cb4",
+    "source_sha256": "992935f9258d407587b9812ed83810d8354fc55d51f5acbf17f9853650f47e47",
     "source_sql_lines": [
       176,
       297,
@@ -1913,7 +1913,7 @@
     "dependencies": [
       "07770bfdc54940699e05822458f81cc4"
     ],
-    "source_sha256": "04ea8f98906e3c15fa813e2924f3d05c80c62426161f01b0b6ed862ac6d05404",
+    "source_sha256": "891384e32cee2e982fae811ab37c56e9b0cf75afadb5d2934a2cd6ead2a8d37b",
     "source_sql_lines": [
       47
     ],
@@ -1962,7 +1962,7 @@
     "dependencies": [
       "944f8a1ebdfa4d5290ca663dee8efc62"
     ],
-    "source_sha256": "6dd1303b7668d71766bac844c42c94511822fb04fa2cb203d01a6868b5717315",
+    "source_sha256": "d2d57d81155f0e2807468ee0e68b14b139ee45c970d972f442a82735bf681b90",
     "source_sql_lines": [
       309
     ],
@@ -1997,7 +1997,7 @@
       "3a6487f7e06842bb9d126bb8dbe6da00",
       "c5bf7f71229741ff89e175e07c4e8838"
     ],
-    "source_sha256": "955bc281ceaa8920eeb0b3603eea91bd52a4f8886801426504b6ddec2f8aa490",
+    "source_sha256": "4353b5b1da0dafa3f089928e60a686ce43857b11e73e4aedfd7ef6635a8c625a",
     "source_sql_lines": [
       53,
       60,
@@ -2056,7 +2056,7 @@
       "07770bfdc54940699e05822458f81cc4",
       "1f5420e3f8a04afda9e5e20fc6fae271"
     ],
-    "source_sha256": "b4065a1b05f528b963da4595510e6d5a1496c108ff106f0d97c1fefc4f1ca85d",
+    "source_sha256": "6a6980e1e9c868a57c909046b00f612d6c56e5f9ee5fee164eedf4b104eccb42",
     "source_sql_lines": [
       53
     ],
@@ -2157,7 +2157,7 @@
     "dependencies": [
       "dc0d6c91b3db429e9a7bd671cc19656e"
     ],
-    "source_sha256": "02d6fa86786e0a09560cb657a46a73eec574905711cd8b2d389e6eef3dc4d3db",
+    "source_sha256": "36446df92f01c2bc2f2454f336e66c294f38ae34b36d1b25cd474c18837dcf98",
     "source_sql_lines": [
       50
     ],
@@ -2186,7 +2186,7 @@
     "dependencies": [
       "944f8a1ebdfa4d5290ca663dee8efc62"
     ],
-    "source_sha256": "178358bb32d6102db93ed45939a67f2901307e9e25ea7d055c09abb44d5d3af2",
+    "source_sha256": "c7175674028854b71425eab7c5f3f96430b3b44e8522b25eb17e41aaf2d5cc90",
     "source_sql_lines": [
       106,
       184
@@ -2457,7 +2457,7 @@
     "dependencies": [
       "dc0d6c91b3db429e9a7bd671cc19656e"
     ],
-    "source_sha256": "858290dfc472840a2b8c5ecb217393bd496c9fb342c3bf393e00d9b0a9300b2d",
+    "source_sha256": "be73a02a2ac2db713070018e3c2516d2579f0f7e6c43373f1bf58e22afc94cf7",
     "source_sql_lines": [
       64
     ],
@@ -2675,7 +2675,7 @@
     "dependencies": [
       "5775610295834af5b4115eead49fc9f0"
     ],
-    "source_sha256": "388c0b0aa771e2529c8940446eaa2ee6c9c361cb223d0f5ab8dfcab85814961e",
+    "source_sha256": "939e4824a9f3a62e0c5337dbdc2138c14cb5234f31eca81b5e6b47dfc8ebfaae",
     "source_sql_lines": [
       44,
       70,
@@ -2791,7 +2791,7 @@
       "3d4f12d63da94aceac65a0dd0a7adc32",
       "47c0e9c22eda4b9cbe1563c636c0e1c7"
     ],
-    "source_sha256": "b0bf10834d7b5c35c905aed4afd9582bebbb648623508832b3a2b218919d5036",
+    "source_sha256": "07c74f48f032de7219f90fdfc968ae23c0b1954f7116882e82657fe27b221548",
     "source_sql_lines": [
       53
     ],
@@ -2958,7 +2958,7 @@
       }
     ],
     "external_sources": {
-      "../../db.rs": "acae356b699d67e0eaa02d5f5749aa670b4e1649f3d8d4b742e525174b8f754f"
+      "../../db.rs": "ee611a14f9b7d353baaf5d74c1970298b43be257596d4da2de9da6ac25f138e0"
     }
   },
   {
@@ -2976,7 +2976,7 @@
       }
     ],
     "external_sources": {
-      "../../db.rs": "acae356b699d67e0eaa02d5f5749aa670b4e1649f3d8d4b742e525174b8f754f"
+      "../../db.rs": "ee611a14f9b7d353baaf5d74c1970298b43be257596d4da2de9da6ac25f138e0"
     }
   },
   {
@@ -3285,6 +3285,184 @@
       {
         "line": 43,
         "sql": "CREATE INDEX idx_addresses_account_scope_child ON addresses (\n                account_id ASC,\n                key_scope ASC,\n                transparent_child_index ASC\n            );"
+      }
+    ]
+  },
+  {
+    "name": "pq_transparent_keys",
+    "id": "81feabea30de4ddfa967a78dba4289df",
+    "dependencies": [
+      "199336a4731c48ec954fa3645adf8430"
+    ],
+    "source_sha256": "03a5175cae017cf7d629907595233e5ed7cfccd30132c8bfbf4970b47ea6fbc1",
+    "source_sql_lines": [
+      40,
+      59,
+      72,
+      84
+    ],
+    "statements": [
+      {
+        "line": 40,
+        "sql": "CREATE TABLE pq_transparent_key_pools (\n    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,\n    network INTEGER NOT NULL CHECK(network IN (0, 1, 2)),\n    scheme INTEGER NOT NULL CHECK(scheme = 1),\n    profile INTEGER NOT NULL CHECK(profile = 0),\n    derivation_version INTEGER NOT NULL CHECK(derivation_version = 1),\n    window_size INTEGER NOT NULL CHECK(window_size = 10),\n    initial_scan_required INTEGER NOT NULL DEFAULT 1 CHECK(initial_scan_required IN (0, 1)),\n    scan_generation INTEGER NOT NULL DEFAULT 0,\n    target_height INTEGER,\n    target_hash BLOB CHECK(length(target_hash) = 32),\n    highest_used INTEGER CHECK(highest_used BETWEEN 0 AND 2147483646),\n    highest_settled INTEGER CHECK(highest_settled BETWEEN 0 AND 2147483646),\n    issued_end INTEGER NOT NULL DEFAULT 0 CHECK(issued_end BETWEEN 0 AND 2147483647),\n    provisioned_end INTEGER NOT NULL DEFAULT 0 CHECK(provisioned_end BETWEEN 0 AND 2147483647),\n    CHECK (highest_settled IS NULL OR (highest_used IS NOT NULL AND highest_settled <= highest_used)),\n    CHECK (issued_end <= provisioned_end)\n);"
+      },
+      {
+        "line": 59,
+        "sql": "CREATE TABLE pq_transparent_keys (\n    account_id INTEGER NOT NULL REFERENCES pq_transparent_key_pools(account_id) ON DELETE CASCADE,\n    key_index INTEGER NOT NULL CHECK(key_index BETWEEN 0 AND 2147483646),\n    public_key BLOB NOT NULL CHECK(length(public_key) = 40),\n    commitment BLOB NOT NULL UNIQUE CHECK(length(commitment) = 32),\n    scanned_start INTEGER CHECK(scanned_start >= 0),\n    scanned_height INTEGER CHECK(scanned_height >= 0),\n    scanned_hash BLOB CHECK(length(scanned_hash) = 32),\n    CHECK ((scanned_start IS NULL) = (scanned_height IS NULL)),\n    CHECK ((scanned_height IS NULL) = (scanned_hash IS NULL)),\n    PRIMARY KEY (account_id, key_index)\n);"
+      },
+      {
+        "line": 72,
+        "sql": "CREATE TABLE pq_transparent_receipts (\n    txid BLOB NOT NULL CHECK(length(txid) = 32),\n    output_index INTEGER NOT NULL CHECK(output_index BETWEEN 0 AND 4294967295),\n    account_id INTEGER NOT NULL,\n    key_index INTEGER NOT NULL,\n    value_zat INTEGER NOT NULL CHECK(value_zat >= 0),\n    mined_height INTEGER NOT NULL,\n    spent_by BLOB CHECK(length(spent_by) = 32),\n    PRIMARY KEY(txid, output_index),\n    FOREIGN KEY(account_id, key_index) REFERENCES pq_transparent_keys(account_id, key_index) ON DELETE CASCADE\n);"
+      },
+      {
+        "line": 84,
+        "sql": "CREATE TABLE pq_transparent_transactions (\n    account_id INTEGER NOT NULL,\n    key_index INTEGER NOT NULL,\n    txid BLOB NOT NULL CHECK(length(txid) = 32),\n    mined_height INTEGER NOT NULL,\n    raw BLOB NOT NULL,\n    PRIMARY KEY(account_id, key_index, txid),\n    FOREIGN KEY(account_id, key_index) REFERENCES pq_transparent_keys(account_id, key_index) ON DELETE CASCADE\n);"
+      }
+    ]
+  },
+  {
+    "name": "pq_transparent_payments",
+    "id": "da0fa267f2a74ff68903a9c65dd0a0a6",
+    "dependencies": [
+      "81feabea30de4ddfa967a78dba4289df"
+    ],
+    "source_sha256": "1e10a5453431449fef2294654f6c26050d43b1fbf04667ecd1325a55190cf137",
+    "source_sql_lines": [
+      32,
+      42,
+      54
+    ],
+    "statements": [
+      {
+        "line": 42,
+        "sql": "CREATE TABLE pq_transparent_proposals (\n    id BLOB PRIMARY KEY NOT NULL CHECK(length(id) = 16),\n    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,\n    expiry_height INTEGER NOT NULL CHECK(expiry_height BETWEEN 0 AND 4294967295),\n    envelope BLOB NOT NULL,\n    signed_tx BLOB,\n    signed_reply_digest BLOB CHECK(length(signed_reply_digest) = 32),\n    ironwood_anchor_height INTEGER,\n    ironwood_anchor_hash BLOB CHECK(length(ironwood_anchor_hash) = 32)\n);"
+      },
+      {
+        "line": 54,
+        "sql": "CREATE TABLE transparent_outpoint_reservations (\n    txid BLOB NOT NULL CHECK(length(txid) = 32),\n    output_index INTEGER NOT NULL CHECK(output_index BETWEEN 0 AND 4294967295),\n    proposal_id BLOB NOT NULL REFERENCES pq_transparent_proposals(id) ON DELETE CASCADE,\n    PRIMARY KEY(txid, output_index)\n);"
+      },
+      {
+        "line": 32,
+        "sql": "CREATE INDEX idx_transparent_outpoint_reservations_proposal\n            ON transparent_outpoint_reservations (proposal_id);"
+      }
+    ]
+  },
+  {
+    "name": "pq_transparent_schema_repair",
+    "id": "3b3811d4cab44992b277439caae8ee7f",
+    "dependencies": [
+      "da0fa267f2a74ff68903a9c65dd0a0a6"
+    ],
+    "source_sha256": "481d0920aabdad6f89351d7b689cc99971575d354b618545525765f07fd61f7c",
+    "source_sql_lines": [
+      261,
+      284,
+      301,
+      317,
+      331,
+      346,
+      357,
+      366,
+      373
+    ],
+    "statements": []
+  },
+  {
+    "name": "pq_transparent_coin_storage",
+    "id": "a227d5e874f44d3baa5539b5ba0de900",
+    "dependencies": [
+      "3b3811d4cab44992b277439caae8ee7f"
+    ],
+    "source_sha256": "9fe2aa3982ee26de7516d3d120918a78ee9db15381b08ffa842a5b746dd208b1",
+    "source_sql_lines": [
+      42,
+      138,
+      140,
+      143,
+      146
+    ],
+    "statements": [
+      {
+        "line": 42,
+        "sql": "CREATE TABLE pq_transparent_transactions_new (\n                txid BLOB PRIMARY KEY NOT NULL CHECK(length(txid) = 32),\n                mined_height INTEGER NOT NULL CHECK(mined_height BETWEEN 0 AND 4294967295),\n                raw BLOB NOT NULL\n            );"
+      },
+      {
+        "line": 42,
+        "sql": "\n            CREATE TABLE pq_transparent_receipts_new (\n                txid BLOB NOT NULL CHECK(length(txid) = 32) REFERENCES pq_transparent_transactions(txid),\n                output_index INTEGER NOT NULL CHECK(output_index BETWEEN 0 AND 4294967295),\n                account_id INTEGER NOT NULL,\n                key_index INTEGER NOT NULL,\n                value_zat INTEGER NOT NULL CHECK(value_zat >= 0),\n                spent_by BLOB CHECK(length(spent_by) = 32),\n                PRIMARY KEY(txid, output_index),\n                FOREIGN KEY(account_id, key_index) REFERENCES pq_transparent_keys(account_id, key_index) ON DELETE CASCADE\n            );"
+      },
+      {
+        "line": 42,
+        "sql": "\n\n            DROP TABLE pq_transparent_receipts;"
+      },
+      {
+        "line": 42,
+        "sql": "\n            DROP TABLE pq_transparent_transactions;"
+      },
+      {
+        "line": 138,
+        "sql": "PRAGMA legacy_alter_table = ON;"
+      },
+      {
+        "line": 140,
+        "sql": "ALTER TABLE pq_transparent_transactions_new RENAME TO pq_transparent_transactions;"
+      },
+      {
+        "line": 140,
+        "sql": "\n            ALTER TABLE pq_transparent_receipts_new RENAME TO pq_transparent_receipts;"
+      },
+      {
+        "line": 143,
+        "sql": "PRAGMA legacy_alter_table = OFF;"
+      },
+      {
+        "line": 146,
+        "sql": "CREATE INDEX idx_pq_transparent_receipts_account_key\n                ON pq_transparent_receipts (account_id, key_index, spent_by);"
+      }
+    ]
+  },
+  {
+    "name": "pq_transparent_key_path_reset",
+    "id": "97b8f7df62e1422188787f3d608e063c",
+    "dependencies": [
+      "a227d5e874f44d3baa5539b5ba0de900"
+    ],
+    "source_sha256": "54d1d9dd27b5c81802c59257b7061ab338eb1850e20c3034f33537ae8fe435b0",
+    "source_sql_lines": [
+      110,
+      119,
+      133,
+      140,
+      157,
+      169
+    ],
+    "statements": [
+      {
+        "line": 110,
+        "sql": "\n            DROP TABLE pq_transparent_receipts;"
+      },
+      {
+        "line": 110,
+        "sql": "\n            DROP TABLE pq_transparent_keys;"
+      },
+      {
+        "line": 119,
+        "sql": "CREATE TABLE pq_transparent_accounts (\n    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,\n    network INTEGER NOT NULL CHECK(network IN (0, 1, 2)),\n    scheme INTEGER NOT NULL,\n    profile INTEGER NOT NULL,\n    derivation_version INTEGER NOT NULL,\n    initial_scan_required INTEGER NOT NULL DEFAULT 1 CHECK(initial_scan_required IN (0, 1)),\n    scan_generation INTEGER NOT NULL DEFAULT 0,\n    target_height INTEGER,\n    target_hash BLOB CHECK(length(target_hash) = 32),\n    CHECK ((target_height IS NULL) = (target_hash IS NULL))\n);"
+      },
+      {
+        "line": 133,
+        "sql": "\n             DROP TABLE pq_transparent_key_pools;"
+      },
+      {
+        "line": 140,
+        "sql": "CREATE TABLE pq_transparent_keys (\n    account_id INTEGER NOT NULL REFERENCES pq_transparent_accounts(account_id) ON DELETE CASCADE,\n    scope INTEGER NOT NULL CHECK(scope IN (0, 1)),\n    key_index INTEGER NOT NULL CHECK(key_index BETWEEN 0 AND 2147483646),\n    public_key BLOB NOT NULL CHECK(length(public_key) = 40),\n    commitment BLOB NOT NULL UNIQUE CHECK(length(commitment) = 32),\n    issued INTEGER NOT NULL DEFAULT 0 CHECK(issued IN (0, 1)),\n    settled INTEGER NOT NULL DEFAULT 0 CHECK(settled IN (0, 1)),\n    scanned_start INTEGER CHECK(scanned_start >= 0),\n    scanned_height INTEGER CHECK(scanned_height >= 0),\n    scanned_hash BLOB CHECK(length(scanned_hash) = 32),\n    CHECK ((scanned_start IS NULL) = (scanned_height IS NULL)),\n    CHECK ((scanned_height IS NULL) = (scanned_hash IS NULL)),\n    PRIMARY KEY (account_id, scope, key_index),\n    CHECK (settled <= issued)\n);"
+      },
+      {
+        "line": 157,
+        "sql": "CREATE TABLE pq_transparent_receipts (\n    txid BLOB NOT NULL CHECK(length(txid) = 32) REFERENCES pq_transparent_transactions(txid),\n    output_index INTEGER NOT NULL CHECK(output_index BETWEEN 0 AND 4294967295),\n    account_id INTEGER NOT NULL,\n    scope INTEGER NOT NULL,\n    key_index INTEGER NOT NULL,\n    value_zat INTEGER NOT NULL CHECK(value_zat >= 0),\n    spent_by BLOB CHECK(length(spent_by) = 32),\n    PRIMARY KEY(txid, output_index),\n    FOREIGN KEY(account_id, scope, key_index) REFERENCES pq_transparent_keys(account_id, scope, key_index) ON DELETE CASCADE\n);"
+      },
+      {
+        "line": 169,
+        "sql": "CREATE INDEX idx_pq_transparent_receipts_account_key\n    ON pq_transparent_receipts (account_id, scope, key_index, spent_by);"
       }
     ]
   }
