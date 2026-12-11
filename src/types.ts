@@ -261,6 +261,10 @@ export interface LightServerInfo extends SourceObservation {
   readonly vendor: string;
   readonly version: string;
   readonly protocolRevision: string;
+  /** GetLightdInfo chain name; absent from custom clients that predate it. */
+  readonly chainName?: string;
+  /** Whether the server indexes Bonsai (ZIP 333) PQ receivers; absent means no (#453). */
+  readonly pqTransparentSupport?: boolean;
 }
 export interface CompactBlock extends SourceObservation {
   readonly point: ChainPoint;
@@ -627,6 +631,41 @@ export interface BonsaiAddress {
   /** true when every provisioned PQ key is already exposed and this address repeats an
    * earlier one: payers can link payments to it (ZIP 333). Hand it out knowingly. */
   readonly reused: boolean;
+}
+/** Bonsai (ZIP 333) PQ transparent balance at the indexed tip (#453); zatoshis. */
+export interface BonsaiBalance {
+  readonly tipHeight: number;
+  readonly tipHash: string; // protocol byte order hex
+  readonly spendable: bigint;
+  readonly locked: bigint;
+  readonly pending: bigint;
+  readonly total: bigint;
+}
+/** One received Bonsai output. */
+export interface BonsaiReceipt {
+  readonly txid: string;
+  readonly outputIndex: number;
+  readonly keyIndex: number;
+  readonly value: bigint;
+  readonly minedHeight: number;
+  readonly spentBy: string | null;
+}
+export interface BonsaiSyncArgs extends Op { readonly accountId: AccountId }
+export interface BonsaiReadArgs extends Op { readonly accountId: AccountId }
+export type BonsaiSyncResult
+  = | { readonly status: 'complete'; readonly balance: BonsaiBalance; readonly history: readonly BonsaiReceipt[] }
+  /** Keys `start..end` must be provisioned first: call `addresses.bonsai` with the phrase. */
+    | { readonly status: 'provision'; readonly start: number; readonly end: number };
+export interface BonsaiReceiveState {
+  readonly balance: BonsaiBalance | null; // null until a sync completes
+  readonly history: readonly BonsaiReceipt[];
+}
+/** Bonsai receive discovery; separate from `getBalance`, which covers shielded/transparent pools. */
+export interface WalletBonsaiApi {
+  /** Discovers receipts over the light client; METHOD_NOT_SUPPORTED without pqTransparentSupport. */
+  sync(args: BonsaiSyncArgs): Promise<BonsaiSyncResult>;
+  /** Stored balance and receipts; no server request. */
+  read(args: BonsaiReadArgs): Promise<BonsaiReceiveState>;
 }
 export interface WalletAddressesApi {
   /** Issues a Bonsai address; SYNC_REQUIRED for restored/imported accounts (see docs). */
@@ -1035,6 +1074,8 @@ export interface WalletClient {
   readonly accounts: AccountsApi;
 
   readonly addresses: WalletAddressesApi;
+
+  readonly bonsai: WalletBonsaiApi;
 
   readonly pczt: WalletPcztApi;
 

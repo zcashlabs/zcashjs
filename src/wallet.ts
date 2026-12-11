@@ -17,12 +17,18 @@ import type {
   SyncStatus,
   PrivateStatus,
   WalletAddressesApi,
+  BonsaiSyncArgs,
+  BonsaiReadArgs,
+  BonsaiSyncResult,
+  BonsaiReceiveState,
 } from './types.js';
 import { clearStorageKey, openWalletRuntime, runtimeOptions, walletStorage } from './runtime/wallet.js';
 import type { WalletStorage } from './types.js';
 import { nativeTransport, reactNative } from './runtime/platform.js';
 import { networkBinding } from './network.js';
-import { createLightClient, lightClientBinding } from './light.js';
+import { createLightClient, lightClientBinding, lightPqAddressReads } from './light.js';
+import { lightBonsaiSource, readBonsaiReceive, syncBonsaiReceive } from './wallet/bonsai-receive.js';
+import type { PqHistoryCall } from './wallet/bonsai-receive.js';
 import { publicClientBinding } from './public.js';
 import { composedOperation, operation } from './clients/light-chain-reads.js';
 import { snapshot, dataField } from './clients/owned-plumbing.js';
@@ -369,6 +375,31 @@ export async function createWalletClient(
             snapshot(args, ['accountId', 'mnemonic', 'passphrase', 'pqOnly', 'signal']),
           );
           return Object.freeze({ address: issued.address, reused: !issued.fresh });
+        }),
+      }),
+      // ZIP 333 Bonsai receive discovery (#453): upstream decides every read; the light
+      // client only fetches them. Unsupported servers fail METHOD_NOT_SUPPORTED first.
+      bonsai: Object.freeze({
+        sync: call(async (args: BonsaiSyncArgs) => {
+          const { accountId, signal } = snapshot(args, ['accountId', 'signal']);
+          if (typeof accountId !== 'string') throw invalidArgument();
+          if (!light) {
+            throw failure('OBSERVATION_UNAVAILABLE', 'sync', 'configure', 'No light client is configured.');
+          }
+          const op: Op = signal ? { signal } : {};
+          const native: PqHistoryCall = async (_op, input) => {
+            const replies = JSON.stringify((JSON.parse(input) as { replies: object }).replies);
+            return JSON.stringify(await runtimeOwner.session.bonsai.sync({ accountId, replies, ...op }));
+          };
+          const source = lightBonsaiSource(light, lightPqAddressReads(light), op);
+          return Object.freeze(await syncBonsaiReceive(source, native, accountId)) as BonsaiSyncResult;
+        }),
+        read: call(async (args: BonsaiReadArgs) => {
+          const { accountId, signal } = snapshot(args, ['accountId', 'signal']);
+          if (typeof accountId !== 'string') throw invalidArgument();
+          const op: Op = signal ? { signal } : {};
+          const native = async () => JSON.stringify(await runtimeOwner.session.bonsai.read({ accountId, ...op }));
+          return Object.freeze(await readBonsaiReceive(native, accountId)) as BonsaiReceiveState;
         }),
       }),
       pczt: Object.freeze({

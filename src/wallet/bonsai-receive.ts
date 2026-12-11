@@ -10,6 +10,7 @@
  */
 import { failure } from '../errors.js';
 import { requirePqTransparentSupport } from '../clients/light-server-observation.js';
+import type { BonsaiBalance, BonsaiReceipt, HeightRange, LightClient, Op, PublicTransaction } from '../types.js';
 
 /** One compact block header; hashes are hex in protocol (internal) byte order. */
 export interface BonsaiBlock { readonly height: number; readonly hash: string; readonly prevHash: string }
@@ -22,36 +23,21 @@ export interface BonsaiIndexSource {
   blockRange(start: number, end: number): Promise<readonly BonsaiBlock[]>;
   addressTransactions(address: string, start: number, end: number): Promise<readonly BonsaiRawTransaction[]>;
 }
-export interface BonsaiBalance {
-  readonly tipHeight: number;
-  readonly tipHash: string;
-  readonly spendable: bigint;
-  readonly locked: bigint;
-  readonly pending: bigint;
-  readonly total: bigint;
-}
-export interface BonsaiReceipt {
-  readonly txid: string;
-  readonly outputIndex: number;
-  readonly keyIndex: number;
-  readonly value: bigint;
-  readonly minedHeight: number;
-  readonly spentBy: string | null;
-}
-export type BonsaiSync =
-  | { readonly status: 'complete'; readonly balance: BonsaiBalance; readonly history: readonly BonsaiReceipt[] }
+export type { BonsaiBalance, BonsaiReceipt };
+export type BonsaiSync
+  = | { readonly status: 'complete'; readonly balance: BonsaiBalance; readonly history: readonly BonsaiReceipt[] }
   /** Keys `start..end` must be provisioned from the phrase first (`addresses.bonsai`). */
-  | { readonly status: 'provision'; readonly start: number; readonly end: number };
+    | { readonly status: 'provision'; readonly start: number; readonly end: number };
 
-type NativeRequest =
-  | { id: string; method: 'getLightdInfo' }
-  | { id: string; method: 'getBlock'; height: number }
-  | { id: string; method: 'getBlockRange'; start: number; end: number }
-  | { id: string; method: 'getTaddressTransactions'; address: string; start: number; end: number };
-type NativeReply =
-  | { status: 'needs'; requests: NativeRequest[] }
-  | { status: 'complete'; balance: Record<string, unknown>; history: Record<string, unknown>[] }
-  | { status: 'provision'; start: number; end: number };
+type NativeRequest
+  = | { id: string; method: 'getLightdInfo' }
+    | { id: string; method: 'getBlock'; height: number }
+    | { id: string; method: 'getBlockRange'; start: number; end: number }
+    | { id: string; method: 'getTaddressTransactions'; address: string; start: number; end: number };
+type NativeReply
+  = | { status: 'needs'; requests: NativeRequest[] }
+    | { status: 'complete'; balance: Record<string, unknown>; history: Record<string, unknown>[] }
+    | { status: 'provision'; start: number; end: number };
 
 /** Native `pq_history_call(op, input)` for one wallet handle; returns the JSON reply text. */
 export type PqHistoryCall = (op: 'sync' | 'read', input: string) => string | Promise<string>;
@@ -104,9 +90,15 @@ export async function syncBonsaiReceive(
     for (const request of reply.requests) {
       if (Object.hasOwn(replies, request.id)) throw protocol(); // answered yet asked again
       switch (request.method) {
-        case 'getLightdInfo': replies[request.id] = replies.info; break;
-        case 'getBlock': replies[request.id] = await source.block(request.height); break;
-        case 'getBlockRange': replies[request.id] = await source.blockRange(request.start, request.end); break;
+        case 'getLightdInfo':
+          replies[request.id] = replies.info;
+          break;
+        case 'getBlock':
+          replies[request.id] = await source.block(request.height);
+          break;
+        case 'getBlockRange':
+          replies[request.id] = await source.blockRange(request.start, request.end);
+          break;
         case 'getTaddressTransactions':
           replies[request.id] = await source.addressTransactions(request.address, request.start, request.end);
           break;
@@ -125,4 +117,60 @@ export async function readBonsaiReceive(call: PqHistoryCall, accountId: string):
     balance: Record<string, unknown> | null; history: Record<string, unknown>[];
   };
   return { balance: reply.balance === null ? null : bonsaiBalance(reply.balance), history: reply.history.map(receipt) };
+}
+
+const reverseHex = (hex: string) => hex.match(/../g)!.reverse().join('');
+const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+type PqAddressRead = (args: { address: string } & HeightRange & Op) => AsyncIterable<PublicTransaction>;
+/** The most blocks one compact-block stream covers (`LightClient.streamCompactBlocks`). */
+const BLOCK_SPAN = 1024;
+
+/**
+ * The index reads upstream discovery makes, served by the wallet's light client. SDK-made
+ * clients read Revision 2 receivers through `pqAddressTransactions`; a custom client gets
+ * the address on its own `streamAddressTransactions`.
+ */
+export function lightBonsaiSource(
+  light: LightClient,
+  pqAddressTransactions: PqAddressRead | undefined,
+  op: Op,
+): BonsaiIndexSource {
+  const blocks = async (start: number, end: number): Promise<BonsaiBlock[]> => {
+    const result: BonsaiBlock[] = [];
+    for (let from = start; from <= end; from += BLOCK_SPAN) {
+      const to = Math.min(end, from + BLOCK_SPAN - 1);
+      for await (const block of light.streamCompactBlocks({ fromHeight: from, toHeight: to, ...op })) {
+        // Public hashes are display order; upstream compares protocol order.
+        result.push({
+          height: block.point.height, hash: reverseHex(block.point.hash), prevHash: reverseHex(block.previousHash),
+        });
+      }
+    }
+    if (result.length !== end - start + 1) throw protocol();
+    return result;
+  };
+  return {
+    async info() {
+      const info = await light.getServerInfo(op);
+      return {
+        pqTransparentSupport: info.pqTransparentSupport === true, chainName: String(info.chainName ?? ''),
+      };
+    },
+    async block(height) {
+      const [block] = await blocks(height, height);
+      return block!;
+    },
+    blockRange: blocks,
+    async addressTransactions(address, start, end) {
+      const read = pqAddressTransactions ?? (args => light.streamAddressTransactions(args));
+      const result: BonsaiRawTransaction[] = [];
+      for await (const tx of read({ address, fromHeight: start, toHeight: end, ...op })) {
+        const height = tx.observation.inclusion?.height;
+        if (tx.observation.state !== 'mined' || !Number.isInteger(height)
+          || height! < start || height! > end) throw protocol();
+        result.push({ height: height!, data: toHex(tx.raw) });
+      }
+      return result;
+    },
+  };
 }
