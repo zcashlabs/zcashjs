@@ -21,6 +21,10 @@ import type {
   BonsaiReadArgs,
   BonsaiSyncResult,
   BonsaiReceiveState,
+  BonsaiProposeArgs,
+  BonsaiSignArgs,
+  BonsaiPaymentArgs,
+  BonsaiImportArgs,
 } from './types.js';
 import { clearStorageKey, openWalletRuntime, runtimeOptions, walletStorage } from './runtime/wallet.js';
 import type { WalletStorage } from './types.js';
@@ -29,6 +33,7 @@ import { networkBinding } from './network.js';
 import { createLightClient, lightClientBinding, lightPqAddressReads } from './light.js';
 import { lightBonsaiSource, readBonsaiReceive, syncBonsaiReceive } from './wallet/bonsai-receive.js';
 import type { PqHistoryCall } from './wallet/bonsai-receive.js';
+import { bonsaiSend } from './wallet/bonsai-send.js';
 import { publicClientBinding } from './public.js';
 import { composedOperation, operation } from './clients/light-chain-reads.js';
 import { snapshot, dataField } from './clients/owned-plumbing.js';
@@ -350,6 +355,7 @@ export async function createWalletClient(
         throw noPolicy();
       };
     const execute = walletExecute(runtimeOwner, accountOwner, proposals, paymentOwner, propose);
+    const bonsaiSends = () => bonsaiSend(runtimeOwner.session.bonsai, light);
     const api: WalletClient = {
       network: input.network,
       recovery: report,
@@ -400,6 +406,27 @@ export async function createWalletClient(
           const op: Op = signal ? { signal } : {};
           const native = async () => JSON.stringify(await runtimeOwner.session.bonsai.read({ accountId, ...op }));
           return Object.freeze(await readBonsaiReceive(native, accountId)) as BonsaiReceiveState;
+        }),
+        // Sends stop at a signed, verified payment: broadcast awaits upstream (see send-shield.md).
+        propose: call(async (args: BonsaiProposeArgs) => {
+          const input = snapshot(args, ['accountId', 'to', 'amount', 'signal']);
+          return bonsaiSends().propose(input, input.signal);
+        }),
+        sign: call(async (args: BonsaiSignArgs) => {
+          const input = snapshot(args, ['paymentId', 'funding', 'mnemonic', 'passphrase', 'signal']);
+          return bonsaiSends().sign(input, input.signal);
+        }),
+        exportPczt: call(async (args: BonsaiPaymentArgs) => {
+          const input = snapshot(args, ['paymentId', 'signal']);
+          return bonsaiSends().exportPczt(input, input.signal);
+        }),
+        importPczt: call(async (args: BonsaiImportArgs) => {
+          const input = snapshot(args, ['paymentId', 'pczt', 'funding', 'signal']);
+          return bonsaiSends().importPczt(input, input.signal);
+        }),
+        cancel: call(async (args: BonsaiPaymentArgs) => {
+          const input = snapshot(args, ['paymentId', 'signal']);
+          return bonsaiSends().cancel(input, input.signal);
         }),
       }),
       pczt: Object.freeze({

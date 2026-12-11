@@ -27,7 +27,7 @@ import type { WalletCommand, WalletReply } from './worker.js';
 import { walletErrorCodes, mnemonicCommand, clearMnemonic } from './worker.js';
 import { commands, signerCommand } from './commands.js';
 import type {
-  BonsaiAddressInput, MnemonicAccountInput, NativeCreatedAccount, NativeSignerAuthorization,
+  BonsaiAddressInput, BonsaiSignInput, MnemonicAccountInput, NativeCreatedAccount, NativeSignerAuthorization,
 } from './session.js';
 import { addListener, removeListener } from '../abort.js';
 import { platformName } from '../runtime/platform.js';
@@ -594,6 +594,11 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
     bonsai: {
       sync: (args: { accountId: string; replies: string } & Op) => call('bonsai_sync', args),
       read: (args: { accountId: string } & Op) => call('bonsai_read', args),
+      propose: (args: { accountId: string; to: string; amount: string } & Op) => call('bonsai_propose', args),
+      sign: (args: BonsaiSignInput & Op) => call('bonsai_sign', args),
+      export: (args: { paymentId: string } & Op) => call('bonsai_export', args),
+      import: (args: { paymentId: string; pczt: string; funding: string[] } & Op) => call('bonsai_import', args),
+      cancel: (args: { paymentId: string } & Op) => call('bonsai_cancel', args),
     },
     getBalance: (args: { accountId: string; confirmations: ConfirmationsPolicy } & Op) => call('account_balance', args),
     listNotes: (args: Parameters<WalletClient['listNotes']>[0]) => call('wallet_notes', args),
