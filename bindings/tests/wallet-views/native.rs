@@ -6,6 +6,8 @@ mod account_lifecycle;
 mod creation;
 #[path = "../migrations/nu6-to-nu7.rs"]
 mod nu6_to_nu7;
+#[path = "../migrations/nu7-to-nu8.rs"]
+mod nu7_to_nu8;
 #[path = "../migrations/nu7-to-nu8-preset-rebind.rs"]
 mod nu7_to_nu8_preset_rebind;
 #[path = "pczt_build.rs"]
@@ -35,7 +37,7 @@ fn fixture(seed: u8) -> Value {
         orchard_tree: "000000".into(),
         ironwood_tree: "000000".into(),
     };
-    json!({"viewingKey":key.encode(&p), "birthday":{"parameters":hex::encode(PARAMS),"genesis":"03".repeat(32),"firstScanHeight":100,"priorTreeState":hex::encode(state.encode_to_vec()),"source":"checkpoint","recoverUntilExclusive":120}})
+    json!({"viewingKey":key.encode(&p).unwrap(), "birthday":{"parameters":hex::encode(PARAMS),"genesis":"03".repeat(32),"firstScanHeight":100,"priorTreeState":hex::encode(state.encode_to_vec()),"source":"checkpoint","recoverUntilExclusive":120}})
 }
 fn open() -> (String, u32) {
     let root = std::env::var("WALLET_TEST_ROOT").unwrap();
@@ -340,12 +342,13 @@ fn import_enforces_authority_scope_and_rejects_overlapping_upgrades() {
     use zcash_address::unified::{Container, Encoding, Fvk, Ufvk};
     let (_path, g) = open();
     let full = fixture(9);
-    let (network, container) = Ufvk::decode(full["viewingKey"].as_str().unwrap()).unwrap();
+    let (network, revision, container) = Ufvk::decode(full["viewingKey"].as_str().unwrap()).unwrap();
     let key = Ufvk::try_from_items(
+        revision,
         container
             .items_as_parsed()
             .iter()
-            .filter(|k| matches!(k, Fvk::Sapling(_)))
+            .filter(|k| matches!(k, zcash_address::unified::Uitem::Data(Fvk::Sapling(_))))
             .cloned()
             .collect(),
     )
@@ -504,7 +507,7 @@ fn emit_synthetic_upstream_fixture_for_real_wasm_tests() {
     balance_cases.extend(balance_scanner_edge_cases());
     let output = json!({"shielding":proposal::shielding_fixture(),"pczt":pczt_build::pczt_fixture(),"history":query::history_fixture(),"enhancement":enhancement::enhancement_fixture(),"scan":full_scan_fixture(),"balanceCases":balance_cases,"warning":"SYNTHETIC TEST AUTHORITY ONLY. NEVER USE FOR PRODUCTION FUNDS.","import":input,
         "policyImports":[explicit_false,explicit_true],
-        "uivk":key.to_unified_incoming_viewing_key().encode(&p),"defaultAddress":address_record(&p,&key.to_unified_incoming_viewing_key(),&ua,j).unwrap()});
+        "uivk":key.to_unified_incoming_viewing_key().encode(&p).unwrap(),"defaultAddress":address_record(&p,&key.to_unified_incoming_viewing_key(),&ua,j).unwrap()});
     std::fs::write(format!("{root}/views-fixture.json"), output.to_string()).unwrap();
 }
 #[test]
@@ -749,7 +752,7 @@ fn default_address_beyond_recovery_gap_imports_with_discoverable_receivers() {
             ua.transparent().unwrap().encode(&p)
         );
         let mut ufvk = fixture(40);
-        ufvk["viewingKey"] = json!(key.encode(&p));
+        ufvk["viewingKey"] = json!(key.encode(&p).unwrap());
         for source in ["mnemonic", "ufvk"] {
             let (path, g) = open();
             let account = if source == "mnemonic" {
