@@ -110,6 +110,8 @@ export interface NativeWalletCalls {
   bonsai_export(args: { paymentId: string }): { paymentId: string; pczt: string; funding: string[] };
   bonsai_import(args: { paymentId: string; pczt: string; funding: string[] }): { paymentId: string; status: 'signed' };
   bonsai_cancel(args: { paymentId: string }): { cancelled: boolean };
+  /** One checked-broadcast round over host-fetched answers (`replies` is JSON object text). */
+  bonsai_broadcast(args: { paymentId: string; replies: string }): Record<string, unknown>;
   pczt_prove(
     args: { operationId: string; artifactId: string; spend: Uint8Array; output: Uint8Array; maximum: number },
   ): NativePcztArtifact;
@@ -247,6 +249,7 @@ export const walletCommands: Record<keyof NativeWalletCalls, CommandPolicy> = {
   bonsai_export: { stage: 'authorization' },
   bonsai_import: { stage: 'authorization', write: true },
   bonsai_cancel: { stage: 'proposal', write: true },
+  bonsai_broadcast: { stage: 'submission', write: true },
   pczt_prove: { stage: 'proving', write: true },
   pczt_import: { stage: 'proposal', write: true },
   pczt_build: { stage: 'proposal', write: true },
@@ -335,4 +338,5 @@ export const signerCommand = (value: unknown): boolean => mnemonicCommand(value)
   && value !== 'address_bonsai' && value !== 'bonsai_sign';
 /** Commands over a saved Bonsai payment, whose SIGNER_MISMATCH is the payment's own. */
 export const bonsaiSendCommand = (value: unknown): boolean => typeof value === 'string'
-  && ['bonsai_propose', 'bonsai_sign', 'bonsai_export', 'bonsai_import', 'bonsai_cancel'].includes(value);
+  && ['bonsai_propose', 'bonsai_sign', 'bonsai_export', 'bonsai_import', 'bonsai_cancel', 'bonsai_broadcast']
+    .includes(value);

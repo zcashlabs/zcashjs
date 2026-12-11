@@ -118,17 +118,29 @@ export async function signElsewhere(
 of another version fails `UNSUPPORTED_VERSION` (v2 and v4 are other formats), and one built
 for another wallet or chain, or altered, fails `NETWORK_MISMATCH` before anything is stored.
 
-**Current limitation: broadcast is not yet available.** Upstream's
-`pq_transparent_payment_for_broadcast` needs a gRPC (tonic) client the SDK does not ship,
-so a Bonsai send stops at a signed, verified payment. The coins stay reserved; nothing is
-submitted to the network.
+`wallet.bonsai.broadcast({ paymentId })` submits a signed payment. Before anything is
+sent, upstream checks the account's discovery and the payment's funding against the light
+server's current block (the server must report `pqTransparentSupport`); only then are the
+exact stored signed bytes passed to `broadcastTransaction` on the configured `broadcaster`,
+or the light client. It resolves with `outcome` `acknowledged` or `unknown`; a rejection
+fails `SUBMISSION_REJECTED`. The SDK does not re-submit on its own: after a transport
+failure or an `unknown` outcome, call `broadcast` again, which submits the same bytes (a
+mined copy also passes the checks).
+
+```ts
+export async function submitBonsai(wallet: WalletClient, paymentId: string) {
+  const { txid, outcome } = await wallet.bonsai.broadcast({ paymentId });
+  console.log(`${txid}: ${outcome}`);
+}
+```
 
 Errors: `BONSAI_SEND_REQUIRED`, `NOT_FOUND` (unknown payment), `ALREADY_SIGNED`,
 `INPUT_UNAVAILABLE` (an input is spent, immature or held: sync and propose again),
 `SIGNATURE_INVALID`, `SIGNER_MISMATCH` (the phrase or signer owns none of the inputs),
 `CHANGE_UNAVAILABLE` (no change key: provision with `addresses.bonsai`, or send `'max'`),
-`INVALID_PCZT`, `UNSUPPORTED_VERSION`, `NOT_FINALIZED`, `INSUFFICIENT_FUNDS` and
-`SYNC_REQUIRED`. See [Errors](errors-lifecycle.md).
+`INVALID_PCZT`, `UNSUPPORTED_VERSION`, `NOT_FINALIZED`, `INSUFFICIENT_FUNDS`,
+`SYNC_REQUIRED` (the server's block or the account changed: sync and broadcast again),
+`METHOD_NOT_SUPPORTED` and `SUBMISSION_REJECTED`. See [Errors](errors-lifecycle.md).
 
 ## Shield transparent funds
 

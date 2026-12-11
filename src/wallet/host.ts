@@ -599,6 +599,7 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
       export: (args: { paymentId: string } & Op) => call('bonsai_export', args),
       import: (args: { paymentId: string; pczt: string; funding: string[] } & Op) => call('bonsai_import', args),
       cancel: (args: { paymentId: string } & Op) => call('bonsai_cancel', args),
+      broadcast: (args: { paymentId: string; replies: string } & Op) => call('bonsai_broadcast', args),
     },
     getBalance: (args: { accountId: string; confirmations: ConfirmationsPolicy } & Op) => call('account_balance', args),
     listNotes: (args: Parameters<WalletClient['listNotes']>[0]) => call('wallet_notes', args),

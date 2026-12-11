@@ -676,6 +676,21 @@ export interface WalletBonsaiApi {
   importPczt(args: BonsaiImportArgs): Promise<BonsaiSigned>;
   /** Releases an unsigned payment's reserved coins; false when nothing was cancelled. */
   cancel(args: BonsaiPaymentArgs): Promise<{ readonly cancelled: boolean }>;
+  /**
+   * Submits a signed payment. Upstream first checks discovery and funding against the
+   * light server's current block, then the exact stored signed bytes go to
+   * `broadcastTransaction`. Nothing is re-submitted automatically; calling again after a
+   * transport failure or an `unknown` outcome is safe and submits the same bytes.
+   */
+  broadcast(args: BonsaiPaymentArgs): Promise<BonsaiBroadcast>;
+}
+/** Outcome of submitting a signed Bonsai payment (`rejected` fails SUBMISSION_REJECTED). */
+export interface BonsaiBroadcast {
+  readonly paymentId: string;
+  readonly txid: TxId;
+  readonly outcome: 'acknowledged' | 'unknown';
+  readonly sourceId: string;
+  readonly observedAt: string;
 }
 /** A Bonsai (ZIP 333) payment from an account's discovered PQ transparent coins (#453). */
 export interface BonsaiProposeArgs extends Op {

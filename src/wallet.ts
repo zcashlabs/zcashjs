@@ -355,7 +355,8 @@ export async function createWalletClient(
         throw noPolicy();
       };
     const execute = walletExecute(runtimeOwner, accountOwner, proposals, paymentOwner, propose);
-    const bonsaiSends = () => bonsaiSend(runtimeOwner.session.bonsai, light);
+    // Submission goes over the configured broadcaster, else the light client, as payments do.
+    const bonsaiSends = () => bonsaiSend(runtimeOwner.session.bonsai, light, broadcaster ?? light);
     const api: WalletClient = {
       network: input.network,
       recovery: report,
@@ -407,7 +408,6 @@ export async function createWalletClient(
           const native = async () => JSON.stringify(await runtimeOwner.session.bonsai.read({ accountId, ...op }));
           return Object.freeze(await readBonsaiReceive(native, accountId)) as BonsaiReceiveState;
         }),
-        // Sends stop at a signed, verified payment: broadcast awaits upstream (see send-shield.md).
         propose: call(async (args: BonsaiProposeArgs) => {
           const input = snapshot(args, ['accountId', 'to', 'amount', 'signal']);
           return bonsaiSends().propose(input, input.signal);
@@ -427,6 +427,10 @@ export async function createWalletClient(
         cancel: call(async (args: BonsaiPaymentArgs) => {
           const input = snapshot(args, ['paymentId', 'signal']);
           return bonsaiSends().cancel(input, input.signal);
+        }),
+        broadcast: call(async (args: BonsaiPaymentArgs) => {
+          const input = snapshot(args, ['paymentId', 'signal']);
+          return bonsaiSends().broadcast(input, input.signal);
         }),
       }),
       pczt: Object.freeze({

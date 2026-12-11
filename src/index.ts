@@ -88,6 +88,7 @@ export type {
   BonsaiSignArgs,
   BonsaiImportArgs,
   BonsaiSigned,
+  BonsaiBroadcast,
   AccountAddressArgs,
   WalletPcztApi,
   OperationsApi,
