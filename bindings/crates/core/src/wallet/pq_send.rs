@@ -184,7 +184,7 @@ pub fn capability<P: Parameters>(params: &P, target: BlockHeight) -> serde_json:
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use zcash_client_backend::pq_transparent::PqTransparentReceiver;
     use zcash_primitives::transaction::{pq::pczt::KeyOrigin, v7::PqTxOut};
@@ -196,7 +196,7 @@ mod tests {
 
     const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-    fn regtest() -> crate::Document {
+    pub(crate) fn regtest() -> crate::Document {
         crate::Document::parse(br#"{"encoding":"regtest","Overwinter":1,"Sapling":1,"Blossom":1,"Heartwood":1,"Canopy":1,"Nu5":1,"Nu6":1,"Nu6_1":1,"Nu6_2":1,"Nu6_3":1,"Nu7":1,"Nu8":5}"#).unwrap()
     }
 
@@ -207,7 +207,7 @@ mod tests {
         }
     }
 
-    fn seed() -> SecretVec<u8> {
+    pub(crate) fn seed() -> SecretVec<u8> {
         super::super::pq_address::seed_from_mnemonic(
             SecretVec::new(PHRASE.into()),
             SecretVec::new(vec![]),
@@ -215,12 +215,12 @@ mod tests {
         .unwrap()
     }
 
-    const TARGET: u32 = 10;
+    pub(crate) const TARGET: u32 = 10;
 
     /// A synthetic funded Bonsai coin at key `index` of `seed`'s account 0, as the wallet's
     /// selector would hand it to `payment::propose` (same origin shape as upstream's
     /// `selection::key_origin`).
-    fn bonsai_coin(
+    pub(crate) fn bonsai_coin(
         seed: &SecretVec<u8>,
         index: u32,
         value: u64,
@@ -258,7 +258,7 @@ mod tests {
         (coin, receiver)
     }
 
-    fn legacy_recipient() -> Destination {
+    pub(crate) fn legacy_recipient() -> Destination {
         Destination::Legacy {
             network: NetworkType::Regtest,
             address: zcash_transparent::address::TransparentAddress::PublicKeyHash([7; 20]),

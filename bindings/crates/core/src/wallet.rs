@@ -560,6 +560,8 @@ mod pq_send;
 pub use pq_address::pq_address_call;
 mod pq_history;
 pub use pq_history::pq_history_call;
+mod pq_send_call;
+pub use pq_send_call::{pq_send_call, pq_send_sign};
 #[cfg(feature = "wallet-pir")]
 mod pir;
 #[cfg(feature = "wallet-pir")]

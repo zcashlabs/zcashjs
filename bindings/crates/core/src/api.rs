@@ -34,3 +34,5 @@ pub use crate::wallet::{
 pub use crate::wallet::pq_address_call;
 #[cfg(feature = "wallet-storage")]
 pub use crate::wallet::pq_history_call;
+#[cfg(feature = "wallet-storage")]
+pub use crate::wallet::{pq_send_call, pq_send_sign};
