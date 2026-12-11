@@ -36,3 +36,30 @@ control intentionally exits nonzero, with a passing resource-cleanup check.
 The review branch pins an exact public native commit containing NU7 support.
 The native build receipt and SDK build must identify that same clean commit.
 Maintainers can replace this review pin with their native release before publication. Never label a local candidate as the existing `v0.1.0` release.
+
+# THS NU8 regression
+
+Opt-in, local Regtest only; never run it against a public network or with real
+funds. It needs a THS v1.9.3 launcher whose Regtest schedule activates NU8
+(branch `42e13092`) after NU7 and at least 20 blocks above the starting tip, so
+funding happens before activation:
+
+```sh
+THS_BINARY=/absolute/path/to/ths node tests/integration/ths-nu8.mjs
+```
+
+The test reads NU7 and NU8 activation heights from the node's
+`getblockchaininfo.upgrades` and builds a `zcash-js-network/3` document with the
+same heights; it fails if the node lacks either upgrade. `THS_PORT_OFFSET`
+defaults to 880. Cleanup and evidence follow the NU7 test; evidence and the
+launcher log go under `.cache/ths-nu8/`.
+
+Checks cover: NU7 consensus before activation; Ironwood and Sapling receipts
+before activation; a proposal made before activation that is refused after the
+chain crosses NU8 (the observed error code is recorded) and then rebuilt and
+confirmed; a receipt and an Ironwood send after activation; ZIP 219 refusals
+(`UNSUPPORTED_POOL` for Sapling change funded from Ironwood and for Ironwood
+payments to Sapling) with Sapling-to-Sapling and Sapling-to-Ironwood still
+allowed; a reorg across the activation height; and recovery from the mnemonic
+and saved birthday. It does not yet cover receipt of a third-party v7
+transaction, browser or mobile runtimes, or public testnet.
