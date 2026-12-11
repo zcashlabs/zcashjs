@@ -29,7 +29,7 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
         active.wallet.transactionally_with_extension(|db,ext|->Result<Value>{
             let account=db.get_account(id)?.ok_or(Failure::from("ACCOUNT_NOT_FOUND"))?;
             if operation=="account_viewing_key" {
-                let key=account.ufvk().map(|key|key.encode(&p));
+                let key=account.ufvk().map(|key|key.encode(&p)).transpose().map_err(|_|Failure::from("DOMAIN_INVALID"))?;
                 if key.as_ref().is_some_and(|key|key.len()>4096){return Err("RESOURCE_LIMIT".into());}
                 return Ok(json!(key));
             }
