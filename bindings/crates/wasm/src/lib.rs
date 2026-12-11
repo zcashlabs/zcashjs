@@ -271,6 +271,17 @@ pub fn views_mnemonic_call(
 
 #[cfg(feature = "wallet-storage")]
 #[wasm_bindgen]
+pub fn pq_address_call(
+    generation: u32,
+    input: &str,
+    mnemonic: Vec<u8>,
+    passphrase: Vec<u8>,
+) -> Result<String> {
+    api::pq_address_call(generation, input, mnemonic, passphrase)
+}
+
+#[cfg(feature = "wallet-storage")]
+#[wasm_bindgen]
 pub fn pczt_import_call(
     generation: u32,
     operation_id: &str,

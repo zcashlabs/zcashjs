@@ -12,7 +12,7 @@ export type BlockHash = Brand<string, 'display-block-hash'>;
 export type Pool = 'transparent' | 'sapling' | 'ironwood';
 export type ShieldedPool = Exclude<Pool, 'transparent'>;
 /** Orchard is a receiver encoding reused by Ironwood, never a v1 Pool. */
-export type ReceiverType = 'p2pkh' | 'p2sh' | 'sapling' | 'orchard';
+export type ReceiverType = 'p2pkh' | 'p2sh' | 'sapling' | 'orchard' | 'bonsai';
 export type SecretInput = Uint8Array;
 export type NonEmpty<T> = readonly [T, ...T[]];
 export interface Op { readonly signal?: AbortSignal }

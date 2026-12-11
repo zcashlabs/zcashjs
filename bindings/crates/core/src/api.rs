@@ -30,3 +30,5 @@ pub use crate::wallet::{
     storage_close, storage_initialize_memory, storage_initialize_path, sync_call, views_call,
     views_mnemonic_call, views_seed_call,
 };
+#[cfg(feature = "wallet-storage")]
+pub use crate::wallet::pq_address_call;
