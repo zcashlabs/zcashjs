@@ -24,7 +24,7 @@ interface Lightwire {
 }
 
 // Exact service.proto and compact_formats.proto SHA256 pair; not LightdInfo's wire version.
-const revision = 'lightwire:80575dbe59a9bf2e6b79e2391eb78679c453f1a0477292eb97ea3b58bb6c8b10:d8d0c8aaa5ceec7d5dcc188ef25b04011df2ec0254901620fce982fc13aeb32d';
+const revision = 'lightwire:5201109f4ea761fc0120af7976897f48fae320a6b25238f2cd5d4abe89d3b2db:d8d0c8aaa5ceec7d5dcc188ef25b04011df2ec0254901620fce982fc13aeb32d';
 const protocol = () => failure(
   'PROTOCOL_MISMATCH',
   'query',

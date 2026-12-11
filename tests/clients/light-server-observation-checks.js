@@ -23,7 +23,8 @@ export async function observationChecks({ readLightdInfo, createGrpcWebByteTrans
     const result = await readLightdInfo(source(mode));
     const { observedAt, ...rest } = result;
     equal(rest, { version: dto.version, vendor: dto.vendor, protocolRevision: dto.lightwallet_protocol_version, sourceId: 'local label', chainName: dto.chain_name,
-      saplingActivationHeight: Number(dto.sapling_activation_height), branchId: dto.consensus_branch_id, blockHeight: Number(dto.block_height), taddrSupport: dto.taddr_support });
+      saplingActivationHeight: Number(dto.sapling_activation_height), branchId: dto.consensus_branch_id, blockHeight: Number(dto.block_height), taddrSupport: dto.taddr_support,
+      pqTransparentSupport: dto.pq_transparent_support === true });
     if (new Date(observedAt).toISOString() !== observedAt || Date.parse(observedAt) < before || Date.parse(observedAt) > Date.now()) throw Error('timestamp');
   }
   claims.push('exact-unbound-projection-zero-max-unknown-fragmented-v060');

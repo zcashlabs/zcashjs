@@ -12,7 +12,7 @@ interpretation. Native Node gRPC and platform selection remain separate.
 Verified local wallet checkout `$WORKSPACE/zcash-qualification-scratch/wallet`
 at `a9142ee100b3a563b7d9ba7a8e94201d00ad8154`, file
 `librustzcash/zcash_client_backend/lightwallet-protocol/walletrpc/service.proto`,
-SHA-256 `80575dbe59a9bf2e6b79e2391eb78679c453f1a0477292eb97ea3b58bb6c8b10`.
+SHA-256 `5201109f4ea761fc0120af7976897f48fae320a6b25238f2cd5d4abe89d3b2db`.
 The package and service declarations select exactly
 `/cash.z.wallet.sdk.rpc.CompactTxStreamer/{method}`. No arbitrary path is accepted.
 

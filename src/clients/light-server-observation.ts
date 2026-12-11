@@ -33,8 +33,27 @@ export type LightdObservation = {
   readonly branchId: string;
   readonly blockHeight: number;
   readonly taddrSupport: boolean;
+  /**
+   * Whether the server's transparent address RPCs accept Revision 2 `tu` PQ
+   * (Bonsai) receivers and populate `GetAddressUtxosReply.pq` (#453). Servers
+   * that predate the extension omit the field and report false.
+   */
+  readonly pqTransparentSupport: boolean;
 };
 const apply = Reflect.apply;
+
+/**
+ * Stable refusal for PQ (Bonsai) transparent discovery against a server without
+ * `pqTransparentSupport`. Such a server cannot report PQ outputs, so querying it
+ * would yield a silently empty history; callers must surface this instead.
+ */
+export const pqTransparentUnsupportedMessage =
+  'Light server does not support post-quantum transparent (Bonsai) receivers.';
+export function requirePqTransparentSupport(observation: Pick<LightdObservation, 'pqTransparentSupport'>): void {
+  if (observation.pqTransparentSupport !== true) {
+    throw failure('METHOD_NOT_SUPPORTED', 'transport', 'configure', pqTransparentUnsupportedMessage);
+  }
+}
 
 /** Regtest servers may use the BIP70 test label; this never establishes chain identity. */
 export function matchesLightNetwork(name: string, encoding: NetworkParameters['encoding']): boolean {
@@ -93,7 +112,8 @@ export async function readLightdInfo(source: Source, args: Op = {}): Promise<Lig
       || typeof dto.lightwallet_protocol_version !== 'string'
       || typeof dto.chain_name !== 'string' || !dto.chain_name
       || typeof dto.consensus_branch_id !== 'string' || !/^[0-9a-f]{8}$/.test(dto.consensus_branch_id)
-      || typeof dto.taddr_support !== 'boolean') throw protocol();
+      || typeof dto.taddr_support !== 'boolean'
+      || dto.pq_transparent_support !== undefined && typeof dto.pq_transparent_support !== 'boolean') throw protocol();
     const revision = dto.lightwallet_protocol_version;
     if (!supportedRevision(revision)) {
       throw failure(
@@ -115,6 +135,7 @@ export async function readLightdInfo(source: Source, args: Op = {}): Promise<Lig
       branchId: dto.consensus_branch_id,
       blockHeight,
       taddrSupport: dto.taddr_support,
+      pqTransparentSupport: dto.pq_transparent_support === true,
       observedAt: new Date().toISOString(),
     };
   } catch (error) {
