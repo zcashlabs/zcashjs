@@ -1,0 +1,402 @@
+//! Bonsai (ZIP 333 PQ transparent) receive side: receipts, balance and history (#453).
+//!
+//! Every protocol step is upstream's `WalletDb::sync_pq_transparent_account`: which
+//! receivers are read, from which height, the index and chain checks, the parsing of indexed
+//! transactions and the storage of receipts. The light-server transport lives in the host, so
+//! this serves upstream's [`PqIndex`] from answers the host already fetched. A request with
+//! no answer yet is recorded and the call returns `{"status":"needs","requests":[...]}`; the
+//! host fetches exactly those and calls again. Upstream commits each round and resumes from
+//! its checkpoints, so repeating a call is idempotent and converges.
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    future::Future,
+    pin::pin,
+    rc::Rc,
+    task::{Context, Poll, Waker},
+};
+
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tonic::{Code, Status};
+use zcash_client_backend::{
+    data_api::wallet::ConfirmationsPolicy,
+    pq_transparent::history::PqIndex,
+    proto::{
+        compact_formats::CompactBlock,
+        service::{LightdInfo, RawTransaction, TransparentAddressBlockFilter},
+    },
+};
+use zcash_client_sqlite::{
+    AccountUuid,
+    wallet::pq_transparent::{PqTransparentBalance, PqTransparentBalanceStatus, PqTransparentSync},
+};
+use zcash_protocol::TxId;
+
+use super::accounts::{Failure, Result, fields};
+
+/// One request upstream discovery made, as the host fetches it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Request {
+    Info,
+    Block(u64),
+    Range(u64, u64),
+    Taddr(String, u64, u64),
+}
+
+impl Request {
+    fn id(&self) -> String {
+        match self {
+            Request::Info => "info".into(),
+            Request::Block(h) => format!("block:{h}"),
+            Request::Range(s, e) => format!("range:{s}:{e}"),
+            Request::Taddr(a, s, e) => format!("taddr:{a}:{s}:{e}"),
+        }
+    }
+
+    fn json(&self) -> Value {
+        let id = self.id();
+        match self {
+            Request::Info => json!({ "id": id, "method": "getLightdInfo" }),
+            Request::Block(h) => json!({ "id": id, "method": "getBlock", "height": h }),
+            Request::Range(s, e) => {
+                json!({ "id": id, "method": "getBlockRange", "start": s, "end": e })
+            }
+            Request::Taddr(a, s, e) => json!({
+                "id": id, "method": "getTaddressTransactions", "address": a, "start": s, "end": e
+            }),
+        }
+    }
+}
+
+/// Serves upstream's index requests from host answers, recording the ones it lacks.
+#[derive(Clone)]
+struct Replay {
+    replies: Rc<HashMap<String, Value>>,
+    misses: Rc<RefCell<Vec<Request>>>,
+}
+
+/// The status a missing answer fails with; [`Replay::misses`] says what to fetch.
+fn missing() -> Status {
+    Status::unavailable("answer not fetched yet")
+}
+
+fn bad(_: impl std::fmt::Debug) -> Status {
+    Status::data_loss("invalid host answer")
+}
+
+fn bytes(v: &Value, key: &str) -> std::result::Result<Vec<u8>, Status> {
+    hex::decode(v.get(key).and_then(Value::as_str).ok_or_else(|| bad(key))?).map_err(bad)
+}
+
+fn number(v: &Value, key: &str) -> std::result::Result<u64, Status> {
+    v.get(key).and_then(Value::as_u64).ok_or_else(|| bad(key))
+}
+
+fn block(v: &Value) -> std::result::Result<CompactBlock, Status> {
+    Ok(CompactBlock {
+        height: number(v, "height")?,
+        hash: bytes(v, "hash")?,
+        prev_hash: bytes(v, "prevHash")?,
+        ..Default::default()
+    })
+}
+
+impl Replay {
+    fn answer(&self, request: Request) -> std::result::Result<&Value, Status> {
+        match self.replies.get(&request.id()) {
+            Some(v) => Ok(v),
+            None => {
+                let mut misses = self.misses.borrow_mut();
+                if !misses.contains(&request) {
+                    misses.push(request);
+                }
+                Err(missing())
+            }
+        }
+    }
+
+    fn list(&self, request: Request) -> std::result::Result<&Vec<Value>, Status> {
+        self.answer(request)?.as_array().ok_or_else(|| bad("list"))
+    }
+}
+
+impl PqIndex for Replay {
+    async fn lightd_info(&mut self) -> std::result::Result<LightdInfo, Status> {
+        let v = self.answer(Request::Info)?;
+        Ok(LightdInfo {
+            pq_transparent_support: v
+                .get("pqTransparentSupport")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| bad("pqTransparentSupport"))?,
+            chain_name: v
+                .get("chainName")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad("chainName"))?
+                .into(),
+            ..Default::default()
+        })
+    }
+
+    async fn block(&mut self, height: u64) -> std::result::Result<CompactBlock, Status> {
+        block(self.answer(Request::Block(height))?)
+    }
+
+    async fn block_range(
+        &mut self,
+        start: u64,
+        end: u64,
+    ) -> std::result::Result<Vec<CompactBlock>, Status> {
+        self.list(Request::Range(start, end))?.iter().map(block).collect()
+    }
+
+    async fn taddress_transactions(
+        &mut self,
+        filter: TransparentAddressBlockFilter,
+    ) -> std::result::Result<Vec<RawTransaction>, Status> {
+        let range = filter.range.ok_or_else(|| bad("range"))?;
+        let height = |b: Option<_>| b.map(|b: zcash_client_backend::proto::service::BlockId| b.height);
+        let (start, end) = (
+            height(range.start).ok_or_else(|| bad("start"))?,
+            height(range.end).ok_or_else(|| bad("end"))?,
+        );
+        self.list(Request::Taddr(filter.address, start, end))?
+            .iter()
+            .map(|v| {
+                Ok(RawTransaction {
+                    data: bytes(v, "data")?,
+                    height: number(v, "height")?,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Runs a future that never waits: every [`Replay`] answer is ready at once.
+fn run<T>(future: impl Future<Output = T>) -> Result<T> {
+    let mut future = pin!(future);
+    match future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(v) => Ok(v),
+        Poll::Pending => Err("INTERNAL".into()),
+    }
+}
+
+fn status_failure(status: &Status) -> Failure {
+    match status.code() {
+        // `check_index`: the server does not index PQ receivers for this network.
+        Code::FailedPrecondition if status.message().contains("PQ receiver indexing") => {
+            "METHOD_NOT_SUPPORTED".into()
+        }
+        Code::FailedPrecondition => "ROLE_PRECONDITION".into(),
+        // The index is behind the wallet or the chain changed during the read: sync again.
+        Code::Unavailable | Code::Aborted | Code::OutOfRange | Code::NotFound => {
+            "SYNC_REQUIRED".into()
+        }
+        _ => "PROTOCOL_MISMATCH".into(),
+    }
+}
+
+fn balance_json(b: &PqTransparentBalance) -> Value {
+    json!({
+        "tipHeight": b.tip.height,
+        "tipHash": hex::encode(&b.tip.hash),
+        "spendable": b.spendable_value.into_u64().to_string(),
+        "locked": b.locked_value.into_u64().to_string(),
+        "pending": b.value_pending_spendability.into_u64().to_string(),
+        "total": b.total().into_u64().to_string(),
+    })
+}
+
+/// The account's Bonsai receipts, oldest first, from upstream's stored discovery results.
+fn history<C, P, CL, R>(
+    db: &mut zcash_client_sqlite::WalletDb<C, P, CL, R>,
+    account: AccountUuid,
+) -> Result<Value>
+where
+    C: std::borrow::BorrowMut<Connection>,
+{
+    let rows: String = db.transactionally_with_extension(|_, ext| {
+        ext.query_row(
+            "SELECT json_group_array(json_array(txid, output_index, key_index, value_zat,
+                 mined_height, spent_by)) FROM (
+             SELECT hex(r.txid) AS txid, r.output_index, r.key_index, r.value_zat,
+                 t.mined_height, hex(r.spent_by) AS spent_by
+             FROM pq_transparent_receipts r
+             JOIN pq_transparent_transactions t ON t.txid = r.txid
+             JOIN accounts a ON a.id = r.account_id
+             WHERE a.uuid = ?1
+             ORDER BY t.mined_height, r.txid, r.output_index)",
+            [account.expose_uuid()],
+            |r| r.get(0),
+        )
+    })?;
+    let rows: Vec<Value> = serde_json::from_str(&rows).map_err(|_| Failure::from("INTERNAL"))?;
+    // Stored txids are in internal byte order; show them as block explorers do.
+    let txid = |v: &Value| -> Option<String> {
+        let bytes: [u8; 32] = hex::decode(v.as_str()?).ok()?.try_into().ok()?;
+        Some(TxId::from_bytes(bytes).to_string())
+    };
+    rows.iter()
+        .map(|row| {
+            let txid_of = |i| txid(&row[i]);
+            Ok(json!({
+                "txid": txid_of(0).ok_or(Failure::from("INTERNAL"))?,
+                "outputIndex": row[1],
+                "keyIndex": row[2],
+                "value": row[3].as_u64().ok_or(Failure::from("INTERNAL"))?.to_string(),
+                "minedHeight": row[4],
+                "spentBy": txid_of(5),
+            }))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Value::Array)
+}
+
+fn parse(input: &str) -> Result<(AccountUuid, HashMap<String, Value>)> {
+    if input.len() > 64 << 20 {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    let v: Value = serde_json::from_str(input).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
+    fields(&v, &["accountId", "replies"])?;
+    let account = v
+        .get("accountId")
+        .and_then(Value::as_str)
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        .map(AccountUuid::from_uuid)
+        .ok_or(Failure::from("INVALID_ARGUMENT"))?;
+    let replies = match v.get("replies") {
+        None => HashMap::new(),
+        Some(Value::Object(m)) => m.clone().into_iter().collect(),
+        Some(_) => return Err("INVALID_ARGUMENT".into()),
+    };
+    Ok((account, replies))
+}
+
+/// One discovery pass over `db` with the host's `replies`.
+pub(super) fn sync<C, P, CL, R>(
+    db: &mut zcash_client_sqlite::WalletDb<C, P, CL, R>,
+    account: AccountUuid,
+    replies: HashMap<String, Value>,
+) -> Result<Value>
+where
+    C: std::borrow::BorrowMut<Connection>,
+    P: zcash_protocol::consensus::Parameters,
+{
+    let mut index = Replay {
+        replies: Rc::new(replies),
+        misses: Rc::default(),
+    };
+    let result = run(db.sync_pq_transparent_account(
+        &mut index,
+        account,
+        ConfirmationsPolicy::default(),
+    ))?;
+    let misses = index.misses.borrow();
+    match result {
+        Ok(PqTransparentSync::Complete(balance)) => Ok(json!({
+            "status": "complete",
+            "balance": balance_json(&balance),
+            "history": history(db, account)?,
+        })),
+        // The signer must provision more keys first (`pq_address_call` does).
+        Ok(PqTransparentSync::Provision(range)) => Ok(json!({
+            "status": "provision",
+            "start": u32::from(range.start),
+            "end": u32::from(range.end),
+        })),
+        Err(_) if !misses.is_empty() => Ok(json!({
+            "status": "needs",
+            "requests": misses.iter().map(Request::json).collect::<Vec<_>>(),
+        })),
+        Err(status) => Err(status_failure(&status)),
+    }
+}
+
+/// Stored Bonsai balance (when discovery is complete) and history, with no server request.
+pub(super) fn read<C, P, CL, R>(
+    db: &mut zcash_client_sqlite::WalletDb<C, P, CL, R>,
+    account: AccountUuid,
+) -> Result<Value>
+where
+    C: std::borrow::BorrowMut<Connection>,
+    P: zcash_protocol::consensus::Parameters,
+{
+    let balance = match db.pq_transparent_balance(account, ConfirmationsPolicy::default())? {
+        PqTransparentBalanceStatus::Complete(b) => balance_json(&b),
+        _ => Value::Null,
+    };
+    Ok(json!({ "balance": balance, "history": history(db, account)? }))
+}
+
+/// `pq_history_call(generation, op, input)`: `op` is `sync` (one discovery pass with the
+/// host's fetched `replies`) or `read` (stored balance and history only).
+pub fn pq_history_call(
+    generation: u32,
+    op: &str,
+    input: &str,
+) -> std::result::Result<String, String> {
+    let run = || -> Result<Value> {
+        let (account, replies) = parse(input)?;
+        super::DOMAIN.with(|domain| {
+            let mut domain = domain
+                .try_borrow_mut()
+                .map_err(|_| Failure::from("STORAGE_BUSY"))?;
+            if domain.failed.is_some() {
+                return Err("DOMAIN_INVALID".into());
+            }
+            let active = domain
+                .active
+                .iter_mut()
+                .find(|a| a.generation == generation)
+                .ok_or(Failure::from("STALE_HANDLE"))?;
+            match op {
+                "sync" => sync(&mut active.wallet, account, replies),
+                "read" => read(&mut active.wallet, account),
+                _ => Err("INVALID_ARGUMENT".into()),
+            }
+        })
+    };
+    run().map(|v| v.to_string()).map_err(|e| e.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zcash_client_backend::pq_transparent::history::check_index;
+    use zcash_protocol::consensus::NetworkType;
+
+    fn replay(replies: Value) -> Replay {
+        let replies = replies.as_object().unwrap().clone().into_iter().collect();
+        Replay { replies: Rc::new(replies), misses: Rc::default() }
+    }
+
+    #[test]
+    fn a_missing_answer_is_listed_once_for_the_host_to_fetch() {
+        let mut index = replay(json!({}));
+        assert!(run(check_index(&mut index, NetworkType::Regtest)).unwrap().is_err());
+        assert!(run(check_index(&mut index, NetworkType::Regtest)).unwrap().is_err());
+        assert_eq!(*index.misses.borrow(), vec![Request::Info]);
+        assert_eq!(Request::Info.json()["method"], "getLightdInfo");
+    }
+
+    #[test]
+    fn a_server_without_pq_support_fails_explicitly() {
+        let mut index = replay(json!({"info": {"pqTransparentSupport": false, "chainName": "regtest"}}));
+        let status = run(check_index(&mut index, NetworkType::Regtest)).unwrap().unwrap_err();
+        assert!(index.misses.borrow().is_empty());
+        assert_eq!(status_failure(&status).0, "METHOD_NOT_SUPPORTED");
+        let mut ok = replay(json!({"info": {"pqTransparentSupport": true, "chainName": "regtest"}}));
+        assert!(run(check_index(&mut ok, NetworkType::Regtest)).unwrap().is_ok());
+    }
+
+    #[test]
+    fn block_answers_are_decoded_and_malformed_ones_refused() {
+        let mut index = replay(json!({
+            "block:7": {"height": 7, "hash": "aa", "prevHash": "bb"},
+            "block:8": {"height": 8, "hash": "zz", "prevHash": "bb"},
+        }));
+        let b = run(index.block(7)).unwrap().unwrap();
+        assert_eq!((b.height, b.hash, b.prev_hash), (7, vec![0xaa], vec![0xbb]));
+        assert_eq!(run(index.block(8)).unwrap().unwrap_err().code(), Code::DataLoss);
+    }
+}

@@ -20,7 +20,7 @@ wallet-pir = ["wallet-storage", "dep:zakura-pir-client", "zakura-pir-client/stat
 
 # Lends the open wallet to the voting front-end (crates/voting); adds no code otherwise.
 voting = ["wallet-storage", "dep:blake2b_simd"]
-wallet-storage = ["dep:incrementalmerkletree", "dep:secp256k1", "zcash_script/signature-validation","zcash_client_sqlite/serde","zcash_client_backend/pczt", "dep:zcash_note_encryption","dep:sha2","standalone-pczt", "dep:bip39", "dep:secrecy", "dep:rusqlite", "dep:zcash_client_sqlite", "dep:rand_core", "dep:getrandom", "dep:uuid", "dep:pczt", "pczt/io-finalizer", "pczt/signer", "dep:sapling", "dep:orchard", "dep:zcash_client_backend", "dep:zcash_keys", "dep:prost", "dep:zip32", "dep:serde_json", "dep:hex", "dep:zcash_address", "dep:zcash_transparent", "dep:zakura-pq-keys"]
+wallet-storage = ["dep:incrementalmerkletree", "dep:secp256k1", "zcash_script/signature-validation","zcash_client_sqlite/serde","zcash_client_backend/pczt", "dep:zcash_note_encryption","dep:sha2","standalone-pczt", "dep:bip39", "dep:secrecy", "dep:rusqlite", "dep:zcash_client_sqlite", "dep:rand_core", "dep:getrandom", "dep:uuid", "dep:pczt", "pczt/io-finalizer", "pczt/signer", "dep:sapling", "dep:orchard", "dep:zcash_client_backend", "dep:zcash_keys", "dep:prost", "dep:zip32", "dep:serde_json", "dep:hex", "dep:zcash_address", "dep:zcash_transparent", "dep:zakura-pq-keys", "dep:tonic"]
 
 # Integration tests and their fixtures stay at the repository root, shared with the JS checks.
 [[test]]
@@ -73,6 +73,7 @@ prost = { version = "=0.14.4", optional = true }
 zip32 = { version = "=0.2.1", optional = true }
 serde_json = { version = "=1.0.151", optional = true }
 hex = { version = "=0.4.3", optional = true }
+tonic = { version = "=0.14.9", default-features = false, optional = true }
 # SQLite migrations call PCZT into_effects, gated by io-finalizer.
 pczt = { package = "zakura-pczt", version = "=0.2.0-alpha.1", git = "https://github.com/zakura-core/wallet-libraries", rev = "d654dc9e6605bdb909a495f5833f9c140368dbef", default-features = false, optional = true }
 rusqlite = { version = "=0.37.0", features = ["bundled", "array", "backup"], optional = true }

@@ -31,9 +31,9 @@ voting-circuits = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/vot
 voting-crypto-deps = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/vc-pin", rev = "eec7229" }
 
 [patch."https://github.com/zakura-core/wallet-libraries"]
-zakura-wallet-lib = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "16478f66" }
-zakura-client-backend = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "16478f66" }
-zakura-client-sqlite = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "16478f66" }
-zakura-pczt = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "16478f66" }
-zakura-pq-keys = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "16478f66" }
-zakura-pir-client = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "16478f66" }
+zakura-wallet-lib = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "e4633189" }
+zakura-client-backend = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "e4633189" }
+zakura-client-sqlite = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "e4633189" }
+zakura-pczt = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "e4633189" }
+zakura-pq-keys = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "e4633189" }
+zakura-pir-client = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "e4633189" }

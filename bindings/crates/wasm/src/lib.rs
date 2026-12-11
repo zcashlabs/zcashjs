@@ -282,6 +282,12 @@ pub fn pq_address_call(
 
 #[cfg(feature = "wallet-storage")]
 #[wasm_bindgen]
+pub fn pq_history_call(generation: u32, op: &str, input: &str) -> Result<String> {
+    api::pq_history_call(generation, op, input)
+}
+
+#[cfg(feature = "wallet-storage")]
+#[wasm_bindgen]
 pub fn pczt_import_call(
     generation: u32,
     operation_id: &str,

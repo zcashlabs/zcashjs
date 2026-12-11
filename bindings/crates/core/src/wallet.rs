@@ -556,6 +556,8 @@ mod pczt_import;
 mod pczt_prove;
 mod pq_address;
 pub use pq_address::pq_address_call;
+mod pq_history;
+pub use pq_history::pq_history_call;
 #[cfg(feature = "wallet-pir")]
 mod pir;
 #[cfg(feature = "wallet-pir")]

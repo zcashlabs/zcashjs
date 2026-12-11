@@ -327,6 +327,9 @@ pub fn owned(name: &str, a: &mut Args) -> Option<Outcome> {
             let (mnemonic, passphrase) = (a.take_bytes(2)?, a.take_bytes(3)?);
             s(api::pq_address_call(a.u32(0)?, a.str(1)?, mnemonic, passphrase))
         }),
+        "pq_history_call" => a.check(3).and_then(|()| {
+            s(api::pq_history_call(a.u32(0)?, a.str(1)?, a.str(2)?))
+        }),
         "pczt_import_call" => a.check(4).and_then(|()| {
             s(api::pczt_import_call(
                 a.u32(0)?,
