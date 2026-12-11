@@ -555,6 +555,8 @@ mod pczt_finalize;
 mod pczt_import;
 mod pczt_prove;
 mod pq_address;
+#[cfg_attr(not(test), allow(dead_code))]
+mod pq_send;
 pub use pq_address::pq_address_call;
 mod pq_history;
 pub use pq_history::pq_history_call;
