@@ -3,7 +3,7 @@ use bip39::{Language, Mnemonic};
 use secrecy::{ExposeSecret, Secret, SecretString, SecretVec};
 use serde_json::{Value, json};
 use std::borrow::Cow;
-use zcash_address::unified::{Container, Encoding, Fvk, Ufvk};
+use zcash_address::unified::{Container, Encoding, Fvk, Ufvk, Uitem};
 use zcash_client_backend::data_api::ll::LowLevelWalletRead;
 use zcash_client_backend::data_api::{
     Account, AccountBirthday, AccountPurpose, AddressSource, WalletRead, WalletWrite,
@@ -93,6 +93,10 @@ pub(super) fn build_failure<CE, SE, FE, CHE, N>(
         }
         // A note the proposal spends changed since it was made: review a new proposal.
         E::NoteMismatch(_) => "STALE_PROPOSAL".into(),
+        // ZIP 219: from NU8 the builder refuses to move value into the Sapling pool.
+        E::Builder(zcash_primitives::transaction::builder::Error::SaplingDeposit) => {
+            "UNSUPPORTED_POOL".into()
+        }
         _ => "ROLE_PRECONDITION".into(),
     }
 }
@@ -511,9 +515,9 @@ fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
                 let encoded = string(v,"viewingKey")?;
                 if encoded.len()>16384 { return Err("INVALID_ARGUMENT".into()); }
                 if UnifiedIncomingViewingKey::decode(&p,encoded).is_ok() { return Err("INCOMING_ONLY_WALLET_UNSUPPORTED".into()); }
-                let (network,container) = Ufvk::decode(encoded).map_err(|_| Failure::from("INVALID_VIEWING_KEY"))?;
+                let (network,revision,container) = Ufvk::decode(encoded).map_err(|_| Failure::from("INVALID_VIEWING_KEY"))?;
                 if network != p.network_type() { return Err("NETWORK_MISMATCH".into()); }
-                if container.items_as_parsed().iter().any(|k| !matches!(k,Fvk::Orchard(_)|Fvk::Sapling(_)|Fvk::P2pkh(_))) { return Err("UNSUPPORTED_VIEWING_COMPONENT".into()); }
+                if container.items_as_parsed().iter().any(|k| !matches!(k,Uitem::Data(Fvk::Orchard(_)|Fvk::Sapling(_)|Fvk::P2pkh(_)))) { return Err("UNSUPPORTED_VIEWING_COMPONENT".into()); }
                 let mut key = UnifiedFullViewingKey::decode(&p,encoded).map_err(|_| Failure::from("INVALID_VIEWING_KEY"))?;
                 let mut pools = std::collections::BTreeSet::new();
                 let defaults = json!(["transparent","sapling","ironwood"]);
@@ -527,7 +531,7 @@ fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
                     if pools.contains(pool) && !present { return Err("MISSING_AUTHORITY".into()); }
                     if pools.contains(pool) && upgrade.is_some_and(|nu| p.activation_height(nu).is_none()) { return Err("POOL_UNAVAILABLE".into()); }
                 }
-                let projected=Ufvk::try_from_items(container.items_as_parsed().iter().filter(|k| match k { Fvk::P2pkh(_)=>pools.contains("transparent"),Fvk::Sapling(_)=>pools.contains("sapling"),Fvk::Orchard(_)=>pools.contains("ironwood"),_=>false }).cloned().collect()).map_err(|_|Failure::from("UNSUPPORTED_POOL_PROJECTION"))?;
+                let projected=Ufvk::try_from_items(revision,container.items_as_parsed().iter().filter(|k| match k { Uitem::Data(Fvk::P2pkh(_))=>pools.contains("transparent"),Uitem::Data(Fvk::Sapling(_))=>pools.contains("sapling"),Uitem::Data(Fvk::Orchard(_))=>pools.contains("ironwood"),_=>false }).cloned().collect()).map_err(|_|Failure::from("UNSUPPORTED_POOL_PROJECTION"))?;
                 key=UnifiedFullViewingKey::parse(&projected).map_err(|_|Failure::from("INVALID_VIEWING_KEY"))?;
                 let name = match v.get("name") { None=>"",Some(Value::String(s)) if s.len()<=256=>s, _=>return Err("INVALID_ARGUMENT".into()) };
                 let view_only = match v.get("viewOnly") { None=>false,Some(Value::Bool(b))=>*b,_=>return Err("INVALID_ARGUMENT".into()) };
