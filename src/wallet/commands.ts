@@ -101,6 +101,9 @@ export interface NativeWalletCalls {
   account_restore_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
   account_create_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
   address_bonsai(args: BonsaiAddressInput): NativeBonsaiAddress;
+  /** One Bonsai discovery round over host-fetched answers (`replies` is JSON object text). */
+  bonsai_sync(args: { accountId: string; replies: string }): Record<string, unknown>;
+  bonsai_read(args: { accountId: string }): Record<string, unknown>;
   pczt_prove(
     args: { operationId: string; artifactId: string; spend: Uint8Array; output: Uint8Array; maximum: number },
   ): NativePcztArtifact;
@@ -230,6 +233,8 @@ export const walletCommands: Record<keyof NativeWalletCalls, CommandPolicy> = {
   account_create_mnemonic_signer: { stage: 'account', write: true, secret: true },
   // Takes the phrase like account import, but answers an address and issues no signer.
   address_bonsai: { stage: 'address', write: true, secret: true },
+  bonsai_sync: { stage: 'sync', write: true },
+  bonsai_read: { stage: 'query' },
   pczt_prove: { stage: 'proving', write: true },
   pczt_import: { stage: 'proposal', write: true },
   pczt_build: { stage: 'proposal', write: true },

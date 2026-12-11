@@ -1,9 +1,9 @@
 // Private worker-local account/address primitive. The enclosing host authenticates
 // this packaged executable closure; this is not the public WalletClient factory.
 import { initializeStorage } from './wallet.mjs';
-import { account_lifecycle_call, enhancement_call, finalized_get, pir_call, fused_send_call, payment_call, pczt_build_call, pczt_finalize_call, pczt_import_call, pczt_prove_call, proposal_call, query_call, scan_call, signer_create_account, signer_release, sync_call, views_call, views_mnemonic_call, views_seed_call, pq_address_call } from './bindings.js';
+import { account_lifecycle_call, enhancement_call, finalized_get, pir_call, fused_send_call, payment_call, pczt_build_call, pczt_finalize_call, pczt_import_call, pczt_prove_call, proposal_call, query_call, scan_call, signer_create_account, signer_release, sync_call, views_call, views_mnemonic_call, views_seed_call, pq_address_call, pq_history_call } from './bindings.js';
 // Named imports keep the generated module tree-shakeable (no namespace object).
-const wasmBinding = Object.freeze({ account_lifecycle_call, enhancement_call, finalized_get, pir_call, fused_send_call, payment_call, pczt_build_call, pczt_finalize_call, pczt_import_call, pczt_prove_call, proposal_call, query_call, scan_call, signer_create_account, signer_release, sync_call, views_call, views_mnemonic_call, views_seed_call, pq_address_call });
+const wasmBinding = Object.freeze({ account_lifecycle_call, enhancement_call, finalized_get, pir_call, fused_send_call, payment_call, pczt_build_call, pczt_finalize_call, pczt_import_call, pczt_prove_call, proposal_call, query_call, scan_call, signer_create_account, signer_release, sync_call, views_call, views_mnemonic_call, views_seed_call, pq_address_call, pq_history_call });
 import { copyBytes } from './bytes.mjs';
 const aborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted').get;
 const operations = new Set(['account_balance','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_restore_mnemonic_signer','account_create_mnemonic_signer','account_list','account_get','address_current','address_next','address_list','address_at','address_bonsai']);
@@ -16,8 +16,10 @@ const proposals = new Set(['proposal_create','proposal_get','proposal_list','pro
 const pczt = new Set(['fused_send','pczt_finalize','finalized_get','pczt_prove','pczt_build','pczt_get_artifact','pczt_import']);
 const lifecycle = new Set(['account_remove','account_check_key','account_viewing_key']);
 const payments = new Set(['payment_abandon','payment_get','payment_list','payment_reconcile','payment_observe','payment_attempt_begin','payment_attempt_finish','payment_recovery_position']);
-const scans = new Set([...payments,...pczt,...lifecycle,...proposals,'scan_plan','scan_ingest_batch',...syncs,...enhancements,...queries,...pirs]);
-const writes = new Set(['pir_receiver_enable','pir_receiver_begin','pir_receiver_record','pir_enhance_apply','payment_abandon','fused_send','payment_reconcile','payment_observe','payment_attempt_begin','payment_attempt_finish','payment_recovery_position','pczt_finalize','pczt_prove','pczt_import','pczt_build','account_remove','proposal_create','scan_plan','scan_ingest_batch','scan_rewind','scan_complete','enhancement_apply','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_create_mnemonic_signer','address_next','address_at','address_bonsai']);
+// Bonsai (ZIP 333) receive discovery rounds and stored reads (#453).
+const bonsais = new Set(['bonsai_sync','bonsai_read']);
+const scans = new Set([...bonsais,...payments,...pczt,...lifecycle,...proposals,'scan_plan','scan_ingest_batch',...syncs,...enhancements,...queries,...pirs]);
+const writes = new Set(['bonsai_sync','pir_receiver_enable','pir_receiver_begin','pir_receiver_record','pir_enhance_apply','payment_abandon','fused_send','payment_reconcile','payment_observe','payment_attempt_begin','payment_attempt_finish','payment_recovery_position','pczt_finalize','pczt_prove','pczt_import','pczt_build','account_remove','proposal_create','scan_plan','scan_ingest_batch','scan_rewind','scan_complete','enhancement_apply','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_create_mnemonic_signer','address_next','address_at','address_bonsai']);
 function abort(signal, commit) {
   if (signal !== undefined && aborted.call(signal)) throw Object.assign(Error('ABORTED'), { commit });
 }
@@ -157,6 +159,18 @@ function lowerPir(args,operation) {
   return input;
 }
 function lowerScan(args,operation,native=false) {
+  if(bonsais.has(operation)) {
+    const input=scanFields(args,operation==='bonsai_sync'?['accountId','replies','signal']:['accountId','signal']);delete input.signal;
+    if(typeof input.accountId!=='string'||input.accountId.length!==36)throw TypeError('INVALID_ARGUMENT');
+    if(operation==='bonsai_sync') {
+      // Host-fetched answers travel as one JSON object text; Rust bounds and decodes each answer.
+      if(typeof input.replies!=='string'||input.replies.length>(64<<20)-128)throw TypeError('INVALID_ARGUMENT');
+      let replies;try{replies=JSON.parse(input.replies);}catch{throw TypeError('INVALID_ARGUMENT');}
+      if(!replies||typeof replies!=='object'||Array.isArray(replies))throw TypeError('INVALID_ARGUMENT');
+      input.replies=replies;
+    }
+    return input;
+  }
   if(payments.has(operation))return lowerPayment(args,operation);
   if(pirs.has(operation))return lowerPir(args,operation);
   if(pczt.has(operation)) {
@@ -351,7 +365,7 @@ export function viewsForStorage(storage) {
           result=storage.run(()=>binding.views_seed_call(token,operation,input,ownedSeed));
         } else {
           if(seed!==undefined)throw 'INVALID_ARGUMENT';
-          result=storage.run(()=>payments.has(operation)?binding.payment_call(token,operation,input):operation==='finalized_get'?binding.finalized_get(token,JSON.parse(input).operationId):operation==='fused_send'?binding.fused_send_call(token,proof.operationId,proof.proposalId,proof.reviewCommitment,proof.token,proof.spend,proof.output,proof.maximum):operation==='pczt_finalize'?binding.pczt_finalize_call(token,proof.operationId,proof.artifactId,proof.spend,proof.output,proof.maximum):operation==='pczt_prove'?binding.pczt_prove_call(token,proof.operationId,proof.artifactId,proof.spend,proof.output,proof.maximum):operation==='pczt_import'?binding.pczt_import_call(token,pcztOperationId,ownedPczt,pcztMaximum):pczt.has(operation)?binding.pczt_build_call(token,operation,input):lifecycle.has(operation)?binding.account_lifecycle_call(token,operation,input):proposals.has(operation)?binding.proposal_call(token,operation,input):queries.has(operation)?binding.query_call(token,operation,input):enhancements.has(operation)?binding.enhancement_call(token,operation,input):pirs.has(operation)?binding.pir_call(token,operation,input):syncs.has(operation)?binding.sync_call(token,operation,input):
+          result=storage.run(()=>bonsais.has(operation)?binding.pq_history_call(token,operation==='bonsai_sync'?'sync':'read',input):payments.has(operation)?binding.payment_call(token,operation,input):operation==='finalized_get'?binding.finalized_get(token,JSON.parse(input).operationId):operation==='fused_send'?binding.fused_send_call(token,proof.operationId,proof.proposalId,proof.reviewCommitment,proof.token,proof.spend,proof.output,proof.maximum):operation==='pczt_finalize'?binding.pczt_finalize_call(token,proof.operationId,proof.artifactId,proof.spend,proof.output,proof.maximum):operation==='pczt_prove'?binding.pczt_prove_call(token,proof.operationId,proof.artifactId,proof.spend,proof.output,proof.maximum):operation==='pczt_import'?binding.pczt_import_call(token,pcztOperationId,ownedPczt,pcztMaximum):pczt.has(operation)?binding.pczt_build_call(token,operation,input):lifecycle.has(operation)?binding.account_lifecycle_call(token,operation,input):proposals.has(operation)?binding.proposal_call(token,operation,input):queries.has(operation)?binding.query_call(token,operation,input):enhancements.has(operation)?binding.enhancement_call(token,operation,input):pirs.has(operation)?binding.pir_call(token,operation,input):syncs.has(operation)?binding.sync_call(token,operation,input):
             scans.has(operation)?binding.scan_call(token,operation,input):binding.views_call(token,operation,input));
         }
       }
