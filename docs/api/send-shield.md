@@ -75,6 +75,61 @@ Stable inconsistent evidence remains `PROTOCOL_MISMATCH`. See
 
 For interactive approval, use [reviewed proposals](proposals.md) so the user approves the exact proposal before execution.
 
+## Bonsai payments
+
+From NU8, coins received at a [Bonsai address](receive-addresses.md#bonsai-post-quantum-transparent-addresses)
+(ZIP 333 post-quantum transparent) are spent with `wallet.bonsai`, not `propose`. A
+recipient that accepts only Bonsai payments makes `propose` fail with
+`BONSAI_SEND_REQUIRED`. Run `wallet.bonsai.sync` first: a payment spends coins at the tip
+discovery last completed, and a stale tip fails `SYNC_REQUIRED`.
+
+`wallet.bonsai.propose` selects coins, reserves them and saves a PCZT v3 signing request.
+`sign` signs that saved request (never a caller-supplied one) with the account's phrase,
+used for this call only, then verifies and stores the signed payment. The SDK fetches the
+`funding` transactions over the wallet's light client.
+
+```ts
+import type { AccountRecord, WalletClient } from '@zcashlabs/zcash.js';
+
+export async function sendBonsai(
+  wallet: WalletClient, account: AccountRecord, to: string, amount: bigint, mnemonic: Uint8Array,
+) {
+  const payment = await wallet.bonsai.propose({ accountId: account.id, to, amount });
+  console.log(`send ${payment.recipientValue}, fee ${payment.fee}, change ${payment.changeValue}`);
+  try {
+    return await wallet.bonsai.sign({ paymentId: payment.paymentId, funding: payment.funding, mnemonic });
+  } catch (error) {
+    // An unsigned payment keeps its coins reserved until cancelled.
+    await wallet.bonsai.cancel({ paymentId: payment.paymentId });
+    throw error;
+  }
+}
+
+// An external signer gets the saved request and returns its signed PCZT v3.
+export async function signElsewhere(
+  wallet: WalletClient, paymentId: string, signer: (pczt: Uint8Array) => Promise<Uint8Array>,
+) {
+  const { pczt, funding } = await wallet.bonsai.exportPczt({ paymentId });
+  return wallet.bonsai.importPczt({ paymentId, pczt: await signer(pczt), funding });
+}
+```
+
+`importPczt` accepts only a reply that combines with the payment this wallet saved: a PCZT
+of another version fails `UNSUPPORTED_VERSION` (v2 and v4 are other formats), and one built
+for another wallet or chain, or altered, fails `NETWORK_MISMATCH` before anything is stored.
+
+**Current limitation: broadcast is not yet available.** Upstream's
+`pq_transparent_payment_for_broadcast` needs a gRPC (tonic) client the SDK does not ship,
+so a Bonsai send stops at a signed, verified payment. The coins stay reserved; nothing is
+submitted to the network.
+
+Errors: `BONSAI_SEND_REQUIRED`, `NOT_FOUND` (unknown payment), `ALREADY_SIGNED`,
+`INPUT_UNAVAILABLE` (an input is spent, immature or held: sync and propose again),
+`SIGNATURE_INVALID`, `SIGNER_MISMATCH` (the phrase or signer owns none of the inputs),
+`CHANGE_UNAVAILABLE` (no change key: provision with `addresses.bonsai`, or send `'max'`),
+`INVALID_PCZT`, `UNSUPPORTED_VERSION`, `NOT_FINALIZED`, `INSUFFICIENT_FUNDS` and
+`SYNC_REQUIRED`. See [Errors](errors-lifecycle.md).
+
 ## Shield transparent funds
 
 Open the wallet with an explicit policy that admits owned transparent inputs.
