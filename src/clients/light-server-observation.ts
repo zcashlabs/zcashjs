@@ -47,8 +47,8 @@ const apply = Reflect.apply;
  * `pqTransparentSupport`. Such a server cannot report PQ outputs, so querying it
  * would yield a silently empty history; callers must surface this instead.
  */
-export const pqTransparentUnsupportedMessage =
-  'Light server does not support post-quantum transparent (Bonsai) receivers.';
+export const pqTransparentUnsupportedMessage
+  = 'Light server does not support post-quantum transparent (Bonsai) receivers.';
 export function requirePqTransparentSupport(observation: Pick<LightdObservation, 'pqTransparentSupport'>): void {
   if (observation.pqTransparentSupport !== true) {
     throw failure('METHOD_NOT_SUPPORTED', 'transport', 'configure', pqTransparentUnsupportedMessage);

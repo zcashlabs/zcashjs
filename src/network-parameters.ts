@@ -33,7 +33,8 @@ export function encodeNetworkParameters(
 ): Pick<NetworkDefinition, 'parametersFormat' | 'parameters'> {
   const input = snapshot(parameters, ['encoding', ...upgrades]);
   // The newest upgrade key present selects the format; omitted trailing keys keep legacy bytes.
-  const format = Object.hasOwn(input, 'Nu8') ? formats[2]
+  const format = Object.hasOwn(input, 'Nu8')
+    ? formats[2]
     : Object.hasOwn(input, 'Nu7') ? formats[1] : formats[0];
   const keys = formatKeys(format);
   // Validate primitive values before JSON serialization can coerce NaN/Infinity to null.
