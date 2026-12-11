@@ -72,7 +72,7 @@ http-body-util = "0.1.5"
 # src/voting/tests.rs: real proofs from the hermetic fixtures in crates/voting/tests/support (#366).
 voting-circuits = "=0.15.0"
 voting-crypto-deps = "=0.5.0"
-vote-commitment-tree = { git = "https://github.com/jp4g/zcash_voting", branch = "feat/optional-builtin-network", default-features = false, features = ["zakura"] }
+vote-commitment-tree = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/zv-pin", rev = "c744845d", default-features = false, features = ["zakura"] }
 
 [[bin]]
 name = "zcashjs-native-bridge"

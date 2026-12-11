@@ -21,6 +21,19 @@ codegen-units = 1
 debug = "line-tables-only"
 strip = "none"
 
-# zakura-wallet-lib's zakura-core feature (zakura-core/wallet-libraries#410), from our fork until released.
+# LOCAL VERIFICATION PIN (#453): every file:// source below, and the zcash_voting /
+# vote-commitment-tree file:// sources in crates/voting and crates/native, are local,
+# unpushed branches. They must be replaced by pushed revisions before merge.
+#   wallet-libraries d654dc9 + zakura-core feature (zakura-core/wallet-libraries#410): /tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl nu8/zakura-core-on-main
+#   voting-circuits (voting-crypto-deps on Common c5019da): /tmp/claude-1000/s/563455999237/scratchpad/voting-port/vc nu8/common7
 [patch.crates-io]
-zakura-wallet-lib = { git = "https://github.com/jp4g/wallet-libraries", branch = "zcashjs/registry-deps" }
+voting-circuits = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/vc-pin", rev = "eec7229" }
+voting-crypto-deps = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/vc-pin", rev = "eec7229" }
+
+[patch."https://github.com/zakura-core/wallet-libraries"]
+zakura-wallet-lib = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "16478f66" }
+zakura-client-backend = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "16478f66" }
+zakura-client-sqlite = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "16478f66" }
+zakura-pczt = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "16478f66" }
+zakura-pq-keys = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "16478f66" }
+zakura-pir-client = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl", rev = "16478f66" }

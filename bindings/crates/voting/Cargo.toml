@@ -21,7 +21,7 @@ ed25519-dalek = "2"
 sha2 = "0.10"
 zcashjs-bindings-core = { path = "../core", default-features = false, features = ["voting"] }
 # Network-free build: the host (zcash.js) supplies every transport.
-zcash_voting = { git = "https://github.com/jp4g/zcash_voting", branch = "feat/optional-builtin-network", default-features = false, features = ["zakura-backend"] }
+zcash_voting = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/zv-pin", rev = "c744845d", default-features = false, features = ["zakura-backend"] }
 
 # WebAssembly: take randomness from the JS host, as zcashjs-bindings-wasm does.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
@@ -35,7 +35,7 @@ uuid = { version = "1", features = ["js"] }
 voting-circuits = "=0.15.0"
 # The hermetic proof test (tests/proofs.rs): the note and vote commitment trees those circuits prove over.
 voting-crypto-deps = "=0.5.0"
-vote-commitment-tree = { git = "https://github.com/jp4g/zcash_voting", branch = "feat/optional-builtin-network", default-features = false, features = ["zakura"] }
+vote-commitment-tree = { git = "file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/zv-pin", rev = "c744845d", default-features = false, features = ["zakura"] }
 blake2b_simd = "1"
 base64 = "0.22"
 # A voting reader's lock on the wallet file, held while the owner writes (#426).
