@@ -209,6 +209,12 @@ fn damaged(conn: &Connection) -> bool {
     !matches!(rows.as_deref(), Ok([ok]) if ok == "ok")
 }
 
+/// Whether `schema` would rebind the stored preset marker to `bytes`. Rolled back.
+fn rebinds(conn: &mut Connection, bytes: &[u8], genesis: &[u8]) -> Result<bool, String> {
+    let tx = conn.transaction().map_err(|_| "STORAGE_BUSY")?;
+    schema::rebind_preset(&tx, bytes, genesis)
+}
+
 fn bind_network(conn: &mut Connection, bytes: &[u8], genesis: &[u8]) -> Result<(), String> {
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -368,7 +374,12 @@ fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<
             if !memory {
                 claim(conn)?;
             }
-            let existing = validate_schema(conn, bytes, genesis)?;
+            // A stored older built-in preset fails this check until `schema` rebinds it
+            // (see schema::rebind_preset); a dry run here keeps it an existing wallet.
+            let existing = match validate_schema(conn, bytes, genesis) {
+                Err(code) if code == "NETWORK_MISMATCH" && rebinds(conn, bytes, genesis)? => true,
+                result => result?,
+            };
             policy(conn, memory)?;
             if !memory && !existing {
                 // A new wallet file. Its setup is about a hundred transactions (one per
