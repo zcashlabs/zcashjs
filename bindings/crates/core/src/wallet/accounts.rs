@@ -728,8 +728,8 @@ fn execute_seed(
         {
             return Err("POOL_UNAVAILABLE".into());
         }
-        active.wallet.transactionally_with_extension(
-            |db, ext| -> Result<(Value, UnifiedSpendingKey)> {
+        let prepared = active.wallet.transactionally_with_extension(
+            |db, ext| -> Result<Prepared> {
                 let genesis: Vec<u8> = ext.query_row(
                     "SELECT genesis FROM ext_wallet_storage WHERE id=1",
                     [],
@@ -791,6 +791,25 @@ fn execute_seed(
                 {
                     return Err("INCOHERENT_BIRTHDAY".into());
                 }
+                if account_index.is_none() {
+                    // `create` is the "new phrase, no history" operation (it refuses
+                    // `fullScan`). When this wallet holds no account of the seed yet, it
+                    // creates account 0 through upstream's new-seed path, so Bonsai (ZIP
+                    // 333) receivers can be issued before any PQ discovery (#453). Every
+                    // other path (import, or a further account of a known seed) is a
+                    // restore and keeps upstream's initial-discovery requirement.
+                    let fingerprint = zip32::fingerprint::SeedFingerprint::from_seed(seed.expose_secret())
+                        .ok_or(Failure::from("INVALID_ARGUMENT"))?;
+                    let mut known = false;
+                    for account in &existing {
+                        known |= db.get_account(*account)?.is_some_and(|a| {
+                            a.source().key_derivation().is_some_and(|d| d.seed_fingerprint() == &fingerprint)
+                        });
+                    }
+                    if !known {
+                        return Ok(Prepared::NewSeed(birthday, birthday_value));
+                    }
+                }
                 let (account, usk) = if let Some(index) = account_index {
                     db.import_account_hd(name, seed, index, &birthday, None)?
                 } else {
@@ -804,27 +823,64 @@ fn execute_seed(
                 if existing.contains(&account.id()) {
                     return Err("ACCOUNT_COLLISION".into());
                 }
-                let (ua, j) = account
-                    .uivk()
-                    .default_address(UnifiedAddressRequest::AllAvailableKeys)
-                    .map_err(|_| Failure::from("ADDRESS_UNAVAILABLE"))?;
-                // Native add_account stored the default address and pre-generated the
-                // transparent receivers 0..j, so discovery polls every index through the
-                // default even past the gap limit (#373), as every librustzcash wallet does.
-                if ua.has_transparent() && NonHardenedChildIndex::try_from(j).is_err() {
-                    return Err("ADDRESS_GAP_LIMIT".into());
-                }
-                let metadata =
-                    json!({"birthday":birthday_value,"name":v.get("name"),"enabledPools":defaults});
-                ext.execute(
-                    "INSERT INTO ext_viewing_accounts(account_uuid,metadata) VALUES(?1,?2)",
-                    rusqlite::params![account.id().expose_uuid(), metadata.to_string()],
-                )?;
-                super::revision::advance(ext)?;
-                Ok((stored_record(ext, &account)?, usk))
+                Ok(Prepared::Done(finish(ext, &account, &birthday_value, &v, &defaults)?, usk))
             },
-        )
+        )?;
+        let (birthday, birthday_value) = match prepared {
+            Prepared::Done(record, usk) => return Ok((record, usk)),
+            Prepared::NewSeed(birthday, birthday_value) => (birthday, birthday_value),
+        };
+        // Upstream's new-seed creation commits in its own transaction (it needs the owned
+        // connection), so the SDK metadata follows in a second one. The DOMAIN borrow is
+        // held throughout, so no other call observes the gap; a failure in the second step
+        // removes the account again.
+        let (id, usk) = active
+            .wallet
+            .create_account_from_new_seed(name, seed, &birthday, None)?;
+        let finished = active.wallet.transactionally_with_extension(|db, ext| -> Result<Value> {
+            let account = db.get_account(id)?.ok_or(Failure::from("STORAGE_ERROR"))?;
+            finish(ext, &account, &birthday_value, &v, &defaults)
+        });
+        match finished {
+            Ok(record) => Ok((record, usk)),
+            Err(e) => {
+                // Undo the commit; if even that fails, report the storage failure
+                // rather than the metadata error.
+                active.wallet.delete_account(id)?;
+                Err(e)
+            }
+        }
     })
+}
+enum Prepared {
+    Done(Value, UnifiedSpendingKey),
+    NewSeed(AccountBirthday, Value),
+}
+fn finish(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    account: &impl Account<AccountId = AccountUuid>,
+    birthday_value: &Value,
+    v: &Value,
+    defaults: &Value,
+) -> Result<Value> {
+    let (ua, j) = account
+        .uivk()
+        .default_address(UnifiedAddressRequest::AllAvailableKeys)
+        .map_err(|_| Failure::from("ADDRESS_UNAVAILABLE"))?;
+    // Native add_account stored the default address and pre-generated the
+    // transparent receivers 0..j, so discovery polls every index through the
+    // default even past the gap limit (#373), as every librustzcash wallet does.
+    if ua.has_transparent() && NonHardenedChildIndex::try_from(j).is_err() {
+        return Err("ADDRESS_GAP_LIMIT".into());
+    }
+    let metadata =
+        json!({"birthday":birthday_value,"name":v.get("name"),"enabledPools":defaults});
+    ext.execute(
+        "INSERT INTO ext_viewing_accounts(account_uuid,metadata) VALUES(?1,?2)",
+        rusqlite::params![account.id().expose_uuid(), metadata.to_string()],
+    )?;
+    super::revision::advance(ext)?;
+    stored_record(ext, account)
 }
 pub fn views_call(
     generation: u32,

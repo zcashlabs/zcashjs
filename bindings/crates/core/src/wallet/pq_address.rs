@@ -276,4 +276,68 @@ mod tests {
         assert!(!contains(&seed.expose_secret()[32..]));
         std::fs::remove_file(&path).ok();
     }
+
+    /// #453: an account the SDK creates for a new phrase (`accounts.create`, account 0)
+    /// issues a Bonsai address with no scan at all; an imported (restored) phrase and a
+    /// further account of a known phrase keep upstream's initial-discovery requirement.
+    #[test]
+    fn sdk_created_account_issues_at_once_and_restored_account_requires_discovery() {
+        use prost::Message;
+        let bytes = br#"{"encoding":"regtest","Overwinter":1,"Sapling":1,"Blossom":1,"Heartwood":1,"Canopy":1,"Nu5":1,"Nu6":1,"Nu6_1":1,"Nu6_2":1,"Nu6_3":1,"Nu7":1,"Nu8":5}"#;
+        let genesis = [3u8; 32];
+        let path = std::env::temp_dir().join(format!("pq-create-{}.sqlite", uuid::Uuid::new_v4()));
+        let generation = crate::wallet::storage_initialize_path(
+            path.to_str().unwrap(),
+            "zcash-js-network/3",
+            bytes,
+            &genesis,
+        )
+        .unwrap();
+        let tree = zcash_client_backend::proto::service::TreeState {
+            network: "regtest".into(),
+            height: 0,
+            hash: hex::encode(genesis),
+            ..Default::default()
+        };
+        let birthday = json!({"parameters":hex::encode(bytes),"genesis":hex::encode(genesis),
+            "firstScanHeight":1,"priorTreeState":hex::encode(tree.encode_to_vec()),"source":"checkpoint"});
+        let call = |op: &str, input: Value, phrase: &str| {
+            super::super::accounts::mnemonic_account(
+                generation,
+                op,
+                &input.to_string(),
+                SecretVec::new(phrase.into()),
+                SecretVec::new(vec![]),
+            )
+            .map(|(v, _)| v)
+            .map_err(|e| e.0)
+        };
+        let id = |v: &Value| {
+            AccountUuid::from_uuid(uuid::Uuid::parse_str(v["id"].as_str().unwrap()).unwrap())
+        };
+        let created = call("account_create_hd", json!({ "birthday": birthday }), PHRASE).unwrap();
+        // The new-seed path keeps the SDK record and its metadata.
+        assert_eq!(created["name"], Value::Null);
+        let second = call("account_create_hd", json!({ "birthday": birthday }), PHRASE).unwrap();
+        const OTHER: &str = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+        let restored = call(
+            "account_import_hd",
+            json!({ "birthday": birthday, "accountIndex": 0 }),
+            OTHER,
+        )
+        .unwrap();
+        crate::wallet::storage_close(generation).unwrap();
+
+        let mut db = open(&path, crate::Document::parse(bytes).unwrap());
+        db.update_chain_tip(10.into()).unwrap();
+        let other = seed_from_mnemonic(SecretVec::new(OTHER.into()), SecretVec::new(vec![])).unwrap();
+        let fresh = issue(&mut db, id(&created), &seed(), false).unwrap();
+        assert_eq!(fresh["fresh"], true);
+        let (net, revision, _) = unified::Address::decode(fresh["address"].as_str().unwrap()).unwrap();
+        assert_eq!((net, revision), (NetworkType::Regtest, unified::Revision::R2));
+        assert_eq!(issue(&mut db, id(&second), &seed(), false).unwrap_err().0, "SYNC_REQUIRED");
+        assert_eq!(issue(&mut db, id(&restored), &other, false).unwrap_err().0, "SYNC_REQUIRED");
+        drop(db);
+        std::fs::remove_file(&path).ok();
+    }
 }
