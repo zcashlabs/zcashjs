@@ -1,0 +1,279 @@
+//! Bonsai (ZIP 333 PQ transparent) Revision 2 receive addresses (#453).
+//!
+//! Every protocol step is upstream's: [`SeedPqSigner`] derives the public keys,
+//! `WalletDb::provision_pq_transparent_keys` stores them, and
+//! `issue_pq_transparent_address` / `issue_pq_transparent_receiver` encode the address.
+//! The seed exists only for the duration of one call: the signer derives each key and
+//! drops (zeroizes) its secrets, and only public keys and commitments reach the database.
+use std::borrow::{BorrowMut, Cow};
+
+use bip39::{Language, Mnemonic};
+use rusqlite::Connection;
+use secrecy::{ExposeSecret, Secret, SecretString, SecretVec};
+use serde_json::{Value, json};
+use zakura_pq_keys::SeedPqSigner;
+use zcash_client_backend::data_api::{Account, WalletRead};
+use zcash_client_sqlite::{
+    AccountUuid, WalletDb,
+    error::{PqTransparentWalletError, SqliteClientError},
+    util::Clock,
+    wallet::pq_transparent::IssuedReceiver,
+};
+use zcash_protocol::consensus::{BlockHeight, Parameters};
+
+use super::accounts::{Failure, Result, fields};
+
+fn pq_failure(e: SqliteClientError) -> Failure {
+    match e {
+        // NU8 is not active at the wallet's next block: no PQ receiver may be issued.
+        SqliteClientError::PqTransparent(PqTransparentWalletError::Inactive) => {
+            "UNSUPPORTED_POOL".into()
+        }
+        // The supplied seed is not the one this account was derived from.
+        SqliteClientError::PqTransparent(PqTransparentWalletError::SignerMismatch) => {
+            "SIGNER_MISMATCH".into()
+        }
+        e => e.into(),
+    }
+}
+
+/// Provisions the account's missing PQ public keys from `seed` and issues its Bonsai
+/// address. Generic over the connection so tests drive it on a plain `WalletDb`.
+pub(super) fn issue<C, P, CL, R>(
+    db: &mut WalletDb<C, P, CL, R>,
+    account: AccountUuid,
+    seed: &SecretVec<u8>,
+    pq_only: bool,
+) -> Result<Value>
+where
+    C: BorrowMut<Connection>,
+    P: Parameters + Clone,
+    CL: Clock,
+{
+    let record = db
+        .get_account(account)?
+        .ok_or(Failure::from("ACCOUNT_NOT_FOUND"))?;
+    // View-only and imported-UFVK accounts have no seed to derive PQ keys from.
+    if record.source().key_derivation().is_none() {
+        return Err("SIGNER_CAPABILITY_MISMATCH".into());
+    }
+    let tip = db
+        .chain_height()?
+        .ok_or(Failure::from("SYNC_REQUIRED"))?;
+    let target = BlockHeight::from_u32(
+        u32::from(tip)
+            .checked_add(1)
+            .ok_or(Failure::from("SYNC_REQUIRED"))?,
+    );
+    if let Some(range) = db
+        .pq_transparent_refill_range(account)
+        .map_err(pq_failure)?
+    {
+        let params = db.params().clone();
+        let mut signer =
+            SeedPqSigner::new(seed, &params, target).map_err(|_| Failure::from("UNSUPPORTED_POOL"))?;
+        db.provision_pq_transparent_keys(account, &mut signer, range)
+            .map_err(pq_failure)?;
+    }
+    let issued = if pq_only {
+        db.issue_pq_transparent_receiver(account)
+    } else {
+        db.issue_pq_transparent_address(account)
+    }
+    .map_err(pq_failure)?;
+    let (address, fresh) = match issued {
+        IssuedReceiver::Fresh(a) => (a, true),
+        IssuedReceiver::Reused(a) => (a, false),
+        // Restored and pre-existing accounts need initial PQ discovery first.
+        IssuedReceiver::SyncRequired => return Err("SYNC_REQUIRED".into()),
+        _ => return Err("ROLE_PRECONDITION".into()),
+    };
+    Ok(json!({ "accountId": account.expose_uuid().to_string(), "address": address, "fresh": fresh }))
+}
+
+fn normalized(bytes: &SecretVec<u8>, limit: usize) -> Result<SecretString> {
+    if bytes.expose_secret().len() > limit {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    let text = std::str::from_utf8(bytes.expose_secret())
+        .map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
+    let mut text = Cow::Borrowed(text);
+    Mnemonic::normalize_utf8_cow(&mut text);
+    let text = SecretString::new(text.into_owned());
+    if text.expose_secret().len() > limit {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    Ok(text)
+}
+
+pub(super) fn seed_from_mnemonic(
+    mnemonic: SecretVec<u8>,
+    passphrase: SecretVec<u8>,
+) -> Result<SecretVec<u8>> {
+    let mnemonic = normalized(&mnemonic, 4096)?;
+    let passphrase = normalized(&passphrase, 65536)?;
+    let mnemonic = Mnemonic::parse_in_normalized(Language::English, mnemonic.expose_secret())
+        .map_err(|_| Failure::from("INVALID_MNEMONIC"))?;
+    let seed = Secret::new(mnemonic.to_seed_normalized(passphrase.expose_secret()));
+    Ok(SecretVec::new(seed.expose_secret().to_vec()))
+}
+
+fn execute(generation: u32, input: &str, seed: &SecretVec<u8>) -> Result<Value> {
+    if input.len() > 4096 {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    let v: Value = serde_json::from_str(input).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
+    fields(&v, &["accountId", "pqOnly"])?;
+    let account = v
+        .get("accountId")
+        .and_then(Value::as_str)
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        .map(AccountUuid::from_uuid)
+        .ok_or(Failure::from("INVALID_ARGUMENT"))?;
+    let pq_only = match v.get("pqOnly") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("INVALID_ARGUMENT".into()),
+    };
+    super::DOMAIN.with(|domain| {
+        let mut domain = domain
+            .try_borrow_mut()
+            .map_err(|_| Failure::from("STORAGE_BUSY"))?;
+        if domain.failed.is_some() {
+            return Err("DOMAIN_INVALID".into());
+        }
+        let active = domain
+            .active
+            .iter_mut()
+            .find(|a| a.generation == generation)
+            .ok_or(Failure::from("STALE_HANDLE"))?;
+        issue(&mut active.wallet, account, seed, pq_only)
+    })
+}
+
+/// Issues (or shows again) the account's Bonsai Revision 2 address. The mnemonic and
+/// passphrase enter zeroizing wrappers at once and the derived seed is never stored.
+pub fn pq_address_call(
+    generation: u32,
+    input: &str,
+    mnemonic: Vec<u8>,
+    passphrase: Vec<u8>,
+) -> std::result::Result<String, String> {
+    let (mnemonic, passphrase) = (SecretVec::new(mnemonic), SecretVec::new(passphrase));
+    seed_from_mnemonic(mnemonic, passphrase)
+        .and_then(|seed| execute(generation, input, &seed))
+        .map(|v| v.to_string())
+        .map_err(|e| e.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zakura_pq_keys::{PqKeyIndex, PqKeyOrigin, PqKeyPolicy, PqKeyScope};
+    use zcash_address::{
+        ZcashAddress,
+        unified::{self, Container, Encoding},
+    };
+    use zcash_client_backend::data_api::{AccountBirthday, WalletWrite, chain::ChainState};
+    use zcash_client_sqlite::wallet::init::WalletMigrator;
+    use zcash_primitives::block::BlockHash;
+    use zcash_protocol::consensus::NetworkType;
+
+    const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    fn document(encoding: &str) -> crate::Document {
+        let heights = "\"Overwinter\":1,\"Sapling\":1,\"Blossom\":1,\"Heartwood\":1,\"Canopy\":1,\"Nu5\":1,\"Nu6\":1,\"Nu6_1\":1,\"Nu6_2\":1,\"Nu6_3\":1,\"Nu7\":1,\"Nu8\":5";
+        crate::Document::parse(format!("{{\"encoding\":\"{encoding}\",{heights}}}").as_bytes())
+            .unwrap()
+    }
+
+    type Db = WalletDb<Connection, crate::Document, super::super::HostClock, rand_core::UnwrapErr<getrandom::SysRng>>;
+
+    fn open(path: &std::path::Path, params: crate::Document) -> Db {
+        WalletDb::for_path(path, params, super::super::HostClock, rand_core::UnwrapErr(getrandom::SysRng)).unwrap()
+    }
+
+    fn seed() -> SecretVec<u8> {
+        seed_from_mnemonic(SecretVec::new(PHRASE.into()), SecretVec::new(vec![])).unwrap()
+    }
+
+    fn receivers(address: &str) -> (NetworkType, Vec<unified::Receiver>) {
+        let (net, _, ua) = unified::Address::decode(address).expect("unified address");
+        (net, ua.items())
+    }
+
+    #[test]
+    fn issues_deterministic_bonsai_revision2_address_without_storing_secrets() {
+        let path = std::env::temp_dir().join(format!("pq-address-{}.sqlite", uuid::Uuid::new_v4()));
+        let params = document("regtest");
+        let seed = seed();
+        let (account, first) = {
+            let mut db = open(&path, params.clone());
+            WalletMigrator::new().init_or_migrate(&mut db).unwrap();
+            let birthday =
+                AccountBirthday::from_parts(ChainState::empty(1.into(), BlockHash([0; 32])), None);
+            let (account, _) = db
+                .create_account_from_new_seed("pq", &seed, &birthday, None)
+                .unwrap();
+            // Before NU8 the wallet refuses to issue.
+            db.update_chain_tip(2.into()).unwrap();
+            assert_eq!(issue(&mut db, account, &seed, false).unwrap_err().0, "UNSUPPORTED_POOL");
+            db.update_chain_tip(10.into()).unwrap();
+            // A different seed is refused and stores nothing.
+            let other = SecretVec::new(vec![7; 64]);
+            assert_eq!(issue(&mut db, account, &other, false).unwrap_err().0, "SIGNER_MISMATCH");
+            let out = issue(&mut db, account, &seed, false).unwrap();
+            assert_eq!(out["fresh"], true);
+            (account, out["address"].as_str().unwrap().to_owned())
+        };
+        let (net, items) = receivers(&first);
+        assert_eq!(net, NetworkType::Regtest);
+        assert!(ZcashAddress::try_from_encoded(&first).is_ok());
+        assert!(items.iter().any(|r| matches!(r, unified::Receiver::Orchard(_))), "ironwood receiver");
+        assert!(
+            items.iter().any(|r| format!("{r:?}").contains("Bonsai")),
+            "bonsai receiver: {items:?}"
+        );
+        assert_eq!(unified::Address::decode(&first).unwrap().1, unified::Revision::R2);
+        // Under mainnet parameters the regtest address does not decode as a mainnet one.
+        assert!(zcash_keys::address::Address::decode(&params, &first).is_some());
+        assert!(zcash_keys::address::Address::decode(&document("main"), &first).is_none());
+        assert!(zcash_keys::address::Address::decode(&document("test"), &first).is_none());
+
+        // Reopen: the same PQ commitment is shown again.
+        let mut db = open(&path, params.clone());
+        let again = issue(&mut db, account, &seed, true).unwrap();
+        assert_eq!(again["fresh"], false);
+        let bonsai = |a: &str| {
+            receivers(a)
+                .1
+                .into_iter()
+                .filter(|r| format!("{r:?}").contains("Bonsai"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bonsai(&first), bonsai(again["address"].as_str().unwrap()));
+        drop(db);
+
+        // Wrong network: the same file opened under mainnet parameters is refused.
+        let mut wrong = open(&path, document("main"));
+        assert!(issue(&mut wrong, account, &seed, false).is_err());
+        drop(wrong);
+
+        // No secret material in the database: scan for the derived PQ key material
+        // and the seed itself.
+        let bytes = std::fs::read(&path).unwrap();
+        let origin = PqKeyOrigin {
+            account: zip32::AccountId::ZERO,
+            network: NetworkType::Regtest,
+            policy: PqKeyPolicy::first_slice(),
+            scope: PqKeyScope::External,
+            index: PqKeyIndex::ZERO,
+        };
+        let material = zakura_pq_keys::derive_pq_key_material(&seed, &origin).unwrap();
+        let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        assert!(!contains(material.expose_secret()));
+        assert!(!contains(&seed.expose_secret()[..32]));
+        assert!(!contains(&seed.expose_secret()[32..]));
+        std::fs::remove_file(&path).ok();
+    }
+}

@@ -20,7 +20,7 @@ wallet-pir = ["wallet-storage", "dep:zakura-pir-client", "zakura-pir-client/stat
 
 # Lends the open wallet to the voting front-end (crates/voting); adds no code otherwise.
 voting = ["wallet-storage", "dep:blake2b_simd"]
-wallet-storage = ["dep:incrementalmerkletree", "dep:secp256k1", "zcash_script/signature-validation","zcash_client_sqlite/serde","zcash_client_backend/pczt", "dep:zcash_note_encryption","dep:sha2","standalone-pczt", "dep:bip39", "dep:secrecy", "dep:rusqlite", "dep:zcash_client_sqlite", "dep:rand_core", "dep:getrandom", "dep:uuid", "dep:pczt", "pczt/io-finalizer", "pczt/signer", "dep:sapling", "dep:orchard", "dep:zcash_client_backend", "dep:zcash_keys", "dep:prost", "dep:zip32", "dep:serde_json", "dep:hex", "dep:zcash_address", "dep:zcash_transparent"]
+wallet-storage = ["dep:incrementalmerkletree", "dep:secp256k1", "zcash_script/signature-validation","zcash_client_sqlite/serde","zcash_client_backend/pczt", "dep:zcash_note_encryption","dep:sha2","standalone-pczt", "dep:bip39", "dep:secrecy", "dep:rusqlite", "dep:zcash_client_sqlite", "dep:rand_core", "dep:getrandom", "dep:uuid", "dep:pczt", "pczt/io-finalizer", "pczt/signer", "dep:sapling", "dep:orchard", "dep:zcash_client_backend", "dep:zcash_keys", "dep:prost", "dep:zip32", "dep:serde_json", "dep:hex", "dep:zcash_address", "dep:zcash_transparent", "dep:zakura-pq-keys"]
 
 # Integration tests and their fixtures stay at the repository root, shared with the JS checks.
 [[test]]
@@ -77,6 +77,7 @@ hex = { version = "=0.4.3", optional = true }
 pczt = { package = "zakura-pczt", version = "=0.2.0-alpha.1", git = "https://github.com/zakura-core/wallet-libraries", rev = "d654dc9e6605bdb909a495f5833f9c140368dbef", default-features = false, optional = true }
 rusqlite = { version = "=0.37.0", features = ["bundled", "array", "backup"], optional = true }
 zcash_client_sqlite = { package = "zakura-client-sqlite", version = "=0.2.0-alpha.1", git = "https://github.com/zakura-core/wallet-libraries", rev = "d654dc9e6605bdb909a495f5833f9c140368dbef", default-features = false, features = ["orchard", "transparent-inputs"], optional = true }
+zakura-pq-keys = { version = "=0.0.1", git = "https://github.com/zakura-core/wallet-libraries", rev = "d654dc9e6605bdb909a495f5833f9c140368dbef", optional = true }
 rand_core = { version = "=0.10.1", optional = true }
 getrandom = { version = "=0.4.3", features = ["sys_rng"], optional = true }
 uuid = { version = "=1.26.1", optional = true }

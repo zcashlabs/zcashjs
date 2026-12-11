@@ -4184,6 +4184,7 @@ dependencies = [
  "zakura-orchard 7.0.0-alpha.8",
  "zakura-pczt 0.2.0-alpha.1",
  "zakura-pir-client",
+ "zakura-pq-keys",
  "zakura-primitives 7.0.0-alpha.8",
  "zakura-protocol 7.0.0-alpha.8",
  "zakura-sapling-crypto 7.0.0-alpha.8",
