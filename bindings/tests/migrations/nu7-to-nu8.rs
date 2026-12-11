@@ -215,8 +215,10 @@ fn funded_wallet_crosses_nu8_builds_and_signs_then_rewinds() {
     assert_eq!(before["sapling"]["spendable"], "50000");
     let transparent = w.transparent_address(g);
 
-    // Phase 1: before activation, build and sign a NU7 PCZT, then keep it pending.
-    let prior = w.propose(g, &transparent, "sapling", "sapling").unwrap();
+    // Phase 1: before activation, build and sign a NU7 PCZT, then keep it pending. It
+    // spends Ironwood: a built operation keeps its inputs locked (operations.md), and
+    // Phase 4 needs the wallet's Sapling note for the NU8 proposal.
+    let prior = w.propose(g, &transparent, "ironwood", "ironwood").unwrap();
     assert_eq!(prior["targetHeight"], BEFORE_TARGET_HEIGHT);
     assert_eq!(prior["branchId"], BEFORE_BRANCH_ID);
     let prior_artifact = w.build(g, &prior);
@@ -298,8 +300,8 @@ fn funded_wallet_crosses_nu8_builds_and_signs_then_rewinds() {
         assert_eq!(&reopened, expected);
     }
 
-    // Phase 6: reorg back across activation. Funds remain, new proposals target NU7
-    // again, and NU8 signing is refused at the pre-activation height.
+    // Phase 6: reorg back across activation. Funds remain and NU8 signing is refused
+    // at the pre-activation height.
     let current = w.sync(g, "scan_state", json!({}));
     let rewound = w.sync(
         g,
@@ -314,16 +316,31 @@ fn funded_wallet_crosses_nu8_builds_and_signs_then_rewinds() {
             .unwrap_err(),
         "NETWORK_MISMATCH"
     );
-    w.abandon(g, &prior);
-    w.abandon(g, &plan);
-    let again = w.propose(g, &transparent, "sapling", "sapling").unwrap();
-    assert_eq!(again["branchId"], BEFORE_BRANCH_ID);
-    w.abandon(g, &again);
+    crate::wallet::storage_close(g).unwrap();
+    crate::wallet::signer::signer_release(w.token).unwrap();
 
-    // Phase 7: crossing again after the reorg still targets NU8.
+    // Phase 7: proposals follow the reorg. Both operations above were built, so they
+    // cannot be abandoned and keep their inputs locked (operations.md); check the
+    // target branch on a second wallet crossing, rewinding and crossing again.
+    let (w, g) = Wallet::funded("nu8-recross");
+    let transparent = w.transparent_address(g);
+    let branch = |g| {
+        let plan = w.propose(g, &transparent, "sapling", "sapling").unwrap();
+        w.abandon(g, &plan);
+        plan["branchId"].clone()
+    };
     w.scan(g, &w.upgraded());
-    let again = w.propose(g, &transparent, "sapling", "sapling").unwrap();
-    assert_eq!(again["branchId"], AFTER_BRANCH_ID);
+    assert_eq!(branch(g), AFTER_BRANCH_ID);
+    let current = w.sync(g, "scan_state", json!({}));
+    w.sync(
+        g,
+        "scan_rewind",
+        json!({"revision":current["revision"],"requestedPoint":w.fixture["target"]}),
+    );
+    w.scan(g, &w.fixture);
+    assert_eq!(branch(g), BEFORE_BRANCH_ID);
+    w.scan(g, &w.upgraded());
+    assert_eq!(branch(g), AFTER_BRANCH_ID);
     crate::wallet::storage_close(g).unwrap();
     crate::wallet::signer::signer_release(w.token).unwrap();
 }
@@ -339,15 +356,19 @@ fn zip219_sapling_deposits_refused_from_nu8() {
     let refused = [
         // Ironwood -> Sapling payment.
         (&sapling, "ironwood", "ironwood"),
-        // Sapling change funded by Ironwood.
+    ];
+    // Upstream change selection keeps change in Ironwood whenever a step spends Ironwood
+    // or pays an Ironwood receiver, so these requested Sapling change pools are refused
+    // as UNSUPPORTED_POOL in either era; that refusal is not ZIP 219's.
+    let unroutable = [
         (&transparent, "ironwood", "sapling"),
         (&ironwood, "ironwood", "sapling"),
+        (&ironwood, "sapling", "sapling"),
     ];
     let allowed = [
         // Sapling -> Sapling, change to Sapling.
         (&sapling, "sapling", "sapling"),
-        // Sapling -> Ironwood, change to Sapling or Ironwood.
-        (&ironwood, "sapling", "sapling"),
+        // Sapling -> Ironwood, change to Ironwood.
         (&ironwood, "sapling", "ironwood"),
         // Sapling withdrawal to transparent.
         (&transparent, "sapling", "sapling"),
@@ -363,11 +384,18 @@ fn zip219_sapling_deposits_refused_from_nu8() {
         assert_eq!(plan["branchId"], BEFORE_BRANCH_ID);
         w.abandon(g, &plan);
     }
+    for (to, spend, change) in unroutable {
+        assert_eq!(
+            w.propose(g, to, spend, change).unwrap_err(),
+            "UNSUPPORTED_POOL",
+            "NU7 {spend} spend with {change} change to {to}"
+        );
+    }
 
     w.scan(g, &w.upgraded());
     let conn = rusqlite::Connection::open(&w.path).unwrap();
     let tables = ["ext_wallet_proposals", "ext_wallet_revision"];
-    for (to, spend, change) in refused {
+    for (to, spend, change) in refused.into_iter().chain(unroutable) {
         let before = policy_rows(&conn, &tables);
         assert_eq!(
             w.propose(g, to, spend, change).unwrap_err(),
