@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### NU8 network schedule (#453)
+- Network parameter documents gain version 3 (`zcash-js-network/3`), which adds `Nu8`
+  after `Nu7`. Version-1 and version-2 documents parse unchanged, with identical bytes.
+- Built-in presets are now version 3: testnet activates NU8 at 4726000; mainnet sets
+  `Nu8: null` until NU8 is scheduled there.
+- Wallets stored with the previous built-in mainnet or testnet preset reopen under the
+  new preset through an explicit one-way rebind of the stored document. Custom schedules
+  still reject with `NETWORK_MISMATCH`. Pending proposals and PCZTs from before the
+  rebind fail closed and must be proposed again; nothing is re-signed. A testnet wallet
+  that already stored blocks at or above 4726000 is not rebound.
+
 Fixes from a fresh-eyes review of React Native and voting (#159).
 
 ### Sapling proving parameters (#275)

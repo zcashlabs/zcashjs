@@ -16,6 +16,20 @@ test('NU7 reaches native consensus only at its explicit activation height', asyn
   assert.equal(getConsensusContext({ network, targetHeight: 10 }).branchId, 0x77190ad9);
 });
 
+test('NU8 reaches native consensus only at its explicit activation height in version 3', async () => {
+  const encoded = encodeNetworkParameters({ ...schedule, Nu6_1: 1, Nu6_2: 1, Nu6_3: 1, Nu7: 10, Nu8: 20 });
+  assert.equal(encoded.parametersFormat, 'zcash-js-network/3');
+  const network = await defineNetwork({ ...identity, ...encoded });
+  assert.equal(getConsensusContext({ network, targetHeight: 19 }).branchId, 0x77190ad9);
+  assert.equal(getConsensusContext({ network, targetHeight: 20 }).branchId, 0x42e13092);
+  const v2 = encodeNetworkParameters({ ...schedule, Nu6_1: 1, Nu6_2: 1, Nu6_3: 1, Nu7: 10 });
+  assert.equal(v2.parametersFormat, 'zcash-js-network/2');
+  assert.equal(new TextDecoder().decode(v2.parameters).includes('Nu8'), false);
+  assert.throws(() => encodeNetworkParameters({ ...schedule, Nu8: 20 }), { code: 'INVALID_ARGUMENT' });
+  assert.throws(() => encodeNetworkParameters({ ...schedule, Nu6_1: 1, Nu6_2: 1, Nu6_3: 1, Nu7: 10, Nu8: 9 }),
+    { code: 'INVALID_ARGUMENT' });
+});
+
 test('typed schedules encode independently of key order and retain native admission', async () => {
   const input = Object.fromEntries(Object.entries(schedule).reverse());
   const encoded = encodeNetworkParameters(input);

@@ -11,8 +11,10 @@ const mainnet = await defineNetwork(); // same as defineNetwork('mainnet')
 const testnet = await defineNetwork('testnet');
 ```
 
-The package includes genesis hashes and activation schedules through NU7
-(mainnet 3543405, testnet 4465026). Presets are version-2 parameter documents.
+The package includes genesis hashes and activation schedules through NU8:
+NU7 at mainnet 3543405 and testnet 4465026, NU8 at testnet 4726000. Mainnet NU8 is
+not scheduled yet, so the mainnet preset sets `Nu8: null` (inactive). Presets are
+version-3 parameter documents.
 Upgrades through NU6.3 match the bundled `zcash_protocol` 0.10.6; NU7 uses the
 deployed activation heights, which that crate still leaves unset. Presets are release-pinned, not
 downloaded or inferred from your endpoint. Future upgrades require an updated
@@ -48,7 +50,8 @@ consensus schedule. `encodeNetworkParameters` accepts fields in any order and pr
 the canonical bytes and format tag for `defineNetwork`. Every activation field is
 required through `Nu6_3`; the encoder does not infer activation heights. An explicit
 `Nu7` field selects version 2 of the document. Omitting it retains the exact legacy
-version-1 bytes, with NU7 inactive. The object's `identity` remains a label, not a preset selector.
+version-1 bytes, with NU7 inactive. An explicit `Nu8` field (which requires `Nu7`)
+selects version 3; omitting it retains the exact version-2 bytes, with NU8 inactive. The object's `identity` remains a label, not a preset selector.
 Full objects replace the preset; they are not partially merged into mainnet.
 
 Preset provenance: [zcash_protocol 0.10.6 consensus](https://docs.rs/zcash_protocol/0.10.6/src/zcash_protocol/consensus.rs.html)
@@ -57,7 +60,8 @@ and [Zcash genesis definitions](https://github.com/zcash/zcash/blob/master/src/c
 Advanced callers can still provide `parametersFormat: 'zcash-js-network/1'` and
 `parameters: Uint8Array` directly. Version 2 uses `parametersFormat: 'zcash-js-network/2'`
 and requires `Nu7` after `Nu6_3`, including when its value is `null` (inactive).
-The format tag must match the document; both versions retain strict validation.
+Version 3 uses `parametersFormat: 'zcash-js-network/3'` and requires `Nu8` after `Nu7`.
+The format tag must match the document; every version retains strict validation.
 The parameter document is canonical UTF-8 JSON: `encoding` (`main`, `test`, or `regtest`), followed by `Overwinter`, `Sapling`, `Blossom`, `Heartwood`, `Canopy`, `Nu5`, `Nu6`, `Nu6_1`, `Nu6_2`, and `Nu6_3`, in that order. Each upgrade is a nondecreasing activation height or `null`; no activated upgrade may follow an inactive one. Whitespace, duplicate keys, and extra keys are rejected. Obtain the matching document from your deployment configuration; changing a label does not change consensus rules. The [validator](https://github.com/zcashlabs/zcashjs/blob/main/src/network-parameters.ts) defines the exact format.
 
 A wallet database retains its exact network parameter bytes. Adding `Nu7` to an
@@ -66,6 +70,19 @@ hash; opening that database under the new definition rejects with
 `NETWORK_MISMATCH`. This change does not provide an automatic schedule migration.
 Keep the original database intact and use the account recovery flow with a new
 database when changing a custom schedule.
+
+Built-in presets are the one exception. A wallet created with the version-2 mainnet
+or testnet preset reopens under the version-3 preset of the same genesis: on open,
+the stored document is rebound once, in the open transaction, only when it is
+byte-for-byte the previous built-in preset and the new document is byte-for-byte the
+current one. The rebind is one-way (the old document then rejects with
+`NETWORK_MISMATCH`) and does not touch accounts, notes, or balances. It is refused
+with `NETWORK_MISMATCH` if the wallet already stores blocks at or above the newly
+added activation height (testnet 4726000), since those were scanned under the old
+rules; restore such a wallet into a new database. Proposals, PCZTs, signers, and
+submission consent created under the old document stay bound to its exact bytes:
+they are never rewritten or re-signed, and fail closed after the rebind. Finish or
+abandon pending sends before upgrading, then propose again.
 
 ## Bootstrap a local regtest endpoint
 
