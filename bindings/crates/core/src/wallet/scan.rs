@@ -171,7 +171,7 @@ impl zcash_client_backend::data_api::chain::BlockSource for ThreadedBlocks<'_> {
     ) -> std::result::Result<(), zcash_client_backend::data_api::chain::error::Error<E, Self::Error>>
     where
         F: FnMut(
-            CompactBlock,
+            &CompactBlock,
         ) -> std::result::Result<
             (),
             zcash_client_backend::data_api::chain::error::Error<E, Self::Error>,
@@ -183,7 +183,7 @@ impl zcash_client_backend::data_api::chain::BlockSource for ThreadedBlocks<'_> {
             .filter(|b| from.is_none_or(|h| b.height >= u64::from(u32::from(h))))
             .take(limit.unwrap_or(self.0.len()))
         {
-            visit(block.clone())?;
+            visit(block)?;
         }
         Ok(())
     }
