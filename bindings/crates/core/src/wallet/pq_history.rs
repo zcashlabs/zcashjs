@@ -24,7 +24,10 @@ use zcash_client_backend::{
     pq_transparent::history::PqIndex,
     proto::{
         compact_formats::CompactBlock,
-        service::{LightdInfo, RawTransaction, TransparentAddressBlockFilter},
+        service::{
+            BlockId, GetAddressUtxosArg, GetAddressUtxosReply, LightdInfo, RawTransaction,
+            TransparentAddressBlockFilter, TxFilter,
+        },
     },
 };
 use zcash_client_sqlite::{
@@ -35,13 +38,17 @@ use zcash_protocol::TxId;
 
 use super::accounts::{Failure, Result, fields};
 
-/// One request upstream discovery made, as the host fetches it.
+/// One request upstream discovery or the broadcast check made, as the host fetches it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Request {
+pub(super) enum Request {
     Info,
     Block(u64),
     Range(u64, u64),
     Taddr(String, u64, u64),
+    Latest,
+    Utxos(Vec<String>),
+    /// A transaction by txid, hex in protocol byte order.
+    Tx(String),
 }
 
 impl Request {
@@ -51,10 +58,13 @@ impl Request {
             Request::Block(h) => format!("block:{h}"),
             Request::Range(s, e) => format!("range:{s}:{e}"),
             Request::Taddr(a, s, e) => format!("taddr:{a}:{s}:{e}"),
+            Request::Latest => "latest".into(),
+            Request::Utxos(a) => format!("utxos:{}", a.join(",")),
+            Request::Tx(t) => format!("tx:{t}"),
         }
     }
 
-    fn json(&self) -> Value {
+    pub(super) fn json(&self) -> Value {
         let id = self.id();
         match self {
             Request::Info => json!({ "id": id, "method": "getLightdInfo" }),
@@ -65,15 +75,27 @@ impl Request {
             Request::Taddr(a, s, e) => json!({
                 "id": id, "method": "getTaddressTransactions", "address": a, "start": s, "end": e
             }),
+            Request::Latest => json!({ "id": id, "method": "getLatestBlock" }),
+            Request::Utxos(a) => json!({ "id": id, "method": "getAddressUtxos", "addresses": a }),
+            Request::Tx(t) => json!({ "id": id, "method": "getTransaction", "txid": t }),
         }
     }
 }
 
 /// Serves upstream's index requests from host answers, recording the ones it lacks.
 #[derive(Clone)]
-struct Replay {
+pub(super) struct Replay {
     replies: Rc<HashMap<String, Value>>,
-    misses: Rc<RefCell<Vec<Request>>>,
+    pub(super) misses: Rc<RefCell<Vec<Request>>>,
+}
+
+impl Replay {
+    pub(super) fn new(replies: HashMap<String, Value>) -> Self {
+        Self {
+            replies: Rc::new(replies),
+            misses: Rc::default(),
+        }
+    }
 }
 
 /// The status a missing answer fails with; [`Replay::misses`] says what to fetch.
@@ -170,10 +192,55 @@ impl PqIndex for Replay {
             })
             .collect()
     }
+
+    async fn latest_block(&mut self) -> std::result::Result<BlockId, Status> {
+        let v = self.answer(Request::Latest)?;
+        Ok(BlockId {
+            height: number(v, "height")?,
+            hash: bytes(v, "hash")?,
+        })
+    }
+
+    async fn address_utxos(
+        &mut self,
+        arg: GetAddressUtxosArg,
+    ) -> std::result::Result<Vec<GetAddressUtxosReply>, Status> {
+        // Upstream asks for every UTXO of the addresses; the host answers exactly that.
+        if arg.start_height != 0 || arg.max_entries != 0 {
+            return Err(bad("utxo arguments"));
+        }
+        self.list(Request::Utxos(arg.addresses))?
+            .iter()
+            .map(|v| {
+                Ok(GetAddressUtxosReply {
+                    address: v.get("address").and_then(Value::as_str).unwrap_or_default().into(),
+                    txid: bytes(v, "txid")?,
+                    index: i32::try_from(number(v, "index")?).map_err(bad)?,
+                    script: bytes(v, "script")?,
+                    value_zat: i64::try_from(number(v, "valueZat")?).map_err(bad)?,
+                    height: number(v, "height")?,
+                    // Upstream refuses a PQ output as legacy funding; keep the marker.
+                    pq: v
+                        .get("pq")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                        .then(Default::default),
+                })
+            })
+            .collect()
+    }
+
+    async fn transaction(&mut self, filter: TxFilter) -> std::result::Result<RawTransaction, Status> {
+        let v = self.answer(Request::Tx(hex::encode(&filter.hash)))?;
+        Ok(RawTransaction {
+            data: bytes(v, "data")?,
+            height: number(v, "height")?,
+        })
+    }
 }
 
 /// Runs a future that never waits: every [`Replay`] answer is ready at once.
-fn run<T>(future: impl Future<Output = T>) -> Result<T> {
+pub(super) fn run<T>(future: impl Future<Output = T>) -> Result<T> {
     let mut future = pin!(future);
     match future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(v) => Ok(v),
@@ -181,7 +248,7 @@ fn run<T>(future: impl Future<Output = T>) -> Result<T> {
     }
 }
 
-fn status_failure(status: &Status) -> Failure {
+pub(super) fn status_failure(status: &Status) -> Failure {
     match status.code() {
         // `check_index`: the server does not index PQ receivers for this network.
         Code::FailedPrecondition if status.message().contains("PQ receiver indexing") => {
@@ -282,11 +349,8 @@ where
     C: std::borrow::BorrowMut<Connection>,
     P: zcash_protocol::consensus::Parameters,
 {
-    let mut index = Replay {
-        replies: Rc::new(replies),
-        misses: Rc::default(),
-    };
-    let result = run(db.sync_pq_transparent_account(
+    let mut index = Replay::new(replies);
+    let result = run(db.sync_pq_transparent_account_with(
         &mut index,
         account,
         ConfirmationsPolicy::default(),
@@ -362,7 +426,7 @@ pub fn pq_history_call(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zcash_client_backend::pq_transparent::history::check_index;
+    use zcash_client_backend::pq_transparent::history::check_index_with;
     use zcash_protocol::consensus::NetworkType;
 
     fn replay(replies: Value) -> Replay {
@@ -373,8 +437,8 @@ mod tests {
     #[test]
     fn a_missing_answer_is_listed_once_for_the_host_to_fetch() {
         let mut index = replay(json!({}));
-        assert!(run(check_index(&mut index, NetworkType::Regtest)).unwrap().is_err());
-        assert!(run(check_index(&mut index, NetworkType::Regtest)).unwrap().is_err());
+        assert!(run(check_index_with(&mut index, NetworkType::Regtest)).unwrap().is_err());
+        assert!(run(check_index_with(&mut index, NetworkType::Regtest)).unwrap().is_err());
         assert_eq!(*index.misses.borrow(), vec![Request::Info]);
         assert_eq!(Request::Info.json()["method"], "getLightdInfo");
     }
@@ -382,11 +446,11 @@ mod tests {
     #[test]
     fn a_server_without_pq_support_fails_explicitly() {
         let mut index = replay(json!({"info": {"pqTransparentSupport": false, "chainName": "regtest"}}));
-        let status = run(check_index(&mut index, NetworkType::Regtest)).unwrap().unwrap_err();
+        let status = run(check_index_with(&mut index, NetworkType::Regtest)).unwrap().unwrap_err();
         assert!(index.misses.borrow().is_empty());
         assert_eq!(status_failure(&status).0, "METHOD_NOT_SUPPORTED");
         let mut ok = replay(json!({"info": {"pqTransparentSupport": true, "chainName": "regtest"}}));
-        assert!(run(check_index(&mut ok, NetworkType::Regtest)).unwrap().is_ok());
+        assert!(run(check_index_with(&mut ok, NetworkType::Regtest)).unwrap().is_ok());
     }
 
     #[test]

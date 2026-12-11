@@ -6,7 +6,10 @@
 //! - `sign`: signs the SAVED request with a transient seed signer, then
 //!   `store_signed_pq_transparent_payment` verifies and commits the reply;
 //! - `export` / `import`: the external-signer handoff of the same saved request;
-//! - `cancel`: `cancel_pq_transparent_payment` releases an unsigned payment.
+//! - `cancel`: `cancel_pq_transparent_payment` releases an unsigned payment;
+//! - `broadcast`: `pq_transparent_payment_for_broadcast_with` checks discovery and funding
+//!   against the index (served from host answers, as `pq_history::sync` does) and returns the
+//!   stored signed bytes, which the host submits unchanged.
 //!
 //! PCZT v3 carries the coin type but not the genesis block, and regtest and testnet share a
 //! coin type. A reply is therefore accepted only if it combines with a payment this wallet
@@ -253,6 +256,40 @@ where
             let id = payment_id(v)?;
             store(db, id, &hex_field(v, "pczt")?, &funding(v)?)
         }
+        "broadcast" => {
+            fields(v, &["paymentId", "replies"])?;
+            let id = payment_id(v)?;
+            let replies = match v.get("replies") {
+                None => Default::default(),
+                Some(Value::Object(m)) => m.clone().into_iter().collect(),
+                Some(_) => return Err("INVALID_ARGUMENT".into()),
+            };
+            let mut index = super::pq_history::Replay::new(replies);
+            let result = super::pq_history::run(db.pq_transparent_payment_for_broadcast_with(id, &mut index))?;
+            let misses = index.misses.borrow();
+            match result {
+                Ok(raw) => {
+                    let txid = Transaction::read(&raw[..], BranchId::Nu8)
+                        .map_err(|_| Failure::from("INTERNAL"))?
+                        .txid();
+                    Ok(json!({
+                        "status": "ready",
+                        "paymentId": id.to_string(),
+                        "txid": txid.to_string(),
+                        "tx": hex::encode(&raw),
+                    }))
+                }
+                // Every answer is checked only once all are present; nothing was recorded.
+                Err(_) if !misses.is_empty() => Ok(json!({
+                    "status": "needs",
+                    "requests": misses.iter().map(super::pq_history::Request::json).collect::<Vec<_>>(),
+                })),
+                Err(SqliteClientError::PqTransparent(E::Index(status))) => {
+                    Err(super::pq_history::status_failure(&status))
+                }
+                Err(e) => Err(wallet_failure(e)),
+            }
+        }
         "cancel" => {
             fields(v, &["paymentId"])?;
             let cancelled = db
@@ -285,7 +322,8 @@ fn call(generation: u32, op: &str, input: &str, seed: Option<&SecretVec<u8>>) ->
     })
 }
 
-/// `pq_send_call(generation, op, input)`: `propose`, `export`, `import` or `cancel`.
+/// `pq_send_call(generation, op, input)`: `propose`, `export`, `import`, `cancel` or
+/// `broadcast`.
 pub fn pq_send_call(generation: u32, op: &str, input: &str) -> std::result::Result<String, String> {
     if op == "sign" {
         return Err("INVALID_ARGUMENT".into());
@@ -456,6 +494,59 @@ mod tests {
             Ok(v) => assert_eq!(v["status"], "signed"),
             Err(e) => assert_eq!(e.0, "ALREADY_SIGNED"),
         }
+        // Broadcast: upstream's checked step, served from host answers. It first lists the
+        // index reads it needs and records nothing.
+        let stored_tx: Vec<u8> = db
+            .transactionally_with_extension(|_, ext| {
+                ext.query_row(
+                    "SELECT signed_tx FROM pq_transparent_proposals WHERE id=?1",
+                    [Uuid::parse_str(&id).unwrap()],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        let broadcast = |db: &mut Db<Connection>, replies: &HashMap<String, Value>| {
+            execute(db, "broadcast", &json!({"paymentId": id, "replies": replies}), None)
+        };
+        let mut replies = HashMap::new();
+        let tip = json!({"height": 29, "hash": hash(29)});
+        let mut asked = vec![];
+        loop {
+            let needs = broadcast(&mut db, &replies).unwrap();
+            if needs["status"] == "ready" {
+                break;
+            }
+            assert_eq!(needs["status"], "needs", "{needs}");
+            for r in needs["requests"].as_array().unwrap() {
+                let answer = match r["method"].as_str().unwrap() {
+                    "getLatestBlock" => tip.clone(),
+                    _ => answer(r, &our_address, &funding_raw),
+                };
+                asked.push(r["id"].as_str().unwrap().to_owned());
+                assert!(replies.insert(r["id"].as_str().unwrap().to_owned(), answer).is_none());
+            }
+        }
+        // A Bonsai-coin payment has no legacy funding to look up.
+        assert_eq!(asked, ["info", "latest"]);
+        // An index at another block than the wallet's discovery fails the checks.
+        let mut forked = replies.clone();
+        forked.insert("latest".into(), json!({"height": 29, "hash": hash(77)}));
+        assert_eq!(broadcast(&mut db, &forked).unwrap_err().0, "SYNC_REQUIRED");
+        // An index that does not index PQ receivers is refused before anything is read.
+        let mut unsupported = replies.clone();
+        unsupported.insert("info".into(), json!({"pqTransparentSupport": false, "chainName": "regtest"}));
+        assert_eq!(broadcast(&mut db, &unsupported).unwrap_err().0, "METHOD_NOT_SUPPORTED");
+        // Consistent answers return upstream's stored signed bytes exactly, on every retry.
+        for _ in 0..2 {
+            let ready = broadcast(&mut db, &replies).unwrap();
+            assert_eq!(ready["status"], "ready", "{ready}");
+            assert_eq!(hex::decode(ready["tx"].as_str().unwrap()).unwrap(), stored_tx);
+            let tx = Transaction::read(&stored_tx[..], BranchId::Nu8).unwrap();
+            assert_eq!(ready["txid"], tx.txid().to_string());
+        }
+        // Unknown payment.
+        let unknown_bcast = json!({"paymentId": Uuid::new_v4().to_string(), "replies": replies});
+        assert_eq!(execute(&mut db, "broadcast", &unknown_bcast, None).unwrap_err().0, "NOT_FOUND");
         // The signed payment can no longer be cancelled.
         assert_eq!(execute(&mut db, "cancel", &json!({"paymentId": id}), None).unwrap()["cancelled"], false);
         // Unknown payment.

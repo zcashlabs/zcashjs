@@ -19,9 +19,9 @@ const payments = new Set(['payment_abandon','payment_get','payment_list','paymen
 // Bonsai (ZIP 333) receive discovery rounds and stored reads (#453).
 const bonsais = new Set(['bonsai_sync','bonsai_read']);
 // Bonsai sends (#453): pq_send_call propose/export/import/cancel; bonsai_sign takes the phrase.
-const pqSends = new Set(['bonsai_propose','bonsai_sign','bonsai_export','bonsai_import','bonsai_cancel']);
+const pqSends = new Set(['bonsai_propose','bonsai_sign','bonsai_export','bonsai_import','bonsai_cancel','bonsai_broadcast']);
 const scans = new Set([...bonsais,...pqSends,...payments,...pczt,...lifecycle,...proposals,'scan_plan','scan_ingest_batch',...syncs,...enhancements,...queries,...pirs]);
-const writes = new Set(['bonsai_sync','bonsai_propose','bonsai_sign','bonsai_import','bonsai_cancel','pir_receiver_enable','pir_receiver_begin','pir_receiver_record','pir_enhance_apply','payment_abandon','fused_send','payment_reconcile','payment_observe','payment_attempt_begin','payment_attempt_finish','payment_recovery_position','pczt_finalize','pczt_prove','pczt_import','pczt_build','account_remove','proposal_create','scan_plan','scan_ingest_batch','scan_rewind','scan_complete','enhancement_apply','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_create_mnemonic_signer','address_next','address_at','address_bonsai']);
+const writes = new Set(['bonsai_sync','bonsai_propose','bonsai_sign','bonsai_import','bonsai_cancel','bonsai_broadcast','pir_receiver_enable','pir_receiver_begin','pir_receiver_record','pir_enhance_apply','payment_abandon','fused_send','payment_reconcile','payment_observe','payment_attempt_begin','payment_attempt_finish','payment_recovery_position','pczt_finalize','pczt_prove','pczt_import','pczt_build','account_remove','proposal_create','scan_plan','scan_ingest_batch','scan_rewind','scan_complete','enhancement_apply','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_create_mnemonic_signer','address_next','address_at','address_bonsai']);
 function abort(signal, commit) {
   if (signal !== undefined && aborted.call(signal)) throw Object.assign(Error('ABORTED'), { commit });
 }
@@ -162,11 +162,17 @@ function lowerPir(args,operation) {
 }
 function lowerScan(args,operation,native=false) {
   if(pqSends.has(operation)) {
-    const names=operation==='bonsai_propose'?['accountId','to','amount']:operation==='bonsai_sign'?['paymentId','funding']:operation==='bonsai_import'?['paymentId','pczt','funding']:['paymentId'];
+    const names=operation==='bonsai_propose'?['accountId','to','amount']:operation==='bonsai_sign'?['paymentId','funding']:operation==='bonsai_import'?['paymentId','pczt','funding']:operation==='bonsai_broadcast'?['paymentId','replies']:['paymentId'];
     const input=scanFields(args,[...names,'signal']);delete input.signal;
     for(const name of names)if(name!=='funding'&&(typeof input[name]!=='string'||input[name].length>(32<<20)))throw TypeError('INVALID_ARGUMENT');
     if(names.includes('funding')&&(!Array.isArray(input.funding)||input.funding.length>256||input.funding.some(t=>typeof t!=='string')))throw TypeError('INVALID_ARGUMENT');
     if(names.includes('funding'))input.funding=[...input.funding];
+    if(operation==='bonsai_broadcast') {
+      // Host-fetched index answers, as for bonsai_sync; Rust decodes and checks each one.
+      let replies;try{replies=JSON.parse(input.replies);}catch{throw TypeError('INVALID_ARGUMENT');}
+      if(!replies||typeof replies!=='object'||Array.isArray(replies))throw TypeError('INVALID_ARGUMENT');
+      input.replies=replies;
+    }
     return input;
   }
   if(bonsais.has(operation)) {
