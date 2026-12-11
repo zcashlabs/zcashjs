@@ -6,6 +6,8 @@ mod account_lifecycle;
 mod creation;
 #[path = "../migrations/nu6-to-nu7.rs"]
 mod nu6_to_nu7;
+#[path = "../migrations/nu7-to-nu8-preset-rebind.rs"]
+mod nu7_to_nu8_preset_rebind;
 #[path = "pczt_build.rs"]
 mod pczt_build;
 #[path = "proposal.rs"]

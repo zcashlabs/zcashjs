@@ -213,6 +213,9 @@ fn bind_network(conn: &mut Connection, bytes: &[u8], genesis: &[u8]) -> Result<(
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| "STORAGE_BUSY")?;
+    // Explicit built-in preset rebind (see schema::rebind_preset); rolled back with `tx`
+    // when validation below fails.
+    schema::rebind_preset(&tx, bytes, genesis)?;
     if !validate_schema(&tx, bytes, genesis)? {
         // Independent host bootstrap migration, committed before backend migrations:
         // an interrupted empty-wallet migration remains bound to the same network.
