@@ -36,6 +36,7 @@ import type { HistoryPage, NotePage, UtxoPage, WalletClient, WalletTransaction }
 import type { ErrorInfo } from '../types.js';
 
 import type { InitializedSigners, NativeSignerAuthorization, MnemonicAccountInput, NativeCreatedAccount,
+  BonsaiAddressInput, NativeBonsaiAddress,
   ScanTarget, ScanPlan, ScanBatch, ScanReceipt, ScanBlock, ScanRewind, ScanCompletion,
   EnhancementRequests, EnhancementApply } from './session.js';
 import { copyRecord } from '../clients/owned-plumbing.js';
@@ -99,6 +100,7 @@ export interface NativeWalletCalls {
   account_import_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
   account_restore_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
   account_create_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
+  address_bonsai(args: BonsaiAddressInput): NativeBonsaiAddress;
   pczt_prove(
     args: { operationId: string; artifactId: string; spend: Uint8Array; output: Uint8Array; maximum: number },
   ): NativePcztArtifact;
@@ -226,6 +228,8 @@ export const walletCommands: Record<keyof NativeWalletCalls, CommandPolicy> = {
   account_import_mnemonic_signer: { stage: 'account', write: true, secret: true },
   account_restore_mnemonic_signer: { stage: 'account', secret: true },
   account_create_mnemonic_signer: { stage: 'account', write: true, secret: true },
+  // Takes the phrase like account import, but answers an address and issues no signer.
+  address_bonsai: { stage: 'address', write: true, secret: true },
   pczt_prove: { stage: 'proving', write: true },
   pczt_import: { stage: 'proposal', write: true },
   pczt_build: { stage: 'proposal', write: true },
@@ -309,3 +313,5 @@ export type WalletInput<C extends WalletCommand> = C extends 'account_import' ? 
 export type WalletResult<C extends WalletCommand> = Awaited<ReturnType<Method<C>>>;
 export const mnemonicCommand = (value: unknown): boolean => typeof value === 'string'
   && Object.hasOwn(commands, value) && commands[value as WalletCommand].secret === true;
+/** Secret commands that answer a signer token (every one but the Bonsai address). */
+export const signerCommand = (value: unknown): boolean => mnemonicCommand(value) && value !== 'address_bonsai';

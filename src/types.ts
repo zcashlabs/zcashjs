@@ -613,7 +613,24 @@ export interface AccountAddressArgs extends Op {
    */
   readonly request?: AddressRequest;
 }
+/** Bonsai (ZIP 333 post-quantum transparent) receive address request (#453). */
+export interface BonsaiAddressArgs extends Op {
+  readonly accountId: AccountId;
+  /** The account's phrase: derives the public PQ keys for this call only; never stored. */
+  readonly mnemonic: SecretInput;
+  readonly passphrase?: SecretInput; // omitted = empty BIP39 passphrase
+  /** true = a Revision 2 UA with the Bonsai receiver only; default adds Ironwood. */
+  readonly pqOnly?: boolean;
+}
+export interface BonsaiAddress {
+  readonly address: string; // Revision 2 unified address
+  /** true when every provisioned PQ key is already exposed and this address repeats an
+   * earlier one: payers can link payments to it (ZIP 333). Hand it out knowingly. */
+  readonly reused: boolean;
+}
 export interface WalletAddressesApi {
+  /** Issues a Bonsai address; SYNC_REQUIRED for restored/imported accounts (see docs). */
+  bonsai(args: BonsaiAddressArgs): Promise<BonsaiAddress>;
   current(args: AccountAddressArgs): Promise<string | null>; // local read; never allocates
   next(args: AccountAddressArgs): Promise<AddressRecord>; // commits exposure before return
   list(args: { accountId: AccountId } & Op): Promise<readonly AddressRecord[]>;

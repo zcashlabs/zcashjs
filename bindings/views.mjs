@@ -1,12 +1,12 @@
 // Private worker-local account/address primitive. The enclosing host authenticates
 // this packaged executable closure; this is not the public WalletClient factory.
 import { initializeStorage } from './wallet.mjs';
-import { account_lifecycle_call, enhancement_call, finalized_get, pir_call, fused_send_call, payment_call, pczt_build_call, pczt_finalize_call, pczt_import_call, pczt_prove_call, proposal_call, query_call, scan_call, signer_create_account, signer_release, sync_call, views_call, views_mnemonic_call, views_seed_call } from './bindings.js';
+import { account_lifecycle_call, enhancement_call, finalized_get, pir_call, fused_send_call, payment_call, pczt_build_call, pczt_finalize_call, pczt_import_call, pczt_prove_call, proposal_call, query_call, scan_call, signer_create_account, signer_release, sync_call, views_call, views_mnemonic_call, views_seed_call, pq_address_call } from './bindings.js';
 // Named imports keep the generated module tree-shakeable (no namespace object).
-const wasmBinding = Object.freeze({ account_lifecycle_call, enhancement_call, finalized_get, pir_call, fused_send_call, payment_call, pczt_build_call, pczt_finalize_call, pczt_import_call, pczt_prove_call, proposal_call, query_call, scan_call, signer_create_account, signer_release, sync_call, views_call, views_mnemonic_call, views_seed_call });
+const wasmBinding = Object.freeze({ account_lifecycle_call, enhancement_call, finalized_get, pir_call, fused_send_call, payment_call, pczt_build_call, pczt_finalize_call, pczt_import_call, pczt_prove_call, proposal_call, query_call, scan_call, signer_create_account, signer_release, sync_call, views_call, views_mnemonic_call, views_seed_call, pq_address_call });
 import { copyBytes } from './bytes.mjs';
 const aborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted').get;
-const operations = new Set(['account_balance','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_restore_mnemonic_signer','account_create_mnemonic_signer','account_list','account_get','address_current','address_next','address_list','address_at']);
+const operations = new Set(['account_balance','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_restore_mnemonic_signer','account_create_mnemonic_signer','account_list','account_get','address_current','address_next','address_list','address_at','address_bonsai']);
 const queries = new Set(['wallet_history','wallet_transaction','wallet_notes','wallet_utxos']);
 const syncs = new Set(['scan_state','scan_block_hash','scan_rewind','scan_complete']);
 const enhancements = new Set(['enhancement_requests','enhancement_apply']);
@@ -17,7 +17,7 @@ const pczt = new Set(['fused_send','pczt_finalize','finalized_get','pczt_prove',
 const lifecycle = new Set(['account_remove','account_check_key','account_viewing_key']);
 const payments = new Set(['payment_abandon','payment_get','payment_list','payment_reconcile','payment_observe','payment_attempt_begin','payment_attempt_finish','payment_recovery_position']);
 const scans = new Set([...payments,...pczt,...lifecycle,...proposals,'scan_plan','scan_ingest_batch',...syncs,...enhancements,...queries,...pirs]);
-const writes = new Set(['pir_receiver_enable','pir_receiver_begin','pir_receiver_record','pir_enhance_apply','payment_abandon','fused_send','payment_reconcile','payment_observe','payment_attempt_begin','payment_attempt_finish','payment_recovery_position','pczt_finalize','pczt_prove','pczt_import','pczt_build','account_remove','proposal_create','scan_plan','scan_ingest_batch','scan_rewind','scan_complete','enhancement_apply','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_create_mnemonic_signer','address_next','address_at']);
+const writes = new Set(['pir_receiver_enable','pir_receiver_begin','pir_receiver_record','pir_enhance_apply','payment_abandon','fused_send','payment_reconcile','payment_observe','payment_attempt_begin','payment_attempt_finish','payment_recovery_position','pczt_finalize','pczt_prove','pczt_import','pczt_build','account_remove','proposal_create','scan_plan','scan_ingest_batch','scan_rewind','scan_complete','enhancement_apply','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_create_mnemonic_signer','address_next','address_at','address_bonsai']);
 function abort(signal, commit) {
   if (signal !== undefined && aborted.call(signal)) throw Object.assign(Error('ABORTED'), { commit });
 }
@@ -336,13 +336,13 @@ export function viewsForStorage(storage) {
       let result;
       let ownedSeed,ownedMnemonic,ownedPassphrase;
       try {
-        if(['account_import_mnemonic','account_import_mnemonic_signer','account_create_mnemonic_signer','account_restore_mnemonic_signer'].includes(operation)) {
+        if(['account_import_mnemonic','account_import_mnemonic_signer','account_create_mnemonic_signer','account_restore_mnemonic_signer','address_bonsai'].includes(operation)) {
           if(seed!==undefined)throw 'INVALID_ARGUMENT';
           try {
             ownedMnemonic=copyBytes(mnemonic,4096,'INVALID_ARGUMENT');
             ownedPassphrase=passphrase===undefined?new Uint8Array():copyBytes(passphrase,65536,'INVALID_ARGUMENT',0);
           }catch {throw 'INVALID_ARGUMENT';}
-          result=storage.run(()=>operation==='account_import_mnemonic' ? binding.views_mnemonic_call(token,input,ownedMnemonic,ownedPassphrase) : binding.signer_create_account(token,operation==='account_restore_mnemonic_signer'?'account_restore_signer':operation==='account_create_mnemonic_signer'?'account_create_hd':'account_import_hd',input,ownedMnemonic,ownedPassphrase));
+          result=storage.run(()=>operation==='address_bonsai' ? binding.pq_address_call(token,input,ownedMnemonic,ownedPassphrase) : operation==='account_import_mnemonic' ? binding.views_mnemonic_call(token,input,ownedMnemonic,ownedPassphrase) : binding.signer_create_account(token,operation==='account_restore_mnemonic_signer'?'account_restore_signer':operation==='account_create_mnemonic_signer'?'account_create_hd':'account_import_hd',input,ownedMnemonic,ownedPassphrase));
         } else if(mnemonic!==undefined||passphrase!==undefined) {
           throw 'INVALID_ARGUMENT';
         } else if(operation==='account_import_hd'||operation==='account_create_hd') {

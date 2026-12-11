@@ -43,6 +43,29 @@ export async function saplingAddress(wallet: WalletClient, account: AccountRecor
 
 At least one of `sapling` and `ironwood` must be `'require'`; `transparent` also accepts `'allow'`. Standalone `addresses.derive` and `addresses.find` apply the same rule.
 
+## Bonsai (post-quantum transparent) addresses
+
+From NU8, an account derived from a mnemonic can also hand out a Bonsai address: a Revision 2 unified address with a ZIP 333 post-quantum transparent receiver and an Ironwood receiver (`pqOnly: true` gives the Bonsai receiver alone). Pass the account's phrase: the SDK derives the public post-quantum keys for this call only and stores only those keys and their commitments, never the phrase or the seed.
+
+```ts
+import type { AccountRecord, WalletClient } from '@zcashlabs/zcash.js';
+
+export async function bonsaiAddress(wallet: WalletClient, account: AccountRecord, mnemonic: Uint8Array) {
+  const { address, reused } = await wallet.addresses.bonsai({ accountId: account.id, mnemonic });
+  if (reused) {
+    // Every provisioned key is already exposed: this repeats an earlier address,
+    // so payers who compare addresses can link payments to it.
+    console.warn('Bonsai address reused: payments to it are linkable');
+  }
+  return address;
+}
+```
+
+- `reused: true` is the ZIP 333 linkability warning: the account has no fresh post-quantum key left in its provisioned window, and the address shown is one already handed out. Show it only when linkable payments are acceptable.
+- `UNSUPPORTED_POOL`: NU8 is not active at the wallet's next block (sync first, or the network has no NU8 activation).
+- `SYNC_REQUIRED` on a restored or imported account. Only an account created for a new phrase with `accounts.create`, as that phrase's first account in the wallet, may issue before any scan: a new phrase cannot have received post-quantum payments. An imported phrase (`accounts.import` with a mnemonic), or a further `create` for a phrase the wallet already holds, may already have used post-quantum addresses, and issuing before discovering them could hand out a used one. Those accounts answer `SYNC_REQUIRED` until post-quantum discovery has run; that discovery is not yet available in this SDK, so for now they cannot issue Bonsai addresses. Use `accounts.create` only for a phrase you have just generated.
+- `SIGNER_MISMATCH`: the phrase is not this account's. `SIGNER_CAPABILITY_MISMATCH`: the account is a viewing-key import and has no seed.
+
 ## Derive without a wallet database
 
 ```ts

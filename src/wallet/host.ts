@@ -25,8 +25,10 @@ import type { ScanTarget, ScanBatch, ScanRewind, ScanCompletion, Completion } fr
 import type { EnhancementApply } from './session.js';
 import type { WalletCommand, WalletReply } from './worker.js';
 import { walletErrorCodes, mnemonicCommand, clearMnemonic } from './worker.js';
-import { commands } from './commands.js';
-import type { MnemonicAccountInput, NativeCreatedAccount, NativeSignerAuthorization } from './session.js';
+import { commands, signerCommand } from './commands.js';
+import type {
+  BonsaiAddressInput, MnemonicAccountInput, NativeCreatedAccount, NativeSignerAuthorization,
+} from './session.js';
 import { addListener, removeListener } from '../abort.js';
 import { platformName } from '../runtime/platform.js';
 
@@ -418,7 +420,7 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
       crashed();
       return;
     }
-    if (data.outcome.ok && mnemonicCommand(job.command) && shared?.signers) {
+    if (data.outcome.ok && signerCommand(job.command) && shared?.signers) {
       const token = (data.outcome.value as NativeCreatedAccount)?.signerToken;
       if (!Number.isInteger(token) || token <= 0 || token > 0xffff_ffff
         || shared.signers.has(token)
@@ -587,6 +589,7 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
       next: (args: Parameters<WalletAddressesApi['next']>[0]) => call('address_next', args),
       list: (args: Parameters<WalletAddressesApi['list']>[0]) => call('address_list', args),
       at: (args: Parameters<WalletAddressesApi['at']>[0]) => call('address_at', args),
+      bonsai: (args: BonsaiAddressInput & Op) => call('address_bonsai', args),
     },
     getBalance: (args: { accountId: string; confirmations: ConfirmationsPolicy } & Op) => call('account_balance', args),
     listNotes: (args: Parameters<WalletClient['listNotes']>[0]) => call('wallet_notes', args),

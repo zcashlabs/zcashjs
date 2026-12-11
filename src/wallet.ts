@@ -16,6 +16,7 @@ import type {
   Op,
   SyncStatus,
   PrivateStatus,
+  WalletAddressesApi,
 } from './types.js';
 import { clearStorageKey, openWalletRuntime, runtimeOptions, walletStorage } from './runtime/wallet.js';
 import type { WalletStorage } from './types.js';
@@ -362,6 +363,13 @@ export async function createWalletClient(
         next: call(runtimeOwner.session.addresses.next),
         list: call(runtimeOwner.session.addresses.list),
         at: call(runtimeOwner.session.addresses.at),
+        // ZIP 333 Bonsai address (#453): `reused` warns that payers can link payments.
+        bonsai: call(async (args: Parameters<WalletAddressesApi['bonsai']>[0]) => {
+          const issued = await runtimeOwner.session.addresses.bonsai(
+            snapshot(args, ['accountId', 'mnemonic', 'passphrase', 'pqOnly', 'signal']),
+          );
+          return Object.freeze({ address: issued.address, reused: !issued.fresh });
+        }),
       }),
       pczt: Object.freeze({
         export: call(proposals.export.bind(proposals)),

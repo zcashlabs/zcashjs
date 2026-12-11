@@ -72,6 +72,8 @@ export type {
   MemorySigner,
   SignerBinding,
   WalletAddressesApi,
+  BonsaiAddress,
+  BonsaiAddressArgs,
   AccountAddressArgs,
   WalletPcztApi,
   OperationsApi,

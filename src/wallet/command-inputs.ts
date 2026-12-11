@@ -85,6 +85,13 @@ export function prepareCommand(command: WalletCommand, args: object, pcztMaximum
     case 'account_import_mnemonic_signer':
     case 'account_create_mnemonic_signer':
       return result(accountInput(command, args), mnemonicCommand(command) ? mnemonicBounds : {});
+    case 'address_bonsai': {
+      const input = fields(args as unknown, ['accountId', 'mnemonic', 'passphrase', 'pqOnly', 'signal']);
+      if (typeof input.accountId !== 'string' || !(input.mnemonic instanceof Uint8Array)
+        || input.passphrase !== undefined && !(input.passphrase instanceof Uint8Array)
+        || input.pqOnly !== undefined && typeof input.pqOnly !== 'boolean') throw invalidArgument();
+      return result(input, mnemonicBounds);
+    }
     case 'pczt_prove':
     case 'pczt_finalize':
       return result(

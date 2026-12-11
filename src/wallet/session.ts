@@ -76,6 +76,13 @@ export interface MnemonicAccountInput {
   readonly birthday?: unknown;
   readonly name?: string;
 }
+export interface BonsaiAddressInput {
+  readonly accountId: string;
+  readonly mnemonic: Uint8Array;
+  readonly passphrase?: Uint8Array;
+  readonly pqOnly?: boolean;
+}
+export interface NativeBonsaiAddress { readonly accountId: string; readonly address: string; readonly fresh: boolean }
 export interface NativeCreatedAccount { readonly account: AccountRecord; readonly signerToken: number }
 
 /** Private scanner points use protocol-order hash hex; public points use display order. */
@@ -193,7 +200,7 @@ export class WalletSession {
           return bound as ReturnType<NativeWalletCalls[C]>;
         }
         if (operation === 'account_import_mnemonic_signer' || operation === 'account_create_mnemonic_signer'
-          || operation === 'account_restore_mnemonic_signer') {
+          || operation === 'account_restore_mnemonic_signer' || operation === 'address_bonsai') {
           const { mnemonic, passphrase, ...input } = args as MnemonicAccountInput;
           // Native runtimes answer asynchronously; await so rejections are recorded below.
           return await this.owner.call(
