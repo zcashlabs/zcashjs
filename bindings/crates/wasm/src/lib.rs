@@ -288,6 +288,23 @@ pub fn pq_history_call(generation: u32, op: &str, input: &str) -> Result<String>
 
 #[cfg(feature = "wallet-storage")]
 #[wasm_bindgen]
+pub fn pq_send_call(generation: u32, op: &str, input: &str) -> Result<String> {
+    api::pq_send_call(generation, op, input)
+}
+
+#[cfg(feature = "wallet-storage")]
+#[wasm_bindgen]
+pub fn pq_send_sign(
+    generation: u32,
+    input: &str,
+    mnemonic: Vec<u8>,
+    passphrase: Vec<u8>,
+) -> Result<String> {
+    api::pq_send_sign(generation, input, mnemonic, passphrase)
+}
+
+#[cfg(feature = "wallet-storage")]
+#[wasm_bindgen]
 pub fn pczt_import_call(
     generation: u32,
     operation_id: &str,
