@@ -572,17 +572,26 @@ fn finalized_nu7_payment_blocked_across_nu8_activation() {
             } else {
                 begin["policy"] = json!({"maxAttempts":2,"minIntervalMs":100});
             }
-            assert_eq!(
-                payment(g, "payment_attempt_begin", begin).unwrap_err(),
-                expected,
-                "{mode} dispatch at tip {tip}"
-            );
+            let result = payment(g, "payment_attempt_begin", begin);
+            if mode == "explicit" {
+                assert_eq!(result.unwrap_err(), expected, "{mode} dispatch at tip {tip}");
+                assert_eq!(
+                    policy_rows(&conn, &tables),
+                    before,
+                    "a blocked dispatch leaves the NU7 bytes and attempt state untouched"
+                );
+            } else {
+                // Automatic recovery never first-dispatches (no prior attempt grants
+                // consent): it reports no attempt (null). It records the offered retry
+                // policy on the submission row, but starts no attempt.
+                assert_eq!(result.unwrap(), Value::Null, "{mode} dispatch at tip {tip}");
+                assert_eq!(
+                    policy_rows(&conn, &tables[1..]),
+                    before[1..],
+                    "automatic recovery leaves the NU7 bytes and attempts untouched"
+                );
+            }
         }
-        assert_eq!(
-            policy_rows(&conn, &tables),
-            before,
-            "a blocked dispatch leaves the NU7 bytes and attempt state untouched"
-        );
         drop(conn);
         crate::wallet::storage_close(g).unwrap();
         std::fs::remove_file(fork).unwrap();
