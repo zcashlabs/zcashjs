@@ -84,9 +84,11 @@ pub(super) fn combine(retained: Pczt, incoming: Pczt) -> Result<Pczt> {
                         if hash_type!=*input.sighash_type(){return None;}
                         let code=zcash_transparent::address::Script(code.clone());let pubkey=zcash_transparent::address::Script::from(input.script_pubkey());
                         let signable=zcash_transparent::sighash::SignableInput::from_parts(tx.transparent_bundle()?,hash_type,index,&code,&pubkey,*input.value()).ok()?;
-                        // Same native V5/V6 dispatcher as Pczt::sighash; no signature algorithm here.
-                        let hash=match tx.version(){TxVersion::V5=>zcash_primitives::transaction::sighash_v5::v5_signature_hash(&tx,&SignableInput::Transparent(signable),&digests),TxVersion::V6=>zcash_primitives::transaction::sighash_v6::v6_signature_hash(&tx,&SignableInput::Transparent(signable),&digests),_=>return None};
-                        hash.as_bytes().try_into().ok()
+                        // Upstream sighash dispatcher (V5/V6/V7); no signature algorithm here. V4 and
+                        // older never come from a PCZT, and upstream refuses V7 inputs it cannot hash.
+                        if !matches!(tx.version(),TxVersion::V5|TxVersion::V6|TxVersion::V7){return None;}
+                        let hash=*zcash_primitives::transaction::sighash::signature_hash(&tx,&SignableInput::Transparent(signable),&digests).ok()?.as_ref();
+                        Some(hash)
                     };
                     let checker=CallbackTransactionSignatureChecker{sighash:&calculate,lock_time:tx.lock_time().into(),is_final:input.sequence().unwrap_or(u32::MAX)==u32::MAX};
                     let script=zcash_script::Script{sig:sig.clone(),pub_key:input.script_pubkey().clone()};
