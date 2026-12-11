@@ -399,4 +399,147 @@ mod tests {
         assert_eq!((b.height, b.hash, b.prev_hash), (7, vec![0xaa], vec![0xbb]));
         assert_eq!(run(index.block(8)).unwrap().unwrap_err().code(), Code::DataLoss);
     }
+
+    /// #453: a synthetic v7 transaction (upstream builder) paying the account's Bonsai
+    /// receiver is discovered through host answers: balance and history appear, and a
+    /// second sync over the same chain finds nothing new.
+    #[test]
+    fn a_synthetic_bonsai_receipt_is_discovered_and_resync_is_idempotent() {
+        use rusqlite::Connection;
+        use secrecy::SecretVec;
+        use zcash_transparent::{
+            address::Script,
+            bundle::{Authorized, Bundle, OutPoint, TxIn},
+            pq::ParameterSet,
+        };
+        use zcash_address::unified::{self, Container, Encoding};
+        use zcash_client_backend::data_api::{AccountBirthday, WalletWrite, chain::ChainState};
+        use zcash_client_sqlite::{WalletDb, wallet::init::WalletMigrator};
+        use zcash_primitives::{
+            block::BlockHash,
+            transaction::{
+                TransactionData,
+                v7::{PqParts, PqTxOut, V7Fields},
+            },
+        };
+        use zcash_protocol::{consensus::BranchId, value::Zatoshis};
+
+        const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let params = crate::Document::parse(
+            br#"{"encoding":"regtest","Overwinter":1,"Sapling":1,"Blossom":1,"Heartwood":1,"Canopy":1,"Nu5":1,"Nu6":1,"Nu6_1":1,"Nu6_2":1,"Nu6_3":1,"Nu7":1,"Nu8":5}"#,
+        )
+        .unwrap();
+        let path = std::env::temp_dir().join(format!("pq-history-{}.sqlite", uuid::Uuid::new_v4()));
+        let mut db = WalletDb::for_path(
+            &path,
+            params,
+            super::super::HostClock,
+            rand_core::UnwrapErr(getrandom::SysRng),
+        )
+        .unwrap();
+        WalletMigrator::new().init_or_migrate(&mut db).unwrap();
+        // As the bound wallet handle is configured.
+        db.set_transparent_ledger_mode(
+            zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+        );
+        let seed = super::super::pq_address::seed_from_mnemonic(
+            SecretVec::new(PHRASE.into()),
+            SecretVec::new(vec![]),
+        )
+        .unwrap();
+        let birthday = AccountBirthday::from_parts(ChainState::empty(1.into(), BlockHash([0; 32])), None);
+        let (account, _) = db.create_account_from_new_seed("pq", &seed, &birthday, None).unwrap();
+        db.update_chain_tip(10.into()).unwrap();
+        let issued = super::super::pq_address::issue(&mut db, account, &seed, true).unwrap();
+        let address = issued["address"].as_str().unwrap().to_owned();
+        let (_, _, ua) = unified::Address::decode(&address).unwrap();
+        let commitment = ua
+            .items()
+            .into_iter()
+            .find_map(|r| match r {
+                unified::Receiver::PqTransparent(pq) => Some(*pq.commitment()),
+                _ => None,
+            })
+            .expect("bonsai receiver");
+
+        // Upstream's own v7 constructor: one PQ output of 5000 zatoshis to the receiver.
+        let tx = TransactionData::<zcash_primitives::transaction::Authorized>::from_parts_v7_with_pq(
+            BranchId::Nu8,
+            0,
+            20.into(),
+            Some(Bundle {
+                vin: vec![TxIn::from_parts(OutPoint::new([1; 32], 0), Script::default(), u32::MAX)],
+                vout: vec![],
+                authorization: Authorized,
+            }),
+            None,
+            None,
+            None,
+            V7Fields::default(),
+            Some(PqParts::from_parts(
+                vec![],
+                vec![PqTxOut::new(Zatoshis::const_from_u64(5000), ParameterSet::Bonsai, commitment)],
+            )),
+        )
+        .unwrap()
+        .freeze()
+        .unwrap();
+        let mut raw = vec![];
+        tx.write(&mut raw).unwrap();
+        let mined = 6u64;
+
+        // The host: answers exactly what upstream asks, over a 10-block regtest chain.
+        let block = |h: u64| json!({"height": h, "hash": hex::encode([h as u8; 32]),
+            "prevHash": hex::encode([h.saturating_sub(1) as u8; 32])});
+        let asked = RefCell::new(vec![]);
+        let sync_all = |db: &mut WalletDb<Connection, _, _, _>| {
+            let mut replies: HashMap<String, Value> = HashMap::new();
+            for _ in 0..64 {
+                let out = sync(db, account, replies.clone()).unwrap();
+                if out["status"] != "needs" {
+                    return out;
+                }
+                for r in out["requests"].as_array().unwrap() {
+                    let id = r["id"].as_str().unwrap().to_owned();
+                    asked.borrow_mut().push(r["method"].as_str().unwrap().to_owned());
+                    let answer = match r["method"].as_str().unwrap() {
+                        "getLightdInfo" => json!({"pqTransparentSupport": true, "chainName": "regtest"}),
+                        "getBlock" => block(r["height"].as_u64().unwrap()),
+                        "getBlockRange" => (r["start"].as_u64().unwrap()..=r["end"].as_u64().unwrap())
+                            .map(block)
+                            .collect(),
+                        "getTaddressTransactions" => {
+                            let (s, e) = (r["start"].as_u64().unwrap(), r["end"].as_u64().unwrap());
+                            if r["address"] == address.as_str() && (s..=e).contains(&mined) {
+                                json!([{"height": mined, "data": hex::encode(&raw)}])
+                            } else {
+                                json!([])
+                            }
+                        }
+                        m => panic!("unexpected request {m}"),
+                    };
+                    replies.insert(id, answer);
+                }
+            }
+            panic!("discovery did not converge");
+        };
+        let first = sync_all(&mut db);
+        assert_eq!(first["status"], "complete", "{first}");
+        assert_eq!(first["balance"]["total"], "5000", "{first}");
+        let history = first["history"].as_array().unwrap();
+        assert_eq!(history.len(), 1, "{first}");
+        assert_eq!(history[0]["txid"], tx.txid().to_string());
+        assert_eq!(history[0]["value"], "5000");
+        assert_eq!(history[0]["minedHeight"], mined);
+        assert!(asked.borrow().iter().any(|m| m == "getTaddressTransactions"));
+
+        let again = sync_all(&mut db);
+        assert_eq!(again["status"], "complete");
+        assert_eq!(again["history"], first["history"], "re-sync adds nothing");
+        assert_eq!(again["balance"]["total"], "5000");
+        let stored = read(&mut db, account).unwrap();
+        assert_eq!(stored["history"], first["history"]);
+        drop(db);
+        std::fs::remove_file(&path).ok();
+    }
 }
