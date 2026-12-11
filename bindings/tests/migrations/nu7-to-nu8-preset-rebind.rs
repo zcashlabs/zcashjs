@@ -29,7 +29,9 @@ fn crosses(v2: &str, nu8: &str, display_genesis: &str) {
     let mut other = genesis.clone();
     other[0] ^= 1;
     assert_eq!(open("zcash-js-network/3", &v3, &other).unwrap_err(), "NETWORK_MISMATCH");
-    let unrelated = v2.replace('}', ",\"Nu8\":1}");
+    // A valid schedule (heights non-decreasing) that is not the preset: an invalid
+    // document is INVALID_ARGUMENT before any stored binding is compared.
+    let unrelated = v2.replace('}', ",\"Nu8\":4000000000}");
     assert_eq!(open("zcash-js-network/3", &unrelated, &genesis).unwrap_err(), "NETWORK_MISMATCH");
     let g = open("zcash-js-network/2", v2, &genesis).unwrap();
     assert_eq!(crate::wallet::storage_binding(g).unwrap(), v2.as_bytes());
