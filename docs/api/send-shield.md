@@ -121,6 +121,18 @@ export async function shield(wallet: WalletClient, account: AccountRecord, reque
 
 Shielding selects eligible owned transparent funds under your policy. It can fail with `NOTHING_TO_SHIELD`; do not turn that into a successful zero-value payment. Policy and destination pools must match the capabilities of your network/runtime.
 
+## Sapling deposits after NU8
+
+From NU8 activation, [ZIP 219](https://zips.z.cash/zip-0219) closes the Sapling pool to
+deposits: in every transaction, Sapling outputs may not exceed Sapling inputs. A proposal
+whose target height is at or after NU8 fails with `UNSUPPORTED_POOL` before any
+transaction is built if it would move value into Sapling. That covers
+`changePool: 'sapling'` change funded from Ironwood or transparent inputs, `shield` with
+`toPool: 'sapling'`, and payments to Sapling receivers funded from Ironwood or transparent
+funds. Sapling-to-Sapling transfers (including Sapling change from Sapling inputs) and
+withdrawals out of Sapling stay allowed. The default Ironwood-only policy is unaffected.
+Before NU8, behavior is unchanged.
+
 ## If a send is interrupted
 
 An abort stops local waiting where possible; it cannot undo a committed transaction or a network submission. Inspect `error.operationId` and `error.paymentState`, then use [operations and recovery](operations.md). Do not create a replacement payment merely because the first call timed out.
