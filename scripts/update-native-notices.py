@@ -193,7 +193,7 @@ def git_entry(key, package, lock, texts, new_texts):
     return {**entry, 'archiveSha256': None, 'notices': notices}
 
 
-def block(entry):
+def block(entry, separator=', '):
     if entry['archiveSha256'] is None:
         archive = f"none: git dependency at revision {entry['revision']}" \
             + (f", a fork of {entry['upstream']}" if entry.get('upstream') else '')
@@ -201,7 +201,7 @@ def block(entry):
         archive = entry['archiveSha256']
     lines = [f"PACKAGE {entry['name']} {entry['version']}", f"SOURCE {entry['source']}", f'ARCHIVE SHA256 {archive}',
              f"DECLARED {entry['declaredLicense']}", f"SELECTED {entry['selectedLicense']}",
-             f"AUTHORS {', '.join(entry['authors'])}"]
+             f"AUTHORS {separator.join(entry['authors'])}"]
     return lines + [f"NOTICE {n.get('path') or n.get('url') or n['source']} SHA256 {n['sha256']}"
                     + (f" ({n['note']})" if n.get('note') else '') for n in entry['notices']]
 
@@ -272,8 +272,9 @@ def main():
         return
 
     for entry in removed:
-        text = '\n'.join(block(entry)) + '\n'
-        assert native.count(text) == 1, f"cannot locate the NATIVE.txt block of {entry['name']} {entry['version']}"
+        # The retained baseline inventory separates authors with '; ', later sections with ', '.
+        text = next((t for t in ('\n'.join(block(entry, s)) + '\n' for s in (', ', '; ')) if native.count(t) == 1), '')
+        assert text, f"cannot locate the NATIVE.txt block of {entry['name']} {entry['version']}"
         native = native.replace(text + '\n', '', 1) if native.count(text + '\n') == 1 else native.replace(text, '', 1)
     referenced = {n['sha256'] for e in kept + added for n in e['notices']}
     orphaned = {n['sha256'] for e in removed for n in e['notices']} - referenced
