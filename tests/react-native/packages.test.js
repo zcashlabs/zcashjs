@@ -1146,6 +1146,8 @@ test('CI points the example at packed tarballs, as an app installs them (#292, #
     reset();
     assert.throws(() => exampleFromPacks({ packs, example, native: 'voting' }), /no .*zcashlabs-zcash\.js-native-voting-.*\.tgz/);
     for (const name of names) writeFileSync(join(packs, tarball(name, version)), '');
+    assert.throws(() => exampleFromPacks({ packs, example, native: 'voting' }), /no .*zcashlabs-zcash\.js-voting-engine-.*\.tgz/);
+    writeFileSync(join(packs, tarball('@zcashlabs/zcash.js-voting-engine', version)), '');
     for (const [native, installed] of Object.entries(NATIVE_SETS)) {
       reset();
       const pinned = read('package.json').dependencies;
@@ -1153,6 +1155,15 @@ test('CI points the example at packed tarballs, as an app installs them (#292, #
       const zcashlabs = Object.keys(swapped).filter(name => name.startsWith('@zcashlabs/'));
       assert.deepEqual(zcashlabs.sort(), ['@zcashlabs/zcash.js', ...installed].sort(), native);
       for (const name of zcashlabs) assert.equal(swapped[name], `file:${join(packs, tarball(name, version))}`);
+      // With the voting package: its engine and the voting natives not installed resolve from
+      // their tarballs, as from the registry once published, and are not installed (#453).
+      const overrides = read('package.json').overrides;
+      if (!installed.includes('@zcashlabs/zcash.js-voting')) assert.equal(overrides, undefined, native);
+      else {
+        const expected = ['@zcashlabs/zcash.js-voting-engine', ...['', '-android', '-ios'].map(suffix => `@zcashlabs/zcash.js-native-voting${suffix}`)
+          .filter(name => !installed.includes(name))];
+        assert.deepEqual(overrides, Object.fromEntries(expected.map(name => [name, `file:${join(packs, tarball(name, version))}`])), native);
+      }
       // Everything else stays as the example pins it.
       for (const [name, range] of Object.entries(pinned)) if (!name.startsWith('@zcashlabs/')) assert.equal(swapped[name], range);
       const plugins = pluginNames();
