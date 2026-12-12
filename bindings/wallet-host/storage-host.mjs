@@ -92,23 +92,32 @@ export function file_close(id) {
 export function file_read(id, ptr, n, at) {
   const f = get(id);
   return attempt('read', f.path, RC.READ, () => {
-    const target = bytes(ptr, n); target.fill(0);
-    const count = f.backend.read(f.handle, target, offset(at));
-    if (!Number.isInteger(count) || count < 0 || count > n) return RC.READ;
-    return count === n ? RC.OK : RC.SHORT;
+    // The backend may call back into this WASM (encrypted storage uses its primitives) and
+    // grow its memory, which detaches any view taken before the call: read into a buffer
+    // of our own and take the view of WASM memory afterwards.
+    const read = new Uint8Array(n);
+    try {
+      const count = f.backend.read(f.handle, read, offset(at));
+      if (!Number.isInteger(count) || count < 0 || count > n) return RC.READ;
+      const target = bytes(ptr, n); target.fill(0); target.set(read.subarray(0, count));
+      return count === n ? RC.OK : RC.SHORT;
+    } finally { read.fill(0); }
   });
 }
 export function file_write(id, ptr, n, at) {
   const f = get(id);
   return attempt('write', f.path, RC.WRITE, () => {
     if (f.readOnly) return RC.READONLY;
-    const source = bytes(ptr, n); let wrote = 0;
-    while (wrote < n) {
-      const count = f.backend.write(f.handle, source.subarray(wrote), offset(at) + wrote);
-      if (!Number.isInteger(count) || count <= 0 || count > n - wrote) return RC.WRITE;
-      wrote += count;
-    }
-    return RC.OK;
+    // Copied out of WASM memory first, for the same reason as file_read.
+    const source = bytes(ptr, n).slice(); let wrote = 0;
+    try {
+      while (wrote < n) {
+        const count = f.backend.write(f.handle, source.subarray(wrote), offset(at) + wrote);
+        if (!Number.isInteger(count) || count <= 0 || count > n - wrote) return RC.WRITE;
+        wrote += count;
+      }
+      return RC.OK;
+    } finally { source.fill(0); }
   });
 }
 export function file_truncate(id, size) {
