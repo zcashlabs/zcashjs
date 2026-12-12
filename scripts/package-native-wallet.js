@@ -27,7 +27,16 @@ const notices = JSON.parse(readFileSync(join(source, 'licenses/native-sources.js
 for (const [key, dependency] of Object.entries(receipt.packages)) {
   const notice = notices.find(item => `${item.name}@${item.version}` === key);
   assert.ok(notice && notice.notices.length, `missing dependency notices: ${key}`);
-  assert.equal(notice.archiveSha256 ?? receipt.nativePolicy[notice.name]?.upstream, dependency.checksum, `notice provenance: ${key}`);
+  if (dependency.git !== undefined) {
+    // A git dependency has no registry archive: its notices name the locked repository and
+    // full revision that the build verified the checkout against.
+    assert.ok(/^[0-9a-f]{40}$/.test(dependency.revision), `git revision: ${key}`);
+    assert.ok(notice.archiveSha256 === null && notice.source === dependency.git && notice.revision === dependency.revision,
+      `notice provenance: ${key} is ${dependency.git} at ${dependency.revision}`);
+  } else {
+    assert.ok(/^[0-9a-f]{64}$/.test(dependency.checksum), `registry checksum: ${key}`);
+    assert.equal(notice.archiveSha256 ?? receipt.nativePolicy[notice.name]?.upstream, dependency.checksum, `notice provenance: ${key}`);
+  }
 }
 for (const [name, hash] of Object.entries(receipt.artifacts)) {
   assert.equal(sha(readFileSync(join(native, 'bundle', name))), hash, name);
