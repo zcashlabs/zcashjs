@@ -2838,7 +2838,7 @@ dependencies = [
 [[package]]
 name = "zakura-client-backend"
 version = "0.2.0-alpha.1"
-source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=46688626#4668862633517a9808b1e62f52aa18a7fc5d8d45"
+source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=1fffc0a3#1fffc0a35765aafc7fe6671d7daf228f04746e4b"
 dependencies = [
  "bip32",
  "byteorder",
@@ -2887,7 +2887,7 @@ dependencies = [
 [[package]]
 name = "zakura-client-sqlite"
 version = "0.2.0-alpha.1"
-source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=46688626#4668862633517a9808b1e62f52aa18a7fc5d8d45"
+source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=1fffc0a3#1fffc0a35765aafc7fe6671d7daf228f04746e4b"
 dependencies = [
  "bip32",
  "bitflags",
@@ -2943,7 +2943,7 @@ dependencies = [
 [[package]]
 name = "zakura-filters"
 version = "0.0.1-rc1"
-source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=46688626#4668862633517a9808b1e62f52aa18a7fc5d8d45"
+source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=1fffc0a3#1fffc0a35765aafc7fe6671d7daf228f04746e4b"
 dependencies = [
  "siphasher",
 ]
@@ -3043,7 +3043,7 @@ dependencies = [
 [[package]]
 name = "zakura-one-time-ivk"
 version = "0.2.0-alpha.1"
-source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=46688626#4668862633517a9808b1e62f52aa18a7fc5d8d45"
+source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=1fffc0a3#1fffc0a35765aafc7fe6671d7daf228f04746e4b"
 dependencies = [
  "blake2b_simd",
  "ff",
@@ -3122,7 +3122,7 @@ dependencies = [
 [[package]]
 name = "zakura-pczt"
 version = "0.2.0-alpha.1"
-source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=46688626#4668862633517a9808b1e62f52aa18a7fc5d8d45"
+source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=1fffc0a3#1fffc0a35765aafc7fe6671d7daf228f04746e4b"
 dependencies = [
  "blake2b_simd",
  "ff",
@@ -3147,7 +3147,7 @@ dependencies = [
 [[package]]
 name = "zakura-pir-client"
 version = "0.2.0-alpha.1"
-source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=46688626#4668862633517a9808b1e62f52aa18a7fc5d8d45"
+source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=1fffc0a3#1fffc0a35765aafc7fe6671d7daf228f04746e4b"
 dependencies = [
  "base64",
  "futures-util",
@@ -3170,7 +3170,7 @@ dependencies = [
 [[package]]
 name = "zakura-pir-protocol"
 version = "0.2.0-alpha.1"
-source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=46688626#4668862633517a9808b1e62f52aa18a7fc5d8d45"
+source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=1fffc0a3#1fffc0a35765aafc7fe6671d7daf228f04746e4b"
 dependencies = [
  "base64",
  "hex",
@@ -3194,7 +3194,7 @@ dependencies = [
 [[package]]
 name = "zakura-pir-publisher"
 version = "0.2.0-alpha.1"
-source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=46688626#4668862633517a9808b1e62f52aa18a7fc5d8d45"
+source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=1fffc0a3#1fffc0a35765aafc7fe6671d7daf228f04746e4b"
 dependencies = [
  "sha2 0.10.9",
  "zakura-pir-protocol",
@@ -3204,7 +3204,7 @@ dependencies = [
 [[package]]
 name = "zakura-pir-query-server"
 version = "0.2.0-alpha.1"
-source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=46688626#4668862633517a9808b1e62f52aa18a7fc5d8d45"
+source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=1fffc0a3#1fffc0a35765aafc7fe6671d7daf228f04746e4b"
 dependencies = [
  "rayon",
  "reinspiring",
@@ -3216,7 +3216,7 @@ dependencies = [
 [[package]]
 name = "zakura-pir-server-core"
 version = "0.2.0-alpha.1"
-source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=46688626#4668862633517a9808b1e62f52aa18a7fc5d8d45"
+source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=1fffc0a3#1fffc0a35765aafc7fe6671d7daf228f04746e4b"
 dependencies = [
  "rayon",
  "reinspiring",
@@ -3226,7 +3226,7 @@ dependencies = [
 [[package]]
 name = "zakura-pq-keys"
 version = "0.0.1"
-source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=46688626#4668862633517a9808b1e62f52aa18a7fc5d8d45"
+source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=1fffc0a3#1fffc0a35765aafc7fe6671d7daf228f04746e4b"
 dependencies = [
  "secrecy",
  "zakura-protocol",
@@ -3437,7 +3437,7 @@ dependencies = [
 [[package]]
 name = "zakura-wallet-lib"
 version = "0.2.0-alpha.1"
-source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=46688626#4668862633517a9808b1e62f52aa18a7fc5d8d45"
+source = "git+file:///tmp/claude-1000/s/563455999237/scratchpad/voting-port/wl?rev=1fffc0a3#1fffc0a35765aafc7fe6671d7daf228f04746e4b"
 dependencies = [
  "zakura-address",
  "zakura-bellman",

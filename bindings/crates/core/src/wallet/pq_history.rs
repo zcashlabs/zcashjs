@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tonic::{Code, Status};
 use zcash_client_backend::{
     data_api::wallet::ConfirmationsPolicy,
-    pq_transparent::history::PqIndex,
+    pq_transparent::history::{PqIndex, PqIndexStream},
     proto::{
         compact_formats::CompactBlock,
         service::{
@@ -168,29 +168,31 @@ impl PqIndex for Replay {
         &mut self,
         start: u64,
         end: u64,
-    ) -> std::result::Result<Vec<CompactBlock>, Status> {
-        self.list(Request::Range(start, end))?.iter().map(block).collect()
+    ) -> std::result::Result<impl PqIndexStream<CompactBlock>, Status> {
+        Ok(Answers(self.list(Request::Range(start, end))?.iter().map(block).collect()))
     }
 
     async fn taddress_transactions(
         &mut self,
         filter: TransparentAddressBlockFilter,
-    ) -> std::result::Result<Vec<RawTransaction>, Status> {
+    ) -> std::result::Result<impl PqIndexStream<RawTransaction>, Status> {
         let range = filter.range.ok_or_else(|| bad("range"))?;
         let height = |b: Option<_>| b.map(|b: zcash_client_backend::proto::service::BlockId| b.height);
         let (start, end) = (
             height(range.start).ok_or_else(|| bad("start"))?,
             height(range.end).ok_or_else(|| bad("end"))?,
         );
-        self.list(Request::Taddr(filter.address, start, end))?
-            .iter()
-            .map(|v| {
-                Ok(RawTransaction {
-                    data: bytes(v, "data")?,
-                    height: number(v, "height")?,
+        Ok(Answers(
+            self.list(Request::Taddr(filter.address, start, end))?
+                .iter()
+                .map(|v| {
+                    Ok(RawTransaction {
+                        data: bytes(v, "data")?,
+                        height: number(v, "height")?,
+                    })
                 })
-            })
-            .collect()
+                .collect(),
+        ))
     }
 
     async fn latest_block(&mut self) -> std::result::Result<BlockId, Status> {
@@ -204,12 +206,12 @@ impl PqIndex for Replay {
     async fn address_utxos(
         &mut self,
         arg: GetAddressUtxosArg,
-    ) -> std::result::Result<Vec<GetAddressUtxosReply>, Status> {
+    ) -> std::result::Result<impl PqIndexStream<GetAddressUtxosReply>, Status> {
         // Upstream asks for every UTXO of the addresses; the host answers exactly that.
         if arg.start_height != 0 || arg.max_entries != 0 {
             return Err(bad("utxo arguments"));
         }
-        self.list(Request::Utxos(arg.addresses))?
+        Ok(Answers(self.list(Request::Utxos(arg.addresses))?
             .iter()
             .map(|v| {
                 Ok(GetAddressUtxosReply {
@@ -227,7 +229,7 @@ impl PqIndex for Replay {
                         .then(Default::default),
                 })
             })
-            .collect()
+            .collect()))
     }
 
     async fn transaction(&mut self, filter: TxFilter) -> std::result::Result<RawTransaction, Status> {
@@ -236,6 +238,16 @@ impl PqIndex for Replay {
             data: bytes(v, "data")?,
             height: number(v, "height")?,
         })
+    }
+}
+
+/// A streamed answer the host already fetched; a malformed message fails where it stands,
+/// as a broken message ends a gRPC stream.
+struct Answers<T>(std::collections::VecDeque<std::result::Result<T, Status>>);
+
+impl<T> PqIndexStream<T> for Answers<T> {
+    async fn message(&mut self) -> std::result::Result<Option<T>, Status> {
+        self.0.pop_front().transpose()
     }
 }
 
