@@ -118,43 +118,104 @@ fn verify_checkout(cargo: &Path, source: &Path, rev: &str) -> Result<Inventory> 
     if head.trim() != rev {
         return Err(format!("git checkout HEAD {} is not {rev}", head.trim()).into());
     }
-    let tree = format!("{rev}:{}", text(within));
-    let listing = git(&checkout, &["ls-tree", "-r", "-z", &tree], None)?;
-    let mut paths = Vec::new();
-    let mut objects = Vec::new();
+    // The whole commit's tree, so committed symlinks can be resolved to their targets.
+    let listing = git(&checkout, &["ls-tree", "-r", "-z", rev], None)?;
+    let mut tree = std::collections::BTreeMap::new();
     for entry in listing.split(|b| *b == 0).filter(|e| !e.is_empty()) {
         let entry = std::str::from_utf8(entry)?;
         let (meta, path) = entry.split_once('\t').ok_or("malformed git tree entry")?;
         let meta: Vec<&str> = meta.split(' ').collect();
-        let ["100644" | "100755", "blob", object] = meta[..] else {
-            return Err(format!("unexpected git tree entry {path} in {rev}").into());
+        let [mode, kind, object] = meta[..] else {
+            return Err("malformed git tree entry".into());
         };
-        paths.push(path.to_string());
-        objects.extend_from_slice(object.as_bytes());
-        objects.push(b'\n');
+        tree.insert(
+            path.to_string(),
+            (mode.to_string(), kind.to_string(), object.to_string()),
+        );
     }
-    let blobs = git(&checkout, &["cat-file", "--batch"], Some(objects))?;
-    let mut expected = Inventory::new();
-    let mut rest = &blobs[..];
-    for path in paths {
-        let end = rest
+    let prefix = if within.as_os_str().is_empty() {
+        String::new()
+    } else {
+        format!("{}/", text(within))
+    };
+    let read = |objects: &[&str]| -> Result<Vec<Vec<u8>>> {
+        let input = objects
             .iter()
-            .position(|b| *b == b'\n')
-            .ok_or("truncated git object")?;
-        let header = std::str::from_utf8(&rest[..end])?;
-        let size: usize = match header.split(' ').collect::<Vec<_>>()[..] {
-            [_, "blob", size] => size.parse()?,
-            _ => return Err(format!("missing git object: {header}").into()),
+            .flat_map(|o| [o.as_bytes(), b"\n"].concat())
+            .collect();
+        let blobs = git(&checkout, &["cat-file", "--batch"], Some(input))?;
+        let mut rest = &blobs[..];
+        let mut bodies = Vec::new();
+        for _ in objects {
+            let end = rest
+                .iter()
+                .position(|b| *b == b'\n')
+                .ok_or("truncated git object")?;
+            let header = std::str::from_utf8(&rest[..end])?;
+            let size: usize = match header.split(' ').collect::<Vec<_>>()[..] {
+                [_, "blob", size] => size.parse()?,
+                _ => return Err(format!("missing git object: {header}").into()),
+            };
+            bodies.push(
+                rest.get(end + 1..end + 1 + size)
+                    .ok_or("truncated git object")?
+                    .to_vec(),
+            );
+            rest = rest.get(end + 2 + size..).ok_or("truncated git object")?;
+        }
+        Ok(bodies)
+    };
+    let entries: Vec<_> = tree
+        .range(prefix.clone()..)
+        .take_while(|(path, _)| path.starts_with(&prefix))
+        .collect();
+    let bodies = read(
+        &entries
+            .iter()
+            .map(|(_, (_, _, o))| o.as_str())
+            .collect::<Vec<_>>(),
+    )?;
+    let unexpected_link =
+        |path: &str, link: &str| format!("unexpected git symlink {path} -> {link} in {rev}");
+    let mut links = Vec::new();
+    let mut expected = Inventory::new();
+    for ((path, (mode, kind, _)), body) in entries.iter().zip(&bodies) {
+        let relative = &path[prefix.len()..];
+        let value = match (mode.as_str(), kind.as_str()) {
+            ("100644" | "100755", "blob") => digest(body),
+            // A committed relative symlink is accepted only when it resolves, inside this
+            // commit, to a regular file: the entry records both the link and the target.
+            ("120000", "blob") => {
+                let link = String::from_utf8(body.clone())?;
+                let target =
+                    resolve_link(path, &link).ok_or_else(|| unexpected_link(path, &link))?;
+                match tree
+                    .get(&target)
+                    .map(|(m, k, o)| (m.as_str(), k.as_str(), o.as_str()))
+                {
+                    Some(("100644" | "100755", "blob", object)) => {
+                        links.push((relative.to_string(), link, object.to_string()));
+                        continue;
+                    }
+                    _ => return Err(unexpected_link(path, &link).into()),
+                }
+            }
+            _ => return Err(format!("unexpected git tree entry {path} in {rev}").into()),
         };
-        let body = rest
-            .get(end + 1..end + 1 + size)
-            .ok_or("truncated git object")?;
-        if expected.insert(path, digest(body)).is_some() {
+        if expected.insert(relative.to_string(), value).is_some() {
             return Err("duplicate git tree entry".into());
         }
-        rest = rest.get(end + 2 + size..).ok_or("truncated git object")?;
     }
-    let mut actual = source_inventory(source)?;
+    let targets = read(&links.iter().map(|(_, _, o)| o.as_str()).collect::<Vec<_>>())?;
+    for ((relative, link, _), body) in links.into_iter().zip(targets) {
+        if expected
+            .insert(relative, link_entry(&link, &digest(&body)))
+            .is_some()
+        {
+            return Err("duplicate git tree entry".into());
+        }
+    }
+    let mut actual = checkout_inventory(&checkout, source)?;
     if within.as_os_str().is_empty() {
         actual.retain(|path, _| !path.starts_with(".git/"));
     }
@@ -166,6 +227,72 @@ fn verify_checkout(cargo: &Path, source: &Path, rev: &str) -> Result<Inventory> 
         .into());
     }
     Ok(actual)
+}
+
+fn link_entry(link: &str, target: &str) -> String {
+    format!("symlink:{link}:{target}")
+}
+
+/// Resolves a committed symlink at repository path `path` lexically, returning the
+/// repository path it names, or `None` if it is absolute or leaves the repository.
+fn resolve_link(path: &str, link: &str) -> Option<String> {
+    if link.is_empty() || link.starts_with('/') || link.contains('\\') {
+        return None;
+    }
+    let mut parts: Vec<&str> = path.split('/').collect();
+    parts.pop();
+    for part in link.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// The on-disk inventory of a git source: regular files as in `inventory`, and each
+/// symlink as its link text plus the digest of the regular file it resolves to inside
+/// the checkout (resolved lexically, never through another link).
+fn checkout_inventory(checkout: &Path, root: &Path) -> Result<Inventory> {
+    fn visit(checkout: &Path, root: &Path, directory: &Path, files: &mut Inventory) -> Result<()> {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            let name: String = path
+                .strip_prefix(root)?
+                .to_str()
+                .ok_or("non-UTF8 path")?
+                .into();
+            if kind.is_symlink() {
+                let link = fs::read_link(&path)?;
+                let link = link.to_str().ok_or("non-UTF8 link")?;
+                let repo_path = text(path.strip_prefix(checkout)?);
+                let target = resolve_link(repo_path, link)
+                    .ok_or_else(|| format!("unexpected symlink: {}", path.display()))?;
+                let target = checkout.join(target);
+                if !fs::symlink_metadata(&target)?.file_type().is_file() {
+                    return Err(format!("unexpected symlink: {}", path.display()).into());
+                }
+                files.insert(name, link_entry(link, &sha(&target)?));
+            } else if kind.is_dir() {
+                visit(checkout, root, &path, files)?;
+            } else if kind.is_file() {
+                files.insert(name, sha(&path)?);
+            } else {
+                return Err(format!("unexpected file type: {}", path.display()).into());
+            }
+        }
+        Ok(())
+    }
+    let mut files = Inventory::new();
+    visit(checkout, root, root, &mut files)?;
+    files.remove(".cargo-ok");
+    files.remove(".cargo-checksum.json");
+    Ok(files)
 }
 
 fn source_inventory(root: &Path) -> Result<Inventory> {
@@ -412,19 +539,76 @@ mod tests {
         Ok(())
     }
 
+    /// Commits `link -> target` at `at` in `root` and returns the checkout renamed to the
+    /// new commit, with its SHA.
+    #[cfg(unix)]
+    fn commit_link(root: &Path, at: &str, target: &str) -> (PathBuf, String) {
+        std::os::unix::fs::symlink(target, root.join(at)).unwrap();
+        git_in(root, &["add", at]);
+        git_in(root, &["commit", "-qm", "link"]);
+        let sha = String::from_utf8(git(root, &["rev-parse", "HEAD"], None).unwrap()).unwrap();
+        let sha = sha.trim().to_string();
+        let moved = root.with_file_name(&sha[..7]);
+        fs::rename(root, &moved).unwrap();
+        (moved, sha)
+    }
+
     #[cfg(unix)]
     #[test]
-    fn rejects_git_checkout_with_tracked_symlink() -> Result<()> {
+    fn accepts_committed_in_tree_symlinks_to_regular_files() -> Result<()> {
+        // As in zakura-core/common: crates/x/LICENSE -> ../../LICENSE.
         let scratch = tempfile::tempdir()?;
         let (cargo, root, _) = checkout(scratch.path());
-        std::os::unix::fs::symlink("Cargo.toml", root.join("link"))?;
-        git_in(&root, &["add", "link"]);
-        git_in(&root, &["commit", "-qm", "link"]);
-        let sha = String::from_utf8(git(&root, &["rev-parse", "HEAD"], None)?)?;
-        let sha = sha.trim();
-        let moved = root.with_file_name(&sha[..7]);
-        fs::rename(&root, &moved)?;
-        assert!(verify_checkout(&cargo, &moved, sha).is_err());
+        fs::write(root.join("LICENSE"), "license")?;
+        git_in(&root, &["add", "LICENSE"]);
+        let (root, sha) = commit_link(&root, "crates/inner/LICENSE", "../../LICENSE");
+        let inner = root.join("crates/inner");
+        let files = verify_checkout(&cargo, &inner, &sha)?;
+        assert_eq!(files.len(), 2);
+        assert!(files["LICENSE"].starts_with("symlink:../../LICENSE:"));
+        verify_checkout(&cargo, &root, &sha)?;
+        // The target's contents are covered: editing it breaks the link's entry.
+        fs::write(root.join("LICENSE"), "tampered")?;
+        assert!(verify_checkout(&cargo, &inner, &sha).is_err());
+        fs::write(root.join("LICENSE"), "license")?;
+        // Repointing the link on disk is rejected even at a file with the same contents.
+        fs::write(root.join("COPY"), "license")?;
+        fs::remove_file(inner.join("LICENSE"))?;
+        std::os::unix::fs::symlink("../../COPY", inner.join("LICENSE"))?;
+        assert!(verify_checkout(&cargo, &inner, &sha).is_err());
+        // A file replacing the link is rejected too.
+        fs::remove_file(inner.join("LICENSE"))?;
+        fs::write(inner.join("LICENSE"), "license")?;
+        assert!(verify_checkout(&cargo, &inner, &sha).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_committed_symlinks_that_escape_dangle_or_chain() -> Result<()> {
+        for (at, target) in [
+            ("link", "../outside"),               // leaves the repository
+            ("link", "/etc/hostname"),            // absolute
+            ("link", "missing"),                  // dangling
+            ("link", "crates"),                   // a directory
+            ("crates/inner/link", "../../chain"), // another symlink
+        ] {
+            let scratch = tempfile::tempdir()?;
+            let (cargo, root, _) = checkout(scratch.path());
+            fs::write(scratch.path().join("cargo/git/checkouts/outside"), "x")?;
+            std::os::unix::fs::symlink("Cargo.toml", root.join("chain"))?;
+            git_in(&root, &["add", "chain"]);
+            let (root, sha) = commit_link(&root, at, target);
+            assert!(
+                verify_checkout(&cargo, &root, &sha).is_err(),
+                "{at} -> {target}"
+            );
+        }
+        // An uncommitted symlink is an added file.
+        let scratch = tempfile::tempdir()?;
+        let (cargo, root, sha) = checkout(scratch.path());
+        std::os::unix::fs::symlink("Cargo.toml", root.join("crates/inner/extra"))?;
+        assert!(verify_checkout(&cargo, &root.join("crates/inner"), &sha).is_err());
         Ok(())
     }
 
