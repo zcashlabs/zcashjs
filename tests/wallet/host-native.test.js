@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fixturesRoot } from '../support/paths.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -18,7 +20,7 @@ const fixture = JSON.parse(await readFile(new URL('tests/views-fixture.json', bu
 const { initialize } = await import(new URL('tests/wallet-support.mjs', bundle));
 
 test('production port bridge uses real Rust filesystem account/address/balance persistence', async () => {
-  const root = await mkdtemp('/tmp/zcash-wallet-host-');
+  const root = await mkdtemp(join(tmpdir(), 'zcash-wallet-host-'));
   let destructions = 0;
   async function open(create) {
     const { port1, port2 } = new MessageChannel();

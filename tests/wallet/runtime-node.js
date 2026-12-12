@@ -1,9 +1,10 @@
+import { tmpdir } from 'node:os';
 import { fixturesRoot } from '../support/paths.js';
 // Actual packaged bootstrap + Rust owner; no injected module/worker implementation.
 import assert from 'node:assert/strict';
 import { readFile, mkdtemp } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { once, on } from 'node:events';
 import { Worker, MessageChannel } from 'node:worker_threads';
@@ -27,7 +28,7 @@ const parameters = new TextEncoder().encode('{"encoding":"regtest","Overwinter":
 const fixtureBytes = await readFile(`${fixturesRoot}/wallet/bundle/tests/views-fixture.json`);
 assert.equal(digest(fixtureBytes), '731843024627c13dd4a7b56a8b70220b1eac1ce56d2b56e0f883a1695ea18f44');
 const fixture = JSON.parse(fixtureBytes);
-const root = await mkdtemp('/tmp/wallet-runtime-node-');
+const root = await mkdtemp(join(tmpdir(), 'wallet-runtime-node-'));
 let destructions = 0;
 const initialize = { type: 'initialize', moduleUrl: pathToFileURL(`${packet}/wallet.mjs`).href,
   wasm, expected, maxMemoryBytes: 4096 * 65536 };
