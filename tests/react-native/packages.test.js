@@ -790,13 +790,20 @@ test('ELF dynamic exports and LOAD alignments are what llvm-nm -D --defined-only
     assert.equal(elfLoadAlignments(at('short.so', whole.subarray(0, 64 + 56))), undefined);
     assert.equal(elfDynamicExports(at('cut.so', whole.subarray(0, 300))), undefined);
     // Cross-checked against the real tools where they are installed.
+    // macOS's nm (Apple LLVM) lists ELF symbols with type ?, no binding: nothing to compare (#453).
+    const checked = [];
     for (const tool of ['llvm-nm', 'nm']) {
       if (spawnSync('which', [tool]).status !== 0) continue;
       const listed = spawnSync(tool, ['-D', '--defined-only', library], { encoding: 'utf8' });
+      const lines = listed.stdout.trim().split('\n').map(line => line.split(' '));
+      if (listed.status !== 0 || lines.every(([, type]) => type === '?')) continue;
       // Global, weak and unique symbols: an upper-case type, or u (nm lists local ones too).
-      const global = listed.stdout.trim().split('\n').map(line => line.split(' ')).filter(([, type]) => /^[A-Zu]$/.test(type));
-      if (listed.status === 0) assert.deepEqual(global.map(fields => fields.at(-1)).sort(), elfDynamicExports(library), tool);
+      const global = lines.filter(([, type]) => /^[A-Zu]$/.test(type));
+      assert.deepEqual(global.map(fields => fields.at(-1)).sort(), elfDynamicExports(library), tool);
+      checked.push(tool);
     }
+    // Linux (CI) has binutils' nm: the cross-check is never silently skipped there.
+    if (process.platform === 'linux') assert.ok(checked.length > 0, 'no nm that reads ELF symbol bindings');
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
