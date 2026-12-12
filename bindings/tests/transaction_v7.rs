@@ -21,12 +21,25 @@ fn vectors() -> Vec<serde_json::Value> {
 fn v7_vectors_identify_under_nu8() {
     let vectors = vectors();
     assert_eq!(vectors.len(), 6);
-    assert!(vectors.iter().any(|v| v["bundles"].as_str().unwrap().contains("NSM")));
-    assert!(vectors.iter().any(|v| v["bundles"].as_str().unwrap().contains("coinbase")));
+    assert!(
+        vectors
+            .iter()
+            .any(|v| v["bundles"].as_str().unwrap().contains("NSM"))
+    );
+    assert!(
+        vectors
+            .iter()
+            .any(|v| v["bundles"].as_str().unwrap().contains("coinbase"))
+    );
     for v in &vectors {
         let raw = hex::decode(v["hex"].as_str().unwrap()).unwrap();
         let id = transaction_id(&raw, NU8).unwrap_or_else(|e| panic!("{e}: {}", v["bundles"]));
-        assert_eq!(hex::encode(id), v["txid"].as_str().unwrap(), "{}", v["bundles"]);
+        assert_eq!(
+            hex::encode(id),
+            v["txid"].as_str().unwrap(),
+            "{}",
+            v["bundles"]
+        );
     }
 }
 
@@ -34,7 +47,11 @@ fn v7_vectors_identify_under_nu8() {
 fn v7_vectors_reject_before_nu8_and_when_truncated() {
     for v in &vectors() {
         let mut raw = hex::decode(v["hex"].as_str().unwrap()).unwrap();
-        assert!(transaction_id(&raw, NU7).is_err(), "{} accepted under NU7", v["bundles"]);
+        assert!(
+            transaction_id(&raw, NU7).is_err(),
+            "{} accepted under NU7",
+            v["bundles"]
+        );
         for cut in (0..raw.len().min(64)).chain([raw.len() / 2, raw.len() - 1]) {
             assert!(transaction_id(&raw[..cut], NU8).is_err());
         }

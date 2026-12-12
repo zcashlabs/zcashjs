@@ -28,11 +28,17 @@ fn crosses(v2: &str, nu8: &str, display_genesis: &str) {
     // refused open leaves the stored marker untouched.
     let mut other = genesis.clone();
     other[0] ^= 1;
-    assert_eq!(open("zcash-js-network/3", &v3, &other).unwrap_err(), "NETWORK_MISMATCH");
+    assert_eq!(
+        open("zcash-js-network/3", &v3, &other).unwrap_err(),
+        "NETWORK_MISMATCH"
+    );
     // A valid schedule (heights non-decreasing) that is not the preset: an invalid
     // document is INVALID_ARGUMENT before any stored binding is compared.
     let unrelated = v2.replace('}', ",\"Nu8\":4000000000}");
-    assert_eq!(open("zcash-js-network/3", &unrelated, &genesis).unwrap_err(), "NETWORK_MISMATCH");
+    assert_eq!(
+        open("zcash-js-network/3", &unrelated, &genesis).unwrap_err(),
+        "NETWORK_MISMATCH"
+    );
     let g = open("zcash-js-network/2", v2, &genesis).unwrap();
     assert_eq!(crate::wallet::storage_binding(g).unwrap(), v2.as_bytes());
     crate::wallet::storage_close(g).unwrap();
@@ -45,7 +51,10 @@ fn crosses(v2: &str, nu8: &str, display_genesis: &str) {
     }
 
     // Phase 4: the rebind is one-way.
-    assert_eq!(open("zcash-js-network/2", v2, &genesis).unwrap_err(), "NETWORK_MISMATCH");
+    assert_eq!(
+        open("zcash-js-network/2", v2, &genesis).unwrap_err(),
+        "NETWORK_MISMATCH"
+    );
 }
 
 #[test]

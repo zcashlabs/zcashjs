@@ -57,9 +57,7 @@ where
     if record.source().key_derivation().is_none() {
         return Err("SIGNER_CAPABILITY_MISMATCH".into());
     }
-    let tip = db
-        .chain_height()?
-        .ok_or(Failure::from("SYNC_REQUIRED"))?;
+    let tip = db.chain_height()?.ok_or(Failure::from("SYNC_REQUIRED"))?;
     let target = BlockHeight::from_u32(
         u32::from(tip)
             .checked_add(1)
@@ -70,8 +68,8 @@ where
         .map_err(pq_failure)?
     {
         let params = db.params().clone();
-        let mut signer =
-            SeedPqSigner::new(seed, &params, target).map_err(|_| Failure::from("UNSUPPORTED_POOL"))?;
+        let mut signer = SeedPqSigner::new(seed, &params, target)
+            .map_err(|_| Failure::from("UNSUPPORTED_POOL"))?;
         db.provision_pq_transparent_keys(account, &mut signer, range)
             .map_err(pq_failure)?;
     }
@@ -88,7 +86,9 @@ where
         IssuedReceiver::SyncRequired => return Err("SYNC_REQUIRED".into()),
         _ => return Err("ROLE_PRECONDITION".into()),
     };
-    Ok(json!({ "accountId": account.expose_uuid().to_string(), "address": address, "fresh": fresh }))
+    Ok(
+        json!({ "accountId": account.expose_uuid().to_string(), "address": address, "fresh": fresh }),
+    )
 }
 
 fn normalized(bytes: &SecretVec<u8>, limit: usize) -> Result<SecretString> {
@@ -187,10 +187,21 @@ mod tests {
             .unwrap()
     }
 
-    type Db = WalletDb<Connection, crate::Document, super::super::HostClock, rand_core::UnwrapErr<getrandom::SysRng>>;
+    type Db = WalletDb<
+        Connection,
+        crate::Document,
+        super::super::HostClock,
+        rand_core::UnwrapErr<getrandom::SysRng>,
+    >;
 
     fn open(path: &std::path::Path, params: crate::Document) -> Db {
-        WalletDb::for_path(path, params, super::super::HostClock, rand_core::UnwrapErr(getrandom::SysRng)).unwrap()
+        WalletDb::for_path(
+            path,
+            params,
+            super::super::HostClock,
+            rand_core::UnwrapErr(getrandom::SysRng),
+        )
+        .unwrap()
     }
 
     fn seed() -> SecretVec<u8> {
@@ -217,11 +228,17 @@ mod tests {
                 .unwrap();
             // Before NU8 the wallet refuses to issue.
             db.update_chain_tip(2.into()).unwrap();
-            assert_eq!(issue(&mut db, account, &seed, false).unwrap_err().0, "UNSUPPORTED_POOL");
+            assert_eq!(
+                issue(&mut db, account, &seed, false).unwrap_err().0,
+                "UNSUPPORTED_POOL"
+            );
             db.update_chain_tip(10.into()).unwrap();
             // A different seed is refused and stores nothing.
             let other = SecretVec::new(vec![7; 64]);
-            assert_eq!(issue(&mut db, account, &other, false).unwrap_err().0, "SIGNER_MISMATCH");
+            assert_eq!(
+                issue(&mut db, account, &other, false).unwrap_err().0,
+                "SIGNER_MISMATCH"
+            );
             let out = issue(&mut db, account, &seed, false).unwrap();
             assert_eq!(out["fresh"], true);
             (account, out["address"].as_str().unwrap().to_owned())
@@ -229,12 +246,20 @@ mod tests {
         let (net, items) = receivers(&first);
         assert_eq!(net, NetworkType::Regtest);
         assert!(ZcashAddress::try_from_encoded(&first).is_ok());
-        assert!(items.iter().any(|r| matches!(r, unified::Receiver::Orchard(_))), "ironwood receiver");
+        assert!(
+            items
+                .iter()
+                .any(|r| matches!(r, unified::Receiver::Orchard(_))),
+            "ironwood receiver"
+        );
         assert!(
             items.iter().any(|r| format!("{r:?}").contains("Bonsai")),
             "bonsai receiver: {items:?}"
         );
-        assert_eq!(unified::Address::decode(&first).unwrap().1, unified::Revision::R2);
+        assert_eq!(
+            unified::Address::decode(&first).unwrap().1,
+            unified::Revision::R2
+        );
         // Under mainnet parameters the regtest address does not decode as a mainnet one.
         assert!(zcash_keys::address::Address::decode(&params, &first).is_some());
         assert!(zcash_keys::address::Address::decode(&document("main"), &first).is_none());
@@ -319,7 +344,8 @@ mod tests {
         // The new-seed path keeps the SDK record and its metadata.
         assert_eq!(created["name"], Value::Null);
         let second = call("account_create_hd", json!({ "birthday": birthday }), PHRASE).unwrap();
-        const OTHER: &str = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+        const OTHER: &str =
+            "legal winner thank year wave sausage worth useful legal winner thank yellow";
         let restored = call(
             "account_import_hd",
             json!({ "birthday": birthday, "accountIndex": 0 }),
@@ -330,13 +356,24 @@ mod tests {
 
         let mut db = open(&path, crate::Document::parse(bytes).unwrap());
         db.update_chain_tip(10.into()).unwrap();
-        let other = seed_from_mnemonic(SecretVec::new(OTHER.into()), SecretVec::new(vec![])).unwrap();
+        let other =
+            seed_from_mnemonic(SecretVec::new(OTHER.into()), SecretVec::new(vec![])).unwrap();
         let fresh = issue(&mut db, id(&created), &seed(), false).unwrap();
         assert_eq!(fresh["fresh"], true);
-        let (net, revision, _) = unified::Address::decode(fresh["address"].as_str().unwrap()).unwrap();
-        assert_eq!((net, revision), (NetworkType::Regtest, unified::Revision::R2));
-        assert_eq!(issue(&mut db, id(&second), &seed(), false).unwrap_err().0, "SYNC_REQUIRED");
-        assert_eq!(issue(&mut db, id(&restored), &other, false).unwrap_err().0, "SYNC_REQUIRED");
+        let (net, revision, _) =
+            unified::Address::decode(fresh["address"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            (net, revision),
+            (NetworkType::Regtest, unified::Revision::R2)
+        );
+        assert_eq!(
+            issue(&mut db, id(&second), &seed(), false).unwrap_err().0,
+            "SYNC_REQUIRED"
+        );
+        assert_eq!(
+            issue(&mut db, id(&restored), &other, false).unwrap_err().0,
+            "SYNC_REQUIRED"
+        );
         drop(db);
         std::fs::remove_file(&path).ok();
     }

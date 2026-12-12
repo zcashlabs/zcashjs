@@ -22,6 +22,10 @@ pub use crate::standalone_pczt::{StandalonePczt, parse_standalone_pczt};
 #[cfg(feature = "wallet-pir")]
 pub use crate::wallet::pir_call;
 #[cfg(feature = "wallet-storage")]
+pub use crate::wallet::pq_address_call;
+#[cfg(feature = "wallet-storage")]
+pub use crate::wallet::pq_history_call;
+#[cfg(feature = "wallet-storage")]
 pub use crate::wallet::{
     account_lifecycle_call, enhancement_call, finalized_get, fused_send_call, payment_call,
     pczt_build_call, pczt_finalize_call, pczt_import_call, pczt_prove_call, proposal_call,
@@ -30,9 +34,5 @@ pub use crate::wallet::{
     storage_close, storage_initialize_memory, storage_initialize_path, sync_call, views_call,
     views_mnemonic_call, views_seed_call,
 };
-#[cfg(feature = "wallet-storage")]
-pub use crate::wallet::pq_address_call;
-#[cfg(feature = "wallet-storage")]
-pub use crate::wallet::pq_history_call;
 #[cfg(feature = "wallet-storage")]
 pub use crate::wallet::{pq_send_call, pq_send_sign};

@@ -20,8 +20,7 @@ use secrecy::SecretVec;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use zcash_client_backend::{
-    data_api::wallet::ConfirmationsPolicy,
-    pq_transparent::payment::PaymentAmount,
+    data_api::wallet::ConfirmationsPolicy, pq_transparent::payment::PaymentAmount,
     proto::service::BlockId,
 };
 use zcash_client_sqlite::{
@@ -38,7 +37,8 @@ use zcash_protocol::{
 use super::accounts::{Failure, Result, fields};
 use super::pq_send;
 
-type Db<C> = WalletDb<C, crate::Document, super::HostClock, rand_core::UnwrapErr<getrandom::SysRng>>;
+type Db<C> =
+    WalletDb<C, crate::Document, super::HostClock, rand_core::UnwrapErr<getrandom::SysRng>>;
 
 pub(crate) fn wallet_failure(e: SqliteClientError) -> Failure {
     match e {
@@ -76,9 +76,7 @@ fn hex_field(v: &Value, name: &str) -> Result<Vec<u8>> {
 }
 
 /// The wallet's target height: one past its chain tip.
-fn target<C: std::borrow::BorrowMut<Connection>>(
-    db: &Db<C>,
-) -> Result<BlockHeight> {
+fn target<C: std::borrow::BorrowMut<Connection>>(db: &Db<C>) -> Result<BlockHeight> {
     use zcash_client_backend::data_api::WalletRead;
     db.chain_height()?
         .map(|h| h + 1)
@@ -86,10 +84,7 @@ fn target<C: std::borrow::BorrowMut<Connection>>(
 }
 
 /// The signing request this wallet saved for `id`.
-fn saved<C: std::borrow::BorrowMut<Connection>>(
-    db: &mut Db<C>,
-    id: Uuid,
-) -> Result<Vec<u8>> {
+fn saved<C: std::borrow::BorrowMut<Connection>>(db: &mut Db<C>, id: Uuid) -> Result<Vec<u8>> {
     let envelope: Option<Vec<u8>> = db.transactionally_with_extension(|_, ext| {
         ext.query_row(
             "SELECT envelope FROM pq_transparent_proposals WHERE id=?1 AND length(envelope)>0",
@@ -181,7 +176,10 @@ where
                 .and_then(|s| Uuid::parse_str(s).ok())
                 .map(AccountUuid::from_uuid)
                 .ok_or(Failure::from("INVALID_ARGUMENT"))?;
-            let to = v.get("to").and_then(Value::as_str).ok_or(Failure::from("INVALID_ARGUMENT"))?;
+            let to = v
+                .get("to")
+                .and_then(Value::as_str)
+                .ok_or(Failure::from("INVALID_ARGUMENT"))?;
             let amount = match v.get("amount").and_then(Value::as_str) {
                 Some("max") => PaymentAmount::Max,
                 Some(s) => {
@@ -198,13 +196,17 @@ where
             let at = target(db)?;
             let params = db.params().clone();
             // An address of another network does not decode here.
-            let dest = pq_send::destination(&params, at, to)?.ok_or(Failure::from("INVALID_ADDRESS"))?;
+            let dest =
+                pq_send::destination(&params, at, to)?.ok_or(Failure::from("INVALID_ADDRESS"))?;
             // Spend at the tip discovery last completed; a stale tip asks for a sync.
             let tip = match db
                 .pq_transparent_balance(account, ConfirmationsPolicy::default())
                 .map_err(wallet_failure)?
             {
-                PqTransparentBalanceStatus::Complete(b) => BlockId { height: b.tip.height, hash: b.tip.hash.clone() },
+                PqTransparentBalanceStatus::Complete(b) => BlockId {
+                    height: b.tip.height,
+                    hash: b.tip.hash.clone(),
+                },
                 _ => return Err("SYNC_REQUIRED".into()),
             };
             let (id, quote) = db
@@ -236,7 +238,9 @@ where
             let bytes = saved(db, id)?;
             let at = target(db)?;
             let pczt = pq_send::import(&bytes, &db.params().clone(), at)?;
-            Ok(json!({ "paymentId": id.to_string(), "pczt": hex::encode(&bytes), "funding": prevouts(&pczt) }))
+            Ok(
+                json!({ "paymentId": id.to_string(), "pczt": hex::encode(&bytes), "funding": prevouts(&pczt) }),
+            )
         }
         "sign" => {
             fields(v, &["paymentId", "funding"])?;
@@ -265,7 +269,9 @@ where
                 Some(_) => return Err("INVALID_ARGUMENT".into()),
             };
             let mut index = super::pq_history::Replay::new(replies);
-            let result = super::pq_history::run(db.pq_transparent_payment_for_broadcast_with(id, &mut index))?;
+            let result = super::pq_history::run(
+                db.pq_transparent_payment_for_broadcast_with(id, &mut index),
+            )?;
             let misses = index.misses.borrow();
             match result {
                 Ok(raw) => {
@@ -328,7 +334,9 @@ pub fn pq_send_call(generation: u32, op: &str, input: &str) -> std::result::Resu
     if op == "sign" {
         return Err("INVALID_ARGUMENT".into());
     }
-    call(generation, op, input, None).map(|v| v.to_string()).map_err(|e| e.0)
+    call(generation, op, input, None)
+        .map(|v| v.to_string())
+        .map_err(|e| e.0)
 }
 
 /// Signs and stores the saved payment `input.paymentId` with a seed derived for this call
@@ -369,11 +377,17 @@ mod tests {
             "getLightdInfo" => json!({"pqTransparentSupport": true, "chainName": "regtest"}),
             "getBlock" => block(request["height"].as_u64().unwrap()),
             "getBlockRange" => {
-                let (s, e) = (request["start"].as_u64().unwrap(), request["end"].as_u64().unwrap());
+                let (s, e) = (
+                    request["start"].as_u64().unwrap(),
+                    request["end"].as_u64().unwrap(),
+                );
                 Value::Array((s.min(e)..=s.max(e)).map(block).collect())
             }
             "getTaddressTransactions" => {
-                let (s, e) = (request["start"].as_u64().unwrap(), request["end"].as_u64().unwrap());
+                let (s, e) = (
+                    request["start"].as_u64().unwrap(),
+                    request["end"].as_u64().unwrap(),
+                );
                 if request["address"] == to && (s..=e).contains(&MINED) {
                     json!([{"data": hex::encode(funding), "height": MINED}])
                 } else {
@@ -405,7 +419,9 @@ mod tests {
         );
         let birthday =
             AccountBirthday::from_parts(ChainState::empty(1.into(), BlockHash([0; 32])), None);
-        let (account, _) = db.create_account_from_new_seed("pq", &seed, &birthday, None).unwrap();
+        let (account, _) = db
+            .create_account_from_new_seed("pq", &seed, &birthday, None)
+            .unwrap();
         // Deep enough that the received coin has the default untrusted confirmations.
         db.update_chain_tip(29.into()).unwrap();
         let at: BlockHeight = 30.into();
@@ -416,17 +432,35 @@ mod tests {
         // Before discovery completes nothing can be proposed.
         let other = SecretVec::new(vec![3u8; 32]);
         let (_, recipient) = bonsai_coin(&other, 0, 1);
-        let propose = json!({"accountId": account_id, "to": recipient.address(), "amount": "1000000"});
-        assert_eq!(execute(&mut db, "propose", &propose, None).unwrap_err().0, "SYNC_REQUIRED");
+        let propose =
+            json!({"accountId": account_id, "to": recipient.address(), "amount": "1000000"});
+        assert_eq!(
+            execute(&mut db, "propose", &propose, None).unwrap_err().0,
+            "SYNC_REQUIRED"
+        );
 
         // A funding transaction from another seed paying our first Bonsai key.
         let (theirs, _) = bonsai_coin(&other, 1, 9_000_000);
-        let to_us = pq_send::destination(&net, TARGET.into(), &our_address).unwrap().unwrap();
-        let q = pq_send::quote(&net, TARGET.into(), &[theirs], &to_us, PaymentAmount::Max, None).unwrap();
+        let to_us = pq_send::destination(&net, TARGET.into(), &our_address)
+            .unwrap()
+            .unwrap();
+        let q = pq_send::quote(
+            &net,
+            TARGET.into(),
+            &[theirs],
+            &to_us,
+            PaymentAmount::Max,
+            None,
+        )
+        .unwrap();
         let mut f = pq_send::import(&q.pczt.serialize(), &net, TARGET.into()).unwrap();
-        assert_eq!(pq_send::sign_with_seed(&mut f, &other, &net, TARGET.into()).unwrap(), 1);
+        assert_eq!(
+            pq_send::sign_with_seed(&mut f, &other, &net, TARGET.into()).unwrap(),
+            1
+        );
         let (_, funding_raw) =
-            pq_send::verify_and_extract(&q.pczt.serialize(), &f.serialize(), &net, TARGET.into()).unwrap();
+            pq_send::verify_and_extract(&q.pczt.serialize(), &f.serialize(), &net, TARGET.into())
+                .unwrap();
 
         // Upstream discovery from synthetic answers until it completes.
         let mut replies = HashMap::new();
@@ -441,7 +475,10 @@ mod tests {
                 }
                 "needs" => {
                     for r in out["requests"].as_array().unwrap() {
-                        replies.insert(r["id"].as_str().unwrap().to_owned(), answer(r, &our_address, &funding_raw));
+                        replies.insert(
+                            r["id"].as_str().unwrap().to_owned(),
+                            answer(r, &our_address, &funding_raw),
+                        );
                     }
                 }
                 s => panic!("{s}: {out}"),
@@ -467,20 +504,41 @@ mod tests {
             .pczt
             .serialize();
         let import = |pczt: &[u8], funding: &[u8]| json!({"paymentId": id, "pczt": hex::encode(pczt), "funding": [hex::encode(funding)]});
-        assert_eq!(execute(&mut db, "import", &import(&foreign, &funding_raw), None).unwrap_err().0, "NETWORK_MISMATCH");
+        assert_eq!(
+            execute(&mut db, "import", &import(&foreign, &funding_raw), None)
+                .unwrap_err()
+                .0,
+            "NETWORK_MISMATCH"
+        );
         // Other envelope versions are refused.
         let mut v2 = request.clone();
         v2[4] = 2;
-        assert_eq!(execute(&mut db, "import", &import(&v2, &funding_raw), None).unwrap_err().0, "UNSUPPORTED_VERSION");
+        assert_eq!(
+            execute(&mut db, "import", &import(&v2, &funding_raw), None)
+                .unwrap_err()
+                .0,
+            "UNSUPPORTED_VERSION"
+        );
         // The unsigned request is not an authorization.
-        assert_eq!(execute(&mut db, "import", &import(&request, &funding_raw), None).unwrap_err().0, "SIGNATURE_INVALID");
+        assert_eq!(
+            execute(&mut db, "import", &import(&request, &funding_raw), None)
+                .unwrap_err()
+                .0,
+            "SIGNATURE_INVALID"
+        );
         // A wrong seed signs nothing.
         let sign = json!({"paymentId": id, "funding": [hex::encode(&funding_raw)]});
-        assert_eq!(execute(&mut db, "sign", &sign, Some(&other)).unwrap_err().0, "SIGNER_MISMATCH");
+        assert_eq!(
+            execute(&mut db, "sign", &sign, Some(&other)).unwrap_err().0,
+            "SIGNER_MISMATCH"
+        );
 
         // External signer: sign the exported request outside the wallet, import the reply.
         let mut external = pq_send::import(&request, &net, at).unwrap();
-        assert_eq!(pq_send::sign_with_seed(&mut external, &seed, &net, at).unwrap(), 1);
+        assert_eq!(
+            pq_send::sign_with_seed(&mut external, &seed, &net, at).unwrap(),
+            1
+        );
         let reply = external.serialize();
         // Upstream verifies the reply and the extracted v7 transaction.
         pq_send::verify_and_extract(&request, &reply, &net, at).unwrap();
@@ -506,7 +564,12 @@ mod tests {
             })
             .unwrap();
         let broadcast = |db: &mut Db<Connection>, replies: &HashMap<String, Value>| {
-            execute(db, "broadcast", &json!({"paymentId": id, "replies": replies}), None)
+            execute(
+                db,
+                "broadcast",
+                &json!({"paymentId": id, "replies": replies}),
+                None,
+            )
         };
         let mut replies = HashMap::new();
         let tip = json!({"height": 29, "hash": hash(29)});
@@ -523,7 +586,11 @@ mod tests {
                     _ => answer(r, &our_address, &funding_raw),
                 };
                 asked.push(r["id"].as_str().unwrap().to_owned());
-                assert!(replies.insert(r["id"].as_str().unwrap().to_owned(), answer).is_none());
+                assert!(
+                    replies
+                        .insert(r["id"].as_str().unwrap().to_owned(), answer)
+                        .is_none()
+                );
             }
         }
         // A Bonsai-coin payment has no legacy funding to look up.
@@ -534,34 +601,59 @@ mod tests {
         assert_eq!(broadcast(&mut db, &forked).unwrap_err().0, "SYNC_REQUIRED");
         // An index that does not index PQ receivers is refused before anything is read.
         let mut unsupported = replies.clone();
-        unsupported.insert("info".into(), json!({"pqTransparentSupport": false, "chainName": "regtest"}));
-        assert_eq!(broadcast(&mut db, &unsupported).unwrap_err().0, "METHOD_NOT_SUPPORTED");
+        unsupported.insert(
+            "info".into(),
+            json!({"pqTransparentSupport": false, "chainName": "regtest"}),
+        );
+        assert_eq!(
+            broadcast(&mut db, &unsupported).unwrap_err().0,
+            "METHOD_NOT_SUPPORTED"
+        );
         // Consistent answers return upstream's stored signed bytes exactly, on every retry.
         for _ in 0..2 {
             let ready = broadcast(&mut db, &replies).unwrap();
             assert_eq!(ready["status"], "ready", "{ready}");
-            assert_eq!(hex::decode(ready["tx"].as_str().unwrap()).unwrap(), stored_tx);
+            assert_eq!(
+                hex::decode(ready["tx"].as_str().unwrap()).unwrap(),
+                stored_tx
+            );
             let tx = Transaction::read(&stored_tx[..], BranchId::Nu8).unwrap();
             assert_eq!(ready["txid"], tx.txid().to_string());
         }
         // Unknown payment.
         let unknown_bcast = json!({"paymentId": Uuid::new_v4().to_string(), "replies": replies});
-        assert_eq!(execute(&mut db, "broadcast", &unknown_bcast, None).unwrap_err().0, "NOT_FOUND");
+        assert_eq!(
+            execute(&mut db, "broadcast", &unknown_bcast, None)
+                .unwrap_err()
+                .0,
+            "NOT_FOUND"
+        );
         // The signed payment can no longer be cancelled.
-        assert_eq!(execute(&mut db, "cancel", &json!({"paymentId": id}), None).unwrap()["cancelled"], false);
+        assert_eq!(
+            execute(&mut db, "cancel", &json!({"paymentId": id}), None).unwrap()["cancelled"],
+            false
+        );
         // Unknown payment.
         let unknown = json!({"paymentId": Uuid::new_v4().to_string()});
-        assert_eq!(execute(&mut db, "export", &unknown, None).unwrap_err().0, "NOT_FOUND");
+        assert_eq!(
+            execute(&mut db, "export", &unknown, None).unwrap_err().0,
+            "NOT_FOUND"
+        );
         drop(db);
 
         let bytes = std::fs::read(&path).unwrap();
         let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
-        assert!(!contains(&secrecy::ExposeSecret::expose_secret(&seed)[..32]));
+        assert!(!contains(
+            &secrecy::ExposeSecret::expose_secret(&seed)[..32]
+        ));
         std::fs::remove_file(&path).ok();
     }
 
     #[test]
     fn sign_is_only_reachable_with_a_mnemonic() {
-        assert_eq!(pq_send_call(0, "sign", "{}").unwrap_err(), "INVALID_ARGUMENT");
+        assert_eq!(
+            pq_send_call(0, "sign", "{}").unwrap_err(),
+            "INVALID_ARGUMENT"
+        );
     }
 }

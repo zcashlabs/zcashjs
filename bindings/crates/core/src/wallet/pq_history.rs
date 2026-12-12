@@ -169,7 +169,12 @@ impl PqIndex for Replay {
         start: u64,
         end: u64,
     ) -> std::result::Result<impl PqIndexStream<CompactBlock>, Status> {
-        Ok(Answers(self.list(Request::Range(start, end))?.iter().map(block).collect()))
+        Ok(Answers(
+            self.list(Request::Range(start, end))?
+                .iter()
+                .map(block)
+                .collect(),
+        ))
     }
 
     async fn taddress_transactions(
@@ -177,7 +182,8 @@ impl PqIndex for Replay {
         filter: TransparentAddressBlockFilter,
     ) -> std::result::Result<impl PqIndexStream<RawTransaction>, Status> {
         let range = filter.range.ok_or_else(|| bad("range"))?;
-        let height = |b: Option<_>| b.map(|b: zcash_client_backend::proto::service::BlockId| b.height);
+        let height =
+            |b: Option<_>| b.map(|b: zcash_client_backend::proto::service::BlockId| b.height);
         let (start, end) = (
             height(range.start).ok_or_else(|| bad("start"))?,
             height(range.end).ok_or_else(|| bad("end"))?,
@@ -211,28 +217,37 @@ impl PqIndex for Replay {
         if arg.start_height != 0 || arg.max_entries != 0 {
             return Err(bad("utxo arguments"));
         }
-        Ok(Answers(self.list(Request::Utxos(arg.addresses))?
-            .iter()
-            .map(|v| {
-                Ok(GetAddressUtxosReply {
-                    address: v.get("address").and_then(Value::as_str).unwrap_or_default().into(),
-                    txid: bytes(v, "txid")?,
-                    index: i32::try_from(number(v, "index")?).map_err(bad)?,
-                    script: bytes(v, "script")?,
-                    value_zat: i64::try_from(number(v, "valueZat")?).map_err(bad)?,
-                    height: number(v, "height")?,
-                    // Upstream refuses a PQ output as legacy funding; keep the marker.
-                    pq: v
-                        .get("pq")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                        .then(Default::default),
+        Ok(Answers(
+            self.list(Request::Utxos(arg.addresses))?
+                .iter()
+                .map(|v| {
+                    Ok(GetAddressUtxosReply {
+                        address: v
+                            .get("address")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .into(),
+                        txid: bytes(v, "txid")?,
+                        index: i32::try_from(number(v, "index")?).map_err(bad)?,
+                        script: bytes(v, "script")?,
+                        value_zat: i64::try_from(number(v, "valueZat")?).map_err(bad)?,
+                        height: number(v, "height")?,
+                        // Upstream refuses a PQ output as legacy funding; keep the marker.
+                        pq: v
+                            .get("pq")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                            .then(Default::default),
+                    })
                 })
-            })
-            .collect()))
+                .collect(),
+        ))
     }
 
-    async fn transaction(&mut self, filter: TxFilter) -> std::result::Result<RawTransaction, Status> {
+    async fn transaction(
+        &mut self,
+        filter: TxFilter,
+    ) -> std::result::Result<RawTransaction, Status> {
         let v = self.answer(Request::Tx(hex::encode(&filter.hash)))?;
         Ok(RawTransaction {
             data: bytes(v, "data")?,
@@ -254,7 +269,10 @@ impl<T> PqIndexStream<T> for Answers<T> {
 /// Runs a future that never waits: every [`Replay`] answer is ready at once.
 pub(super) fn run<T>(future: impl Future<Output = T>) -> Result<T> {
     let mut future = pin!(future);
-    match future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+    match future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
         Poll::Ready(v) => Ok(v),
         Poll::Pending => Err("INTERNAL".into()),
     }
@@ -443,26 +461,45 @@ mod tests {
 
     fn replay(replies: Value) -> Replay {
         let replies = replies.as_object().unwrap().clone().into_iter().collect();
-        Replay { replies: Rc::new(replies), misses: Rc::default() }
+        Replay {
+            replies: Rc::new(replies),
+            misses: Rc::default(),
+        }
     }
 
     #[test]
     fn a_missing_answer_is_listed_once_for_the_host_to_fetch() {
         let mut index = replay(json!({}));
-        assert!(run(check_index_with(&mut index, NetworkType::Regtest)).unwrap().is_err());
-        assert!(run(check_index_with(&mut index, NetworkType::Regtest)).unwrap().is_err());
+        assert!(
+            run(check_index_with(&mut index, NetworkType::Regtest))
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            run(check_index_with(&mut index, NetworkType::Regtest))
+                .unwrap()
+                .is_err()
+        );
         assert_eq!(*index.misses.borrow(), vec![Request::Info]);
         assert_eq!(Request::Info.json()["method"], "getLightdInfo");
     }
 
     #[test]
     fn a_server_without_pq_support_fails_explicitly() {
-        let mut index = replay(json!({"info": {"pqTransparentSupport": false, "chainName": "regtest"}}));
-        let status = run(check_index_with(&mut index, NetworkType::Regtest)).unwrap().unwrap_err();
+        let mut index =
+            replay(json!({"info": {"pqTransparentSupport": false, "chainName": "regtest"}}));
+        let status = run(check_index_with(&mut index, NetworkType::Regtest))
+            .unwrap()
+            .unwrap_err();
         assert!(index.misses.borrow().is_empty());
         assert_eq!(status_failure(&status).0, "METHOD_NOT_SUPPORTED");
-        let mut ok = replay(json!({"info": {"pqTransparentSupport": true, "chainName": "regtest"}}));
-        assert!(run(check_index_with(&mut ok, NetworkType::Regtest)).unwrap().is_ok());
+        let mut ok =
+            replay(json!({"info": {"pqTransparentSupport": true, "chainName": "regtest"}}));
+        assert!(
+            run(check_index_with(&mut ok, NetworkType::Regtest))
+                .unwrap()
+                .is_ok()
+        );
     }
 
     #[test]
@@ -473,7 +510,10 @@ mod tests {
         }));
         let b = run(index.block(7)).unwrap().unwrap();
         assert_eq!((b.height, b.hash, b.prev_hash), (7, vec![0xaa], vec![0xbb]));
-        assert_eq!(run(index.block(8)).unwrap().unwrap_err().code(), Code::DataLoss);
+        assert_eq!(
+            run(index.block(8)).unwrap().unwrap_err().code(),
+            Code::DataLoss
+        );
     }
 
     /// #453: a synthetic v7 transaction (upstream builder) paying the account's Bonsai
@@ -483,11 +523,6 @@ mod tests {
     fn a_synthetic_bonsai_receipt_is_discovered_and_resync_is_idempotent() {
         use rusqlite::Connection;
         use secrecy::SecretVec;
-        use zcash_transparent::{
-            address::Script,
-            bundle::{Authorized, Bundle, OutPoint, TxIn},
-            pq::ParameterSet,
-        };
         use zcash_address::unified::{self, Container, Encoding};
         use zcash_client_backend::data_api::{AccountBirthday, WalletWrite, chain::ChainState};
         use zcash_client_sqlite::{WalletDb, wallet::init::WalletMigrator};
@@ -499,6 +534,11 @@ mod tests {
             },
         };
         use zcash_protocol::{consensus::BranchId, value::Zatoshis};
+        use zcash_transparent::{
+            address::Script,
+            bundle::{Authorized, Bundle, OutPoint, TxIn},
+            pq::ParameterSet,
+        };
 
         const PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
         let params = crate::Document::parse(
@@ -523,8 +563,11 @@ mod tests {
             SecretVec::new(vec![]),
         )
         .unwrap();
-        let birthday = AccountBirthday::from_parts(ChainState::empty(1.into(), BlockHash([0; 32])), None);
-        let (account, _) = db.create_account_from_new_seed("pq", &seed, &birthday, None).unwrap();
+        let birthday =
+            AccountBirthday::from_parts(ChainState::empty(1.into(), BlockHash([0; 32])), None);
+        let (account, _) = db
+            .create_account_from_new_seed("pq", &seed, &birthday, None)
+            .unwrap();
         db.update_chain_tip(10.into()).unwrap();
         let issued = super::super::pq_address::issue(&mut db, account, &seed, true).unwrap();
         let address = issued["address"].as_str().unwrap().to_owned();
@@ -539,34 +582,45 @@ mod tests {
             .expect("bonsai receiver");
 
         // Upstream's own v7 constructor: one PQ output of 5000 zatoshis to the receiver.
-        let tx = TransactionData::<zcash_primitives::transaction::Authorized>::from_parts_v7_with_pq(
-            BranchId::Nu8,
-            0,
-            20.into(),
-            Some(Bundle {
-                vin: vec![TxIn::from_parts(OutPoint::new([1; 32], 0), Script::default(), u32::MAX)],
-                vout: vec![],
-                authorization: Authorized,
-            }),
-            None,
-            None,
-            None,
-            V7Fields::default(),
-            Some(PqParts::from_parts(
-                vec![],
-                vec![PqTxOut::new(Zatoshis::const_from_u64(5000), ParameterSet::Bonsai, commitment)],
-            )),
-        )
-        .unwrap()
-        .freeze()
-        .unwrap();
+        let tx =
+            TransactionData::<zcash_primitives::transaction::Authorized>::from_parts_v7_with_pq(
+                BranchId::Nu8,
+                0,
+                20.into(),
+                Some(Bundle {
+                    vin: vec![TxIn::from_parts(
+                        OutPoint::new([1; 32], 0),
+                        Script::default(),
+                        u32::MAX,
+                    )],
+                    vout: vec![],
+                    authorization: Authorized,
+                }),
+                None,
+                None,
+                None,
+                V7Fields::default(),
+                Some(PqParts::from_parts(
+                    vec![],
+                    vec![PqTxOut::new(
+                        Zatoshis::const_from_u64(5000),
+                        ParameterSet::Bonsai,
+                        commitment,
+                    )],
+                )),
+            )
+            .unwrap()
+            .freeze()
+            .unwrap();
         let mut raw = vec![];
         tx.write(&mut raw).unwrap();
         let mined = 6u64;
 
         // The host: answers exactly what upstream asks, over a 10-block regtest chain.
-        let block = |h: u64| json!({"height": h, "hash": hex::encode([h as u8; 32]),
-            "prevHash": hex::encode([h.saturating_sub(1) as u8; 32])});
+        let block = |h: u64| {
+            json!({"height": h, "hash": hex::encode([h as u8; 32]),
+            "prevHash": hex::encode([h.saturating_sub(1) as u8; 32])})
+        };
         let asked = RefCell::new(vec![]);
         let sync_all = |db: &mut WalletDb<Connection, _, _, _>| {
             let mut replies: HashMap<String, Value> = HashMap::new();
@@ -577,11 +631,16 @@ mod tests {
                 }
                 for r in out["requests"].as_array().unwrap() {
                     let id = r["id"].as_str().unwrap().to_owned();
-                    asked.borrow_mut().push(r["method"].as_str().unwrap().to_owned());
+                    asked
+                        .borrow_mut()
+                        .push(r["method"].as_str().unwrap().to_owned());
                     let answer = match r["method"].as_str().unwrap() {
-                        "getLightdInfo" => json!({"pqTransparentSupport": true, "chainName": "regtest"}),
+                        "getLightdInfo" => {
+                            json!({"pqTransparentSupport": true, "chainName": "regtest"})
+                        }
                         "getBlock" => block(r["height"].as_u64().unwrap()),
-                        "getBlockRange" => (r["start"].as_u64().unwrap()..=r["end"].as_u64().unwrap())
+                        "getBlockRange" => (r["start"].as_u64().unwrap()
+                            ..=r["end"].as_u64().unwrap())
                             .map(block)
                             .collect(),
                         "getTaddressTransactions" => {
@@ -607,7 +666,12 @@ mod tests {
         assert_eq!(history[0]["txid"], tx.txid().to_string());
         assert_eq!(history[0]["value"], "5000");
         assert_eq!(history[0]["minedHeight"], mined);
-        assert!(asked.borrow().iter().any(|m| m == "getTaddressTransactions"));
+        assert!(
+            asked
+                .borrow()
+                .iter()
+                .any(|m| m == "getTaddressTransactions")
+        );
 
         let again = sync_all(&mut db);
         assert_eq!(again["status"], "complete");

@@ -247,7 +247,11 @@ fn refuse_sapling_deposit(steps: &[Value]) -> Result<()> {
             .iter()
             .filter(|item| item["pool"] == "sapling")
             .try_fold(0u128, |total, item| {
-                let field = if item.get("value").is_some() { "value" } else { "amount" };
+                let field = if item.get("value").is_some() {
+                    "value"
+                } else {
+                    "amount"
+                };
                 let value = item[field]
                     .as_str()
                     .and_then(|v| v.parse::<u64>().ok())
@@ -734,25 +738,54 @@ mod tests {
     fn zip219_refuses_net_sapling_deposits() {
         // Sapling change funded by Ironwood.
         assert_eq!(
-            refuse_sapling_deposit(&[step(&[("ironwood", 100_000)], &[("ironwood", 40_000), ("sapling", 50_000)])]).unwrap_err().0,
+            refuse_sapling_deposit(&[step(
+                &[("ironwood", 100_000)],
+                &[("ironwood", 40_000), ("sapling", 50_000)]
+            )])
+            .unwrap_err()
+            .0,
             "UNSUPPORTED_POOL"
         );
         // Shielding transparent funds to Sapling.
-        assert!(refuse_sapling_deposit(&[step(&[("transparent", 200_000)], &[("sapling", 190_000)])]).is_err());
+        assert!(
+            refuse_sapling_deposit(&[step(&[("transparent", 200_000)], &[("sapling", 190_000)])])
+                .is_err()
+        );
         // Payment to a Sapling receiver funded partly by Ironwood.
-        assert!(refuse_sapling_deposit(&[step(&[("sapling", 10_000), ("ironwood", 90_000)], &[("sapling", 80_000)])]).is_err());
+        assert!(
+            refuse_sapling_deposit(&[step(
+                &[("sapling", 10_000), ("ironwood", 90_000)],
+                &[("sapling", 80_000)]
+            )])
+            .is_err()
+        );
         // Any later step depositing is enough.
-        assert!(refuse_sapling_deposit(&[step(&[("sapling", 10)], &[("sapling", 5)]), step(&[("transparent", 10)], &[("sapling", 1)])]).is_err());
+        assert!(
+            refuse_sapling_deposit(&[
+                step(&[("sapling", 10)], &[("sapling", 5)]),
+                step(&[("transparent", 10)], &[("sapling", 1)])
+            ])
+            .is_err()
+        );
     }
     #[test]
     fn zip219_allows_sapling_transfers_and_withdrawals() {
         // Sapling -> Sapling with Sapling change; fee comes out of Sapling.
-        refuse_sapling_deposit(&[step(&[("sapling", 100_000)], &[("sapling", 60_000), ("sapling", 30_000)])]).unwrap();
+        refuse_sapling_deposit(&[step(
+            &[("sapling", 100_000)],
+            &[("sapling", 60_000), ("sapling", 30_000)],
+        )])
+        .unwrap();
         // Withdrawal to Ironwood and transparent.
-        refuse_sapling_deposit(&[step(&[("sapling", 100_000)], &[("ironwood", 50_000), ("transparent", 40_000)])]).unwrap();
+        refuse_sapling_deposit(&[step(
+            &[("sapling", 100_000)],
+            &[("ironwood", 50_000), ("transparent", 40_000)],
+        )])
+        .unwrap();
         // Ironwood-only default policy is unaffected.
         refuse_sapling_deposit(&[step(&[("ironwood", 100_000)], &[("ironwood", 90_000)])]).unwrap();
         // Exactly balanced Sapling.
-        refuse_sapling_deposit(&[step(&[("sapling", 5), ("ironwood", 5)], &[("sapling", 5)])]).unwrap();
+        refuse_sapling_deposit(&[step(&[("sapling", 5), ("ironwood", 5)], &[("sapling", 5)])])
+            .unwrap();
     }
 }

@@ -342,7 +342,8 @@ fn import_enforces_authority_scope_and_rejects_overlapping_upgrades() {
     use zcash_address::unified::{Container, Encoding, Fvk, Ufvk};
     let (_path, g) = open();
     let full = fixture(9);
-    let (network, revision, container) = Ufvk::decode(full["viewingKey"].as_str().unwrap()).unwrap();
+    let (network, revision, container) =
+        Ufvk::decode(full["viewingKey"].as_str().unwrap()).unwrap();
     let key = Ufvk::try_from_items(
         revision,
         container

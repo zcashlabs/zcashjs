@@ -38,8 +38,10 @@ const MAIN_V2: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200
 const TEST_V2: &str = r#"{"encoding":"test","Overwinter":207500,"Sapling":280000,"Blossom":584000,"Heartwood":903800,"Canopy":1028500,"Nu5":1842420,"Nu6":2976000,"Nu6_1":3536500,"Nu6_2":4052000,"Nu6_3":4134000,"Nu7":4465026}"#;
 const MAIN_V3: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405,"Nu8":null}"#;
 const TEST_V3: &str = r#"{"encoding":"test","Overwinter":207500,"Sapling":280000,"Blossom":584000,"Heartwood":903800,"Canopy":1028500,"Nu5":1842420,"Nu6":2976000,"Nu6_1":3536500,"Nu6_2":4052000,"Nu6_3":4134000,"Nu7":4465026,"Nu8":4726000}"#;
-const PRESET_REBINDS: [(&str, &str, &str); 2] =
-    [(MAIN_GENESIS, MAIN_V2, MAIN_V3), (TEST_GENESIS, TEST_V2, TEST_V3)];
+const PRESET_REBINDS: [(&str, &str, &str); 2] = [
+    (MAIN_GENESIS, MAIN_V2, MAIN_V3),
+    (TEST_GENESIS, TEST_V2, TEST_V3),
+];
 
 fn internal_genesis(display: &str) -> Vec<u8> {
     let mut bytes = hex::decode(display).expect("static genesis");
@@ -55,7 +57,11 @@ fn internal_genesis(display: &str) -> Vec<u8> {
 /// holds blocks at or above an appended activation: those were scanned under the old rules.
 /// Operations bound to the old bytes (stored proposals, PCZTs, signer handles, submission
 /// consent) are not rewritten or re-signed; their byte-exact checks fail closed.
-pub(super) fn rebind_preset(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Result<bool, String> {
+pub(super) fn rebind_preset(
+    conn: &Connection,
+    bytes: &[u8],
+    genesis: &[u8],
+) -> Result<bool, String> {
     let Some((_, from, to)) = PRESET_REBINDS
         .iter()
         .find(|(g, _, to)| to.as_bytes() == bytes && internal_genesis(g) == genesis)

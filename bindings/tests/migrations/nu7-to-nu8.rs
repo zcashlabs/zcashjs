@@ -432,9 +432,8 @@ fn zip219_sapling_deposits_refused_from_nu8() {
         else {
             panic!()
         };
-        let id = zcash_client_sqlite::AccountUuid::from_uuid(
-            uuid::Uuid::parse_str(&account).unwrap(),
-        );
+        let id =
+            zcash_client_sqlite::AccountUuid::from_uuid(uuid::Uuid::parse_str(&account).unwrap());
         let utxo = zcash_client_backend::wallet::WalletTransparentOutput::from_parts(
             zcash_transparent::bundle::OutPoint::new([33; 32], 0),
             zcash_transparent::bundle::TxOut::new(
@@ -524,10 +523,9 @@ fn finalized_nu7_payment_blocked_across_nu8_activation() {
         4194304,
     )
     .unwrap();
-    let stored: Value = serde_json::from_str(
-        &crate::wallet::pczt_finalize::finalized_get(g, operation).unwrap(),
-    )
-    .unwrap();
+    let stored: Value =
+        serde_json::from_str(&crate::wallet::pczt_finalize::finalized_get(g, operation).unwrap())
+            .unwrap();
     let txid = stored["transactions"][0]["txid"].clone();
     let expiry = stored["transactions"][0]["expiryHeight"]
         .as_u64()
@@ -574,7 +572,11 @@ fn finalized_nu7_payment_blocked_across_nu8_activation() {
             }
             let result = payment(g, "payment_attempt_begin", begin);
             if mode == "explicit" {
-                assert_eq!(result.unwrap_err(), expected, "{mode} dispatch at tip {tip}");
+                assert_eq!(
+                    result.unwrap_err(),
+                    expected,
+                    "{mode} dispatch at tip {tip}"
+                );
                 assert_eq!(
                     policy_rows(&conn, &tables),
                     before,

@@ -162,12 +162,24 @@ fn nu8_activation_is_explicit_and_v2_documents_remain_unchanged() {
     let nu7 = u32::from(BranchId::Nu7);
     let nu8 = u32::from(BranchId::Nu8);
     assert_eq!(nu8, 0x42e1_3092);
-    assert_eq!(consensus_branch("zcash-js-network/3", v3.as_bytes(), 119), Ok(nu7));
-    assert_eq!(consensus_branch("zcash-js-network/3", v3.as_bytes(), 120), Ok(nu8));
+    assert_eq!(
+        consensus_branch("zcash-js-network/3", v3.as_bytes(), 119),
+        Ok(nu7)
+    );
+    assert_eq!(
+        consensus_branch("zcash-js-network/3", v3.as_bytes(), 120),
+        Ok(nu8)
+    );
     // /2 bytes keep parsing as /2 with NU8 inactive at every height.
-    assert_eq!(consensus_branch("zcash-js-network/2", v2.as_bytes(), u32::MAX), Ok(nu7));
+    assert_eq!(
+        consensus_branch("zcash-js-network/2", v2.as_bytes(), u32::MAX),
+        Ok(nu7)
+    );
     let disabled = legacy.replace('}', ",\"Nu7\":110,\"Nu8\":null}");
-    assert_eq!(consensus_branch("zcash-js-network/3", disabled.as_bytes(), u32::MAX), Ok(nu7));
+    assert_eq!(
+        consensus_branch("zcash-js-network/3", disabled.as_bytes(), u32::MAX),
+        Ok(nu7)
+    );
     // Formats are not interchangeable.
     assert!(consensus_branch("zcash-js-network/2", v3.as_bytes(), 120).is_err());
     assert!(consensus_branch("zcash-js-network/3", v2.as_bytes(), 120).is_err());

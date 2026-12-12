@@ -61,42 +61,115 @@ pub(super) fn combine(retained: Pczt, incoming: Pczt) -> Result<Pczt> {
     }
     let tx = combined.clone().into_effects().map_err(|_| invalid())?;
     let digests = tx.digest(TxIdDigester);
-    Verifier::new(combined.clone()).with_transparent::<(),_>(|bundle|{
-        let mut check=||->Result<()>{
-            for(index,input)in bundle.inputs().iter().enumerate(){
-                input.verify().map_err(|_|invalid())?;
-                for(public,bytes)in input.partial_signatures(){
-                    let (hash_type,der)=bytes.split_last().ok_or_else(invalid)?;
-                    if *hash_type!=input.sighash_type().encode(){return Err(invalid());}
-                    let signature=secp256k1::ecdsa::Signature::from_der(der).map_err(|_|invalid())?;
-                    let key=secp256k1::PublicKey::from_slice(public).map_err(|_|invalid())?;
-                    // Native append_signature reads P2PKH preimage maps; bind the key to the actual script too.
-                    let script=input.redeem_script().as_ref().unwrap_or(input.script_pubkey());
-                    if let Some(address @ zcash_transparent::address::TransparentAddress::PublicKeyHash(_))=zcash_transparent::address::TransparentAddress::from_script_from_chain(script)
-                        && zcash_transparent::address::TransparentAddress::from_pubkey(&key)!=address{return Err(invalid());}
-                    secp256k1::ecdsa::verify(&signature,secp256k1::Message::from_digest(role.transparent_sighash(index).map_err(|_|invalid())?),&key).map_err(|_|invalid())?;
-                    role.append_transparent_signature(index,signature).map_err(|_|invalid())?;
+    Verifier::new(combined.clone())
+        .with_transparent::<(), _>(|bundle| {
+            let mut check = || -> Result<()> {
+                for (index, input) in bundle.inputs().iter().enumerate() {
+                    input.verify().map_err(|_| invalid())?;
+                    for (public, bytes) in input.partial_signatures() {
+                        let (hash_type, der) = bytes.split_last().ok_or_else(invalid)?;
+                        if *hash_type != input.sighash_type().encode() {
+                            return Err(invalid());
+                        }
+                        let signature =
+                            secp256k1::ecdsa::Signature::from_der(der).map_err(|_| invalid())?;
+                        let key =
+                            secp256k1::PublicKey::from_slice(public).map_err(|_| invalid())?;
+                        // Native append_signature reads P2PKH preimage maps; bind the key to the actual script too.
+                        let script = input
+                            .redeem_script()
+                            .as_ref()
+                            .unwrap_or(input.script_pubkey());
+                        if let Some(
+                            address
+                            @ zcash_transparent::address::TransparentAddress::PublicKeyHash(
+                                _,
+                            ),
+                        ) =
+                            zcash_transparent::address::TransparentAddress::from_script_from_chain(
+                                script,
+                            )
+                            && zcash_transparent::address::TransparentAddress::from_pubkey(&key)
+                                != address
+                        {
+                            return Err(invalid());
+                        }
+                        secp256k1::ecdsa::verify(
+                            &signature,
+                            secp256k1::Message::from_digest(
+                                role.transparent_sighash(index).map_err(|_| invalid())?,
+                            ),
+                            &key,
+                        )
+                        .map_err(|_| invalid())?;
+                        role.append_transparent_signature(index, signature)
+                            .map_err(|_| invalid())?;
+                    }
+                    if let Some(sig) = input.script_sig() {
+                        use zcash_script::{
+                            interpreter::{CallbackTransactionSignatureChecker, Flags},
+                            script,
+                        };
+                        let calculate =
+                            |code: &script::Code, hash: &zcash_script::signature::HashType| {
+                                let hash_type = zcash_transparent::sighash::SighashType::parse(
+                                    hash.raw_bits().try_into().ok()?,
+                                )?;
+                                if hash_type != *input.sighash_type() {
+                                    return None;
+                                }
+                                let code = zcash_transparent::address::Script(code.clone());
+                                let pubkey =
+                                    zcash_transparent::address::Script::from(input.script_pubkey());
+                                let signable =
+                                    zcash_transparent::sighash::SignableInput::from_parts(
+                                        tx.transparent_bundle()?,
+                                        hash_type,
+                                        index,
+                                        &code,
+                                        &pubkey,
+                                        *input.value(),
+                                    )
+                                    .ok()?;
+                                // Upstream sighash dispatcher (V5/V6/V7); no signature algorithm here. V4 and
+                                // older never come from a PCZT, and upstream refuses V7 inputs it cannot hash.
+                                if !matches!(
+                                    tx.version(),
+                                    TxVersion::V5 | TxVersion::V6 | TxVersion::V7
+                                ) {
+                                    return None;
+                                }
+                                let hash = *zcash_primitives::transaction::sighash::signature_hash(
+                                    &tx,
+                                    &SignableInput::Transparent(signable),
+                                    &digests,
+                                )
+                                .ok()?
+                                .as_ref();
+                                Some(hash)
+                            };
+                        let checker = CallbackTransactionSignatureChecker {
+                            sighash: &calculate,
+                            lock_time: tx.lock_time().into(),
+                            is_final: input.sequence().unwrap_or(u32::MAX) == u32::MAX,
+                        };
+                        let script = zcash_script::Script {
+                            sig: sig.clone(),
+                            pub_key: input.script_pubkey().clone(),
+                        };
+                        if !script
+                            .eval(Flags::P2SH | Flags::CHECKLOCKTIMEVERIFY, &checker)
+                            .map_err(|_| invalid())?
+                        {
+                            return Err(invalid());
+                        }
+                    }
                 }
-                if let Some(sig)=input.script_sig(){
-                    use zcash_script::{script,interpreter::{CallbackTransactionSignatureChecker,Flags}};
-                    let calculate=|code:&script::Code,hash:&zcash_script::signature::HashType|{
-                        let hash_type=zcash_transparent::sighash::SighashType::parse(hash.raw_bits().try_into().ok()?)?;
-                        if hash_type!=*input.sighash_type(){return None;}
-                        let code=zcash_transparent::address::Script(code.clone());let pubkey=zcash_transparent::address::Script::from(input.script_pubkey());
-                        let signable=zcash_transparent::sighash::SignableInput::from_parts(tx.transparent_bundle()?,hash_type,index,&code,&pubkey,*input.value()).ok()?;
-                        // Upstream sighash dispatcher (V5/V6/V7); no signature algorithm here. V4 and
-                        // older never come from a PCZT, and upstream refuses V7 inputs it cannot hash.
-                        if !matches!(tx.version(),TxVersion::V5|TxVersion::V6|TxVersion::V7){return None;}
-                        let hash=*zcash_primitives::transaction::sighash::signature_hash(&tx,&SignableInput::Transparent(signable),&digests).ok()?.as_ref();
-                        Some(hash)
-                    };
-                    let checker=CallbackTransactionSignatureChecker{sighash:&calculate,lock_time:tx.lock_time().into(),is_final:input.sequence().unwrap_or(u32::MAX)==u32::MAX};
-                    let script=zcash_script::Script{sig:sig.clone(),pub_key:input.script_pubkey().clone()};
-                    if !script.eval(Flags::P2SH|Flags::CHECKLOCKTIMEVERIFY,&checker).map_err(|_|invalid())?{return Err(invalid());}
-                }
-            }Ok(())
-        };check().map_err(|_|pczt::roles::verifier::TransparentError::Custom(()))
-    }).map_err(|_|invalid())?;
+                Ok(())
+            };
+            check().map_err(|_| pczt::roles::verifier::TransparentError::Custom(()))
+        })
+        .map_err(|_| invalid())?;
     Ok(combined)
 }
 
