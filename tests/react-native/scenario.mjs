@@ -145,7 +145,7 @@ try {
   const exampleRoot = mkdtempSync(join(tmpdir(), 'zcash-rn-example-'));
   const lines = [];
   try { await checks(sdk, exampleRoot, line => lines.push(line)); } finally { rmSync(exampleRoot, { recursive: true, force: true }); }
-  results.example = lines.length;
+  results.example = lines.map(line => line.replace(/ \(.*\)$/, ''));
 
   console.log(JSON.stringify(results));
 } finally {
