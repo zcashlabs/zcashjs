@@ -128,6 +128,8 @@ failure or an `unknown` outcome, call `broadcast` again, which submits the same 
 mined copy also passes the checks).
 
 ```ts
+import type { WalletClient } from '@zcashlabs/zcash.js';
+
 export async function submitBonsai(wallet: WalletClient, paymentId: string) {
   const { txid, outcome } = await wallet.bonsai.broadcast({ paymentId });
   console.log(`${txid}: ${outcome}`);
