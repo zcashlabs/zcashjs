@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { build } from 'vite';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Server, ServerCredentials, Metadata, status } from '@grpc/grpc-js';
@@ -12,6 +13,9 @@ const unary = ['GetLatestBlock', 'GetLightdInfo', 'GetTransaction', 'GetAddressU
 const streams = ['GetSubtreeRoots', 'GetBlockRange', 'GetTaddressTransactions', 'GetMempoolStream'];
 const options = { sourceId: 'synthetic', timeoutMs: 1000 };
 const args = (method, request = new Uint8Array([8, 1, 18, 2, 0, 255])) => ({ method, request });
+const vendored = name => createHash('sha256').update(readFileSync(new URL(`../../bindings/lightwire/vendor/${name}`, import.meta.url))).digest('hex');
+// The revision names the exact vendored protocol: service.proto, then compact_formats.proto.
+const lightwireRevision = `lightwire:${vendored('service.proto')}:${vendored('compact_formats.proto')}`;
 const code = expected => error => error.code === expected && !error.message.includes('SECRET');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -67,7 +71,7 @@ test('native byte methods, metadata, owned request, terminal success', async t =
   });
   const transport = create({ headers: async () => ({ authorization: 'Bearer SECRET' }) });
   assert.equal(transport.kind, 'custom-lightwallet');
-  assert.match(transport.protocolRevision, /^lightwire:80575/);
+  assert.equal(transport.protocolRevision, lightwireRevision);
   for (const method of unary) assert.deepEqual(await transport.unary(args(method)), args(method).request);
   for (const method of streams) {
     const request = new Uint8Array([8, 1]);
