@@ -10,7 +10,7 @@
 // parameters' provenance and license notices are copied from licenses/.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkCompanionPackages } from './build-native-wallet.js';
@@ -28,7 +28,8 @@ export async function checkSaplingParamsPins(base) {
     const file = saplingParams.files[pin.assetId];
     assert.equal(file.sha256, pin.sha256, `packages/sapling-params/index.js sha256 of ${pin.assetId}`);
     assert.equal(file.byteLength, pin.byteLength, `packages/sapling-params/index.js byteLength of ${pin.assetId}`);
-    assert.equal(file.url.href, pathToFileURL(join(pkg, pin.assetId)).href, `packages/sapling-params/index.js url of ${pin.assetId}`);
+    // index.js's import.meta.url is its real path: compare through symlinks (#453).
+    assert.equal(file.url.href, pathToFileURL(join(realpathSync(pkg), pin.assetId)).href, `packages/sapling-params/index.js url of ${pin.assetId}`);
   }
   assert.equal(readFileSync(join(pkg, 'SHA256SUMS'), 'utf8'), pins.map(pin => `${pin.sha256}  ${pin.assetId}\n`).join(''),
     'packages/sapling-params/SHA256SUMS');
@@ -53,7 +54,8 @@ export async function buildSaplingParamsPackage(base) {
   console.error(`Sapling parameters: ${pins.map(pin => `${pin.assetId} ${pin.byteLength} bytes`).join(', ')}`);
 }
 
-if (import.meta.filename === process.argv[1]) {
+// Through symlinks, as Node resolves the module's own path (#453).
+if (process.argv[1] && realpathSync(resolve(process.argv[1])) === import.meta.filename) {
   try {
     assert.ok(process.argv.length <= 3, 'usage: node scripts/build-sapling-params-package.js [BASE]');
     await buildSaplingParamsPackage(resolve(process.argv[2] ?? join(import.meta.dirname, '..')));

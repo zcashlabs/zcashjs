@@ -25,7 +25,7 @@
 // --check-metro: after `npm install`, checks the Metro setting --bare wrote (and the docs give)
 // is an option of the Metro the app installed, in the section it sits in (#433).
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -178,7 +178,9 @@ export function bareAppFromPacks({ packs, app, version } = {}) {
   return manifest.dependencies;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// The path as run, resolved as Node resolves the module's own URL: through symlinks (macOS's /var
+// is /private/var), or the script would silently do nothing (#453).
+if (process.argv[1] && realpathSync(resolve(process.argv[1])) === fileURLToPath(import.meta.url)) {
   const { values, positionals: [packs, ...rest] } = parseArgs({
     allowPositionals: true,
     options: { expo: { type: 'string' }, native: { type: 'string' }, bare: { type: 'string' }, 'check-metro': { type: 'string' } },

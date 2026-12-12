@@ -334,7 +334,9 @@ export function buildVotingEngine() {
   return join(output, 'wasi/engine.wasm');
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// The path as run, resolved as Node resolves the module's own URL: through symlinks (macOS's /var
+// is /private/var), or the script would silently do nothing (#453).
+if (process.argv[1] && realpathSync(resolve(process.argv[1])) === fileURLToPath(import.meta.url)) {
   try { buildNative(); }
   catch (error) {
     console.error(`Native build failed: ${error.message}\nSee docs/api/building-locally.md for prerequisites and cache recovery.`);
