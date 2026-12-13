@@ -5,11 +5,11 @@
 //! `issue_pq_transparent_address` / `issue_pq_transparent_receiver` encode the address.
 //! The seed exists only for the duration of one call: the signer derives each key and
 //! drops (zeroizes) its secrets, and only public keys and commitments reach the database.
-use std::borrow::{BorrowMut, Cow};
+use std::borrow::BorrowMut;
 
 use bip39::{Language, Mnemonic};
 use rusqlite::Connection;
-use secrecy::{ExposeSecret, Secret, SecretString, SecretVec};
+use secrecy::{ExposeSecret, Secret, SecretVec};
 use serde_json::{Value, json};
 use zakura_pq_keys::SeedPqSigner;
 use zcash_client_backend::data_api::{Account, WalletRead};
@@ -21,7 +21,7 @@ use zcash_client_sqlite::{
 };
 use zcash_protocol::consensus::{BlockHeight, Parameters};
 
-use super::accounts::{Failure, Result, fields};
+use super::accounts::{Failure, Result, bonsai_account, fields, normalized_secret};
 
 fn pq_failure(e: SqliteClientError) -> Failure {
     match e {
@@ -91,27 +91,12 @@ where
     )
 }
 
-fn normalized(bytes: &SecretVec<u8>, limit: usize) -> Result<SecretString> {
-    if bytes.expose_secret().len() > limit {
-        return Err("INVALID_ARGUMENT".into());
-    }
-    let text = std::str::from_utf8(bytes.expose_secret())
-        .map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
-    let mut text = Cow::Borrowed(text);
-    Mnemonic::normalize_utf8_cow(&mut text);
-    let text = SecretString::new(text.into_owned());
-    if text.expose_secret().len() > limit {
-        return Err("INVALID_ARGUMENT".into());
-    }
-    Ok(text)
-}
-
 pub(super) fn seed_from_mnemonic(
     mnemonic: SecretVec<u8>,
     passphrase: SecretVec<u8>,
 ) -> Result<SecretVec<u8>> {
-    let mnemonic = normalized(&mnemonic, 4096)?;
-    let passphrase = normalized(&passphrase, 65536)?;
+    let mnemonic = normalized_secret(&mnemonic, 4096)?;
+    let passphrase = normalized_secret(&passphrase, 65536)?;
     let mnemonic = Mnemonic::parse_in_normalized(Language::English, mnemonic.expose_secret())
         .map_err(|_| Failure::from("INVALID_MNEMONIC"))?;
     let seed = Secret::new(mnemonic.to_seed_normalized(passphrase.expose_secret()));
@@ -124,31 +109,13 @@ fn execute(generation: u32, input: &str, seed: &SecretVec<u8>) -> Result<Value> 
     }
     let v: Value = serde_json::from_str(input).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
     fields(&v, &["accountId", "pqOnly"])?;
-    let account = v
-        .get("accountId")
-        .and_then(Value::as_str)
-        .and_then(|s| uuid::Uuid::parse_str(s).ok())
-        .map(AccountUuid::from_uuid)
-        .ok_or(Failure::from("INVALID_ARGUMENT"))?;
+    let account = bonsai_account(&v)?;
     let pq_only = match v.get("pqOnly") {
         None => false,
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("INVALID_ARGUMENT".into()),
     };
-    super::DOMAIN.with(|domain| {
-        let mut domain = domain
-            .try_borrow_mut()
-            .map_err(|_| Failure::from("STORAGE_BUSY"))?;
-        if domain.failed.is_some() {
-            return Err("DOMAIN_INVALID".into());
-        }
-        let active = domain
-            .active
-            .iter_mut()
-            .find(|a| a.generation == generation)
-            .ok_or(Failure::from("STALE_HANDLE"))?;
-        issue(&mut active.wallet, account, seed, pq_only)
-    })
+    super::with_bonsai_wallet(generation, |db| issue(db, account, seed, pq_only))
 }
 
 /// Issues (or shows again) the account's Bonsai Revision 2 address. The mnemonic and

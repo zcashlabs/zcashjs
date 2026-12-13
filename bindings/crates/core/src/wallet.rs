@@ -183,6 +183,24 @@ struct Domain {
 // One serialized native owner; bounded databases share its existing memory ceiling.
 thread_local! { static DOMAIN: RefCell<Domain> = RefCell::new(Domain::default()); }
 
+fn with_bonsai_wallet<T>(
+    generation: u32,
+    f: impl FnOnce(&mut Wallet) -> accounts::Result<T>,
+) -> accounts::Result<T> {
+    DOMAIN.with(|domain| {
+        let mut domain = domain.try_borrow_mut().map_err(|_| "STORAGE_BUSY")?;
+        if domain.failed.is_some() {
+            return Err("DOMAIN_INVALID".into());
+        }
+        let active = domain
+            .active
+            .iter_mut()
+            .find(|a| a.generation == generation)
+            .ok_or("STALE_HANDLE")?;
+        f(&mut active.wallet)
+    })
+}
+
 mod revision;
 mod schema;
 
@@ -601,3 +619,42 @@ pub use signer::{
     signer_release, signer_unbind,
 };
 pub use sync::sync_call;
+
+// #453: every Bonsai entry point refuses a failed domain before touching any wallet, and a
+// missing generation is STALE_HANDLE, not a failure of the domain.
+#[cfg(test)]
+mod bonsai_domain {
+    use super::*;
+
+    fn calls() -> Vec<(&'static str, std::result::Result<String, String>)> {
+        let account = r#"{"accountId":"00000000-0000-4000-8000-000000000000"}"#;
+        let payment = r#"{"paymentId":"00000000-0000-4000-8000-000000000000"}"#;
+        let sign = r#"{"paymentId":"00000000-0000-4000-8000-000000000000","funding":[]}"#;
+        let words = b"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".to_vec();
+        vec![
+            (
+                "address",
+                pq_address_call(7, account, words.clone(), vec![]),
+            ),
+            ("read", pq_history_call(7, "read", account)),
+            ("sync", pq_history_call(7, "sync", account)),
+            ("cancel", pq_send_call(7, "cancel", payment)),
+            ("broadcast", pq_send_call(7, "broadcast", payment)),
+            ("sign", pq_send_sign(7, sign, words, vec![])),
+        ]
+    }
+
+    #[test]
+    fn bonsai_calls_refuse_a_failed_domain_and_stale_handles() {
+        for (name, result) in calls() {
+            assert_eq!(result.unwrap_err(), "STALE_HANDLE", "{name}");
+        }
+        DOMAIN
+            .with(|d| d.borrow_mut().failed = Some(Rc::new(RefCell::new(CloseReceipt::default()))));
+        let failed = calls();
+        DOMAIN.with(|d| d.borrow_mut().failed = None);
+        for (name, result) in failed {
+            assert_eq!(result.unwrap_err(), "DOMAIN_INVALID", "{name}");
+        }
+    }
+}

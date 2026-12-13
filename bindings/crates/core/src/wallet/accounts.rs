@@ -133,6 +133,14 @@ pub(super) fn height(v: &Value, name: &str) -> Result<u32> {
 pub(super) fn fields(v: &Value, allowed: &[&str]) -> Result<()> {
     crate::birthday::fields(v, allowed).map_err(Failure)
 }
+// Direct Bonsai calls accept all UUID spellings understood by parse_str.
+// The ordinary account API below also requires canonical text.
+pub(super) fn bonsai_account(v: &Value) -> Result<AccountUuid> {
+    uuid::Uuid::parse_str(string(v, "accountId")?)
+        .map(AccountUuid::from_uuid)
+        .map_err(|_| Failure::from("INVALID_ARGUMENT"))
+}
+
 fn id(v: &Value) -> Result<AccountUuid> {
     let text = string(v, "accountId")?;
     let uuid = uuid::Uuid::parse_str(text).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
@@ -592,7 +600,7 @@ pub fn views_seed_call(
         .map(|(v, _)| v.to_string())
         .map_err(|e| e.0)
 }
-fn normalized_secret(bytes: &SecretVec<u8>, limit: usize) -> Result<SecretString> {
+pub(super) fn normalized_secret(bytes: &SecretVec<u8>, limit: usize) -> Result<SecretString> {
     if bytes.expose_secret().len() > limit {
         return Err("INVALID_ARGUMENT".into());
     }

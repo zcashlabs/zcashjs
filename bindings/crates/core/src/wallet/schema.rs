@@ -1,5 +1,5 @@
 //! Read-only admission for the host's pinned producer and compatible legacy prefixes; see schema.md.
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet};
 use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
 
@@ -74,11 +74,8 @@ pub(super) fn rebind_preset(
             [],
             |r| r.get(0),
         )
-        .map(Some)
-        .or_else(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            _ => Err(MISMATCH),
-        })?;
+        .optional()
+        .map_err(|_| MISMATCH)?;
     if marker.as_deref() != Some(MARKER) {
         return Ok(false);
     }
@@ -88,11 +85,8 @@ pub(super) fn rebind_preset(
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .map(Some)
-        .or_else(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            _ => Err(MISMATCH),
-        })?;
+        .optional()
+        .map_err(|_| MISMATCH)?;
     let Some((1, parameters, stored_genesis)) = stored else {
         return Ok(false);
     };

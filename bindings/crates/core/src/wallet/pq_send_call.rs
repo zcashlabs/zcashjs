@@ -19,20 +19,17 @@ use rusqlite::{Connection, OptionalExtension};
 use secrecy::SecretVec;
 use serde_json::{Value, json};
 use uuid::Uuid;
-use zcash_client_backend::{pq_transparent::payment::PaymentAmount, proto::service::BlockId};
+use zcash_client_backend::pq_transparent::payment::PaymentAmount;
 use zcash_client_sqlite::{
     AccountUuid, WalletDb,
     error::{PqTransparentWalletError as E, SqliteClientError},
     wallet::pq_transparent::PqTransparentBalanceStatus,
 };
 use zcash_primitives::transaction::{Transaction, fees::zip317::FeeRule};
-use zcash_protocol::{
-    consensus::{BlockHeight, BranchId, NetworkConstants, Parameters},
-    value::Zatoshis,
-};
+use zcash_protocol::consensus::{BlockHeight, BranchId, NetworkConstants, Parameters};
 
-use super::accounts::{Failure, Result, fields};
-use super::pq_send;
+use super::accounts::{Failure, Result, bonsai_account, fields, string};
+use super::{pq_history, pq_send};
 
 type Db<C> =
     WalletDb<C, crate::Document, super::HostClock, rand_core::UnwrapErr<getrandom::SysRng>>;
@@ -59,17 +56,7 @@ pub(crate) fn wallet_failure(e: SqliteClientError) -> Failure {
 }
 
 fn payment_id(v: &Value) -> Result<Uuid> {
-    v.get("paymentId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or(Failure::from("INVALID_ARGUMENT"))
-}
-
-fn hex_field(v: &Value, name: &str) -> Result<Vec<u8>> {
-    v.get(name)
-        .and_then(Value::as_str)
-        .and_then(|s| hex::decode(s).ok())
-        .ok_or(Failure::from("INVALID_ARGUMENT"))
+    Uuid::parse_str(string(v, "paymentId")?).map_err(|_| Failure::from("INVALID_ARGUMENT"))
 }
 
 /// The wallet's target height: one past its chain tip.
@@ -153,7 +140,7 @@ fn store<C: std::borrow::BorrowMut<Connection>>(
 ) -> Result<Value> {
     let combined = bind(db, id, reply)?;
     let at = target(db)?;
-    let reply = pq_send::complete_ironwood(&combined, &db.params().clone(), at)?;
+    let reply = pq_send::complete_ironwood(&combined, db.params(), at)?;
     db.store_signed_pq_transparent_payment(id, &reply, funding)
         .map_err(wallet_failure)?;
     Ok(json!({ "paymentId": id.to_string(), "status": "signed" }))
@@ -208,29 +195,13 @@ where
     match op {
         "propose" => {
             fields(v, &["accountId", "to", "amount", "confirmations"])?;
-            let confirmations = super::pq_history::confirmations(v)?;
-            let account = v
-                .get("accountId")
-                .and_then(Value::as_str)
-                .and_then(|s| Uuid::parse_str(s).ok())
-                .map(AccountUuid::from_uuid)
-                .ok_or(Failure::from("INVALID_ARGUMENT"))?;
-            let to = v
-                .get("to")
-                .and_then(Value::as_str)
-                .ok_or(Failure::from("INVALID_ARGUMENT"))?;
-            let amount = match v.get("amount").and_then(Value::as_str) {
-                Some("max") => PaymentAmount::Max,
-                Some(s) => {
-                    let n: u64 = s.parse().map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
-                    if n.to_string() != s {
-                        return Err("INVALID_ARGUMENT".into());
-                    }
-                    PaymentAmount::Exact(
-                        Zatoshis::from_u64(n).map_err(|_| Failure::from("INVALID_ARGUMENT"))?,
-                    )
-                }
-                None => return Err("INVALID_ARGUMENT".into()),
+            let confirmations = pq_history::confirmations(v)?;
+            let account = bonsai_account(v)?;
+            let to = string(v, "to")?;
+            let amount = if v["amount"] == "max" {
+                PaymentAmount::Max
+            } else {
+                PaymentAmount::Exact(super::proposal::money(v, "amount")?)
             };
             let at = target(db)?;
             let params = db.params().clone();
@@ -244,10 +215,7 @@ where
                 .pq_transparent_balance(account, confirmations)
                 .map_err(wallet_failure)?
             {
-                PqTransparentBalanceStatus::Complete(b) => BlockId {
-                    height: b.tip.height,
-                    hash: b.tip.hash.clone(),
-                },
+                PqTransparentBalanceStatus::Complete(b) => b.tip,
                 _ => return Err("SYNC_REQUIRED".into()),
             };
             let (id, quote) = db
@@ -278,7 +246,7 @@ where
             let id = payment_id(v)?;
             let bytes = saved(db, id)?;
             let at = target(db)?;
-            let pczt = pq_send::import(&bytes, &db.params().clone(), at)?;
+            let pczt = pq_send::import(&bytes, db.params(), at)?;
             Ok(
                 json!({ "paymentId": id.to_string(), "pczt": hex::encode(&bytes), "funding": prevouts(&pczt) }),
             )
@@ -299,20 +267,15 @@ where
         "import" => {
             fields(v, &["paymentId", "pczt", "funding"])?;
             let id = payment_id(v)?;
-            store(db, id, &hex_field(v, "pczt")?, &funding(v)?)
+            let pczt = hex::decode(string(v, "pczt")?).map_err(|_| "INVALID_ARGUMENT")?;
+            store(db, id, &pczt, &funding(v)?)
         }
         "broadcast" => {
             fields(v, &["paymentId", "replies"])?;
             let id = payment_id(v)?;
-            let replies = match v.get("replies") {
-                None => Default::default(),
-                Some(Value::Object(m)) => m.clone().into_iter().collect(),
-                Some(_) => return Err("INVALID_ARGUMENT".into()),
-            };
-            let mut index = super::pq_history::Replay::new(replies);
-            let result = super::pq_history::run(
-                db.pq_transparent_payment_for_broadcast_with(id, &mut index),
-            )?;
+            let mut index = pq_history::Replay::new(pq_history::replies(v)?);
+            let result =
+                pq_history::run(db.pq_transparent_payment_for_broadcast_with(id, &mut index))?;
             let misses = index.misses.borrow();
             match result {
                 Ok(raw) => {
@@ -329,10 +292,10 @@ where
                 // Every answer is checked only once all are present; nothing was recorded.
                 Err(_) if !misses.is_empty() => Ok(json!({
                     "status": "needs",
-                    "requests": misses.iter().map(super::pq_history::Request::json).collect::<Vec<_>>(),
+                    "requests": misses.iter().map(pq_history::Request::json).collect::<Vec<_>>(),
                 })),
                 Err(SqliteClientError::PqTransparent(E::Index(status))) => {
-                    Err(super::pq_history::status_failure(&status))
+                    Err(pq_history::status_failure(&status))
                 }
                 Err(e) => Err(wallet_failure(e)),
             }
@@ -353,20 +316,7 @@ fn call(generation: u32, op: &str, input: &str, seed: Option<&SecretVec<u8>>) ->
         return Err("INVALID_ARGUMENT".into());
     }
     let v: Value = serde_json::from_str(input).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
-    super::DOMAIN.with(|domain| {
-        let mut domain = domain
-            .try_borrow_mut()
-            .map_err(|_| Failure::from("STORAGE_BUSY"))?;
-        if domain.failed.is_some() {
-            return Err("DOMAIN_INVALID".into());
-        }
-        let active = domain
-            .active
-            .iter_mut()
-            .find(|a| a.generation == generation)
-            .ok_or(Failure::from("STALE_HANDLE"))?;
-        execute(&mut active.wallet, op, &v, seed)
-    })
+    super::with_bonsai_wallet(generation, |db| execute(db, op, &v, seed))
 }
 
 /// `pq_send_call(generation, op, input)`: `propose`, `export`, `import`, `cancel` or
@@ -635,6 +585,20 @@ mod tests {
             execute(&mut db, "propose", &propose, None).unwrap_err().0,
             "SYNC_REQUIRED"
         );
+
+        // Invalid amounts fail before discovery. Zero and max pass amount parsing.
+        for amount in ["01", "+1", "1.0", "2100000000000001", "0", "max"] {
+            let mut input = propose.clone();
+            input["amount"] = json!(amount);
+            let expected = match amount {
+                "0" | "max" => "SYNC_REQUIRED",
+                _ => "INVALID_ARGUMENT",
+            };
+            assert_eq!(
+                execute(&mut db, "propose", &input, None).unwrap_err().0,
+                expected
+            );
+        }
 
         // A funding transaction from another seed paying our first Bonsai key.
         let (theirs, _) = bonsai_coin(&other, 1, 9_000_000);

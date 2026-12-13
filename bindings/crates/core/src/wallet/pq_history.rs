@@ -36,7 +36,7 @@ use zcash_client_sqlite::{
 };
 use zcash_protocol::TxId;
 
-use super::accounts::{Failure, Result, fields};
+use super::accounts::{Failure, Result, bonsai_account, fields, height};
 
 /// One request upstream discovery or the broadcast check made, as the host fetches it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +115,13 @@ fn number(v: &Value, key: &str) -> std::result::Result<u64, Status> {
     v.get(key).and_then(Value::as_u64).ok_or_else(|| bad(key))
 }
 
+fn raw_transaction(v: &Value) -> std::result::Result<RawTransaction, Status> {
+    Ok(RawTransaction {
+        data: bytes(v, "data")?,
+        height: number(v, "height")?,
+    })
+}
+
 fn block(v: &Value) -> std::result::Result<CompactBlock, Status> {
     Ok(CompactBlock {
         height: number(v, "height")?,
@@ -182,21 +189,12 @@ impl PqIndex for Replay {
         filter: TransparentAddressBlockFilter,
     ) -> std::result::Result<impl PqIndexStream<RawTransaction>, Status> {
         let range = filter.range.ok_or_else(|| bad("range"))?;
-        let height =
-            |b: Option<_>| b.map(|b: zcash_client_backend::proto::service::BlockId| b.height);
-        let (start, end) = (
-            height(range.start).ok_or_else(|| bad("start"))?,
-            height(range.end).ok_or_else(|| bad("end"))?,
-        );
+        let start = range.start.ok_or_else(|| bad("start"))?.height;
+        let end = range.end.ok_or_else(|| bad("end"))?.height;
         Ok(Answers(
             self.list(Request::Taddr(filter.address, start, end))?
                 .iter()
-                .map(|v| {
-                    Ok(RawTransaction {
-                        data: bytes(v, "data")?,
-                        height: number(v, "height")?,
-                    })
-                })
+                .map(raw_transaction)
                 .collect(),
         ))
     }
@@ -248,11 +246,7 @@ impl PqIndex for Replay {
         &mut self,
         filter: TxFilter,
     ) -> std::result::Result<RawTransaction, Status> {
-        let v = self.answer(Request::Tx(hex::encode(&filter.hash)))?;
-        Ok(RawTransaction {
-            data: bytes(v, "data")?,
-            height: number(v, "height")?,
-        })
+        raw_transaction(self.answer(Request::Tx(hex::encode(&filter.hash)))?)
     }
 }
 
@@ -360,19 +354,22 @@ pub(crate) fn confirmations(v: &Value) -> Result<ConfirmationsPolicy> {
         c,
         &["trusted", "untrusted", "allowZeroConfirmationShielding"],
     )?;
-    let count = |name: &str| {
-        c.get(name)
-            .and_then(Value::as_u64)
-            .and_then(|n| u32::try_from(n).ok())
-            .and_then(std::num::NonZeroU32::new)
-            .ok_or(Failure::from("INVALID_ARGUMENT"))
-    };
+    let count =
+        |name| std::num::NonZeroU32::new(height(c, name)?).ok_or(Failure::from("INVALID_ARGUMENT"));
     let zero = c
         .get("allowZeroConfirmationShielding")
         .and_then(Value::as_bool)
         .ok_or(Failure::from("INVALID_ARGUMENT"))?;
     ConfirmationsPolicy::new(count("trusted")?, count("untrusted")?, zero)
         .map_err(|_| Failure::from("INVALID_ARGUMENT"))
+}
+
+pub(super) fn replies(v: &Value) -> Result<HashMap<String, Value>> {
+    match v.get("replies") {
+        None => Ok(HashMap::new()),
+        Some(Value::Object(m)) => Ok(m.clone().into_iter().collect()),
+        Some(_) => Err("INVALID_ARGUMENT".into()),
+    }
 }
 
 type Parsed = (AccountUuid, HashMap<String, Value>, ConfirmationsPolicy);
@@ -383,18 +380,8 @@ fn parse(input: &str) -> Result<Parsed> {
     }
     let v: Value = serde_json::from_str(input).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
     fields(&v, &["accountId", "replies", "confirmations"])?;
-    let account = v
-        .get("accountId")
-        .and_then(Value::as_str)
-        .and_then(|s| uuid::Uuid::parse_str(s).ok())
-        .map(AccountUuid::from_uuid)
-        .ok_or(Failure::from("INVALID_ARGUMENT"))?;
-    let replies = match v.get("replies") {
-        None => HashMap::new(),
-        Some(Value::Object(m)) => m.clone().into_iter().collect(),
-        Some(_) => return Err("INVALID_ARGUMENT".into()),
-    };
-    Ok((account, replies, confirmations(&v)?))
+    let account = bonsai_account(&v)?;
+    Ok((account, replies(&v)?, confirmations(&v)?))
 }
 
 /// One discovery pass over `db` with the host's `replies`.
@@ -457,23 +444,10 @@ pub fn pq_history_call(
 ) -> std::result::Result<String, String> {
     let run = || -> Result<Value> {
         let (account, replies, policy) = parse(input)?;
-        super::DOMAIN.with(|domain| {
-            let mut domain = domain
-                .try_borrow_mut()
-                .map_err(|_| Failure::from("STORAGE_BUSY"))?;
-            if domain.failed.is_some() {
-                return Err("DOMAIN_INVALID".into());
-            }
-            let active = domain
-                .active
-                .iter_mut()
-                .find(|a| a.generation == generation)
-                .ok_or(Failure::from("STALE_HANDLE"))?;
-            match op {
-                "sync" => sync(&mut active.wallet, account, replies, policy),
-                "read" => read(&mut active.wallet, account, policy),
-                _ => Err("INVALID_ARGUMENT".into()),
-            }
+        super::with_bonsai_wallet(generation, |db| match op {
+            "sync" => sync(db, account, replies, policy),
+            "read" => read(db, account, policy),
+            _ => Err("INVALID_ARGUMENT".into()),
         })
     };
     run().map(|v| v.to_string()).map_err(|e| e.0)
@@ -481,6 +455,40 @@ pub fn pq_history_call(
 
 #[cfg(test)]
 mod tests {
+    /// #453: the configured confirmations are parsed strictly; absence alone means
+    /// upstream's default, for direct callers.
+    #[test]
+    fn malformed_confirmations_are_invalid_argument() {
+        use serde_json::json;
+        let ok = |t: serde_json::Value, u: serde_json::Value, z: serde_json::Value| json!({"confirmations": {"trusted": t, "untrusted": u, "allowZeroConfirmationShielding": z}});
+        assert!(super::confirmations(&json!({})).is_ok());
+        assert!(super::confirmations(&ok(json!(1), json!(1), json!(true))).is_ok());
+        assert!(super::confirmations(&ok(json!(u32::MAX), json!(u32::MAX), json!(false))).is_ok());
+        for bad in [
+            json!({"confirmations": null}),
+            json!({"confirmations": "3"}),
+            json!({"confirmations": [3, 3, false]}),
+            json!({"confirmations": {}}),
+            json!({"confirmations": {"trusted": 3, "allowZeroConfirmationShielding": false}}),
+            ok(json!(0), json!(3), json!(false)),
+            ok(json!(3), json!(0), json!(false)),
+            ok(json!(-1), json!(3), json!(false)),
+            ok(json!(1.5), json!(3), json!(false)),
+            ok(json!("3"), json!(3), json!(false)),
+            ok(json!(null), json!(3), json!(false)),
+            ok(json!(u64::from(u32::MAX) + 1), json!(3), json!(false)),
+            ok(json!(3), json!(3), json!(0)),
+            ok(json!(3), json!(3), json!("false")),
+            ok(json!(3), json!(3), json!(null)),
+        ] {
+            assert_eq!(
+                super::confirmations(&bad).unwrap_err().0,
+                "INVALID_ARGUMENT",
+                "{bad}"
+            );
+        }
+    }
+
     use super::*;
     use zcash_client_backend::pq_transparent::history::check_index_with;
     use zcash_protocol::consensus::NetworkType;
@@ -491,6 +499,39 @@ mod tests {
             replies: Rc::new(replies),
             misses: Rc::default(),
         }
+    }
+
+    #[test]
+    fn bonsai_admission_precedes_wallet_lookup() {
+        use super::super::{DOMAIN, pq_send_call, pq_send_sign};
+
+        // Direct Bonsai callers may use compact UUIDs. History checks its
+        // fields before lookup, while send interprets the operation afterwards.
+        let input = r#"{"accountId":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#;
+        let read = |input| pq_history_call(0, "read", input).unwrap_err();
+        assert_eq!(read(input), "STALE_HANDLE");
+        assert_eq!(
+            pq_send_call(0, "propose", "{}").unwrap_err(),
+            "STALE_HANDLE"
+        );
+        DOMAIN.with(|domain| {
+            let _guard = domain.borrow_mut();
+            assert_eq!(read(input), "STORAGE_BUSY");
+            assert_eq!(read(r#"{"accountId":"bad"}"#), "INVALID_ARGUMENT");
+            assert_eq!(
+                pq_send_call(0, "sign", "{}").unwrap_err(),
+                "INVALID_ARGUMENT"
+            );
+            assert_eq!(pq_send_call(0, "cancel", "{}").unwrap_err(), "STORAGE_BUSY");
+            assert_eq!(
+                pq_send_sign(0, "bad", vec![], vec![]).unwrap_err(),
+                "INVALID_MNEMONIC"
+            );
+            assert_eq!(
+                pq_send_sign(0, "bad", vec![], vec![0xff]).unwrap_err(),
+                "INVALID_ARGUMENT"
+            );
+        });
     }
 
     #[test]

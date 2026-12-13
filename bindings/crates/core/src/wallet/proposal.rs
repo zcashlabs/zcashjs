@@ -184,7 +184,7 @@ fn pool(value: &str) -> Result<ShieldedPool> {
         _ => Err("INVALID_ARGUMENT".into()),
     }
 }
-fn money(value: &Value, name: &str) -> Result<Zatoshis> {
+pub(super) fn money(value: &Value, name: &str) -> Result<Zatoshis> {
     let text = string(value, name)?;
     let n = text
         .parse::<u64>()
@@ -247,13 +247,10 @@ fn refuse_sapling_deposit(steps: &[Value]) -> Result<()> {
             .iter()
             .filter(|item| item["pool"] == "sapling")
             .try_fold(0u128, |total, item| {
-                let field = if item.get("value").is_some() {
-                    "value"
-                } else {
-                    "amount"
-                };
-                let value = item[field]
-                    .as_str()
+                let value = item
+                    .get("value")
+                    .or_else(|| item.get("amount"))
+                    .and_then(Value::as_str)
                     .and_then(|v| v.parse::<u64>().ok())
                     .ok_or(Failure::from("BACKEND_ERROR"))?;
                 Ok(total + u128::from(value))

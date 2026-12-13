@@ -7,6 +7,7 @@
 // submits the returned bytes unchanged with `broadcastTransaction`.
 import { failure, invalidArgument } from '../errors.js';
 import { hex } from '../hash.js';
+import { txId } from '../primitives.js';
 import { requirePqTransparentSupport } from '../clients/light-server-observation.js';
 import { lightBonsaiSource } from './bonsai-receive.js';
 import type {
@@ -53,10 +54,7 @@ function bytes(text: unknown): Uint8Array {
 
 function txids(value: unknown): TxId[] {
   if (!Array.isArray(value) || value.length > MAX_FUNDING) throw invalidArgument();
-  return value.map((txid) => {
-    if (typeof txid !== 'string' || !/^[0-9a-f]{64}$/.test(txid)) throw invalidArgument();
-    return txid as TxId;
-  });
+  return value.map(txId);
 }
 
 function paymentId(value: unknown): string {
