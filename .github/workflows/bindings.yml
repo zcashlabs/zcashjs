@@ -55,10 +55,19 @@ jobs:
       # One version of every Zakura crate across the lockfiles (#78).
       - name: One Zakura version
         run: cargo xtask deps
+      # Canonical Sapling parameters for the real-proof core tests, checked against the
+      # SDK's pins (length, SHA-256, BLAKE2b-512) by the same tool the SDK build uses.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .cache/proving
+          key: sapling-params-${{ hashFiles('src/wallet/proving-assets.ts') }}
+      - name: Sapling proving parameters
+        run: node --input-type=module -e "const { ensureSaplingParameters } = await import('../scripts/sapling-params.js'); console.log(ensureSaplingParameters())"
       - name: Core tests (wallet storage)
         run: |
           mkdir -p "$RUNNER_TEMP/wallets"
-          WALLET_TEST_ROOT="$RUNNER_TEMP/wallets" cargo test --locked -p zcashjs-bindings-core --features wallet-storage
+          WALLET_TEST_ROOT="$RUNNER_TEMP/wallets" PCZT_PROVING_PARAMETERS="$GITHUB_WORKSPACE/.cache/proving" \
+            cargo test --locked -p zcashjs-bindings-core --features wallet-storage
       - name: Native unit tests
         run: cargo test --locked -p zcashjs-bindings-native
       - name: WASM build
