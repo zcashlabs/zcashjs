@@ -17,7 +17,7 @@ export async function observationChecks({ readLightdInfo, createGrpcWebByteTrans
   equal([...codec.encodeRequest('GetLightdInfo', '{}')], []);
   equal(codec.decodeResponse('GetLightdInfo', bytes(golden.hex)), golden.dto);
   claims.push('actual-codec-empty-request-and-unchanged-golden');
-  for (const mode of ['main', 'zero', 'maximum', 'unknown', 'fragmented', 'protocol-v060']) {
+  for (const mode of ['main', 'zero', 'maximum', 'unknown', 'fragmented', 'protocol-v060', 'protocol-v070-pq1']) {
     const dto = (vectors[mode] ?? vectors.main).dto;
     const before = Date.now();
     const result = await readLightdInfo(source(mode));
@@ -27,7 +27,7 @@ export async function observationChecks({ readLightdInfo, createGrpcWebByteTrans
       pqTransparentSupport: dto.pq_transparent_support === true });
     if (new Date(observedAt).toISOString() !== observedAt || Date.parse(observedAt) < before || Date.parse(observedAt) > Date.now()) throw Error('timestamp');
   }
-  claims.push('exact-unbound-projection-zero-max-unknown-fragmented-v060');
+  claims.push('exact-unbound-projection-zero-max-unknown-fragmented-v060-v070pq1');
   for (const mode of ['default', 'golden', 'height-overflow', 'sapling-overflow', 'uint64-max', 'protocol-missing', 'protocol-other',
     'branch-upper', 'branch-short', 'branch-newline', 'chain-empty', 'truncated-field', 'wrong-wire', 'utf8', 'field-bound', 'missing', 'no-message', 'two', 'base64', 'frame']) {
     await rejects(() => readLightdInfo(source(mode)), 'PROTOCOL_MISMATCH');

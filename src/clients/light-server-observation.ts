@@ -15,8 +15,11 @@ type Source = {
   readonly sourceId: string;
 };
 // Revisions this client speaks. v0.6.0 (lightwallet-protocol 2026-10-19) only
-// adds GetStandardFee; every message this client exchanges is unchanged.
-export const supportedProtocolRevisions = ['v0.5.0', 'v0.6.0'] as const;
+// adds GetStandardFee; v0.7.0-pq.1 (zcashlabs/lightwallet-protocol 8be776d0) only
+// adds the PQ_TRANSPARENT pool type, CompactTx.pqVin/pqVout, CompactPqTxOut and
+// LightdInfo.pqCompactSupport, and documents PQ address strings. Every message and
+// field this client exchanges is unchanged in both.
+export const supportedProtocolRevisions = ['v0.5.0', 'v0.6.0', 'v0.7.0-pq.1'] as const;
 export type SupportedProtocolRevision = (typeof supportedProtocolRevisions)[number];
 function supportedRevision(value: string): value is SupportedProtocolRevision {
   return (supportedProtocolRevisions as readonly string[]).includes(value);
@@ -119,7 +122,7 @@ export async function readLightdInfo(source: Source, args: Op = {}): Promise<Lig
       throw failure(
         'PROTOCOL_MISMATCH', 'transport', 'configure',
         'Light server protocol revision is unsupported; this client supports '
-        + `${supportedProtocolRevisions.join(' and ')}.`,
+        + `${supportedProtocolRevisions.slice(0, -1).join(', ')} and ${supportedProtocolRevisions.at(-1)}.`,
       );
     }
     const saplingActivationHeight = height(dto.sapling_activation_height),
