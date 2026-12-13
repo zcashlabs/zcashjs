@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### One payment lifecycle for Bonsai and Ironwood (#459)
+- `propose` and `send` take explicit `funding` (`'policy'`, `'ironwood'` or `'bonsai'`)
+  with `allowBonsaiRecipient` / `allowTransparentRecipient`. Omitted or `'policy'` is the
+  ordinary v6 payment, unchanged. PQ payments return a `PqProposal` and use the shared
+  journal: `send`, `broadcast`, `operations.*`, `wait`, `events` and startup recovery.
+- Signing: Ironwood funding with a memory signer (in Rust); Bonsai funding with
+  `bonsaiSigner`, or externally through `pczt.export({ proposal })` and
+  `pczt.import({ ..., kind: 'pq' })`. `operations.abandon` cancels a PQ operation and
+  takes `confirmNoExternalSignature` for an exported request.
+- `sync({ bonsai: { accounts, discovery: 'public' } })` runs Bonsai discovery for the named
+  accounts only and reports coverage; `getBalance({ bonsai: true })` adds the stored Bonsai
+  balance with `coverage`, never counted in `amounts.total`.
+- New runtime tags reported in `detail`: `RECIPIENT_CONSENT_REQUIRED` and
+  `CONFIRMATION_REQUIRED` (`INVALID_ARGUMENT`), `UNSUPPORTED_ROUTE` (`UNSUPPORTED_POOL`),
+  `EXTERNAL_SIGNING_UNSUPPORTED` (`METHOD_NOT_SUPPORTED`), `FUNDING_EVIDENCE_REQUIRED`
+  (`SYNC_REQUIRED`). Wrapped send failures now keep their `detail`.
+- Deprecated: `wallet.bonsai.propose`, `sign`, `exportPczt`, `importPczt`, `cancel` and
+  `broadcast`, now a shim over the journal whose `paymentId` is the operation id (see
+  send-shield.md). `wallet.addresses.bonsai` is unchanged.
+
 ### Operation storage for Bonsai and Ironwood payments (#459)
 - The first open by this version upgrades the wallet's operation storage in one
   transaction: proposals gain an operation kind (ordinary, or post-quantum with no

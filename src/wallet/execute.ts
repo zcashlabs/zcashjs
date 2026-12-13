@@ -164,6 +164,7 @@ export function walletExecute(
           error.syncStatus,
           state ?? undefined,
           proposal.operationId,
+          error.detail,
         );
         const receipt = wallet.session.completion(error);
         if (receipt?.completion === 'committed') wallet.session.committed(enriched, receipt.value);
