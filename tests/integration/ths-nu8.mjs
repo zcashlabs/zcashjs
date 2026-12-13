@@ -218,26 +218,32 @@ try {
     const depth = before.blocks - nu8Height + 2;
     const prior = (await wallet.getBalance({ accountId })).amounts;
     // A node returns a replaced chain's transactions to its mempool; THS's reorg discards
-    // them. Keep this wallet's transactions mined above the fork and broadcast them again,
-    // in mined order, so the new chain carries them as a real reorg would.
+    // them. Save every non-coinbase transaction of the replaced blocks and replay them block
+    // by block, one new block each, so the commitment trees reach the same roots and each
+    // transaction's anchor exists again, as a real reorg would leave them.
     const fork = before.blocks - depth + 1;
-    const replaced = (await wallet.getHistory({ accountId })).items
-      .filter(item => item.minedHeight !== null && item.minedHeight >= fork)
-      .sort((a, b) => a.minedHeight - b.minedHeight);
-    const raw = [];
-    for (const item of replaced) raw.push([item.txid, await rpc('getrawtransaction', [item.txid, 0])]);
+    const replaced = [];
+    for (let height = fork; height <= before.blocks; height++) {
+      const block = await rpc('getblock', [await rpc('getblockhash', [height]), 1]);
+      const txs = [];
+      for (const txid of block.tx.slice(1)) txs.push([txid, await rpc('getrawtransaction', [txid, 0])]);
+      replaced.push(txs);
+    }
     await command(['reorg', '--depth', String(depth), '--json']);
     const after = await rpc('getblockchaininfo');
     assert.ok(after.blocks >= before.blocks);
-    for (const [txid, hex] of raw) {
-      const present = await rpc('getrawtransaction', [txid, 1]).then(() => true, () => false);
-      if (!present) await rpc('sendrawtransaction', [hex]);
+    for (const txs of replaced.filter(block => block.length)) {
+      for (const [txid, hex] of txs) {
+        const present = await rpc('getrawtransaction', [txid, 1]).then(() => true, () => false);
+        if (!present) await rpc('sendrawtransaction', [hex]);
+      }
+      await mine(1);
     }
     await sync();
     const history = await wallet.getHistory({ accountId });
     for (const txid of deposits) assert.ok(history.items.some(item => item.txid === txid && item.minedHeight !== null));
     await mine(4); await sync();
-    return { depth, prior, rebroadcast: replaced.map(item => item.txid), after: (await wallet.getBalance({ accountId })).amounts };
+    return { depth, prior, replayed: replaced.flat().map(([txid]) => txid), after: (await wallet.getBalance({ accountId })).amounts };
   });
   await check('mnemonic and saved birthday recover the same confirmed payments after wallet close', async () => {
     const prior = await wallet.getHistory({ accountId });
