@@ -192,7 +192,9 @@ try {
       ['Ironwood change to Sapling', ['ironwood'], 'sapling', ironwood.address, true],
       ['Ironwood payment to Sapling', ['ironwood'], 'ironwood', sapling.address, true],
       ['Sapling to Sapling', ['sapling'], 'sapling', sapling.address, false],
-      ['Sapling to Ironwood', ['sapling'], 'sapling', ironwood.address, false],
+      // Change for an Ironwood payment goes to Ironwood (the backend's choice); a policy
+      // naming another change pool is refused, as before NU8.
+      ['Sapling to Ironwood', ['sapling'], 'ironwood', ironwood.address, false],
     ]) {
       const client = await createWalletClient(endpoints.lightwalletd, { ...options, ...policy(spendPools, changePool) });
       try {
