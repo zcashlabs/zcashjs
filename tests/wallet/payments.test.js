@@ -21,7 +21,7 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
   control.seen=new Set();control.order=[];control.policies=[];
   control.scannedHeight=19;control.sourceHeight=20;control.refreshes=0;
   const channels=new MessageChannel(),budget={jobs:0,bytes:0,active:false,wake:new Set(),signers:new Map(),proving:{capacity:128*1024*1024,bytes:0,active:false}};
-  const current=row=>{row.state.revision=String(control.revision);return structuredClone({state:row.state,observationSequence:row.observationSequence,observationSequences:row.observationSequences});};
+  const current=row=>{row.state.revision=String(control.revision);if(control.expiryReached)for(const step of row.state.steps)step.expiry.reached=true;return structuredClone({state:row.state,observationSequence:row.observationSequence,observationSequences:row.observationSequences});};
   installWalletWorker({generation:1,instance:'wallet',close(){control.closed++;},call(_g,_i,command,args){
     control.calls.push(command);
     if(command==='scan_state')return {revision:String(control.revision),tipHeight:control.scannedHeight,maxScannedHeight:control.scannedHeight,fullyScannedHeight:control.scannedHeight,scanComplete:true};
@@ -33,8 +33,8 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
     if(command==='payment_get'){if(control.getGate){control.started?.();return control.getGate.then(()=>row?current(row):null);}return row?current(row):null;}
     if(!row)throw Object.assign(Error('OPERATION_NOT_FOUND'),{commit:'none'});
     const step=command==='payment_attempt_finish'?row.state.steps.find(step=>step.attempts.some(attempt=>attempt.attemptId===args.attemptId)):row.state.steps[args.stepIndex??0];
-    if(command==='payment_reconcile'){if(args.policy)control.policies.push(args.policy);for(const step of row.state.steps)for(const attempt of step.attempts)if(attempt.outcome==='started')attempt.outcome='unknown';control.revision++;return current(row);}
-    if(command==='payment_observe'){if(control.observeError)throw Object.assign(Error(control.observeError),{commit:control.observeCommit??'none'});step.observation=args.observation;step.inclusion=args.observation.inclusion;row.observationSequence=String(+row.observationSequence+1);row.observationSequences[step.index]=row.observationSequence;control.revision++;if(control.observeGate){control.observeStarted?.();return control.observeGate.then(()=>current(row));}return current(row);}
+    if(command==='payment_reconcile'){if(args.policy)control.policies.push(args.policy);for(const step of row.state.steps)for(const attempt of step.attempts)if(attempt.outcome==='started')Object.assign(attempt,{outcome:'unknown',completedAt:args.wallTimeMs,diagnosticCode:'INTERRUPTED'});control.revision++;return current(row);}
+    if(command==='payment_observe'){if(control.observeError)throw Object.assign(Error(control.observeError),{commit:control.observeCommit??'none'});step.observation=args.observation;step.inclusion=args.observation.inclusion&&control.confirmations?{...args.observation.inclusion,confirmations:control.confirmations.length>1?control.confirmations.shift():control.confirmations[0]}:args.observation.inclusion;row.observationSequence=String(+row.observationSequence+1);row.observationSequences[step.index]=row.observationSequence;control.revision++;if(control.observeGate){control.observeStarted?.();return control.observeGate.then(()=>current(row));}return current(row);}
     if(command==='pq_broadcast'){
       // PQ admission (#459): the engine names index reads until every answer is in.
       assert.ok(pq,'only a PQ operation reaches the engine admission');
@@ -49,7 +49,9 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
       assert.ok(!pq,'a PQ operation never uses the ordinary attempt');
       if(submissionSync)assert.equal(control.scannedHeight,control.sourceHeight,'submission requires the scanned observation tip');
       assert.equal(args.maximum,65536);if(!step.txid)throw Object.assign(Error('NOT_FINALIZED'),{commit:'none'});
-      if(args.mode==='automatic')return null;
+      // The engine's own eligibility (#459 B3 changes it in Rust); here any prior attempt is eligible when asked.
+      if(args.mode==='automatic'&&!(control.automaticEligible&&step.attempts.length))return null;
+      if(args.mode==='automatic')control.automaticBegins=(control.automaticBegins??0)+1;
       assert.equal(args.observationSequence,row.observationSequences[step.index]);
       for(const parent of step.dependsOn)assert.equal(row.state.steps[parent].observation.state,'mempool','child requires a new parent observation, not its broadcast acknowledgment');
       assert.equal(step.attempts.some(attempt=>attempt.outcome==='started'),false);
@@ -401,4 +403,59 @@ test('PQ submission admission that never converges starts no attempt (#459)', as
   assert.equal(looping.control.dispatches, 0);
   assert.equal(looping.journal[0].state.steps[0].attempts.length, 0);
   assert.equal(looping.control.pqRounds.length, 8, 'admission is bounded');
+});
+
+test('a payment mined before its expiry keeps gaining confirmations past it; an unmined one expires (#459)', async t => {
+  const mined = setup(t);
+  await mined.payments.recover();
+  // Mined at 19 with expiry reached at the tip: two confirmations, then three.
+  Object.assign(mined.control, { mined: true, minedHeight: 19, expiryReached: true, confirmations: [2, 2, 3] });
+  const handle = await mined.payments.operations.resume({ operationId: operationId(1) });
+  const result = await handle.wait({ confirmations: 3, timeoutMs: 5000 });
+  assert.equal(result.transactions[0].confirmations, 3);
+  assert.equal(result.snapshot.steps[0].expiry.reached, true, 'expiry was reached while it waited');
+
+  const unmined = setup(t);
+  await unmined.payments.recover();
+  Object.assign(unmined.control, { expiryReached: true });
+  const pending = await unmined.payments.operations.resume({ operationId: operationId(1) });
+  await assert.rejects(pending.wait({ confirmations: 1, timeoutMs: 5000 }), { code: 'TRANSACTION_EXPIRED' });
+
+  // A displaced inclusion is re-evaluated: no longer mined, so expiry applies again.
+  const displaced = setup(t);
+  await displaced.payments.recover();
+  Object.assign(displaced.control, { mined: true, minedHeight: 19, confirmations: [1] });
+  const first = await displaced.payments.operations.resume({ operationId: operationId(1) });
+  await first.wait({ confirmations: 1, timeoutMs: 5000 });
+  Object.assign(displaced.control, { mined: false, expiryReached: true });
+  const again = await displaced.payments.operations.resume({ operationId: operationId(1) });
+  await assert.rejects(again.wait({ confirmations: 2, timeoutMs: 5000 }), { code: 'TRANSACTION_EXPIRED' });
+});
+
+test('automatic recovery never makes the first dispatch of an attempt interrupted before its broadcaster call (#459)', async t => {
+  const retry = { mode: 'previously-dispatched', maxAttempts: 3, minIntervalMs: 1 };
+  // Interrupted: the attempt was committed, then the process stopped before the broadcaster saw it.
+  const interrupted = setup(t, { online: true, retry });
+  interrupted.journal[0].state.steps[0].attempts.push({ attemptId: '0:1', outcome: 'started', sourceId: 'source',
+    startedAt: 1, completedAt: null, diagnosticCode: null });
+  interrupted.control.automaticEligible = true; // even if the engine would admit it
+  const report = await interrupted.payments.recover();
+  assert.equal(report.local, 'complete');
+  assert.equal(interrupted.control.dispatches, 0, 'zero broadcaster calls');
+  assert.equal(interrupted.control.automaticBegins ?? 0, 0, 'no automatic attempt is even started');
+  const retained = interrupted.journal[0].state.steps[0].attempts;
+  assert.deepEqual(retained.map(a => [a.outcome, a.diagnosticCode]), [['unknown', 'INTERRUPTED']], 'the uncertain attempt is kept');
+  // Explicit submission is still possible, with the same stored bytes.
+  await interrupted.payments.broadcast({ operationId: operationId(1) });
+  assert.equal(interrupted.control.dispatches, 1);
+
+  // Previously dispatched: the SDK finished an attempt after its broadcaster call (outcome unknown).
+  const sent = setup(t, { online: true, retry });
+  sent.journal[0].state.steps[0].attempts.push({ attemptId: '0:1', outcome: 'unknown', sourceId: 'source',
+    startedAt: 1, completedAt: 2, diagnosticCode: null });
+  sent.control.automaticEligible = true;
+  await sent.payments.recover();
+  assert.equal(sent.control.automaticBegins, 1, 'engine admission decides the retry');
+  assert.equal(sent.control.dispatches, 1, 'an eligible previously dispatched transaction is retried');
+  assert.deepEqual(sent.control.order, [0], 'the same stored bytes');
 });

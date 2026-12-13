@@ -96,6 +96,22 @@ function pqAttempt(reply: unknown): PaymentAttempt | null | undefined {
   return { attemptId: value.attemptId, txid: value.txid as PaymentAttempt['txid'], bytes: value.bytes };
 }
 
+/**
+ * Evidence that a step's bytes reached a broadcaster: an attempt completed by the SDK after
+ * its broadcaster call. Reconciliation marks an attempt the process never completed
+ * `INTERRUPTED`, whether or not its bytes left: that is not evidence of a dispatch.
+ */
+function dispatched(step: NativePayment['state']['steps'][number]): boolean {
+  return step.attempts.some(attempt => attempt.outcome !== 'started' && attempt.diagnosticCode !== 'INTERRUPTED');
+}
+
+/** The step's current observation is the mined inclusion the journal records. */
+function minedCoherently(step: PaymentState['steps'][number]): boolean {
+  const hash = step.inclusion?.blockHash;
+  return !!step.txid && !!hash && step.observation?.state === 'mined'
+    && step.observation.inclusion?.blockHash === hash && step.observation.inclusion.height === step.inclusion!.height;
+}
+
 /** Single-step payment lifecycle on the existing native journal and caller-owned clients. */
 export class WalletPayments {
   private readonly light: PaymentSource | undefined;
@@ -603,6 +619,10 @@ export class WalletPayments {
     automatic: boolean,
     origin: 'broadcast' | 'send' | 'shield',
   ): Promise<NativePayment> {
+    // Automatic recovery only re-sends what was handed to a broadcaster before (#459): an
+    // attempt the SDK finished after its broadcaster call. An attempt interrupted between its
+    // commit and the call carries no such evidence, so it waits for explicit submission.
+    if (automatic && !dispatched(value.state.steps[index]!)) return value;
     if (!automatic && this.refreshForSubmission) {
       value = await this.prepareSubmission(value, index, signal);
       const step = value.state.steps[index]!;
@@ -807,7 +827,12 @@ export class WalletPayments {
           ) as unknown as NonEmpty<ConfirmedTransaction>;
           return { operationId, transactions, snapshot: last };
         }
-        if (last.steps.some(step => step.expiry.reached === true)) throw partial('TRANSACTION_EXPIRED', last);
+        // Expiry ends the wait only for a step that is not coherently mined: a transaction
+        // mined before its expiry height keeps gaining confirmations past it (#459). A
+        // displaced inclusion is no longer mined, so expiry applies to it again.
+        if (last.steps.some(step => step.expiry.reached === true && !minedCoherently(step))) {
+          throw partial('TRANSACTION_EXPIRED', last);
+        }
         if (last.steps.some(step => step.blockedBy.length)) throw partial('PAYMENT_BLOCKED', last);
         if (last.steps.some(step => step.attempts.at(-1)?.outcome === 'rejected')) {
           throw partial('SUBMISSION_REJECTED', last);
