@@ -42,10 +42,12 @@ use super::accounts::{Failure, Result, bonsai_account, fields, height};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Request {
     Info,
-    Block(u64),
+    /// The block at a height; `after` names the streamed read it re-checks (see [`Replay`]).
+    Block(u64, Option<String>),
     Range(u64, u64),
     Taddr(String, u64, u64),
-    Latest,
+    /// The index's tip; `after` names the streamed read it re-checks (see [`Replay`]).
+    Latest(Option<String>),
     Utxos(Vec<String>),
     /// A transaction by txid, hex in protocol byte order.
     Tx(String),
@@ -55,10 +57,10 @@ impl Request {
     fn id(&self) -> String {
         match self {
             Request::Info => "info".into(),
-            Request::Block(h) => format!("block:{h}"),
+            Request::Block(h, after) => with_after(format!("block:{h}"), after),
             Request::Range(s, e) => format!("range:{s}:{e}"),
             Request::Taddr(a, s, e) => format!("taddr:{a}:{s}:{e}"),
-            Request::Latest => "latest".into(),
+            Request::Latest(after) => with_after("latest".into(), after),
             Request::Utxos(a) => format!("utxos:{}", a.join(",")),
             Request::Tx(t) => format!("tx:{t}"),
         }
@@ -68,25 +70,42 @@ impl Request {
         let id = self.id();
         match self {
             Request::Info => json!({ "id": id, "method": "getLightdInfo" }),
-            Request::Block(h) => json!({ "id": id, "method": "getBlock", "height": h }),
+            Request::Block(h, _) => json!({ "id": id, "method": "getBlock", "height": h }),
             Request::Range(s, e) => {
                 json!({ "id": id, "method": "getBlockRange", "start": s, "end": e })
             }
             Request::Taddr(a, s, e) => json!({
                 "id": id, "method": "getTaddressTransactions", "address": a, "start": s, "end": e
             }),
-            Request::Latest => json!({ "id": id, "method": "getLatestBlock" }),
+            Request::Latest(_) => json!({ "id": id, "method": "getLatestBlock" }),
             Request::Utxos(a) => json!({ "id": id, "method": "getAddressUtxos", "addresses": a }),
             Request::Tx(t) => json!({ "id": id, "method": "getTransaction", "txid": t }),
         }
     }
 }
 
+/// A chain-state read made after a streamed read is a new read of the chain, not the earlier
+/// answer: its id names the read it follows.
+fn with_after(id: String, after: &Option<String>) -> String {
+    match after {
+        Some(read) => format!("{id}@{read}"),
+        None => id,
+    }
+}
+
 /// Serves upstream's index requests from host answers, recording the ones it lacks.
+///
+/// Upstream re-reads the block at its tip (discovery) or the latest block (broadcast) after
+/// streaming receiver histories, UTXOs or funding transactions, to confirm the chain did not
+/// move under them. Answers here are fetched across host rounds, so such a re-read must not
+/// be served the answer fetched before the stream. Each clone of the index (upstream uses one
+/// per sequential read) remembers its last streamed read, and a block or tip read after it is
+/// a distinct request the host can fetch only once that stream's answer exists.
 #[derive(Clone)]
 pub(super) struct Replay {
     replies: Rc<HashMap<String, Value>>,
     pub(super) misses: Rc<RefCell<Vec<Request>>>,
+    after: Option<String>,
 }
 
 impl Replay {
@@ -94,6 +113,7 @@ impl Replay {
         Self {
             replies: Rc::new(replies),
             misses: Rc::default(),
+            after: None,
         }
     }
 }
@@ -168,7 +188,7 @@ impl PqIndex for Replay {
     }
 
     async fn block(&mut self, height: u64) -> std::result::Result<CompactBlock, Status> {
-        block(self.answer(Request::Block(height))?)
+        block(self.answer(Request::Block(height, self.after.clone()))?)
     }
 
     async fn block_range(
@@ -191,16 +211,15 @@ impl PqIndex for Replay {
         let range = filter.range.ok_or_else(|| bad("range"))?;
         let start = range.start.ok_or_else(|| bad("start"))?.height;
         let end = range.end.ok_or_else(|| bad("end"))?.height;
+        let request = Request::Taddr(filter.address, start, end);
+        self.after = Some(request.id());
         Ok(Answers(
-            self.list(Request::Taddr(filter.address, start, end))?
-                .iter()
-                .map(raw_transaction)
-                .collect(),
+            self.list(request)?.iter().map(raw_transaction).collect(),
         ))
     }
 
     async fn latest_block(&mut self) -> std::result::Result<BlockId, Status> {
-        let v = self.answer(Request::Latest)?;
+        let v = self.answer(Request::Latest(self.after.clone()))?;
         Ok(BlockId {
             height: number(v, "height")?,
             hash: bytes(v, "hash")?,
@@ -215,8 +234,10 @@ impl PqIndex for Replay {
         if arg.start_height != 0 || arg.max_entries != 0 {
             return Err(bad("utxo arguments"));
         }
+        let request = Request::Utxos(arg.addresses);
+        self.after = Some(request.id());
         Ok(Answers(
-            self.list(Request::Utxos(arg.addresses))?
+            self.list(request)?
                 .iter()
                 .map(|v| {
                     Ok(GetAddressUtxosReply {
@@ -246,7 +267,9 @@ impl PqIndex for Replay {
         &mut self,
         filter: TxFilter,
     ) -> std::result::Result<RawTransaction, Status> {
-        raw_transaction(self.answer(Request::Tx(hex::encode(&filter.hash)))?)
+        let request = Request::Tx(hex::encode(&filter.hash));
+        self.after = Some(request.id());
+        raw_transaction(self.answer(request)?)
     }
 }
 
@@ -495,10 +518,7 @@ mod tests {
 
     fn replay(replies: Value) -> Replay {
         let replies = replies.as_object().unwrap().clone().into_iter().collect();
-        Replay {
-            replies: Rc::new(replies),
-            misses: Rc::default(),
-        }
+        Replay::new(replies)
     }
 
     #[test]
@@ -604,7 +624,6 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
-        use rusqlite::Connection;
         use secrecy::SecretVec;
         use zcash_address::unified::{self, Container, Encoding};
         use zcash_client_backend::data_api::{AccountBirthday, WalletWrite, chain::ChainState};
