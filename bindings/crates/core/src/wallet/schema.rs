@@ -114,15 +114,14 @@ pub(super) fn rebind_preset(
     } else {
         None
     };
-    for upgrade in [NetworkUpgrade::Nu8] {
-        if old.activation_height(upgrade).is_some() {
-            return Err("NETWORK_MISMATCH".into());
-        }
-        if let (Some(at), Some(tip)) = (new.activation_height(upgrade), scanned) {
-            if tip >= u32::from(at) {
-                return Err("NETWORK_MISMATCH".into());
-            }
-        }
+    // NU8 is the only upgrade a rebind may add.
+    if old.activation_height(NetworkUpgrade::Nu8).is_some() {
+        return Err("NETWORK_MISMATCH".into());
+    }
+    if let (Some(at), Some(tip)) = (new.activation_height(NetworkUpgrade::Nu8), scanned)
+        && tip >= u32::from(at)
+    {
+        return Err("NETWORK_MISMATCH".into());
     }
     conn.execute(
         "UPDATE ext_wallet_storage SET parameters=?1 WHERE id=1",

@@ -709,7 +709,7 @@ pub(super) fn external_receivers(key: &UnifiedFullViewingKey, through: u32) -> V
     (0..=through)
         .map(|i| {
             let i = NonHardenedChildIndex::from_index(i).unwrap();
-            ivk.transparent()
+            ivk.p2pkh()
                 .as_ref()
                 .unwrap()
                 .derive_address(i)

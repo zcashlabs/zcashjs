@@ -315,7 +315,7 @@ fn transparent_record(
     j: NonHardenedChildIndex,
 ) -> Result<Value> {
     let expected = key
-        .transparent()
+        .p2pkh()
         .as_ref()
         .ok_or(Failure::from("MISSING_AUTHORITY"))?
         .derive_address(j)
@@ -527,7 +527,7 @@ fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
                     let pool = pool.as_str().ok_or(Failure::from("INVALID_ARGUMENT"))?;
                     if !matches!(pool,"transparent"|"sapling"|"ironwood") || !pools.insert(pool) { return Err("INVALID_ARGUMENT".into()); }
                 }
-                for (pool,present,upgrade) in [("transparent",key.transparent().is_some(),None),("sapling",key.sapling().is_some(),Some(NetworkUpgrade::Sapling)),("ironwood",key.orchard().is_some(),Some(NetworkUpgrade::Nu6_3))] {
+                for (pool,present,upgrade) in [("transparent",key.p2pkh().is_some(),None),("sapling",key.sapling().is_some(),Some(NetworkUpgrade::Sapling)),("ironwood",key.orchard().is_some(),Some(NetworkUpgrade::Nu6_3))] {
                     if pools.contains(pool) && !present { return Err("MISSING_AUTHORITY".into()); }
                     if pools.contains(pool) && upgrade.is_some_and(|nu| p.activation_height(nu).is_none()) { return Err("POOL_UNAVAILABLE".into()); }
                 }
@@ -812,7 +812,7 @@ fn execute_seed(
                             });
                         }
                         if !known {
-                            return Ok(Prepared::NewSeed(birthday, birthday_value));
+                            return Ok(Prepared::NewSeed(Box::new(birthday), birthday_value));
                         }
                     }
                     let (account, usk) = if let Some(index) = account_index {
@@ -830,12 +830,12 @@ fn execute_seed(
                     }
                     Ok(Prepared::Done(
                         finish(ext, &account, &birthday_value, &v, &defaults)?,
-                        usk,
+                        Box::new(usk),
                     ))
                 })?;
         let (birthday, birthday_value) = match prepared {
-            Prepared::Done(record, usk) => return Ok((record, usk)),
-            Prepared::NewSeed(birthday, birthday_value) => (birthday, birthday_value),
+            Prepared::Done(record, usk) => return Ok((record, *usk)),
+            Prepared::NewSeed(birthday, birthday_value) => (*birthday, birthday_value),
         };
         // Upstream's new-seed creation commits in its own transaction (it needs the owned
         // connection), so the SDK metadata follows in a second one. The DOMAIN borrow is
@@ -862,8 +862,8 @@ fn execute_seed(
     })
 }
 enum Prepared {
-    Done(Value, UnifiedSpendingKey),
-    NewSeed(AccountBirthday, Value),
+    Done(Value, Box<UnifiedSpendingKey>),
+    NewSeed(Box<AccountBirthday>, Value),
 }
 fn finish(
     ext: &zcash_client_sqlite::ExtensionTransaction<'_>,

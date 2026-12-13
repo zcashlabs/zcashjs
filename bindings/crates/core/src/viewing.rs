@@ -69,7 +69,7 @@ pub struct ViewingHandle {
 impl ViewingHandle {
     pub fn describe(&self) -> String {
         let mut components = vec![];
-        if self.incoming.transparent().is_some() {
+        if self.incoming.p2pkh().is_some() {
             components.push("p2pkh");
         }
         if self.incoming.sapling().is_some() {
@@ -139,7 +139,7 @@ impl ViewingHandle {
             let i = NonHardenedChildIndex::try_from(j).map_err(|_| "DISCOVERY_RANGE_UNSAFE")?;
             let address = self
                 .incoming
-                .transparent()
+                .p2pkh()
                 .as_ref()
                 .ok_or("MISSING_AUTHORITY")?
                 .derive_address(i)
@@ -266,7 +266,7 @@ pub fn viewing_open(
         }
         enabled[i] = true;
         if ![
-            incoming.transparent().is_some(),
+            incoming.p2pkh().is_some(),
             incoming.sapling().is_some(),
             incoming.orchard().is_some(),
         ][i]
