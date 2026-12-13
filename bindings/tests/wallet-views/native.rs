@@ -14,6 +14,8 @@ mod nu7_to_nu8_preset_rebind;
 mod operations;
 #[path = "pczt_build.rs"]
 mod pczt_build;
+#[path = "pq_operation.rs"]
+mod pq_operation;
 #[path = "proposal.rs"]
 mod proposal;
 #[path = "sync.rs"]

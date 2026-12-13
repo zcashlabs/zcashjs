@@ -573,10 +573,11 @@ fn operations_ordinary_readers_refuse_pq_rows() {
     let id = hex::encode(pq);
     let g = reopen(&path).unwrap();
 
+    // Payment inventory includes PQ operations (Stage 2, #459), so recovery sees them.
     let listed = payment(g, "payment_list", json!({"afterSequence":"0","limit":10})).unwrap();
     assert_eq!(
         listed["items"],
-        json!([{"sequence":"1","operationId":ordinary_op}])
+        json!([{"sequence":"1","operationId":ordinary_op},{"sequence":"2","operationId":id}])
     );
     assert_eq!(
         listed["highWater"], "2",
@@ -591,9 +592,11 @@ fn operations_ordinary_readers_refuse_pq_rows() {
         proposal(g, "proposal_get", json!({"operationId":id})).unwrap(),
         Value::Null
     );
+    // payment_get reads PQ operations through their review (Stage 2); this one's review
+    // ('{}') has no steps, which is damage, never an ordinary read.
     assert_eq!(
-        payment(g, "payment_get", json!({"operationId":id})).unwrap(),
-        Value::Null
+        payment(g, "payment_get", json!({"operationId":id})).unwrap_err(),
+        "STORAGE_ERROR"
     );
     assert_eq!(
         crate::wallet::pczt_finalize::finalized_get(g, &id).unwrap_err(),
@@ -601,7 +604,7 @@ fn operations_ordinary_readers_refuse_pq_rows() {
     );
     assert_eq!(
         payment(g, "payment_abandon", json!({"operationId":id})).unwrap_err(),
-        "OPERATION_NOT_FOUND"
+        "ROLE_PRECONDITION"
     );
     assert_eq!(
         payment(
@@ -610,7 +613,7 @@ fn operations_ordinary_readers_refuse_pq_rows() {
             json!({"operationId":id,"wallTimeMs":1})
         )
         .unwrap_err(),
-        "OPERATION_NOT_FOUND"
+        "STORAGE_ERROR"
     );
     assert_eq!(
         crate::wallet::pczt_build::pczt_build_call(g, "pczt_build", &json!({"operationId":id,"proposalId":"00".repeat(32),"reviewCommitment":"00".repeat(32)}).to_string()).unwrap_err(),
