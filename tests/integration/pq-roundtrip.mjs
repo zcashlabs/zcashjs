@@ -265,19 +265,87 @@ try {
     assert.equal(after.bonsai.total, 300_000n);
     return { before: before.bonsai, after: after.bonsai };
   });
-  await step('C: spend back to B\'s Ironwood (funding: \'bonsai\'); B receives it', async () => {
+  // C's spend back runs through every interruption a persistent Node wallet can see:
+  // closed before signing, closed after signing, and a broadcast whose reply is lost.
+  const flakyWallet = async storage => {
+    const forward = Object.fromEntries(['getTip', 'getServerInfo', 'getTransaction', 'getAddressUtxos',
+      'getAddressBalance', 'getTreeState', 'getSubtreeRoots', 'streamCompactBlocks', 'streamAddressTransactions',
+      'streamMempool'].map(name => [name, (...args) => light[name](...args)]));
+    const lost = { count: 0 };
+    const broadcaster = { network, ...forward, async broadcastTransaction(args) {
+      await light.broadcastTransaction(args); // the node has it ...
+      lost.count++;
+      throw Object.assign(new Error('connection reset after send'), { code: 'NETWORK_ERROR' }); // ... the reply is lost
+    } };
+    const w = await createWalletClient({ network, light, broadcaster, storage, confirmations,
+      observation: { pollIntervalMs: 1000, maxBufferedUpdates: 16 }, recovery: { mode: 'offline' },
+      transactionPolicy: { spendPools: ['ironwood'], transparent: 'disallow', changePool: 'ironwood',
+        feeRule: 'zip317-standard', confirmations, expiry: { kind: 'offset', blocks: 80 }, lockExpiryBlocks: 20,
+        shieldingThreshold: 10000n, freshness: { mode: 'require-synced', maxLagBlocks: 0 } } });
+    open.add(w);
+    return { wallet: w, lost };
+  };
+  let back, backOp;
+  await step('C: propose the spend back, close before signing; reopen finds it unsigned and rebuilds it', async () => {
     await sync(walletC, [c.id]);
-    const payment = await walletC.send({ accountId: c.id, to: bIronwood.address, amount: 'max', funding: 'bonsai',
-      bonsaiSigner: { mnemonic: phrase('c') } });
-    const done = await untilConfirmed(payment);
-    const back = done.transactions[0].txid;
+    const proposal = await walletC.propose({ accountId: c.id, to: bIronwood.address, amount: 'max', funding: 'bonsai',
+      idempotencyKey: `${id}-c-to-b` });
+    assert.equal(proposal.route, 'bonsai-ironwood');
+    backOp = proposal.operationId;
+    await close(walletC);
+    walletC = await openWallet(persistent('c'));
+    const state = await walletC.operations.get({ operationId: backOp });
+    assert.equal(state.phase, 'proposed', JSON.stringify(state.phase));
+    const again = await walletC.operations.proposal({ operationId: backOp });
+    assert.equal(again.reviewCommitment, proposal.reviewCommitment);
+    return { operationId: backOp, phase: state.phase, missing: state.missing, pq: state.pq };
+  });
+  await step('C: sign only (no broadcast), close; reopen keeps the signed bytes and never re-signs', async () => {
+    await walletC.bonsai.sign({ paymentId: backOp, funding: [], mnemonic: phrase('c') });
+    const signed = await walletC.operations.get({ operationId: backOp });
+    back = signed.steps[0].txid;
+    assert.ok(back);
+    await close(walletC);
+    walletC = await openWallet(persistent('c'));
+    const reopened = await walletC.operations.get({ operationId: backOp });
+    assert.equal(reopened.steps[0].txid, back);
+    assert.equal(reopened.steps[0].attempts.length, 0, 'nothing was submitted');
+    // Signing again is refused: the stored signature is final.
+    const e = await walletC.bonsai.sign({ paymentId: backOp, funding: [], mnemonic: phrase('c') }).then(() => null, x => x);
+    assert.equal(e?.code, 'ALREADY_SIGNED', `${e?.code} ${e?.detail ?? ''}`);
+    return { txid: back, phase: reopened.phase, signAgain: e.code };
+  });
+  await step('C: a broadcast whose reply is lost is recorded as unknown; reopen and resume submit the same bytes', async () => {
+    await close(walletC);
+    const flaky = await flakyWallet(persistent('c'));
+    walletC = flaky.wallet;
+    const first = await walletC.broadcast({ operationId: backOp }).then(v => ({ state: v }), x => ({ error: x }));
+    const afterLost = await walletC.operations.get({ operationId: backOp });
+    const attempts = afterLost.steps[0].attempts.map(a => a.outcome);
+    assert.ok(flaky.lost.count >= 1, 'the flaky broadcaster saw the bytes');
+    assert.ok(!attempts.includes('acknowledged'), `a lost reply is not an acknowledgement: ${attempts}`);
+    const mempool = await rpc('getrawmempool', []);
+    await close(walletC);
+    walletC = await openWallet(persistent('c'));
+    const handle = await walletC.operations.resume({ operationId: backOp });
+    const done = await untilConfirmed(handle);
+    assert.equal(done.transactions[0].txid, back, 'the same transaction, never a new one');
+    const tx = await rpc('getrawtransaction', [back, 1]);
+    assert.equal(tx.version, 7);
+    return { first: first.error ? `${first.error.code} ${first.error.message}` : first.state.phase, attempts,
+      inMempoolAfterLostReply: mempool.includes(back), confirmations: tx.confirmations };
+  });
+  await step('B receives the spend back; C\'s Bonsai coverage, balance and history after the round trip', async () => {
     for (let i = 0; i < 4; i++) await mine(1);
     await sync(walletB);
     const history = await walletB.getHistory({ accountId: b.id });
     assert.ok(history.items.some(item => item.txid === back && item.minedHeight !== null));
     const c2 = await sync(walletC, [c.id]);
+    const balance = await walletC.getBalance({ accountId: c.id, bonsai: true });
+    const merged = await walletC.getHistory({ accountId: c.id, bonsai: true });
     const ops = await walletC.operations.list({ accountId: c.id });
-    return { txid: back, bonsaiAfter: c2.bonsai[0], operations: ops.items.map(o => [o.operationId, o.phase, o.pq?.route]) };
+    return { txid: back, bonsaiAfter: c2.bonsai[0], balance: balance.bonsai, bonsaiHistory: merged.bonsai,
+      operations: ops.items.map(o => [o.operationId, o.phase, o.pq?.route]) };
   });
 } catch (e) {
   if (!steps.some(s => s.message === e.message)) {
