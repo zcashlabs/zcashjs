@@ -352,8 +352,9 @@ try {
   });
 
   await step('A -> B ordinary Ironwood payment after PQ (no funding: v6, untouched)', async () => {
-    // Seen on this stack (#459): the ordinary fused v6 send's Ironwood proof traps in WASM
-    // (rust_oom in pasta multiexp -> DOMAIN_INVALID), also from a freshly reopened wallet.
+    // Regression check (#459): before b5e9cab this proof trapped in WASM (rust_oom in pasta
+    // multiexp -> DOMAIN_INVALID) while PQ proving held a second Ironwood proving key. It also
+    // runs after a reopen with a restored signer.
     await signerA.dispose();
     await close(walletA);
     walletA = await openWallet(persistent('a'));
