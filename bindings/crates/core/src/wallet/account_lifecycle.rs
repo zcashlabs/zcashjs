@@ -44,6 +44,12 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
             let operations:String=ext.query_row("SELECT json_group_array(lower(hex(operation))) FROM (SELECT operation FROM ext_wallet_proposals WHERE account=?1 ORDER BY sequence)",[uuid.as_bytes()],|r|r.get(0))?;
             let operations:Vec<String>=serde_json::from_str(&operations).map_err(|_|Failure::from("STORAGE_ERROR"))?;
             for operation in operations {
+                // A PQ operation blocks while the engine still holds its reservation (#459).
+                let raw=hex::decode(&operation).map_err(|_|Failure::from("STORAGE_ERROR"))?;
+                if super::proposal::is_pq(ext,&raw)? {
+                    if super::pq_operation::blocks_removal(db,ext,&raw)?{return Err("OPERATION_PENDING".into());}
+                    continue;
+                }
                 let state=super::payment::state(db,ext,&p,&operation)?;
                 let phase=state["state"]["phase"].as_str();
                 if phase!=Some("complete") && phase!=Some("abandoned") {return Err("OPERATION_PENDING".into());}

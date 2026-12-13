@@ -181,7 +181,7 @@ pub fn complete_ironwood<P: Parameters>(
     params: &P,
     target: BlockHeight,
 ) -> Result<Vec<u8>> {
-    use orchard::circuit::{OrchardCircuitVersion, ProvingKey, VerifyingKey};
+    use orchard::circuit::VerifyingKey;
     let mut pczt = import(signed, params, target)?;
     if pczt.ironwood_outputs().map_err(pczt_failure)?.is_empty() {
         return Ok(signed.to_vec());
@@ -200,14 +200,18 @@ pub fn complete_ironwood<P: Parameters>(
     if ready {
         return Ok(signed.to_vec());
     }
-    static KEY: std::sync::OnceLock<Option<ProvingKey>> = std::sync::OnceLock::new();
-    let key = KEY
-        .get_or_init(|| ProvingKey::build(OrchardCircuitVersion::PostNu6_3).ok())
-        .as_ref()
-        .ok_or(Failure::from("ROLE_PRECONDITION"))?;
     pczt.finalize_io().map_err(pczt_failure)?;
-    pczt.prove(key).map_err(pczt_failure)?;
+    pczt.prove(ironwood_proving_key()?).map_err(pczt_failure)?;
     Ok(pczt.serialize())
+}
+
+/// The Ironwood (Orchard-protocol, post-NU6.3 circuit) proving key, built once per process.
+pub(crate) fn ironwood_proving_key() -> Result<&'static orchard::circuit::ProvingKey> {
+    use orchard::circuit::{OrchardCircuitVersion, ProvingKey};
+    static KEY: std::sync::OnceLock<Option<ProvingKey>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| ProvingKey::build(OrchardCircuitVersion::PostNu6_3).ok())
+        .as_ref()
+        .ok_or(Failure::from("ROLE_PRECONDITION"))
 }
 
 /// The capability a PQ signer advertises: v7/PCZT v3, for this network, only once NU8 is

@@ -478,6 +478,17 @@ fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<
                 "VIEWING_SCHEMA_REQUIRED".into()
             });
         }
+        // Associate every engine PQ payment the journal does not know with an operation
+        // before the wallet is exposed (#459). Resumable: an interrupted pass continues on
+        // the next open.
+        if let Err(failure) = pq_operation::backfill(&mut wallet) {
+            drop(wallet);
+            if receipt.borrow().error.is_some() {
+                domain.failed = Some(receipt);
+                return Err("STORAGE_CLOSE_FAILED".into());
+            }
+            return Err(failure.0);
+        }
         domain.generation = generation;
         domain.active.push(Active {
             transparent_checks: Default::default(),
@@ -581,7 +592,9 @@ mod pq_send;
 pub use pq_address::pq_address_call;
 mod pq_history;
 pub use pq_history::pq_history_call;
+mod pq_operation;
 mod pq_send_call;
+pub use pq_operation::{pq_operation_call, pq_operation_sign, pq_operation_sign_bonsai};
 pub use pq_send_call::{pq_send_call, pq_send_sign};
 #[cfg(feature = "wallet-pir")]
 mod pir;
