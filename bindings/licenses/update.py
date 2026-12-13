@@ -21,7 +21,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-HERE = Path(__file__).parent
+HERE = Path(__file__).resolve().parents[2] / 'licenses'
 NOTICE = re.compile(r'^(licen[cs]e|copying|copyright|notice|authors|unlicense)', re.I)
 HEADER = re.compile(r'^===== NOTICE TEXT SHA256 ([0-9a-f]{64}) =====$', re.M)
 
@@ -148,7 +148,8 @@ def main():
     receipt = json.loads(Path(receipt_path).read_text())
     manifest_path, native_path = HERE / 'native-sources.json', HERE / 'NATIVE.txt'
     manifest = json.loads(manifest_path.read_text())
-    native = native_path.read_text(newline='')
+    with native_path.open(newline='') as handle:
+        native = handle.read()
     texts = existing_texts(native)
     known = {f"{p['name']}@{p['version']}" for p in manifest['packages']}
     missing = sorted(key for key in receipt['packages'] if key not in known)

@@ -17,9 +17,9 @@ its HEAD is checked against the locked full revision. A git crate's own notice f
 used (symlinks resolved inside the checkout), else the license files at its repository
 root at that revision, cited by URL. New entries are appended to native-sources.json and
 as one titled section of NATIVE.txt; removed packages and the notice texts only they used
-are deleted. Every remaining notice must reproduce its hash. bindings/licenses/ is
-written and licenses/ receives an identical copy. With --check nothing is written and the
-exit status says whether the inventory is current.
+are deleted. Every remaining notice must reproduce its hash. Only root licenses/ is
+written. With --check nothing is written and the exit status says whether the
+inventory is current.
 """
 import argparse
 import hashlib
@@ -32,13 +32,13 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-LICENSES = ROOT / 'bindings/licenses'
+LICENSES = ROOT / 'licenses'
 WORKSPACES = ['bindings', 'bindings/lightwire', 'bindings/transparent-address']
 CRATES_IO = 'registry+https://github.com/rust-lang/crates.io-index'
 GIT = re.compile(r'^git\+(https://[^/@?#\\]+/[^@?#\\]+)\?rev=([0-9a-f]{40})#([0-9a-f]{40})$')
 
 sys.dont_write_bytecode = True  # keep bindings/licenses/ free of __pycache__
-spec = importlib.util.spec_from_file_location('update', LICENSES / 'update.py')
+spec = importlib.util.spec_from_file_location('update', ROOT / 'bindings/licenses/update.py')
 update = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(update)
 sha = update.sha
@@ -229,8 +229,6 @@ def main():
     args = parser.parse_args()
     assert 'dependency additions' in args.title, 'section titles end in "dependency additions"'
     manifest_path, native_path = LICENSES / 'native-sources.json', LICENSES / 'NATIVE.txt'
-    for name in ('native-sources.json', 'NATIVE.txt'):
-        assert (ROOT / 'licenses' / name).read_bytes() == (LICENSES / name).read_bytes(), f'licenses/{name} differs'
     manifest = json.loads(manifest_path.read_text())
     with open(native_path, newline='') as handle:
         native = handle.read()
@@ -293,9 +291,8 @@ def main():
     assert referenced <= after.keys(), 'unrecorded notice text'
     manifest['packages'] = kept + added
     data = json.dumps(manifest, indent=2) + '\n'
-    for directory in (LICENSES, ROOT / 'licenses'):
-        (directory / 'NATIVE.txt').write_text(native, newline='')
-        (directory / 'native-sources.json').write_text(data)
+    native_path.write_text(native, newline='')
+    manifest_path.write_text(data)
     summary.update(packages=len(manifest['packages']), newTexts=len(new_texts), removedTexts=len(orphaned))
     print(json.dumps(summary))
 

@@ -4,6 +4,7 @@ import { dirname, resolve, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { copyRuntimeNotices } from './notices.mjs';
 import { rolldown, VERSION } from 'rolldown';
 
 // The node_modules directory rolldown resolved from, not a developer's checkout (#126).
@@ -117,7 +118,7 @@ export async function buildWalletPackage({ nativeBuild, output, workerPath }) {
     writeFileSync(resolve(output, name), bytes, { flag: 'wx' });
   }
   cpSync(resolve(root, 'LICENSE'), resolve(output, 'LICENSE'));
-  cpSync(resolve(root, 'licenses'), resolve(output, 'licenses'), { recursive: true });
+  copyRuntimeNotices(root, output);
   return { output, manifestSha256: sha(manifestBytes), manifest };
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

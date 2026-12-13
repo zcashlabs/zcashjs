@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runtimeNotices } from '../bindings/runtime/notices.mjs';
 import { acquireLock } from './build-lock.js';
 
 const root = resolve(import.meta.dirname, '..');
@@ -37,8 +38,8 @@ export function nativeSource({ requireClean = true, root: base = root } = {}) {
   let revision;
   try { revision = git('rev-parse', 'HEAD:bindings'); }
   catch { throw new Error('bindings/ is not committed in this checkout'); }
-  if (requireClean && git('status', '--porcelain', '--untracked-files=no', '--', 'bindings') !== '') {
-    throw new Error('bindings/ has uncommitted changes; commit them first so the native build identifies its source');
+  if (requireClean && git('status', '--porcelain', '--untracked-files=no', '--', 'bindings', ...runtimeNotices.map(name => 'licenses/' + name)) !== '') {
+    throw new Error('bindings/ or its notices have uncommitted changes; commit them first so the native build identifies its source');
   }
   const cache = join(base, '.cache/native');
   return { source, revision, cache, cargoCache: join(cache, 'cache'), sdk: join(cache, revision, 'sdk'),
@@ -291,7 +292,7 @@ export function dependencyGraph(source, { voting = false } = {}) {
  * for a git dependency its locked revision. The graph is the one `cargo xtask
  * build-mobile` digests into the receipt (all targets, so WASI and host-only crates too),
  * and its digest must match the receipt's. The SDK and its companion packages ship the
- * root licenses/, which must equal bindings/licenses/.
+ * same root licenses/ inventory.
  */
 export function checkMobileNotices({ source }, receipt, { voting = false, base = root } = {}) {
   const variant = voting ? 'voting' : 'wallet';
@@ -299,11 +300,14 @@ export function checkMobileNotices({ source }, receipt, { voting = false, base =
   assert.equal(sha(lines.join('\n')), receipt.dependencyGraphSha256, `${variant} dependency graph is not the one the build receipt names`);
   const lock = readFileSync(join(source, 'Cargo.lock'), 'utf8').split('[[package]]').slice(1).map(block =>
     Object.fromEntries([...block.matchAll(/^(name|version|source|checksum) = "([^"]*)"$/gm)].map(([, key, value]) => [key, value])));
+  // A supplied build can skip nativeSource's clean-tree check. Verify the shipped
+  // inventory against the committed bytes even on that path.
   for (const name of ['NATIVE.txt', 'native-sources.json']) {
-    assert.ok(readFileSync(join(base, 'licenses', name)).equals(readFileSync(join(source, 'licenses', name))),
-      `licenses/${name} differs from bindings/licenses/${name}`);
+    const committed = execFileSync('git', ['-C', base, 'show', `HEAD:licenses/${name}`],
+      { maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] });
+    assert.ok(readFileSync(join(base, 'licenses', name)).equals(committed), `licenses/${name} differs from HEAD`);
   }
-  const notices = JSON.parse(readFileSync(join(source, 'licenses/native-sources.json'), 'utf8')).packages;
+  const notices = JSON.parse(readFileSync(join(base, 'licenses/native-sources.json'), 'utf8')).packages;
   for (const line of lines) {
     const [, name, version, origin = ''] = line.match(/^(\S+) v(\S+)(?: \(([^)]*)\))?/);
     if (isPathCrate(origin)) continue; // this repository's own source (a workspace or path crate)

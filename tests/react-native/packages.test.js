@@ -1471,6 +1471,7 @@ test('the prepack guard of an --out package runs the check of the checkout it wa
   try {
     // Two levels below the checkout's root but not in packages/: ../../scripts is not the checkout's.
     const out = join(base, 'build/deeper/out');
+    cpSync(join(root, 'bindings/runtime/notices.mjs'), join(base, 'bindings/runtime/notices.mjs'));
     for (const name of ['check-react-native-package.js', 'build-native-wallet.js', 'build-lock.js']) {
       cpSync(join(root, 'scripts', name), join(base, 'scripts', name));
     }

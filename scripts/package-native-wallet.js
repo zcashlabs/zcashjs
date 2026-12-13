@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { copyRuntimeNotices, runtimeNotices } from '../bindings/runtime/notices.mjs';
 import { rolldown, VERSION } from 'rolldown';
 import { walletProfile } from '../dist/src/runtime/wallet-profile.js';
 
@@ -19,11 +20,11 @@ const receipt = JSON.parse(nativeBytes);
 assert.equal(receipt.format, 'zcash-js-native-build/1');
 // The receipt names the git tree of the bindings/ workspace (see build-native-wallet.js).
 assert.equal(execFileSync('git', ['-C', source, 'rev-parse', 'HEAD:./'], { encoding: 'utf8' }).trim(), receipt.revision);
-assert.equal(execFileSync('git', ['-C', source, 'diff', 'HEAD', '--', '.'], { encoding: 'utf8' }), '');
+assert.equal(execFileSync('git', ['-C', source, 'diff', 'HEAD', '--', '.', ...runtimeNotices.map(name => '../licenses/' + name)], { encoding: 'utf8' }), '');
 assert.equal(receipt.inspection.pass, true);
 assert.equal(receipt.inspection.imports.some(item => item.kind === 'memory'), false);
 assert.ok(receipt.packages && Object.keys(receipt.packages).length, 'verified dependency inventory required');
-const notices = JSON.parse(readFileSync(join(source, 'licenses/native-sources.json'))).packages;
+const notices = JSON.parse(readFileSync(join(source, '../licenses/native-sources.json'))).packages;
 for (const [key, dependency] of Object.entries(receipt.packages)) {
   const notice = notices.find(item => `${item.name}@${item.version}` === key);
   assert.ok(notice && notice.notices.length, `missing dependency notices: ${key}`);
@@ -98,5 +99,5 @@ for (const [name, bytes] of Object.entries({ ...assets, 'manifest.json': manifes
   writeFileSync(join(output, name), bytes, { flag: 'wx' });
 }
 cpSync(join(source, 'LICENSE'), join(output, 'LICENSE'));
-cpSync(join(source, 'licenses'), join(output, 'licenses'), { recursive: true });
+copyRuntimeNotices(source, output);
 console.log(JSON.stringify({ output, manifestSha256: sha(manifestBytes) }));
