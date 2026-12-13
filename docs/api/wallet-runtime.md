@@ -41,6 +41,7 @@ attach a signer, scan the chain, or send a payment. See
 | Freshness | Require a synced wallet, with no allowed block lag |
 | Startup recovery | Local/offline reconciliation; no automatic rebroadcast |
 | Work queue | 64 calls in flight per wallet; one more fails with `RESOURCE_LIMIT` |
+| Wallet database memory (WebAssembly runtime) | 16 MiB of SQLite heap shared by every wallet in one runtime; memory wallets keep their whole database there. When it is exhausted the call fails with `RESOURCE_LIMIT`: close wallets you no longer need |
 
 The network preset supplies genesis and activation rules. The endpoint must match
 that network; the SDK does not auto-detect or silently switch chains.

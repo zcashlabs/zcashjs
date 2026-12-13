@@ -64,16 +64,14 @@ pub(super) fn initialize(conn: &mut rusqlite::Connection) -> std::result::Result
 pub(super) struct Failure(pub(super) String);
 impl From<rusqlite::Error> for Failure {
     fn from(e: rusqlite::Error) -> Self {
-        // A lock held by another connection is transient; everything else is storage (#125).
-        let busy = matches!(
-            e.sqlite_error_code(),
-            Some(rusqlite::ErrorCode::DatabaseBusy)
-        );
+        // A lock held by another connection is transient (#125). An exhausted SQLite heap,
+        // shared by every wallet in a runtime, is a resource limit: closing wallets frees
+        // it, and reopening this one would not (#453). Everything else is storage.
         Self(
-            if busy {
-                "STORAGE_BUSY"
-            } else {
-                "STORAGE_ERROR"
+            match e.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::DatabaseBusy) => "STORAGE_BUSY",
+                Some(rusqlite::ErrorCode::OutOfMemory) => "RESOURCE_LIMIT",
+                _ => "STORAGE_ERROR",
             }
             .into(),
         )
@@ -972,6 +970,23 @@ mod failure_codes {
         assert_eq!(
             Failure::from(rusqlite::Error::QueryReturnedNoRows).0,
             "STORAGE_ERROR"
+        );
+    }
+
+    /// #453: an exhausted SQLite heap is RESOURCE_LIMIT (close wallets), not storage
+    /// damage, directly and through the backend's error.
+    #[test]
+    fn sqlite_out_of_memory_is_a_resource_limit() {
+        let nomem = || {
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOMEM),
+                None,
+            )
+        };
+        assert_eq!(Failure::from(nomem()).0, "RESOURCE_LIMIT");
+        assert_eq!(
+            Failure::from(super::SqliteClientError::DbError(nomem())).0,
+            "RESOURCE_LIMIT"
         );
     }
 }
