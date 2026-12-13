@@ -150,6 +150,13 @@ where
     if state["phase"] == "proposed" && row.exposure == 1 {
         state["phase"] = json!("awaitingAuthorization");
     }
+    // The engine deletes an expired unsigned payment and its reservation: nothing remains to
+    // authorize or send, so the operation is terminal, as an abandoned ordinary one is.
+    let unsigned = state["steps"][0]["txid"].is_null();
+    if summary.is_none() && unsigned && state["phase"] != "abandoned" {
+        state["phase"] = json!("abandoned");
+        state["missing"] = json!([]);
+    }
     state["pq"] = json!({"route":row.route,"funding":row.review["funding"],
         "exposure":EXPOSURE.get(row.exposure as usize).copied().unwrap_or("unknown"),
         "restricted":row.review["restricted"].as_bool().unwrap_or(false),"engine":summary_json(summary.as_ref())});
@@ -198,28 +205,18 @@ fn projection(ext: &ExtensionTransaction<'_>, operation: &[u8]) -> Result<Value>
     Ok(review)
 }
 
-/// Classifies a payment the journal does not know from its request, else its signed
-/// transaction: which pool funds it and where it pays.
+/// Classifies a payment the journal does not know from its saved request: which pool funds
+/// it and where it pays.
 fn classify(
     request: Option<&[u8]>,
-    signed: Option<&[u8]>,
     network: zcash_protocol::consensus::NetworkType,
 ) -> Option<&'static str> {
-    let (bonsai, transparent, ironwood) = if let Some(bytes) = request {
-        let pczt = pczt::v3::Pczt::parse_on_device(bytes, network).ok()?;
-        (
-            !pczt.pq_transparent().inputs().is_empty(),
-            !pczt.transparent().outputs().is_empty(),
-            pczt.ironwood_outputs().is_ok_and(|o| !o.is_empty()),
-        )
-    } else {
-        let tx = Transaction::read(signed?, BranchId::Nu8).ok()?;
-        (
-            tx.pq_parts().is_some_and(|p| !p.inputs().is_empty()),
-            tx.transparent_bundle().is_some_and(|b| !b.vout.is_empty()),
-            tx.ironwood_bundle().is_some(),
-        )
-    };
+    let pczt = pczt::v3::Pczt::parse_on_device(request?, network).ok()?;
+    let (bonsai, transparent, ironwood) = (
+        !pczt.pq_transparent().inputs().is_empty(),
+        !pczt.transparent().outputs().is_empty(),
+        pczt.ironwood_outputs().is_ok_and(|o| !o.is_empty()),
+    );
     Some(match (bonsai, transparent, ironwood) {
         (false, _, _) => "ironwood-bonsai",
         (true, true, _) => "bonsai-transparent",
@@ -269,35 +266,31 @@ pub(super) fn backfill(wallet: &mut super::Wallet) -> Result<usize> {
                     continue;
                 }
                 let request = db.pq_payment_envelope(s.id).map_err(wallet_failure)?;
-                // A request-less (historical) row is classified from its signed bytes, which
-                // only the engine's own table holds: there is no public reader for them.
-                let signed: Option<Vec<u8>> = if request.is_none() && s.signed {
-                    ext.query_row(
-                        "SELECT signed_tx FROM pq_transparent_proposals WHERE id=?1",
-                        [s.id],
-                        |r| r.get(0),
-                    )
-                    .optional()?
-                    .flatten()
+                // The route comes from the saved request. Without one (a historical row) only
+                // the summary is public: reserved coins mean Bonsai funding, locked notes
+                // Ironwood funding. Such an operation is recorded under its best-known route
+                // and restricted, never left invisible.
+                let classified = request
+                    .as_ref()
+                    .and_then(|r| classify(Some(r.expose_secret().as_slice()), network));
+                let route = classified.unwrap_or(if s.reserved_outpoints == 0 && s.locked_notes > 0 {
+                    "ironwood-bonsai"
                 } else {
-                    None
-                };
-                let Some(route) = classify(
-                    request.as_ref().map(|r| r.expose_secret().as_slice()),
-                    signed.as_deref(),
-                    network,
-                ) else {
-                    // Neither a request nor a signed transaction: nothing to sign, send or
-                    // recover, and no route to record.
-                    continue;
+                    "bonsai-bonsai"
+                });
+                let funding = match (classified, s.reserved_outpoints, s.locked_notes) {
+                    (Some("ironwood-bonsai"), _, _) | (None, 0, 1..) => "ironwood",
+                    (Some(_), _, _) | (None, 1.., _) => "bonsai",
+                    (None, _, _) => "unknown",
                 };
                 let mut id = [0; 32];
                 getrandom::fill(&mut id).map_err(|_| Failure::from("ENTROPY_UNAVAILABLE"))?;
                 let expiry = s.expiry_height.map(u32::from).unwrap_or(0);
-                let restricted = !s.envelope_retained || (s.signed && s.txid.is_none());
+                let restricted =
+                    classified.is_none() || !s.envelope_retained || (s.signed && s.txid.is_none());
                 let review = json!({"version":1,"kind":"pq","origin":"backfill","operationId":hex::encode(id),
                     "accountId":s.account.expose_uuid().to_string(),"route":route,
-                    "funding":if route=="ironwood-bonsai"{"ironwood"}else{"bonsai"},"recipient":null,
+                    "funding":funding,"routeKnown":classified.is_some(),"recipient":null,
                     "txVersion":super::pq_send::PQ_TX_VERSION,"pcztVersion":super::pq_send::PQ_PCZT_VERSION,
                     "branchId":nu8,"targetHeight":null,"expiryHeight":expiry,"lockExpiryHeight":expiry,
                     "requestSha256":s.envelope_digest.map(hex::encode),"restricted":restricted,
