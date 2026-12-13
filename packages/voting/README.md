@@ -186,7 +186,7 @@ is any, is in `error.cause`, for diagnostics only.
 | `TRANSPORT_ERROR` | A request failed, was redirected, returned an HTTP error or had no full response within 30 s (the HTTP status as `error.status`, the original error as `cause`); also every dynamic config mirror failing to fetch. |
 | `CONFIG_INVALID` | A static or dynamic config that fails to decode or validate, or a checksum mismatch. |
 | `PROTOCOL_MISMATCH` | An unsupported config version, a malformed engine result, or (from `resolveAnchor`) a PIR fleet that is not Ironwood or serves a malformed or unsupported snapshot. |
-| `NETWORK_MISMATCH` | `options.network` is not the wallet's network; or, from `resolveAnchor`, the PIR fleet serves another network. |
+| `NETWORK_MISMATCH` | `options.network` is not the wallet's network; or, from `resolveAnchor`, the PIR fleet or the light client is on another network. |
 | `RUNTIME_UNAVAILABLE` | No voting engine: the wallet is not on one, it was built without voting, or `options.engine` is missing. From `createEngine`: no cross-origin isolation, an unbundled worker, a module that is not the voting engine, or an ABI mismatch. |
 | `ASSET_UNAVAILABLE` | From `createEngine`: reading `wasm` failed (Node), or fetching it failed or returned an HTTP error (browsers; the status as `error.status`). On both hosts: no `wasm` was given and the engine package, `@zcashlabs/zcash.js-voting-engine`, did not load: a broken install. |
 | `STORAGE_ERROR` | The voting database is encrypted with another key than the wallet's; from `createEngine` in a browser, the OPFS directory could not be opened. |
