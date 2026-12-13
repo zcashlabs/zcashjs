@@ -55,8 +55,9 @@ fn internal_genesis(display: &str) -> Vec<u8> {
 /// and any failure rolls the rewrite back). Anything else is left untouched, so unrelated
 /// schedules still fail NETWORK_MISMATCH in `validate`. Refused when the wallet already
 /// holds blocks at or above an appended activation: those were scanned under the old rules.
-/// Operations bound to the old bytes (stored proposals, PCZTs, signer handles, submission
-/// consent) are not rewritten or re-signed; their byte-exact checks fail closed.
+/// Also refused, before any mutation, while a retained operation is unresolved (#459):
+/// its intent, review and consent bind the old bytes (see operations::rebind_blocked).
+/// Resolved operations are not rewritten or re-signed; their byte-exact checks fail closed.
 pub(super) fn rebind_preset(
     conn: &Connection,
     bytes: &[u8],
@@ -115,6 +116,11 @@ pub(super) fn rebind_preset(
     if let (Some(at), Some(tip)) = (new.activation_height(NetworkUpgrade::Nu8), scanned)
         && tip >= u32::from(at)
     {
+        return Err("NETWORK_MISMATCH".into());
+    }
+    // Preflight before any mutation: retained operations bound to the stored bytes keep
+    // the wallet on them until each is resolved (abandoned or mined) (#459 I4).
+    if super::operations::rebind_blocked(conn).map_err(|_| MISMATCH)? {
         return Err("NETWORK_MISMATCH".into());
     }
     conn.execute(
@@ -288,13 +294,43 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             ),
         );
     }
-    if actual.contains_key(super::proposal::TABLE) {
+    // Operation storage (#459): the operation root's exact shape is the version. A v2 root
+    // requires the complete v2 operation inventory (every journal table below included),
+    // since the upgrade only commits once all of it exists; v1 keeps its historical
+    // optional tables. A file is never admitted with a mix of the two.
+    let v2 = actual
+        .get(super::proposal::TABLE)
+        .and_then(|shape| shape.2.as_deref())
+        == Some(super::operations::PROPOSALS_V2);
+    if v2 {
+        expected.insert(
+            super::operations::PQ_IMMUTABLE.into(),
+            (
+                "trigger".into(),
+                super::operations::PQ.into(),
+                Some(super::operations::PQ_IMMUTABLE_SQL.into()),
+            ),
+        );
+        for (table, sql) in [
+            (super::proposal::TABLE, super::operations::PROPOSALS_V2),
+            (super::pczt_finalize::TABLE, super::operations::FINALIZED_V2),
+            (super::operations::PQ, super::operations::PQ_SQL),
+        ] {
+            expected.insert(
+                table.into(),
+                ("table".into(), table.into(), Some(sql.into())),
+            );
+        }
+        for (index, table) in super::operations::V2_INDEXES {
+            expected.insert(index.into(), ("index".into(), table.into(), None));
+        }
+    } else if actual.contains_key(super::proposal::TABLE) {
         expected.insert(
             super::proposal::TABLE.into(),
             (
                 "table".into(),
                 super::proposal::TABLE.into(),
-                Some(super::proposal::SQL.into()),
+                Some(super::operations::PROPOSALS_V1.into()),
             ),
         );
         expected.insert(
@@ -302,7 +338,7 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             ("index".into(), super::proposal::TABLE.into(), None),
         );
     }
-    if actual.contains_key(super::pczt_import::TABLE) {
+    if v2 || actual.contains_key(super::pczt_import::TABLE) {
         expected.insert(
             super::pczt_import::TABLE.into(),
             (
@@ -316,7 +352,7 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             ("index".into(), super::pczt_import::TABLE.into(), None),
         );
     }
-    if actual.contains_key(super::pczt_build::TABLE) {
+    if v2 || actual.contains_key(super::pczt_build::TABLE) {
         expected.insert(
             super::pczt_build::TABLE.into(),
             (
@@ -330,13 +366,13 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             ("index".into(), super::pczt_build::TABLE.into(), None),
         );
     }
-    if actual.contains_key(super::pczt_finalize::TABLE) {
+    if !v2 && actual.contains_key(super::pczt_finalize::TABLE) {
         expected.insert(
             super::pczt_finalize::TABLE.into(),
             (
                 "table".into(),
                 super::pczt_finalize::TABLE.into(),
-                Some(super::pczt_finalize::SQL.into()),
+                Some(super::operations::FINALIZED_V1.into()),
             ),
         );
         expected.insert(
@@ -345,7 +381,7 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
         );
     }
     for (table, sql) in super::payment::DEFINITIONS {
-        if actual.contains_key(table) {
+        if v2 || actual.contains_key(table) {
             expected.insert(
                 table.into(),
                 ("table".into(), table.into(), Some(sql.into())),
@@ -358,7 +394,7 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             }
         }
     }
-    if actual.contains_key(super::proposal::INTENTS) {
+    if v2 || actual.contains_key(super::proposal::INTENTS) {
         expected.insert(
             super::proposal::INTENTS.into(),
             (
