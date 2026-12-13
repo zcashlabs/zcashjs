@@ -113,9 +113,14 @@
   `Nu8: null` until NU8 is scheduled there.
 - Wallets stored with the previous built-in mainnet or testnet preset reopen under the
   new preset through an explicit one-way rebind of the stored document. Custom schedules
-  still reject with `NETWORK_MISMATCH`. Pending proposals and PCZTs from before the
-  rebind fail closed and must be proposed again; nothing is re-signed. A testnet wallet
+  still reject with `NETWORK_MISMATCH`. Nothing is re-signed. A testnet wallet
   that already stored blocks at or above 4726000 is not rebound.
+- The preset rebind now rewrites account birthdays recorded under the previous preset in
+  the same transaction, so adding or importing accounts after the upgrade no longer fails
+  `NETWORK_MISMATCH`; a birthday bound to any other document refuses the rebind. It is
+  also refused, before any change and leaving the wallet usable under the previous preset,
+  while any payment operation is neither abandoned nor mined; an interrupted upgrade can
+  be retried (#455).
 
 Fixes from a fresh-eyes review of React Native and voting (#159).
 
