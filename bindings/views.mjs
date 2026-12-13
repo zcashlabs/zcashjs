@@ -22,7 +22,7 @@ const bonsais = new Set(['bonsai_sync','bonsai_read']);
 const pqSends = new Set(['bonsai_propose','bonsai_sign','bonsai_export','bonsai_import','bonsai_cancel','bonsai_broadcast']);
 // PQ v7 operations on the one journal (#459): pq_operation_call by operation id;
 // pq_sign takes a bound signer token, pq_sign_bonsai the phrase for this call only.
-const pqOps = new Set(['pq_propose','pq_get','pq_export','pq_import','pq_cancel','pq_broadcast','pq_sign','pq_sign_bonsai']);
+const pqOps = new Set(['pq_propose','pq_lookup_intent','pq_get','pq_payment_operation','pq_export','pq_import','pq_cancel','pq_broadcast','pq_sign','pq_sign_bonsai']);
 const scans = new Set([...bonsais,...pqSends,...pqOps,...payments,...pczt,...lifecycle,...proposals,'scan_plan','scan_ingest_batch',...syncs,...enhancements,...queries,...pirs]);
 const writes = new Set(['pq_propose','pq_export','pq_import','pq_cancel','pq_broadcast','pq_sign','pq_sign_bonsai','bonsai_sync','bonsai_propose','bonsai_sign','bonsai_import','bonsai_cancel','bonsai_broadcast','pir_receiver_enable','pir_receiver_begin','pir_receiver_record','pir_enhance_apply','payment_abandon','fused_send','payment_reconcile','payment_observe','payment_attempt_begin','payment_attempt_finish','payment_recovery_position','pczt_finalize','pczt_prove','pczt_import','pczt_build','account_remove','proposal_create','scan_plan','scan_ingest_batch','scan_rewind','scan_complete','enhancement_apply','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_create_mnemonic_signer','address_next','address_at','address_bonsai']);
 function abort(signal, commit) {
@@ -165,15 +165,26 @@ function lowerPir(args,operation) {
 }
 function lowerScan(args,operation,native=false) {
   if(pqOps.has(operation)) {
-    const names={pq_propose:['revision','accountId','to','amount','funding','allowBonsaiRecipient','allowTransparentRecipient','confirmations','maxFee','idempotencyKey'],
-      pq_get:['operationId'],pq_export:['operationId'],pq_import:['operationId','pczt'],pq_cancel:['operationId','confirmNoExternalSignature'],
+    const intent=['revision','accountId','to','amount','funding','allowBonsaiRecipient','allowTransparentRecipient','confirmations','maxFee','idempotencyKey'];
+    // proposalId/reviewCommitment bind a request or reply to the reviewed proposal (#459).
+    const bound=['operationId','proposalId','reviewCommitment'];
+    const names={pq_propose:intent,pq_lookup_intent:intent,pq_payment_operation:['paymentId'],
+      pq_get:['operationId'],pq_export:bound,pq_import:[...bound,'pczt'],pq_cancel:['operationId','confirmNoExternalSignature'],
       pq_broadcast:['operationId','stepIndex','sourceId','routeBinding','mode','origin','wallTimeMs','monotonicElapsedMs','observationSequence','policy','maximum','replies'],
-      pq_sign:['operationId','token'],pq_sign_bonsai:['operationId']}[operation];
+      pq_sign:[...bound,'token'],pq_sign_bonsai:bound}[operation];
     const input=scanFields(args,[...names,'signal']);delete input.signal;
-    if(operation!=='pq_propose'&&(typeof input.operationId!=='string'||!/^[0-9a-f]{64}$/.test(input.operationId)))throw TypeError('INVALID_ARGUMENT');
-    if(operation==='pq_propose'){
+    const proposing=operation==='pq_propose'||operation==='pq_lookup_intent';
+    for(const name of ['proposalId','reviewCommitment'])if(Object.hasOwn(input,name)&&(typeof input[name]!=='string'||!/^[0-9a-f]{64}$/.test(input[name])))throw TypeError('INVALID_ARGUMENT');
+    if(operation==='pq_payment_operation'){
+      if(typeof input.paymentId!=='string'||input.paymentId.length>64)throw TypeError('INVALID_ARGUMENT');
+      return input;
+    }
+    if(!proposing&&(typeof input.operationId!=='string'||!/^[0-9a-f]{64}$/.test(input.operationId)))throw TypeError('INVALID_ARGUMENT');
+    if(proposing){
       if(Object.hasOwn(input,'confirmations'))input.confirmations=lower(input.confirmations,'confirmations',1);
-      for(const name of ['revision','accountId','to','amount','funding'])if(typeof input[name]!=='string'||input[name].length>4096)throw TypeError('INVALID_ARGUMENT');
+      // A lookup reads no revision: it answers only a retained idempotency key.
+      for(const name of operation==='pq_lookup_intent'?['accountId','to','amount','funding']:['revision','accountId','to','amount','funding'])if(typeof input[name]!=='string'||input[name].length>4096)throw TypeError('INVALID_ARGUMENT');
+      if(operation==='pq_lookup_intent'&&(Object.hasOwn(input,'revision')||typeof input.idempotencyKey!=='string'))throw TypeError('INVALID_ARGUMENT');
     }
     if(operation==='pq_import'&&(typeof input.pczt!=='string'||input.pczt.length>(16<<20)))throw TypeError('INVALID_ARGUMENT');
     if(operation==='pq_sign'&&(!Number.isInteger(input.token)||input.token<=0||input.token>0xffffffff))throw TypeError('INVALID_ARGUMENT');
@@ -410,7 +421,7 @@ export function viewsForStorage(storage) {
           result=storage.run(()=>binding.views_seed_call(token,operation,input,ownedSeed));
         } else {
           if(seed!==undefined)throw 'INVALID_ARGUMENT';
-          result=storage.run(()=>operation==='pq_sign'?binding.pq_operation_sign(token,JSON.stringify({operationId:JSON.parse(input).operationId}),JSON.parse(input).token):pqOps.has(operation)?binding.pq_operation_call(token,operation,input):pqSends.has(operation)?binding.pq_send_call(token,operation.slice(7),input):bonsais.has(operation)?binding.pq_history_call(token,operation==='bonsai_sync'?'sync':'read',input):payments.has(operation)?binding.payment_call(token,operation,input):operation==='finalized_get'?binding.finalized_get(token,JSON.parse(input).operationId):operation==='fused_send'?binding.fused_send_call(token,proof.operationId,proof.proposalId,proof.reviewCommitment,proof.token,proof.spend,proof.output,proof.maximum):operation==='pczt_finalize'?binding.pczt_finalize_call(token,proof.operationId,proof.artifactId,proof.spend,proof.output,proof.maximum):operation==='pczt_prove'?binding.pczt_prove_call(token,proof.operationId,proof.artifactId,proof.spend,proof.output,proof.maximum):operation==='pczt_import'?binding.pczt_import_call(token,pcztOperationId,ownedPczt,pcztMaximum):pczt.has(operation)?binding.pczt_build_call(token,operation,input):lifecycle.has(operation)?binding.account_lifecycle_call(token,operation,input):proposals.has(operation)?binding.proposal_call(token,operation,input):queries.has(operation)?binding.query_call(token,operation,input):enhancements.has(operation)?binding.enhancement_call(token,operation,input):pirs.has(operation)?binding.pir_call(token,operation,input):syncs.has(operation)?binding.sync_call(token,operation,input):
+          result=storage.run(()=>operation==='pq_sign'?(({token:signerToken,...bound})=>binding.pq_operation_sign(token,JSON.stringify(bound),signerToken))(JSON.parse(input)):pqOps.has(operation)?binding.pq_operation_call(token,operation,input):pqSends.has(operation)?binding.pq_send_call(token,operation.slice(7),input):bonsais.has(operation)?binding.pq_history_call(token,operation==='bonsai_sync'?'sync':'read',input):payments.has(operation)?binding.payment_call(token,operation,input):operation==='finalized_get'?binding.finalized_get(token,JSON.parse(input).operationId):operation==='fused_send'?binding.fused_send_call(token,proof.operationId,proof.proposalId,proof.reviewCommitment,proof.token,proof.spend,proof.output,proof.maximum):operation==='pczt_finalize'?binding.pczt_finalize_call(token,proof.operationId,proof.artifactId,proof.spend,proof.output,proof.maximum):operation==='pczt_prove'?binding.pczt_prove_call(token,proof.operationId,proof.artifactId,proof.spend,proof.output,proof.maximum):operation==='pczt_import'?binding.pczt_import_call(token,pcztOperationId,ownedPczt,pcztMaximum):pczt.has(operation)?binding.pczt_build_call(token,operation,input):lifecycle.has(operation)?binding.account_lifecycle_call(token,operation,input):proposals.has(operation)?binding.proposal_call(token,operation,input):queries.has(operation)?binding.query_call(token,operation,input):enhancements.has(operation)?binding.enhancement_call(token,operation,input):pirs.has(operation)?binding.pir_call(token,operation,input):syncs.has(operation)?binding.sync_call(token,operation,input):
             scans.has(operation)?binding.scan_call(token,operation,input):binding.views_call(token,operation,input));
         }
       }

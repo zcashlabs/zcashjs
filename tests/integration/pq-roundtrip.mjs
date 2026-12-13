@@ -227,16 +227,21 @@ try {
     return { operationId: proposal.operationId, fee: proposal.totalFee, change: proposal.change };
   });
   let toC;
-  await step('B: reopen offline, recover the operation without an app-saved id, sign in Rust and send', async () => {
+  await step('B: reopen, find the operation in the journal, rebuild it with operations.proposal, sign in Rust and send', async () => {
     walletB = await openWallet(persistent('b'));
     const listed = await walletB.operations.list({ accountId: b.id });
     const found = listed.items.find(item => item.operationId === proposal.operationId);
     assert.ok(found?.pq, 'the PQ operation is in the shared journal after reopen');
     assert.equal(found.pq.route, 'ironwood-bonsai');
     await sync(walletB);
-    const again = await walletB.propose({ accountId: b.id, to: cBonsai.address, amount: 300_000n, funding: 'ironwood',
+    // The reviewed proposal comes back from the journal alone: no key, no app-saved copy.
+    const again = await walletB.operations.proposal({ operationId: found.operationId });
+    assert.equal(again.reviewCommitment, proposal.reviewCommitment);
+    assert.equal(again.proposalId, proposal.proposalId);
+    // The idempotency key still answers the same operation, never a new one.
+    const keyed = await walletB.propose({ accountId: b.id, to: cBonsai.address, amount: 300_000n, funding: 'ironwood',
       allowBonsaiRecipient: true, idempotencyKey: `${id}-b-to-c` });
-    assert.equal(again.operationId, proposal.operationId, 'the key returns the retained proposal, never a new one');
+    assert.equal(keyed.operationId, proposal.operationId);
     const signer = await walletB.accounts.restoreSigner({ accountId: b.id, mnemonic: phrase('b') });
     try {
       const payment = await walletB.send({ proposal: again, signer });

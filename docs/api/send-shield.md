@@ -148,6 +148,8 @@ export async function signElsewhere(
 }
 ```
 
+Export, signing and import are bound to the reviewed proposal (`proposalId` and
+`reviewCommitment`): a request or reply for another review fails `PCZT_ASSOCIATION_MISMATCH`.
 Import accepts only a PCZT v3 reply that combines with the request the wallet saved;
 replaying the same reply returns the stored result. Submission uses the shared journal:
 the attempt is recorded before any byte leaves the wallet, the engine re-checks discovery
@@ -180,6 +182,10 @@ same coverage, and per transaction the Bonsai value `received` and `spent`, with
 a transaction in both lists (an Ironwood payment to your own Bonsai address, or a Bonsai
 spend with Ironwood change) is marked `inOrdinaryHistory`. A spend-only entry has
 `minedHeight: null`, since discovery records which transaction spent a coin but not where.
+`bonsai.sent` lists the account's post-quantum payments from the wallet's journal (newest
+first, at most 1000 operations; `sentTruncated` says when there were more): operation id,
+txid, phase, route, funding, the reviewed recipient, value and fee. A mined height and the
+confirmed value are not recorded for PQ payments: use `operations.get` for inclusion.
 
 ### Compatibility: `wallet.bonsai`
 
@@ -188,7 +194,9 @@ deprecated and kept as a thin shim over the operations above. `propose` creates 
 Bonsai-funded operation with the consent it always implied (Bonsai and transparent
 receivers), exports its request, and returns the operation id as `paymentId`; the other
 methods act on that operation (`cancel` confirms the release, `broadcast` uses the shared
-journal). A legacy payment UUID from an earlier version keeps the old commands. Unknown
+journal). A legacy payment UUID from an earlier version keeps the old commands, except
+`broadcast`: once the wallet has associated that payment with an operation, it submits
+through the shared journal too. Unknown
 operation ids fail `OPERATION_NOT_FOUND` rather than `NOT_FOUND`, and `sign` no longer
 fetches the `funding` transactions (the wallet retains them). `wallet.bonsai.sync` and
 `read` are unchanged; prefer `sync({ bonsai })` and `getBalance({ bonsai: true })`.

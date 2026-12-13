@@ -118,6 +118,16 @@ export interface NativePqReview {
   readonly restricted: boolean;
   readonly revision?: string;
   readonly reviewCommitment: string;
+  /** Binds exported requests, imported replies and signatures to this review. */
+  readonly proposalId?: string;
+}
+/** `pq_lookup_intent`: the intent of `pq_propose` without a revision; a key is required. */
+export type NativePqLookupInput = Omit<NativePqProposeInput, 'revision'> & { readonly idempotencyKey: string };
+/** Optional binding of a PQ step to the reviewed proposal (PCZT_ASSOCIATION_MISMATCH otherwise). */
+export interface NativePqBound {
+  readonly operationId: string;
+  readonly proposalId?: string;
+  readonly reviewCommitment?: string;
 }
 export interface NativePqExport {
   readonly operationId: string;

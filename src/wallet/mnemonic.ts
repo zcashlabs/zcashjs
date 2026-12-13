@@ -94,9 +94,11 @@ export async function createMnemonicAccount(
       });
     },
     /** Signs an Ironwood-funded PQ operation in Rust; its request never reaches JavaScript (#459). */
-    pqSign(other: Wallet, args: { operationId: string } & Op) {
+    pqSign(other: Wallet, args: { operationId: string; proposalId?: string; reviewCommitment?: string } & Op) {
       sameOwner(other);
-      return other.session.pq.sign({ ...snapshot(args, ['operationId', 'signal']), token });
+      return other.session.pq.sign({
+        ...snapshot(args, ['operationId', 'proposalId', 'reviewCommitment', 'signal']), token,
+      });
     },
     dispose() {
       return disposing ??= releaseToken(token).finally(releaseOwner);

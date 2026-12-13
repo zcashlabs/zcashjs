@@ -13,7 +13,7 @@ import type {
 import { txId } from '../primitives.js';
 import type { bonsaiSend } from './bonsai-send.js';
 import type { openWalletRuntime } from '../runtime/wallet.js';
-import { isOperationId, pcztV3, pqExport, pqSignBonsai } from './pq-payments.js';
+import { isOperationId, pcztV3, pqExport, pqSignBonsai, protocol } from './pq-payments.js';
 
 type Session = Awaited<ReturnType<typeof openWalletRuntime>>['session'];
 
@@ -68,7 +68,7 @@ export function bonsaiCompat(deps: {
       txids(args.funding);
       if (!(args.mnemonic instanceof Uint8Array)
         || args.passphrase !== undefined && !(args.passphrase instanceof Uint8Array)) throw invalidArgument();
-      await pqSignBonsai(session, args.paymentId, {
+      await pqSignBonsai(session, { operationId: args.paymentId }, {
         mnemonic: args.mnemonic, ...(args.passphrase === undefined ? {} : { passphrase: args.passphrase }),
       }, signal);
       return Object.freeze({ paymentId: args.paymentId, status: 'signed' });
@@ -100,8 +100,17 @@ export function bonsaiCompat(deps: {
     },
     /** @deprecated wallet.broadcast({ operationId }): the shared submission journal. */
     async broadcast(args: BonsaiPaymentArgs, signal?: AbortSignal): Promise<BonsaiBroadcast> {
-      if (!isOperationId(args.paymentId)) return legacy.broadcast(args, signal);
-      const state = await deps.broadcast({ operationId: args.paymentId, ...op(signal) });
+      let operationId = args.paymentId;
+      if (!isOperationId(operationId)) {
+        // A legacy payment backfilled into a PQ operation submits through the journal too;
+        // one the engine never backfilled keeps its old path.
+        if (typeof operationId !== 'string') throw invalidArgument();
+        const found = await session.pq.paymentOperation({ paymentId: operationId, ...op(signal) });
+        if (!found) return legacy.broadcast(args, signal);
+        if (!isOperationId(found.operationId)) throw protocol();
+        operationId = found.operationId;
+      }
+      const state = await deps.broadcast({ operationId, ...op(signal) });
       const step = state.steps[0];
       const attempt = step?.attempts.at(-1);
       if (!step?.txid || !attempt) {

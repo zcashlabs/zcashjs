@@ -106,13 +106,14 @@ export function prepareCommand(command: WalletCommand, args: object, pcztMaximum
       return result(input, { fields: { funding: { items: 256 } } });
     }
     case 'pq_sign_bonsai': {
-      const input = fields(args as unknown, ['operationId', 'mnemonic', 'passphrase', 'signal']);
+      const input = fields(args as unknown,
+        ['operationId', 'proposalId', 'reviewCommitment', 'mnemonic', 'passphrase', 'signal']);
       if (typeof input.operationId !== 'string' || !(input.mnemonic instanceof Uint8Array)
         || input.passphrase !== undefined && !(input.passphrase instanceof Uint8Array)) throw invalidArgument();
       return result(input, mnemonicBounds);
     }
     case 'pq_import': {
-      const input = fields(args as unknown, ['operationId', 'pczt', 'signal']);
+      const input = fields(args as unknown, ['operationId', 'proposalId', 'reviewCommitment', 'pczt', 'signal']);
       if (typeof input.operationId !== 'string' || typeof input.pczt !== 'string'
         || input.pczt.length > 2 * maximum) throw invalidArgument();
       return result(input);

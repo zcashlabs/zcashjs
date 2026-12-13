@@ -857,6 +857,8 @@ export interface PqProposal {
   readonly accountIds: NonEmpty<AccountId>;
   readonly revision: string;
   readonly reviewCommitment: string;
+  /** Binds the exported request, its signature and import to this review. */
+  readonly proposalId: string;
   readonly route: PqRoute;
   readonly funding: 'ironwood' | 'bonsai';
   /** The receiver Rust selected from the full address; transparent ones are publicly visible. */
@@ -1189,9 +1191,31 @@ export interface BonsaiHistoryEntry {
   readonly minedHeight: number | null;
   readonly inOrdinaryHistory: boolean;
 }
+/**
+ * A post-quantum payment this wallet made, from its journal (#459). Mined height and the
+ * confirmed value and fee are not recorded for PQ transactions: use `operations.get` for
+ * inclusion, and `items` for the Ironwood side of a payment.
+ */
+export interface PqSentEntry {
+  readonly operationId: string;
+  readonly txid: TxId | null;
+  readonly phase: PaymentState['phase'];
+  readonly route: PqRoute;
+  readonly funding: 'ironwood' | 'bonsai';
+  /** Null for an operation backfilled from an earlier version (no reviewed recipient). */
+  readonly recipient: PqProposal['recipient'] | null;
+  readonly recipientValue: bigint | null;
+  readonly totalFee: bigint | null;
+  readonly inOrdinaryHistory: boolean;
+}
+interface BonsaiHistorySent {
+  readonly sent: readonly PqSentEntry[];
+  /** True when the journal held more PQ operations than one page reads (1000). */
+  readonly sentTruncated: boolean;
+}
 export type BonsaiHistoryCoverage
-  = | { readonly coverage: 'complete'; readonly items: readonly BonsaiHistoryEntry[] }
-    | { readonly coverage: 'incomplete' };
+  = | ({ readonly coverage: 'complete'; readonly items: readonly BonsaiHistoryEntry[] } & BonsaiHistorySent)
+    | ({ readonly coverage: 'incomplete' } & BonsaiHistorySent);
 export type ObservedPool = Pool | 'legacyOrchard'; // historical data only; never selection/routing
 export interface TransactionOutput {
   readonly txid: TxId;

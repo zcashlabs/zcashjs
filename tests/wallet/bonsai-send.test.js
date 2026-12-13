@@ -55,7 +55,7 @@ test('wallet.bonsai propose, sign, export, import and cancel through the wallet 
       return {version:1,kind:'pq',origin:'proposal',operationId,accountId,route:'bonsai-bonsai',funding:'bonsai',
         recipient:{address:'utest1bonsai',receiver:'bonsai',visibility:'transparent'},recipientValue:'4000',fee:'500',
         change:{pool:'bonsai',amount:'500'},txVersion:7,pcztVersion:3,branchId:0x42e13092,targetHeight:11,expiryHeight:51,
-        lockExpiryHeight:51,restricted:false,revision:'r2',reviewCommitment:'99'.repeat(32)};
+        lockExpiryHeight:51,restricted:false,revision:'r2',reviewCommitment:'99'.repeat(32),proposalId:'88'.repeat(32)};
     }
     if(command==='pq_export')return {operationId,pczt,funding:[fundingTxid],txVersion:7,pcztVersion:3,coinType:1};
     if(args.paymentId===otherPayment)throw Error('NOT_FOUND');

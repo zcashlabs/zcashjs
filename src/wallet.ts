@@ -36,7 +36,7 @@ import type { PqHistoryCall } from './wallet/bonsai-receive.js';
 import { bonsaiIndexFetcher, bonsaiSend } from './wallet/bonsai-send.js';
 import { bonsaiCompat } from './wallet/bonsai-compat.js';
 import { bonsaiBalance, bonsaiHistory } from './wallet/bonsai-receive.js';
-import { pqExport, pqImport, pqPropose, routePropose, isPqProposal } from './wallet/pq-payments.js';
+import { pqExport, pqImport, pqPropose, pqSent, routePropose, isPqProposal } from './wallet/pq-payments.js';
 import { publicClientBinding } from './public.js';
 import { composedOperation, operation } from './clients/light-chain-reads.js';
 import { snapshot, dataField } from './clients/owned-plumbing.js';
@@ -518,11 +518,18 @@ export async function createWalletClient(
           accountId: input.accountId, confirmations, ...(input.signal ? { signal: input.signal } : {}),
         })), String(input.accountId));
         const ordinary = new Set(page.items.map(item => item.txid as string));
+        const { sent, sentTruncated } = await pqSent(runtimeOwner.session, String(input.accountId), ordinary,
+          input.signal as AbortSignal | undefined);
+        const journal = { sent: Object.freeze(sent), sentTruncated };
         return Object.freeze({
           ...page,
           bonsai: Object.freeze(stored.balance === null
-            ? { coverage: 'incomplete' as const }
-            : { coverage: 'complete' as const, items: Object.freeze(bonsaiHistory(stored.history, ordinary)) }),
+            ? { coverage: 'incomplete' as const, ...journal }
+            : {
+                coverage: 'complete' as const,
+                items: Object.freeze(bonsaiHistory(stored.history, ordinary)),
+                ...journal,
+              }),
         });
       }),
       getTransaction: call(runtimeOwner.session.getTransaction),

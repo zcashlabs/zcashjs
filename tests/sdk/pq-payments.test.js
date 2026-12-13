@@ -21,7 +21,7 @@ const review=(funding,extra={})=>({version:1,kind:'pq',origin:'proposal',operati
   recipient:funding==='ironwood'?{address:'utest1bonsai',receiver:'bonsai',visibility:'transparent'}:{address:'utest1iron',receiver:'ironwood',visibility:'shielded'},
   recipientValue:'5000',fee:'15000',change:{pool:funding,amount:'80000'},txVersion:7,pcztVersion:3,branchId:0x42e13092,
   targetHeight:11,expiryHeight:51,lockExpiryHeight:51,maxFee:null,requestSha256:'00'.repeat(32),restricted:false,revision:'r2',
-  steps:[{index:0,dependsOn:[],expiryHeight:51}],reviewCommitment:'99'.repeat(32),...extra});
+  steps:[{index:0,dependsOn:[],expiryHeight:51}],reviewCommitment:'99'.repeat(32),proposalId:'88'.repeat(32),...extra});
 const state=(signed,pq={})=>({state:{operationId:op,revision:'r2',accountIds:[accountId],lockExpiryHeight:51,
   phase:signed?'ready':'proposed',missing:signed?[]:['authority'],
   steps:[{index:0,dependsOn:[],txid:signed?txid:null,exactBytesSha256:signed?'11'.repeat(32):null,attempts:[],inclusion:null,observation:null,
@@ -50,11 +50,20 @@ test('native PQ operation tags map to public codes, keep their detail and never 
     ['STALE_PROPOSAL','pq_import','STALE_PROPOSAL','review-new-proposal'],
     ['SYNC_REQUIRED','pq_broadcast','SYNC_REQUIRED','sync'],
     ['RECOVERY_REQUIRED','pq_broadcast','RECOVERY_REQUIRED','correct-input'],
+    ['PCZT_ASSOCIATION_MISMATCH','pq_import','PCZT_ASSOCIATION_MISMATCH',undefined],
+    ['PCZT_ASSOCIATION_MISMATCH','pq_sign','PCZT_ASSOCIATION_MISMATCH',undefined],
+    ['PCZT_ASSOCIATION_MISMATCH','pq_export','PCZT_ASSOCIATION_MISMATCH',undefined],
+    ['PAYMENT_BLOCKED','pq_broadcast','PAYMENT_BLOCKED',undefined],
+    ['RESOURCE_LIMIT','pq_broadcast','RESOURCE_LIMIT',undefined],
+    ['INVALID_ARGUMENT','pq_lookup_intent','INVALID_ARGUMENT',undefined],
+    ['INVALID_ARGUMENT','pq_payment_operation','INVALID_ARGUMENT',undefined],
+    ['IDEMPOTENCY_CONFLICT','pq_lookup_intent','IDEMPOTENCY_CONFLICT',undefined],
+    ['NETWORK_MISMATCH','pq_import','NETWORK_MISMATCH',undefined],
   ]) {
     const {error,invalid}=errorInfo(Error(tag),command);
     assert.equal(error.code,code,`${tag} on ${command}`);
     assert.equal(invalid,false,tag);
-    assert.equal(error.recovery,recovery,`${tag} recovery`);
+    if(recovery!==undefined)assert.equal(error.recovery,recovery,`${tag} recovery`);
     if(tag!==code)assert.equal(error.detail,tag,`${tag} keeps its tag`);
   }
   // A stale signer token is the token's problem, not a damaged wallet.
@@ -69,6 +78,7 @@ async function harness(t,{policy=true,light=false,lightMethods={},script}={}) {
   const native=(command,args,_seed,mnemonic,passphrase)=>{
     calls.push({command,args:structuredClone(args)});
     if(mnemonic)secrets.push(mnemonic,passphrase);
+    if(command==='payment_list'&&script?.(command,args)!==undefined)return script(command,args);
     if(command==='payment_list')return {revision:'1',highWater:'0',observationPosition:'0',items:[]};
     if(command==='account_list')return [];
     if(command==='scan_state')return {revision:'r1',tipHeight:10,fullyScannedHeight:10,maxScannedHeight:10,scanComplete:true,progress:null};
@@ -154,10 +164,12 @@ test('an idempotency key returns the committed PQ review without selecting again
   if(reexec(t))return;
   const keys=new Set();const revisions=[];
   const {wallet}=await harness(t,{script(command,args){
+    if(command==='pq_lookup_intent'){
+      assert.equal('revision' in args,false,'a lookup reads no revision');
+      revisions.push('lookup');return keys.has(args.idempotencyKey)?review(args.funding):null;
+    }
     if(command!=='pq_propose')return;
     revisions.push(args.revision);
-    if(keys.has(args.idempotencyKey))return review(args.funding);
-    if(args.revision==='lookup')throw Error('STALE_REVISION');
     keys.add(args.idempotencyKey);return review(args.funding);
   }});
   const intent={accountId,to:'utest1bonsai',amount:5000n,funding:'ironwood',allowBonsaiRecipient:true,idempotencyKey:'invoice-1'};
@@ -174,9 +186,9 @@ test('send signs a Bonsai-funded payment with the phrase once, then uses the sha
   const {wallet,calls,secrets}=await harness(t,{script(command,args,mnemonic){
     if(command==='pq_propose')return review('bonsai');
     if(command==='payment_get')return state(signed);
-    if(command==='pq_get')return {review:review('bonsai'),state:state(signed).state};
+    if(command==='pq_get')return {review:review('bonsai'),payment:state(signed)};
     if(command==='pq_sign_bonsai'){
-      assert.deepEqual({...args},{operationId:op},'the phrase never travels in the JSON input');
+      assert.deepEqual({...args},{operationId:op,proposalId:'88'.repeat(32),reviewCommitment:'99'.repeat(32)},'the phrase never travels in the JSON input; the signature is bound to the review');
       if(new TextDecoder().decode(mnemonic)==='wrong words')throw Error('SIGNER_MISMATCH');
       signed=true;return {operationId:op,txid,exactBytesSha256:'11'.repeat(32),revision:'r3'};
     }
@@ -212,7 +224,7 @@ test('Ironwood-funded payments sign only with a memory signer; others are refuse
   if(reexec(t))return;
   const {wallet,count}=await harness(t,{script(command){
     if(command==='pq_propose')return review('ironwood');
-    if(command==='pq_get')return {review:review('ironwood'),state:state(false).state};
+    if(command==='pq_get')return {review:review('ironwood'),payment:state(false)};
     if(command==='payment_get')return state(false,{route:'ironwood-bonsai',funding:'ironwood'});
   }});
   const intent={accountId,to:'utest1bonsai',amount:5000n,funding:'ironwood',allowBonsaiRecipient:true};
@@ -337,7 +349,7 @@ test('operations.proposal rebuilds a PQ proposal from the stored review, with no
   const {wallet,count}=await harness(t,{script(command,args){
     if(command==='pq_get'){
       if(args.operationId===other)return null;
-      return {review:review('bonsai',restricted?{restricted:true}:{}),state:state(false).state};
+      return {review:review('bonsai',restricted?{restricted:true}:{}),payment:state(false)};
     }
     if(command==='payment_get')return state(false);
   }});
@@ -358,23 +370,47 @@ test('getHistory adds Bonsai movements only when asked, apart from the ordinary 
   const entry={accountId,txid:spend,balanceDelta:-5000n,totalReceived:0n,totalSpent:5000n,fee:1000n,minedHeight:9,transactionIndex:1,
     blockTime:null,expiryHeight:null,expiredAtMaxScannedHeight:null,isShielding:false,poolCrossing:true,pools:['ironwood'],unsupportedLegacy:null};
   const page={items:[entry],nextCursor:'c1',scan:{revision:'r1',tipHeight:10,fullyScannedHeight:10,maxScannedHeight:10,scanComplete:true},historyComplete:'unknown'};
+  let history=false;
   const {wallet,count}=await harness(t,{script(command,args){
     if(command==='wallet_history')return page;
+    // The journal: one PQ payment (whose txid is the ordinary entry) and one ordinary operation.
+    if(command==='payment_list'&&history)return {revision:'1',highWater:'2',observationPosition:'0',
+      items:[{sequence:'1',operationId:op},{sequence:'2',operationId:other}]};
+    if(command==='pq_get'&&history)return args.operationId===op
+      ?{review:review('ironwood'),payment:{...state(true),state:{...state(true).state,steps:[{...state(true).state.steps[0],txid:spend}]}}}:null;
     if(command==='bonsai_read'){assert.deepEqual({...args},{accountId,confirmations});return {balance:stored,history:stored?[
       {txid:receipt,outputIndex:0,keyIndex:0,value:'7000',minedHeight:5,spentBy:spend},
       {txid:receipt,outputIndex:1,keyIndex:1,value:'3000',minedHeight:5,spentBy:null}]:[]};}
   }});
   const plain=await wallet.getHistory({accountId});
   assert.equal('bonsai' in plain,false);assert.equal(count('bonsai_read'),0);
-  assert.deepEqual((await wallet.getHistory({accountId,bonsai:true})).bonsai,{coverage:'incomplete'});
+  history=true;
+  const sent=[{operationId:op,txid:spend,phase:'ready',route:'ironwood-bonsai',funding:'ironwood',
+    recipient:{address:'utest1bonsai',receiver:'bonsai',visibility:'transparent'},recipientValue:5000n,totalFee:15000n,inOrdinaryHistory:true}];
+  assert.deepEqual((await wallet.getHistory({accountId,bonsai:true})).bonsai,{coverage:'incomplete',sent,sentTruncated:false});
   stored={tipHeight:10,tipHash:'cc'.repeat(32),total:'3000',spendable:'3000',locked:'0',pending:'0'};
   const merged=await wallet.getHistory({accountId,bonsai:true});
   assert.deepEqual(merged.items,page.items,'ordinary entries and amounts are unchanged');
   assert.deepEqual(merged.bonsai,{coverage:'complete',items:[
     {txid:receipt,pool:'bonsai',received:10000n,spent:0n,minedHeight:5,inOrdinaryHistory:false},
-    {txid:spend,pool:'bonsai',received:0n,spent:7000n,minedHeight:null,inOrdinaryHistory:true}].sort((a,b)=>(b.minedHeight??Infinity)-(a.minedHeight??Infinity))});
+    {txid:spend,pool:'bonsai',received:0n,spent:7000n,minedHeight:null,inOrdinaryHistory:true}].sort((a,b)=>(b.minedHeight??Infinity)-(a.minedHeight??Infinity)),
+    sent,sentTruncated:false});
   const reads=count('bonsai_read');
   assert.equal('bonsai' in await wallet.getHistory({accountId,bonsai:true,cursor:'c1'}),false,'later pages carry no Bonsai section');
   assert.equal(count('bonsai_read'),reads);
   await assert.rejects(wallet.getHistory({accountId,bonsai:'yes'}),{code:'INVALID_ARGUMENT'});
+});
+
+test('a legacy Bonsai payment id backfilled into a PQ operation submits through the journal, not the old path',async t=>{
+  if(reexec(t))return;
+  const legacy='00000000-0000-4000-8000-0000000000aa';
+  const {wallet,calls}=await harness(t,{script(command,args){
+    if(command==='pq_payment_operation'){assert.deepEqual({...args},{paymentId:legacy});return {operationId:op};}
+    if(command==='payment_get'||command==='payment_reconcile')return state(true);
+  }});
+  // No broadcaster here: the journal names the operation it would submit.
+  const error=await wallet.bonsai.broadcast({paymentId:legacy}).then(()=>null,e=>e);
+  assert.equal(error?.code,'OBSERVATION_UNAVAILABLE');
+  assert.equal(calls.some(c=>c.command==='bonsai_broadcast'),false,'the legacy checked broadcast is not used');
+  assert.ok(calls.some(c=>c.command==='payment_reconcile'&&c.args.operationId===op),'the journal reads the operation');
 });

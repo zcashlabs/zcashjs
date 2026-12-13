@@ -14,9 +14,12 @@
 - `sync({ bonsai: { accounts, discovery: 'public' } })` runs Bonsai discovery for the named
   accounts only and reports coverage; `getBalance({ bonsai: true })` adds the stored Bonsai
   balance with `coverage`, never counted in `amounts.total`; `getHistory({ bonsai: true })`
-  adds Bonsai movements per transaction on the first page, apart from `items`.
+  adds Bonsai movements per transaction on the first page, apart from `items`, and the
+  account's PQ payments from the journal (`bonsai.sent`).
 - `operations.proposal({ operationId })` rebuilds a PQ operation's `PqProposal` from its
   stored review, so a reopened wallet can `send` it without an idempotency key.
+- PQ export, signing and import are bound to the review (`PqProposal.proposalId`); a
+  mismatched request or reply fails `PCZT_ASSOCIATION_MISMATCH`.
 - New runtime tags reported in `detail`: `RECIPIENT_CONSENT_REQUIRED` and
   `CONFIRMATION_REQUIRED` (`INVALID_ARGUMENT`), `UNSUPPORTED_ROUTE` (`UNSUPPORTED_POOL`),
   `EXTERNAL_SIGNING_UNSUPPORTED` (`METHOD_NOT_SUPPORTED`), `FUNDING_EVIDENCE_REQUIRED`

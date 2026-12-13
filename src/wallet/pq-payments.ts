@@ -7,14 +7,14 @@
 // and projects the review. Nothing here infers a route or reinterprets a policy.
 import type {
   BonsaiPhraseSigner, Op, PqPcztExchange, PqProposal, PqRoute, PqSendIntent, PqSigned, Signer, SyncStatus,
-  TransactionPolicy, TxId, ConfirmationsPolicy, WalletClient, AccountId, NonEmpty,
+  TransactionPolicy, TxId, ConfirmationsPolicy, WalletClient, AccountId, NonEmpty, PqSentEntry,
 } from '../types.js';
 import type { openWalletRuntime } from '../runtime/wallet.js';
-import type { NativePqProposeInput, NativePqReview } from './payment-journal-types.js';
+import type { NativePqBound, NativePqProposeInput, NativePqReview } from './payment-journal-types.js';
 import type { WalletSync } from './sync.js';
 import { snapshot, ownBytes } from '../clients/owned-plumbing.js';
 import { operation } from '../clients/light-chain-reads.js';
-import { failure, invalidArgument, isZcashError } from '../errors.js';
+import { failure, invalidArgument } from '../errors.js';
 import { hex } from '../hash.js';
 import { txId } from '../primitives.js';
 import { memorySignerAuthority } from './memory-signer.js';
@@ -28,7 +28,7 @@ const ROUTES: readonly PqRoute[] = ['ironwood-bonsai', 'bonsai-bonsai', 'bonsai-
 const PCZT_MAGIC = [0x50, 0x43, 0x5a, 0x54]; // "PCZT"
 const PCZT_VERSION = 3;
 const MAX_ZATOSHI = 1n << 63n;
-const protocol = () => failure('PROTOCOL_MISMATCH', 'proposal', 'reopen', 'Invalid PQ operation reply.');
+export const protocol = () => failure('PROTOCOL_MISMATCH', 'proposal', 'reopen', 'Invalid PQ operation reply.');
 const limit = () => failure('RESOURCE_LIMIT', 'proposal', 'configure', 'Proposal input exceeds its bound.');
 /** Keys of a PQ payment intent; anything else (memo, payments, shielding) is refused. */
 export const PQ_INTENT_KEYS = ['accountId', 'to', 'amount', 'funding', 'allowBonsaiRecipient',
@@ -102,13 +102,15 @@ export function pqProposal(review: NativePqReview): PqProposal {
     || !['bonsai', 'transparent', 'ironwood'].includes(recipient.receiver)
     || !['transparent', 'shielded'].includes(recipient.visibility)
     || !review.change || !['ironwood', 'bonsai'].includes(review.change.pool)
-    || typeof review.revision !== 'string' || !/^[0-9a-f]{64}$/.test(review.reviewCommitment)) throw protocol();
+    || typeof review.revision !== 'string' || !/^[0-9a-f]{64}$/.test(review.reviewCommitment)
+    || typeof review.proposalId !== 'string' || !/^[0-9a-f]{64}$/.test(review.proposalId)) throw protocol();
   return Object.freeze({
     kind: 'pq' as const,
     operationId: operationId(review.operationId),
     accountIds: Object.freeze([text(review.accountId, 128)]) as unknown as NonEmpty<AccountId>,
     revision: review.revision,
     reviewCommitment: review.reviewCommitment,
+    proposalId: review.proposalId,
     route,
     funding: review.funding,
     recipient: Object.freeze({
@@ -126,6 +128,11 @@ export function pqProposal(review: NativePqReview): PqProposal {
     lockExpiryHeight: height(review.lockExpiryHeight),
   }) as unknown as PqProposal;
 }
+
+/** The proposal binding the engine checks on export, import and signing (PCZT_ASSOCIATION_MISMATCH). */
+export const pqBound = (proposal: PqProposal) => ({
+  operationId: proposal.operationId, proposalId: proposal.proposalId, reviewCommitment: proposal.reviewCommitment,
+});
 
 /** True when a value is (structurally) a PQ proposal rather than an ordinary one. */
 export const isPqProposal = (value: unknown): value is PqProposal =>
@@ -146,7 +153,8 @@ export async function pqStoredProposal(session: Session, args: { operationId: un
 
 /** Re-reads a supplied PQ proposal's stored review; the caller's copy is never trusted. */
 export async function pqBinding(session: Session, proposal: PqProposal, signal?: AbortSignal) {
-  const input = snapshot(proposal, ['kind', 'operationId', 'accountIds', 'revision', 'reviewCommitment', 'route',
+  const input = snapshot(proposal, ['kind', 'operationId', 'accountIds', 'revision', 'reviewCommitment', 'proposalId',
+    'route',
     'funding', 'recipient', 'recipientValue', 'totalFee', 'change', 'transactionVersion', 'pcztVersion',
     'targetHeight', 'expiryHeight', 'lockExpiryHeight']);
   const id = operationId(input.operationId);
@@ -181,13 +189,10 @@ export function pqPropose(
     try {
       pending.check();
       if (native.idempotencyKey !== undefined) {
-        // A revision that never matches: the key lookup runs first and returns what was
-        // committed; an unknown key stops at the revision check, before anything is selected.
-        try {
-          return pqProposal(await session.pq.propose({ ...native, revision: 'lookup', signal: pending.signal }));
-        } catch (error) {
-          if (!isZcashError(error) || error.detail !== 'STALE_REVISION') throw error;
-        }
+        // A retained key returns what was committed, never repriced or gated on freshness.
+        const { idempotencyKey } = native;
+        const found = await session.pq.lookup({ ...native, idempotencyKey, signal: pending.signal });
+        if (found) return pqProposal(found);
         pending.check();
       }
       let revision: string;
@@ -243,10 +248,16 @@ export function pcztV3(value: unknown): string {
 /** `pczt.export` for a PQ proposal: the saved Bonsai-funded request, exposure recorded first. */
 export async function pqExport(session: Session, args: { proposal: PqProposal } & Op): Promise<PqPcztExchange> {
   const input = snapshot(args, ['proposal', 'signal']);
-  const id = operationId(snapshot(input.proposal, ['kind', 'operationId', 'accountIds', 'revision',
-    'reviewCommitment', 'route', 'funding', 'recipient', 'recipientValue', 'totalFee', 'change',
-    'transactionVersion', 'pcztVersion', 'targetHeight', 'expiryHeight', 'lockExpiryHeight']).operationId);
-  const out = await session.pq.export({ operationId: id, ...(input.signal ? { signal: input.signal } : {}) });
+  const proposal = snapshot(input.proposal, ['kind', 'operationId', 'accountIds', 'revision',
+    'reviewCommitment', 'proposalId', 'route', 'funding', 'recipient', 'recipientValue', 'totalFee', 'change',
+    'transactionVersion', 'pcztVersion', 'targetHeight', 'expiryHeight', 'lockExpiryHeight']);
+  const id = operationId(proposal.operationId);
+  const out = await session.pq.export({
+    operationId: id,
+    ...(typeof proposal.proposalId === 'string' ? { proposalId: proposal.proposalId } : {}),
+    ...(typeof proposal.reviewCommitment === 'string' ? { reviewCommitment: proposal.reviewCommitment } : {}),
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
   if (out.operationId !== id || !Array.isArray(out.funding) || out.funding.length > 256) throw protocol();
   return Object.freeze({
     operationId: id,
@@ -288,10 +299,13 @@ function phrase(value: BonsaiPhraseSigner) {
 }
 
 /** Signs a phrase-funded (Bonsai) operation; the phrase lives for this call only. */
-export async function pqSignBonsai(session: Session, id: string, signer: BonsaiPhraseSigner, signal?: AbortSignal) {
+export async function pqSignBonsai(
+  session: Session, bound: NativePqBound, signer: BonsaiPhraseSigner, signal?: AbortSignal,
+) {
   const secrets = phrase(signer);
   try {
-    return signed(id, await session.pq.signBonsai({ operationId: id, ...secrets, ...(signal ? { signal } : {}) }));
+    const value = await session.pq.signBonsai({ ...bound, ...secrets, ...(signal ? { signal } : {}) });
+    return signed(bound.operationId, value);
   } finally {
     secrets.mnemonic.fill(0);
     secrets.passphrase?.fill(0);
@@ -321,7 +335,7 @@ export async function pqSignLocal(
     const authority = memorySignerAuthority(signer);
     if (!authority) throw externalUnsupported();
     authority.checkWallet(wallet);
-    return signed(proposal.operationId, await authority.pqSign(wallet, { operationId: proposal.operationId, signal }));
+    return signed(proposal.operationId, await authority.pqSign(wallet, { ...pqBound(proposal), signal }));
   }
   if (options.signer !== undefined) {
     throw failure('METHOD_NOT_SUPPORTED', 'authorization', 'configure',
@@ -331,7 +345,7 @@ export async function pqSignLocal(
     throw failure('SIGNER_REQUIRED', 'authorization', 'reattach-signer',
       'A Bonsai-funded payment needs bonsaiSigner, or external signing through pczt.export and pczt.import.');
   }
-  return pqSignBonsai(wallet.session, proposal.operationId, options.bonsaiSigner, signal);
+  return pqSignBonsai(wallet.session, pqBound(proposal), options.bonsaiSigner, signal);
 }
 
 /**
@@ -357,4 +371,61 @@ export function routePropose(
     void _funding;
     return ordinary(rest as unknown as OrdinaryProposeArgs);
   }) as unknown as WalletClient['propose'];
+}
+
+const SENT_OPERATIONS = 1000;
+/**
+ * The account's PQ payments from the one journal, newest first. Reads at most
+ * SENT_OPERATIONS journal entries; the engine has no reader for a PQ payment's mined
+ * height, confirmed value or fee, so those come from operations.get or not at all.
+ */
+export async function pqSent(
+  session: Session, accountId: string, ordinary: ReadonlySet<string>, signal?: AbortSignal,
+): Promise<{ sent: PqSentEntry[]; sentTruncated: boolean }> {
+  const op = signal ? { signal } : {};
+  const ids: string[] = [];
+  let after = '0',
+    highWater: string | undefined,
+    truncated = false;
+  for (;;) {
+    const page = await session.payments.list({
+      afterSequence: after, limit: 200, accountId, ...(highWater ? { highWater } : {}), ...op,
+    });
+    highWater ??= page.highWater;
+    for (const item of page.items) ids.push(item.operationId);
+    if (page.items.length < 200) break;
+    if (ids.length >= SENT_OPERATIONS) {
+      truncated = true;
+      break;
+    }
+    after = page.items.at(-1)!.sequence;
+  }
+  const sent: PqSentEntry[] = [];
+  for (const id of ids.reverse()) {
+    const stored = await session.pq.get({ operationId: id, ...op });
+    if (!stored) continue;
+    const { review, payment } = stored;
+    if (payment?.state?.operationId !== id || !ROUTES.includes(review.route as PqRoute)
+      || !isPqFunding(review.funding)) throw protocol();
+    const txid = payment.state.steps[0]?.txid ?? null;
+    const reviewed = review.origin === 'proposal' && review.recipient;
+    sent.push(Object.freeze({
+      operationId: id,
+      txid: txid === null ? null : txId(txid),
+      phase: payment.state.phase,
+      route: review.route as PqRoute,
+      funding: review.funding,
+      recipient: reviewed
+        ? Object.freeze({
+            address: review.recipient!.address,
+            receiver: review.recipient!.receiver as PqProposal['recipient']['receiver'],
+            visibility: review.recipient!.visibility as PqProposal['recipient']['visibility'],
+          })
+        : null,
+      recipientValue: reviewed && review.recipientValue !== undefined ? amount(review.recipientValue) : null,
+      totalFee: reviewed && review.fee !== undefined ? amount(review.fee) : null,
+      inOrdinaryHistory: txid !== null && ordinary.has(txid),
+    }));
+  }
+  return { sent, sentTruncated: truncated };
 }
