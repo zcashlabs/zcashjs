@@ -18,10 +18,24 @@ test('actual accepted Rust codec + byte transport + observation assertions', asy
     else globalThis.fetch = fixtureFetch(requests);
     const result = await observationChecks({ readLightdInfo, createGrpcWebByteTransport, codec, origin: fixture?.origin ?? 'http://fixture.invalid' });
     const received = fixture?.requests ?? requests;
-    assert.equal(received.length, 38);
+    assert.equal(received.length, 39);
     assert.ok(received.every(r => r.path === '/cash.z.wallet.sdk.rpc.CompactTxStreamer/GetLightdInfo' && r.method === 'POST' && r.body === 'AAAAAAA='));
     console.log(JSON.stringify({ ...result, node: process.version, requests: received.length, sockets: !!fixture, codec: packet.provenance }));
   } finally { globalThis.fetch = original; await fixture?.close(); }
+});
+
+test('the shipped codec reads pqTransparentSupport from a v0.7.0-pq.1 server (#453)', async () => {
+  // The accepted fixture codec above predates field 19; the SDK's own codec decodes it.
+  const { initialize } = await import(pathToFileURL(build + '/src/runtime/lightwire-capsule.mjs'));
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = fixtureFetch([]);
+    const observation = await readLightdInfo({ codec: initialize(),
+      transport: createGrpcWebByteTransport('http://fixture.invalid?case=protocol-v070-pq1-pq', { timeoutMs: 2000 }), sourceId: 'local label' });
+    assert.equal(observation.protocolRevision, 'v0.7.0-pq.1');
+    assert.equal(observation.pqTransparentSupport, true);
+    requirePqTransparentSupport(observation);
+  } finally { globalThis.fetch = original; }
 });
 
 test('PQ transparent discovery refuses servers without pqTransparentSupport (#453)', () => {

@@ -185,6 +185,29 @@ export const vectors = {
     }
   },
   "protocol-v070-pq1": {
+    "hex": "0a0f6c69676874642d6275696c642dc3a9121053796e7468657469632076656e646f72180122046d61696e2880cb193208633865373130353538c08db70160ffffffffffffffffff016a196261636b656e642d6275696c642d6e6f742d76657273696f6e92010b76302e372e302d70712e31",
+    "dto": {
+      "version": "lightd-build-é",
+      "vendor": "Synthetic vendor",
+      "taddr_support": true,
+      "chain_name": "main",
+      "sapling_activation_height": "419200",
+      "consensus_branch_id": "c8e71055",
+      "block_height": "3000000",
+      "git_commit": "",
+      "branch": "",
+      "build_date": "",
+      "build_user": "",
+      "estimated_height": "18446744073709551615",
+      "zcashd_build": "backend-build-not-version",
+      "zcashd_subversion": "",
+      "donation_address": "",
+      "upgrade_name": "",
+      "upgrade_height": "0",
+      "lightwallet_protocol_version": "v0.7.0-pq.1"
+    }
+  },
+  "protocol-v070-pq1-pq": {
     "hex": "0a0f6c69676874642d6275696c642dc3a9121053796e7468657469632076656e646f72180122046d61696e2880cb193208633865373130353538c08db70160ffffffffffffffffff016a196261636b656e642d6275696c642d6e6f742d76657273696f6e92010b76302e372e302d70712e31980101",
     "dto": {
       "version": "lightd-build-é",
