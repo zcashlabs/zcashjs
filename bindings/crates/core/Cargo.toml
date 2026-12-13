@@ -82,7 +82,7 @@ tonic = { version = "=0.14.9", default-features = false, optional = true }
 # SQLite migrations call PCZT into_effects, gated by io-finalizer.
 pczt = { package = "zakura-pczt", version = "=0.2.0-alpha.1", git = "https://github.com/zakura-core/wallet-libraries", rev = "d654dc9e6605bdb909a495f5833f9c140368dbef", default-features = false, optional = true }
 rusqlite = { version = "=0.37.0", features = ["bundled", "array", "backup"], optional = true }
-zcash_client_sqlite = { package = "zakura-client-sqlite", version = "=0.2.0-alpha.1", git = "https://github.com/zakura-core/wallet-libraries", rev = "d654dc9e6605bdb909a495f5833f9c140368dbef", default-features = false, features = ["orchard", "transparent-inputs"], optional = true }
+zcash_client_sqlite = { package = "zakura-client-sqlite", version = "=0.2.0-alpha.1", git = "https://github.com/zakura-core/wallet-libraries", rev = "d654dc9e6605bdb909a495f5833f9c140368dbef", default-features = false, features = ["orchard", "transparent-inputs", "transaction-scoped-pq"], optional = true }
 zakura-pq-keys = { version = "=0.0.1", git = "https://github.com/zakura-core/wallet-libraries", rev = "d654dc9e6605bdb909a495f5833f9c140368dbef", optional = true }
 rand_core = { version = "=0.10.1", optional = true }
 getrandom = { version = "=0.4.3", features = ["sys_rng"], optional = true }

@@ -2816,7 +2816,6 @@ dependencies = [
 [[package]]
 name = "zakura-client-backend"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/jp4g/wallet-libraries?rev=10593c914798d889ad7bcc63edcc5e0cee380284#10593c914798d889ad7bcc63edcc5e0cee380284"
 dependencies = [
  "bip32",
  "byteorder",
@@ -2864,7 +2863,6 @@ dependencies = [
 [[package]]
 name = "zakura-client-sqlite"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/jp4g/wallet-libraries?rev=10593c914798d889ad7bcc63edcc5e0cee380284#10593c914798d889ad7bcc63edcc5e0cee380284"
 dependencies = [
  "bip32",
  "bitflags",
@@ -2920,7 +2918,6 @@ dependencies = [
 [[package]]
 name = "zakura-filters"
 version = "0.0.1-rc1"
-source = "git+https://github.com/jp4g/wallet-libraries?rev=10593c914798d889ad7bcc63edcc5e0cee380284#10593c914798d889ad7bcc63edcc5e0cee380284"
 dependencies = [
  "siphasher",
 ]
@@ -3020,7 +3017,6 @@ dependencies = [
 [[package]]
 name = "zakura-one-time-ivk"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/jp4g/wallet-libraries?rev=10593c914798d889ad7bcc63edcc5e0cee380284#10593c914798d889ad7bcc63edcc5e0cee380284"
 dependencies = [
  "blake2b_simd",
  "ff",
@@ -3099,7 +3095,6 @@ dependencies = [
 [[package]]
 name = "zakura-pczt"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/jp4g/wallet-libraries?rev=10593c914798d889ad7bcc63edcc5e0cee380284#10593c914798d889ad7bcc63edcc5e0cee380284"
 dependencies = [
  "blake2b_simd",
  "ff",
@@ -3124,7 +3119,6 @@ dependencies = [
 [[package]]
 name = "zakura-pir-client"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/jp4g/wallet-libraries?rev=10593c914798d889ad7bcc63edcc5e0cee380284#10593c914798d889ad7bcc63edcc5e0cee380284"
 dependencies = [
  "base64",
  "futures-util",
@@ -3147,7 +3141,6 @@ dependencies = [
 [[package]]
 name = "zakura-pir-protocol"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/jp4g/wallet-libraries?rev=10593c914798d889ad7bcc63edcc5e0cee380284#10593c914798d889ad7bcc63edcc5e0cee380284"
 dependencies = [
  "base64",
  "hex",
@@ -3171,7 +3164,6 @@ dependencies = [
 [[package]]
 name = "zakura-pir-publisher"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/jp4g/wallet-libraries?rev=10593c914798d889ad7bcc63edcc5e0cee380284#10593c914798d889ad7bcc63edcc5e0cee380284"
 dependencies = [
  "sha2 0.10.9",
  "zakura-pir-protocol",
@@ -3181,7 +3173,6 @@ dependencies = [
 [[package]]
 name = "zakura-pir-query-server"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/jp4g/wallet-libraries?rev=10593c914798d889ad7bcc63edcc5e0cee380284#10593c914798d889ad7bcc63edcc5e0cee380284"
 dependencies = [
  "rayon",
  "reinspiring",
@@ -3193,7 +3184,6 @@ dependencies = [
 [[package]]
 name = "zakura-pir-server-core"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/jp4g/wallet-libraries?rev=10593c914798d889ad7bcc63edcc5e0cee380284#10593c914798d889ad7bcc63edcc5e0cee380284"
 dependencies = [
  "rayon",
  "reinspiring",
@@ -3203,7 +3193,6 @@ dependencies = [
 [[package]]
 name = "zakura-pq-keys"
 version = "0.0.1"
-source = "git+https://github.com/jp4g/wallet-libraries?rev=10593c914798d889ad7bcc63edcc5e0cee380284#10593c914798d889ad7bcc63edcc5e0cee380284"
 dependencies = [
  "secrecy",
  "zakura-protocol",
@@ -3414,7 +3403,6 @@ dependencies = [
 [[package]]
 name = "zakura-wallet-lib"
 version = "0.2.0-alpha.1"
-source = "git+https://github.com/jp4g/wallet-libraries?rev=10593c914798d889ad7bcc63edcc5e0cee380284#10593c914798d889ad7bcc63edcc5e0cee380284"
 dependencies = [
  "zakura-address",
  "zakura-bellman",
