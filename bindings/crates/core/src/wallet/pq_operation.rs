@@ -1085,6 +1085,30 @@ fn get(active: &mut super::Active, input: &Value) -> Result<Value> {
         })
 }
 
+/// The operation a legacy payment id (engine UUID) belongs to, or null. A payment made
+/// before the journal knew it is associated on reopen; its broadcast then goes through
+/// `pq_broadcast` with this operation id, so one journal records its attempts.
+fn payment_operation(active: &mut super::Active, input: &Value) -> Result<Value> {
+    fields(input, &["paymentId"])?;
+    let text = string(input, "paymentId")?;
+    let payment = Uuid::parse_str(text).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
+    active
+        .wallet
+        .transactionally_with_extension(|_, ext| -> Result<Value> {
+            let found: Option<Vec<u8>> = ext
+                .query_row(
+                    "SELECT operation FROM ext_wallet_pq_operations WHERE payment=?1",
+                    [payment.as_bytes()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(match found {
+                Some(raw) => json!({"operationId": hex::encode(raw)}),
+                None => Value::Null,
+            })
+        })
+}
+
 enum Admission {
     Engine(SqliteClientError),
     Fail(Failure),
@@ -1254,6 +1278,7 @@ pub fn pq_operation_call(
             "pq_propose" => propose(active, &input, false),
             "pq_lookup_intent" => propose(active, &input, true),
             "pq_get" => get(active, &input),
+            "pq_payment_operation" => payment_operation(active, &input),
             "pq_export" => export(active, &input),
             "pq_import" => import(active, &input),
             "pq_cancel" => cancel(active, &input),

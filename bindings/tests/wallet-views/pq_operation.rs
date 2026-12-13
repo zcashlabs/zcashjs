@@ -843,6 +843,33 @@ fn pq_operation_legacy_payment_joins_the_journal() {
     let state = pay(g, "payment_get", json!({"operationId":op_b})).unwrap();
     assert_eq!(state["state"]["phase"], "ready");
     assert_eq!(state["state"]["steps"][0]["txid"], signed["txid"]);
+    // Broadcast by the legacy payment id: resolve it to its operation and admit through
+    // pq_broadcast, so the one journal records exactly one attempt.
+    let payment_b: Vec<u8> = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            &format!("SELECT payment FROM ext_wallet_pq_operations WHERE operation=X'{op_b}'"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let legacy_id = json!(uuid::Uuid::from_slice(&payment_b).unwrap().to_string());
+    assert_eq!(
+        legacy(g, "broadcast", json!({"paymentId":legacy_id,"replies":{}})).unwrap_err(),
+        "ROLE_PRECONDITION"
+    );
+    let resolved = pq(g, "pq_payment_operation", json!({"paymentId":legacy_id})).unwrap();
+    assert_eq!(resolved["operationId"], json!(op_b));
+    assert_eq!(
+        pq(g, "pq_payment_operation", json!({"paymentId":uuid::Uuid::nil().to_string()})).unwrap(),
+        Value::Null
+    );
+    let ready = admit(g, &op_b, &path, &bonsai_funding(&path), 1000);
+    assert_eq!(ready["txid"], signed["txid"]);
+    assert_eq!(
+        count(&path, &format!("SELECT count(*) FROM ext_wallet_attempts WHERE operation=X'{op_b}'")),
+        1
+    );
     crate::wallet::storage_close(g).unwrap();
     std::fs::remove_file(&path).ok();
 }
@@ -1198,4 +1225,19 @@ fn pq_operation_ironwood_send_max_has_no_change() {
     assert_eq!(outputs[0]["kind"], "payment");
     crate::wallet::storage_close(g).unwrap();
     std::fs::remove_file(&path).ok();
+}
+
+/// The funding transactions discovery retained (txid in display order, raw hex), as an
+/// index answers `getTransaction` for them.
+fn bonsai_funding(path: &str) -> Vec<(String, String)> {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let mut rows = conn.prepare("SELECT txid, raw FROM pq_transparent_transactions").unwrap();
+    rows.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)))
+        .unwrap()
+        .map(|r| {
+            let (txid, raw) = r.unwrap();
+            let txid: [u8; 32] = txid.try_into().unwrap();
+            (zcash_protocol::TxId::from_bytes(txid).to_string(), hex::encode(raw))
+        })
+        .collect()
 }
