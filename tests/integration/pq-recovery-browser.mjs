@@ -168,11 +168,11 @@ try {
 
   const w = (await browser({ ...protocolless, action: 'init' })).result;
   await step('fund the OPFS wallet\'s Bonsai receiver twice; the browser discovers it', async () => {
-    const txids = [await stack.fund(w.bonsai, 3_000_000, 'b1'), await stack.fund(w.bonsai, 3_000_000, 'b2')];
+    const txids = [await stack.fund(w.bonsai, 3_000_000, 'b1'), await stack.fund(w.bonsai, 3_000_000, 'b2'), await stack.fund(w.bonsai, 3_000_000, 'b3')];
     await stack.mine(2);
     const found = (await browser({ ...protocolless, action: 'discover' })).result;
     assert.equal(found.balance.coverage, 'complete', J(found));
-    assert.equal(found.balance.total, '6000000');
+    assert.equal(found.balance.total, '9000000');
     return { txids, balance: found.balance };
   });
   let op1, txid1, bytes1;
@@ -242,6 +242,28 @@ try {
     assert.equal(observed.done.txid, txid2);
     return { killed: killed.at, recoverySends: seen.loads.map(l => l.sends), attempts: found.steps[0].attempts,
       mined: observed.done, observeSends: observed.sends };
+  });
+  await step('5. caller abort while the attempt commits, before the broadcaster; recovery sends nothing until explicit submission', async () => {
+    const made = (await browser({ ...protocolless, action: 'propose-sign', to: w.ironwood, amount: '1000000', key: `${id}-5` })).result;
+    const op5 = made.operationId, txid5 = made.state.steps[0].txid;
+    const before = relayed.filter(m => m === 'SendTransaction').length;
+    const aborted = (await browser({ ...protocolless, action: 'broadcast', operationId: op5, hook: 'abort-after-commit' })).result;
+    assert.match(aborted.out, /^ABORTED/);
+    assert.equal(aborted.sends, 0);
+    assert.deepEqual(aborted.state.steps[0].attempts.map(a => [a.outcome, a.diagnosticCode]), [['unknown', 'INTERRUPTED']]);
+    const seen = await browser({ ...protocolless, action: 'inspect', recovery, settleMs: 3000, hook: 'count' }, { loads: 2 });
+    assert.deepEqual(seen.loads.map(l => l.sends), [0, 0], 'zero automatic sends');
+    assert.equal(relayed.filter(m => m === 'SendTransaction').length, before, 'the relay never saw it');
+    const found = seen.result.after.find(o => o.operationId === op5);
+    assert.deepEqual(found.steps[0].attempts.map(a => [a.outcome, a.diagnosticCode]), [['unknown', 'INTERRUPTED']]);
+    const explicit = (await browser({ ...protocolless, action: 'broadcast', operationId: op5, hook: 'count' })).result;
+    assert.equal(explicit.sends, 1);
+    assert.equal(explicit.state.steps[0].exactBytesSha256, made.state.steps[0].exactBytesSha256, 'identical bytes');
+    assert.ok((await stack.mempool()).includes(txid5));
+    await stack.mine(1);
+    const observed = (await browser({ ...protocolless, action: 'observe', operationId: op5 })).result;
+    assert.equal(observed.done.txid, txid5);
+    return { attempts: found.steps[0].attempts, explicit: explicit.state.steps[0].attempts, mined: observed.done };
   });
 } catch (e) {
   if (!steps.some(s => s.message === e.message)) {

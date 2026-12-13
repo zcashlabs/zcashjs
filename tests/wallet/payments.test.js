@@ -12,11 +12,11 @@ import {scalar,bytesField,concat} from '../clients/light-chain-reads-fixtures.js
 const network=await defineNetwork(networkDefinition()),txid='12'.repeat(32),hash='34'.repeat(32);
 const operationId=n=>n.toString(16).padStart(64,'0');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delayed=false,steps=1,retry,submissionSync=false,recoveryTimeoutMs=30,pq=null}={}){
-  const journal=Array.from({length:count},(_,index)=>({sequence:String(index+1),observationSequence:'0',state:{operationId:operationId(index+1),revision:'1',accountIds:['account'],lockExpiryHeight:40021,phase:finalized?'ready':'proposed',missing:finalized?[]:['artifact','finalizedBytes'],steps:[{index:0,dependsOn:[],txid:finalized?txid:null,exactBytesSha256:finalized?'56'.repeat(32):null,attempts:[],inclusion:null,observation:null,expiry:{height:0,reached:false,confirmedUnminedAt:null},blockedBy:[]}]}}));
+function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delayed=false,steps=1,retry,submissionSync=false,recoveryTimeoutMs=30,pq=null,journal:reopened}={}){
+  const journal=reopened??Array.from({length:count},(_,index)=>({sequence:String(index+1),observationSequence:'0',state:{operationId:operationId(index+1),revision:'1',accountIds:['account'],lockExpiryHeight:40021,phase:finalized?'ready':'proposed',missing:finalized?[]:['artifact','finalizedBytes'],steps:[{index:0,dependsOn:[],txid:finalized?txid:null,exactBytesSha256:finalized?'56'.repeat(32):null,attempts:[],inclusion:null,observation:null,expiry:{height:0,reached:false,confirmedUnminedAt:null},blockedBy:[]}]}}));
   const stepTxid=index=>(0x12+index).toString(16).repeat(32);
-  for(const row of journal){row.state.steps=Array.from({length:steps},(_,index)=>({...structuredClone(row.state.steps[0]),index,dependsOn:index?[index-1]:[],txid:finalized?stepTxid(index):null}));row.observationSequences=Array(steps).fill('0');}
-  if(pq)for(const row of journal)row.state.pq={route:'bonsai-ironwood',funding:'bonsai',exposure:'none',restricted:false,routeKnown:true,expired:false,recoverable:false,engine:{present:true}};
+  if(!reopened)for(const row of journal){row.state.steps=Array.from({length:steps},(_,index)=>({...structuredClone(row.state.steps[0]),index,dependsOn:index?[index-1]:[],txid:finalized?stepTxid(index):null}));row.observationSequences=Array(steps).fill('0');}
+  if(pq&&!reopened)for(const row of journal)row.state.pq={route:'bonsai-ironwood',funding:'bonsai',exposure:'none',restricted:false,routeKnown:true,expired:false,recoverable:false,engine:{present:true}};
   const control={revision:1,calls:[],requests:0,dispatches:0,finish:0,position:'0',closed:0,reads:0,mined:false,stalled:false,started:null,reply:null};
   control.seen=new Set();control.order=[];control.policies=[];
   control.scannedHeight=19;control.sourceHeight=20;control.refreshes=0;
@@ -51,11 +51,14 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
       assert.equal(args.maximum,65536);if(!step.txid)throw Object.assign(Error('NOT_FINALIZED'),{commit:'none'});
       // The engine's own eligibility (#459 B3 changes it in Rust); here any prior attempt is eligible when asked.
       if(args.mode==='automatic'&&!(control.automaticEligible&&step.attempts.length))return null;
+      // payment.rs: an automatic begin needs a finished attempt that reconcile did not mark INTERRUPTED.
+      if(args.mode==='automatic'&&control.automaticEligible==='engine'&&!step.attempts.some(a=>a.outcome!=='started'&&a.diagnosticCode!=='INTERRUPTED'))return null;
       if(args.mode==='automatic')control.automaticBegins=(control.automaticBegins??0)+1;
       assert.equal(args.observationSequence,row.observationSequences[step.index]);
       for(const parent of step.dependsOn)assert.equal(row.state.steps[parent].observation.state,'mempool','child requires a new parent observation, not its broadcast acknowledgment');
       assert.equal(step.attempts.some(attempt=>attempt.outcome==='started'),false);
       step.attempts.push({attemptId:step.index+':'+(step.attempts.length+1),outcome:'started',sourceId:args.sourceId,startedAt:args.wallTimeMs,completedAt:null,diagnosticCode:null});control.revision++;
+      control.onBegin?.();
       return {attemptId:step.attempts.at(-1).attemptId,bytes:new Uint8Array([step.index+1,2,3]),txid:step.txid};
     }
     if(command==='payment_attempt_finish'){
@@ -458,4 +461,29 @@ test('automatic recovery never makes the first dispatch of an attempt interrupte
   assert.equal(sent.control.automaticBegins, 1, 'engine admission decides the retry');
   assert.equal(sent.control.dispatches, 1, 'an eligible previously dispatched transaction is retried');
   assert.deepEqual(sent.control.order, [0], 'the same stored bytes');
+});
+
+test('a caller abort while the attempt commits is never recorded as a dispatch (#459 B3)', async t => {
+  // Explicit submission; the caller aborts while the worker returns the committed attempt.
+  const first = setup(t);
+  await first.payments.recover();
+  const controller = new AbortController();
+  first.control.onBegin = () => controller.abort();
+  await assert.rejects(first.payments.broadcast({ operationId: operationId(1), signal: controller.signal }), { code: 'ABORTED' });
+  assert.equal(first.control.dispatches, 0, 'the broadcaster never ran');
+  const attempt = first.journal[0].state.steps[0].attempts[0];
+  const recorded = [attempt.outcome, attempt.diagnosticCode];
+
+  // Reopen over the same journal with otherwise eligible automatic recovery: no first send.
+  const retry = { mode: 'previously-dispatched', maxAttempts: 3, minIntervalMs: 1 };
+  const reopened = setup(t, { online: true, retry, journal: first.journal });
+  reopened.control.automaticEligible = 'engine';
+  await reopened.payments.recover();
+  assert.deepEqual({ automaticDispatches: reopened.control.dispatches, recorded },
+    { automaticDispatches: 0, recorded: ['unknown', 'INTERRUPTED'] }, 'no automatic first send; recorded as interrupted');
+  assert.equal(reopened.control.automaticBegins ?? 0, 0);
+  // Explicit submission sends the stored bytes.
+  await reopened.payments.broadcast({ operationId: operationId(1) });
+  assert.equal(reopened.control.dispatches, 1);
+  assert.deepEqual(reopened.control.order, [0], 'identical bytes');
 });

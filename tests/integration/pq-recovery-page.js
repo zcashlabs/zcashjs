@@ -7,6 +7,21 @@ const hang = () => new Promise(() => {});
 const report = (tag, value) => { window.pqResult = { tag, value: J(value) }; };
 
 export async function run(config) {
+  // abort-after-commit: the caller aborts the instant the worker's reply carrying the committed
+  // attempt reaches the SDK, before the SDK handles it (#459 B3's cancellation race).
+  const caller = new AbortController();
+  if (config.hook === 'abort-after-commit') {
+    for (const type of [MessagePort, Worker]) {
+      const field = Object.getOwnPropertyDescriptor(type.prototype, 'onmessage');
+      Object.defineProperty(type.prototype, 'onmessage', { configurable: true, get: field.get, set(handler) {
+        field.set.call(this, handler && (event => {
+          const value = event.data?.outcome?.ok ? event.data.outcome.value : null;
+          if (value && typeof value === 'object' && 'attemptId' in value && 'bytes' in value && !caller.signal.aborted) caller.abort();
+          return handler(event);
+        }));
+      } });
+    }
+  }
   const sdk = await import('/dist/src/index.js');
   let sends = 0;
   // The SDK's own gRPC-Web transport, fetching through the test server's relay. The hook
@@ -101,8 +116,9 @@ export async function run(config) {
       case 'broadcast': {
         const a = await account();
         await sync(a.id);
-        const out = await wallet.broadcast({ operationId: config.operationId }).then(summary, e => `${e.code} ${e.detail ?? ''}`);
-        return report('RESULT', { out, sends, state: summary(await wallet.operations.get({ operationId: config.operationId })) });
+        const out = await wallet.broadcast({ operationId: config.operationId,
+          ...(config.hook === 'abort-after-commit' ? { signal: caller.signal } : {}) }).then(summary, e => `${e.code} ${e.detail ?? ''}`);
+        return report('RESULT', { out, aborted: caller.signal.aborted, sends, state: summary(await wallet.operations.get({ operationId: config.operationId })) });
       }
       case 'observe': {
         const a = await account();

@@ -33,6 +33,26 @@ Client.prototype.makeUnaryRequest = function (method, serialize, deserialize, ar
   });
 };
 
+// abort-after-commit: the caller's AbortController fires the instant the worker's reply carrying
+// the committed attempt reaches the SDK's port, before the SDK handles it (so before any
+// broadcaster call): the cancellation race of #459 B3.
+const caller = new AbortController();
+if (hook === 'abort-after-commit') {
+  const { MessagePort } = await import('node:worker_threads');
+  let proto = MessagePort.prototype, field;
+  while (proto && !(field = Object.getOwnPropertyDescriptor(proto, 'onmessage'))) proto = Object.getPrototypeOf(proto);
+  Object.defineProperty(proto, 'onmessage', { configurable: true, get: field.get, set(handler) {
+    field.set.call(this, handler && (event => {
+      const value = event.data?.outcome?.ok ? event.data.outcome.value : null;
+      if (value && typeof value === 'object' && 'attemptId' in value && 'bytes' in value && !caller.signal.aborted) {
+        say('ABORTING', { point: 'attempt-committed', completion: event.data.completion, attemptId: value.attemptId });
+        caller.abort();
+      }
+      return handler(event);
+    }));
+  } });
+}
+
 const sdk = await import(config.sdk);
 const network = await sdk.defineNetwork({ identity: config.identity, genesisHash: config.genesisHash,
   ...sdk.encodeNetworkParameters({ encoding: 'regtest', Overwinter: 1, Sapling: 1, Blossom: 1, Heartwood: 1, Canopy: 1,
@@ -115,8 +135,10 @@ try {
     case 'broadcast': { // 3./4. the fetch hook announces the kill point
       const a = await account();
       await syncAll(a.id);
-      const out = await wallet.broadcast({ operationId: config.operationId }).then(summary, e => `${e.code} ${e.detail ?? ''}`);
-      say('RESULT', { out, sends, state: summary(await wallet.operations.get({ operationId: config.operationId })) });
+      const out = await wallet.broadcast({ operationId: config.operationId, ...(hook === 'abort-after-commit' ? { signal: caller.signal } : {}) })
+        .then(summary, e => `${e.code} ${e.detail ?? ''}`);
+      const aborted = caller.signal.aborted;
+      say('RESULT', { out, aborted, sends, state: summary(await wallet.operations.get({ operationId: config.operationId })) });
       break;
     }
     case 'propose-sign': {

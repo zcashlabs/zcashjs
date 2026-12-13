@@ -102,12 +102,12 @@ try {
   const w = (await child({ ...W, action: 'init' })).result;
   const d = LEGACY ? (await child({ ...D, sdk: LEGACY, legacy: true, action: 'init' })).result : null;
   await step('fund W twice and D once (legacy coinbase -> PQ outputs)', async () => {
-    const txids = [await fund(w.bonsai, 3_000_000, 'w1'), await fund(w.bonsai, 3_000_000, 'w2')];
+    const txids = [await fund(w.bonsai, 3_000_000, 'w1'), await fund(w.bonsai, 3_000_000, 'w2'), await fund(w.bonsai, 3_000_000, 'w3')];
     if (d) txids.push(await fund(d.bonsai, 2_000_000, 'd1'));
     await mine(2);
     const found = (await child({ ...W, action: 'discover' })).result;
     assert.equal(found.balance.coverage, 'complete', J(found));
-    assert.equal(found.balance.total, '6000000');
+    assert.equal(found.balance.total, '9000000');
     return { txids, w: found.balance };
   });
 
@@ -177,6 +177,31 @@ try {
     assert.equal(observed.done.txid, txid2);
     return { killedAt: killed.at, recoverySends: reopened.sends, attempts: found.steps[0].attempts,
       observation: found.steps[0].observation, mined: observed.done, observeSends: observed.sends };
+  });
+  await step('5. caller abort while the attempt commits, before the broadcaster; recovery sends nothing until explicit submission', async () => {
+    const made = (await child({ ...W, action: 'propose-sign', to: w.ironwood, amount: '1000000', key: `${id}-5` })).result;
+    const op5 = made.operationId, txid5 = made.state.steps[0].txid;
+    const aborted = (await child({ ...W, action: 'broadcast', operationId: op5 }, { hook: 'abort-after-commit' })).result;
+    assert.match(aborted.out, /^ABORTED/);
+    assert.equal(aborted.sends, 0, 'the broadcaster never ran');
+    assert.deepEqual(aborted.state.steps[0].attempts.map(a => [a.outcome, a.diagnosticCode]), [['unknown', 'INTERRUPTED']],
+      'recorded as interrupted, never as a dispatch');
+    assert.equal((await rpc('getrawmempool', [])).includes(txid5), false);
+    const recovery = { mode: 'online', timeoutMs: 20_000, rebroadcast: { mode: 'previously-dispatched', maxAttempts: 3, minIntervalMs: 1 } };
+    const reopened = (await child({ ...W, action: 'inspect', recovery, settleMs: 3000 }, { hook: 'count' })).result;
+    const found = reopened.after.find(o => o.operationId === op5);
+    assert.equal(reopened.sends, 0, 'zero automatic sends');
+    assert.deepEqual(found.steps[0].attempts.map(a => [a.outcome, a.diagnosticCode]), [['unknown', 'INTERRUPTED']]);
+    assert.equal((await rpc('getrawmempool', [])).includes(txid5), false);
+    const explicit = (await child({ ...W, action: 'broadcast', operationId: op5 }, { hook: 'count' })).result;
+    assert.equal(explicit.sends, 1);
+    assert.equal(explicit.state.steps[0].txid, txid5);
+    assert.equal(explicit.state.steps[0].exactBytesSha256, made.state.steps[0].exactBytesSha256, 'identical bytes');
+    await mine(1);
+    const observed = (await child({ ...W, action: 'observe', operationId: op5 })).result;
+    assert.equal(observed.done.txid, txid5);
+    return { aborted: aborted.out.slice(0, 40), attempts: found.steps[0].attempts, recoverySends: reopened.sends,
+      explicit: explicit.state.steps[0].attempts, mined: observed.done };
   });
   if (d) {
     let legacyPayment, backfilled;

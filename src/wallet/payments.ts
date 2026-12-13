@@ -684,10 +684,15 @@ export class WalletPayments {
         outcome: 'unknown',
         wallTimeMs: Date.now(),
       };
+      // Whether the bytes were handed to the broadcaster. An attempt that never got there
+      // (the caller aborted while it committed) is recorded as reconciliation records an
+      // interrupted start, never as a dispatch automatic recovery could retry (#459 B3).
+      let invoked = false;
       try {
         if (!signal.aborted) {
           const pending = operation(signal);
           try {
+            invoked = true;
             const reply = await pending.wait(
               this.broadcaster!.broadcast(attempt.bytes, attempt.txid, sourceId, pending.signal),
             );
@@ -702,6 +707,7 @@ export class WalletPayments {
           }
         }
       } catch { /* A durable attempt-start without a valid completion remains unknown. */ }
+      if (!invoked) result = { ...result, outcome: 'unknown', diagnosticCode: 'INTERRUPTED' };
       const finished = await this.wallet.session.payments.finish({ ...result, wallTimeMs: Date.now() });
       if (signal.aborted) {
         const error = partial('ABORTED', this.project(finished));
