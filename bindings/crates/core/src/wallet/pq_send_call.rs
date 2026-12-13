@@ -120,7 +120,7 @@ fn funding(v: &Value) -> Result<Vec<Transaction>> {
 
 /// Txids (display order) of the transactions whose outputs the request spends. The host
 /// fetches them and passes them as `funding` to `sign` / `import`.
-fn prevouts(pczt: &pczt::v3::Pczt) -> Vec<String> {
+pub(super) fn prevouts(pczt: &pczt::v3::Pczt) -> Vec<String> {
     let mut ids: Vec<String> = pczt
         .pq_transparent()
         .inputs()

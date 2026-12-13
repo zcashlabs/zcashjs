@@ -1,5 +1,6 @@
 //! Operation storage v2 (#459): the one-way v1 -> v2 upgrade, its crash safety, the v2
-//! constraints, and ordinary readers that never see post-quantum (kind 1) operations.
+//! constraints, and the readers: ordinary operation readers (proposal, PCZT, finalize) never
+//! see post-quantum (kind 1) operations, while the payment inventory and state include them.
 use super::*;
 use crate::wallet::operations::{
     CRASH_AT, FAIL_AT, FINALIZED_V1, FINALIZED_V2, PQ_IMMUTABLE_SQL, PQ_SQL, PROPOSALS_V1,

@@ -47,11 +47,7 @@ const EXPOSURE: [&str; 3] = ["none", "external", "unknown"];
 
 fn operation_id(v: &Value) -> Result<(String, Vec<u8>)> {
     let text = string(v, "operationId")?;
-    let raw = hex::decode(text).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
-    if raw.len() != 32 || hex::encode(&raw) != text {
-        return Err("INVALID_ARGUMENT".into());
-    }
-    Ok((text.to_owned(), raw))
+    Ok((text.to_owned(), super::payment::id(text)?))
 }
 
 /// The journal facts of a PQ operation.
@@ -463,11 +459,8 @@ fn propose(active: &mut super::Active, input: &Value, lookup: bool) -> Result<Va
     let p = active.wallet.params().clone();
     let parameters = active.bytes.clone();
     let account_text = string(input, "accountId")?;
-    let uuid = Uuid::parse_str(account_text).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
-    if uuid.to_string() != account_text {
-        return Err("INVALID_ARGUMENT".into());
-    }
-    let account = AccountUuid::from_uuid(uuid);
+    let account = super::accounts::id(input)?;
+    let uuid = account.expose_uuid();
     let funding = string(input, "funding")?;
     if !matches!(funding, "ironwood" | "bonsai") {
         return Err("INVALID_ARGUMENT".into());
@@ -841,20 +834,7 @@ fn funding(active: &mut super::Active, payment: Uuid) -> Result<Vec<Transaction>
 }
 
 fn with_active<T>(generation: u32, f: impl FnOnce(&mut super::Active) -> Result<T>) -> Result<T> {
-    super::DOMAIN.with(|domain| {
-        let mut domain = domain
-            .try_borrow_mut()
-            .map_err(|_| Failure::from("STORAGE_BUSY"))?;
-        if domain.failed.is_some() {
-            return Err("DOMAIN_INVALID".into());
-        }
-        let active = domain
-            .active
-            .iter_mut()
-            .find(|a| a.generation == generation)
-            .ok_or(Failure::from("STALE_HANDLE"))?;
-        f(active)
-    })
+    super::with_active(generation, f)
 }
 
 /// Signs an Ironwood-funded operation locally with the bound signer's spending key: IO
@@ -1046,14 +1026,7 @@ fn export(active: &mut super::Active, input: &Value) -> Result<Value> {
             {
                 super::revision::advance(ext)?;
             }
-            let mut funding: Vec<String> = pczt
-                .pq_transparent()
-                .inputs()
-                .iter()
-                .map(|i| i.prevout_txid().to_string())
-                .collect();
-            funding.sort();
-            funding.dedup();
+            let funding = super::pq_send_call::prevouts(&pczt);
             Ok(json!({"operationId":operation,"pczt":hex::encode(request.expose_secret()),"funding":funding,
                 "txVersion":super::pq_send::PQ_TX_VERSION,"pcztVersion":super::pq_send::PQ_PCZT_VERSION,
                 "coinType":p.network_type().coin_type()}))

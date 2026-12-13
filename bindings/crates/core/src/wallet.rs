@@ -187,6 +187,14 @@ fn with_bonsai_wallet<T>(
     generation: u32,
     f: impl FnOnce(&mut Wallet) -> accounts::Result<T>,
 ) -> accounts::Result<T> {
+    with_active(generation, |active| f(&mut active.wallet))
+}
+
+/// The open wallet of `generation`, with its parameters (#459: one lookup for every caller).
+fn with_active<T>(
+    generation: u32,
+    f: impl FnOnce(&mut Active) -> accounts::Result<T>,
+) -> accounts::Result<T> {
     DOMAIN.with(|domain| {
         let mut domain = domain.try_borrow_mut().map_err(|_| "STORAGE_BUSY")?;
         if domain.failed.is_some() {
@@ -197,7 +205,7 @@ fn with_bonsai_wallet<T>(
             .iter_mut()
             .find(|a| a.generation == generation)
             .ok_or("STALE_HANDLE")?;
-        f(&mut active.wallet)
+        f(active)
     })
 }
 

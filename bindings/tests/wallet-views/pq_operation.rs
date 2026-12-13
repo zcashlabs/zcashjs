@@ -29,7 +29,8 @@ fn revision(g: u32) -> Value {
 }
 
 /// Opens an NU8 regtest wallet at `path`, importing (on first open) the signer account and
-/// scanning one block holding a 5 ZEC... (5,000,000 zat) Ironwood note to it, plus a
+/// scanning one block from `balance_block` (a 50,000 zat Sapling output and a 5,000,000 zat
+/// (0.05 ZEC) Orchard-protocol output, spendable here as the Ironwood note) to it, plus a
 /// confirming block. Returns the generation, account id and signer token.
 fn funded(path: &str) -> (u32, String, u32) {
     let params = nu8_params();

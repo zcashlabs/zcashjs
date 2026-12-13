@@ -82,7 +82,7 @@ fn sequence(v: &Value, name: &str) -> Result<i64> {
     }
     Ok(n)
 }
-fn id(s: &str) -> Result<Vec<u8>> {
+pub(super) fn id(s: &str) -> Result<Vec<u8>> {
     if s.len() != 64 {
         return Err("INVALID_ARGUMENT".into());
     }
