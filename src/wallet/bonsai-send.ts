@@ -192,8 +192,10 @@ export function bonsaiSend(
      * Upstream lists the index reads its pre-broadcast checks need; they are fetched and the
      * call repeated until it returns the signed bytes. Nothing is recorded until every check
      * passes, and the submission is never retried here: a caller retries by calling again.
+     * Rounds: info, tip, UTXOs, one per recent funding transaction, and the tip re-read
+     * after them (a distinct request id, so it is fetched fresh), then ready.
      */
-    async broadcast(args: BonsaiPaymentArgs, signal?: AbortSignal, maxRounds = 8): Promise<BonsaiBroadcast> {
+    async broadcast(args: BonsaiPaymentArgs, signal?: AbortSignal, maxRounds = 9): Promise<BonsaiBroadcast> {
       const id = paymentId(args.paymentId);
       if (!light || !submitter) {
         throw failure('OBSERVATION_UNAVAILABLE', 'submission', 'configure', 'No light client is configured.');

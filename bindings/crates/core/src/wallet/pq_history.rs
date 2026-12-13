@@ -42,10 +42,12 @@ use super::accounts::{Failure, Result, bonsai_account, fields, height};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Request {
     Info,
-    Block(u64),
+    /// The block at a height; `after` names the streamed read it re-checks (see [`Replay`]).
+    Block(u64, Option<String>),
     Range(u64, u64),
     Taddr(String, u64, u64),
-    Latest,
+    /// The index's tip; `after` names the streamed read it re-checks (see [`Replay`]).
+    Latest(Option<String>),
     Utxos(Vec<String>),
     /// A transaction by txid, hex in protocol byte order.
     Tx(String),
@@ -55,10 +57,10 @@ impl Request {
     fn id(&self) -> String {
         match self {
             Request::Info => "info".into(),
-            Request::Block(h) => format!("block:{h}"),
+            Request::Block(h, after) => with_after(format!("block:{h}"), after),
             Request::Range(s, e) => format!("range:{s}:{e}"),
             Request::Taddr(a, s, e) => format!("taddr:{a}:{s}:{e}"),
-            Request::Latest => "latest".into(),
+            Request::Latest(after) => with_after("latest".into(), after),
             Request::Utxos(a) => format!("utxos:{}", a.join(",")),
             Request::Tx(t) => format!("tx:{t}"),
         }
@@ -68,25 +70,42 @@ impl Request {
         let id = self.id();
         match self {
             Request::Info => json!({ "id": id, "method": "getLightdInfo" }),
-            Request::Block(h) => json!({ "id": id, "method": "getBlock", "height": h }),
+            Request::Block(h, _) => json!({ "id": id, "method": "getBlock", "height": h }),
             Request::Range(s, e) => {
                 json!({ "id": id, "method": "getBlockRange", "start": s, "end": e })
             }
             Request::Taddr(a, s, e) => json!({
                 "id": id, "method": "getTaddressTransactions", "address": a, "start": s, "end": e
             }),
-            Request::Latest => json!({ "id": id, "method": "getLatestBlock" }),
+            Request::Latest(_) => json!({ "id": id, "method": "getLatestBlock" }),
             Request::Utxos(a) => json!({ "id": id, "method": "getAddressUtxos", "addresses": a }),
             Request::Tx(t) => json!({ "id": id, "method": "getTransaction", "txid": t }),
         }
     }
 }
 
+/// A chain-state read made after a streamed read is a new read of the chain, not the earlier
+/// answer: its id names the read it follows.
+fn with_after(id: String, after: &Option<String>) -> String {
+    match after {
+        Some(read) => format!("{id}@{read}"),
+        None => id,
+    }
+}
+
 /// Serves upstream's index requests from host answers, recording the ones it lacks.
+///
+/// Upstream re-reads the block at its tip (discovery) or the latest block (broadcast) after
+/// streaming receiver histories, UTXOs or funding transactions, to confirm the chain did not
+/// move under them. Answers here are fetched across host rounds, so such a re-read must not
+/// be served the answer fetched before the stream. Each clone of the index (upstream uses one
+/// per sequential read) remembers its last streamed read, and a block or tip read after it is
+/// a distinct request the host can fetch only once that stream's answer exists.
 #[derive(Clone)]
 pub(super) struct Replay {
     replies: Rc<HashMap<String, Value>>,
     pub(super) misses: Rc<RefCell<Vec<Request>>>,
+    after: Option<String>,
 }
 
 impl Replay {
@@ -94,6 +113,7 @@ impl Replay {
         Self {
             replies: Rc::new(replies),
             misses: Rc::default(),
+            after: None,
         }
     }
 }
@@ -168,7 +188,7 @@ impl PqIndex for Replay {
     }
 
     async fn block(&mut self, height: u64) -> std::result::Result<CompactBlock, Status> {
-        block(self.answer(Request::Block(height))?)
+        block(self.answer(Request::Block(height, self.after.clone()))?)
     }
 
     async fn block_range(
@@ -191,16 +211,15 @@ impl PqIndex for Replay {
         let range = filter.range.ok_or_else(|| bad("range"))?;
         let start = range.start.ok_or_else(|| bad("start"))?.height;
         let end = range.end.ok_or_else(|| bad("end"))?.height;
+        let request = Request::Taddr(filter.address, start, end);
+        self.after = Some(request.id());
         Ok(Answers(
-            self.list(Request::Taddr(filter.address, start, end))?
-                .iter()
-                .map(raw_transaction)
-                .collect(),
+            self.list(request)?.iter().map(raw_transaction).collect(),
         ))
     }
 
     async fn latest_block(&mut self) -> std::result::Result<BlockId, Status> {
-        let v = self.answer(Request::Latest)?;
+        let v = self.answer(Request::Latest(self.after.clone()))?;
         Ok(BlockId {
             height: number(v, "height")?,
             hash: bytes(v, "hash")?,
@@ -215,8 +234,10 @@ impl PqIndex for Replay {
         if arg.start_height != 0 || arg.max_entries != 0 {
             return Err(bad("utxo arguments"));
         }
+        let request = Request::Utxos(arg.addresses);
+        self.after = Some(request.id());
         Ok(Answers(
-            self.list(Request::Utxos(arg.addresses))?
+            self.list(request)?
                 .iter()
                 .map(|v| {
                     Ok(GetAddressUtxosReply {
@@ -246,7 +267,9 @@ impl PqIndex for Replay {
         &mut self,
         filter: TxFilter,
     ) -> std::result::Result<RawTransaction, Status> {
-        raw_transaction(self.answer(Request::Tx(hex::encode(&filter.hash)))?)
+        let request = Request::Tx(hex::encode(&filter.hash));
+        self.after = Some(request.id());
+        raw_transaction(self.answer(request)?)
     }
 }
 
@@ -495,10 +518,7 @@ mod tests {
 
     fn replay(replies: Value) -> Replay {
         let replies = replies.as_object().unwrap().clone().into_iter().collect();
-        Replay {
-            replies: Rc::new(replies),
-            misses: Rc::default(),
-        }
+        Replay::new(replies)
     }
 
     #[test]
@@ -584,11 +604,26 @@ mod tests {
     }
 
     /// #453: a synthetic v7 transaction (upstream builder) paying the account's Bonsai
-    /// receiver is discovered through host answers: balance and history appear, and a
-    /// second sync over the same chain finds nothing new.
-    #[test]
-    fn a_synthetic_bonsai_receipt_is_discovered_and_resync_is_idempotent() {
-        use rusqlite::Connection;
+    type TestDb = zcash_client_sqlite::WalletDb<
+        Connection,
+        crate::Document,
+        super::super::HostClock,
+        rand_core::UnwrapErr<getrandom::SysRng>,
+    >;
+
+    /// A regtest wallet with one Bonsai account and a synthetic v7 transaction paying its
+    /// receiver, mined at height 6 of a 10-block chain.
+    struct Fixture {
+        db: TestDb,
+        account: AccountUuid,
+        address: String,
+        raw: Vec<u8>,
+        txid: String,
+        mined: u64,
+        path: std::path::PathBuf,
+    }
+
+    fn fixture() -> Fixture {
         use secrecy::SecretVec;
         use zcash_address::unified::{self, Container, Encoding};
         use zcash_client_backend::data_api::{AccountBirthday, WalletWrite, chain::ChainState};
@@ -682,56 +717,129 @@ mod tests {
         let mut raw = vec![];
         tx.write(&mut raw).unwrap();
         let mined = 6u64;
+        Fixture {
+            db,
+            account,
+            address,
+            raw,
+            txid: tx.txid().to_string(),
+            mined,
+            path,
+        }
+    }
 
-        // The host: answers exactly what upstream asks, over a 10-block regtest chain.
+    /// The host: answers exactly what upstream asks over a 10-block regtest chain, until
+    /// discovery completes or fails. With `reorg`, the chain is replaced by another at every
+    /// height once a receiver history has been streamed, as if the server switched branches
+    /// during the read; the stream itself already reflects the new branch.
+    fn sync_all(f: &mut Fixture, reorg: bool, asked: &RefCell<Vec<String>>) -> Result<Value> {
+        let streamed = std::cell::Cell::new(false);
         let block = |h: u64| {
-            json!({"height": h, "hash": hex::encode([h as u8; 32]),
-            "prevHash": hex::encode([h.saturating_sub(1) as u8; 32])})
+            let branch = if reorg && streamed.get() { 100 } else { 0 };
+            json!({"height": h, "hash": hex::encode([h as u8 + branch; 32]),
+            "prevHash": hex::encode([h.saturating_sub(1) as u8 + branch; 32])})
         };
-        let asked = RefCell::new(vec![]);
-        let sync_all = |db: &mut WalletDb<Connection, _, _, _>| {
-            let mut replies: HashMap<String, Value> = HashMap::new();
-            for _ in 0..64 {
-                let out =
-                    sync(db, account, replies.clone(), ConfirmationsPolicy::default()).unwrap();
-                if out["status"] != "needs" {
-                    return out;
-                }
-                for r in out["requests"].as_array().unwrap() {
-                    let id = r["id"].as_str().unwrap().to_owned();
-                    asked
-                        .borrow_mut()
-                        .push(r["method"].as_str().unwrap().to_owned());
-                    let answer = match r["method"].as_str().unwrap() {
-                        "getLightdInfo" => {
-                            json!({"pqTransparentSupport": true, "chainName": "regtest"})
-                        }
-                        "getBlock" => block(r["height"].as_u64().unwrap()),
-                        "getBlockRange" => (r["start"].as_u64().unwrap()
-                            ..=r["end"].as_u64().unwrap())
-                            .map(block)
-                            .collect(),
-                        "getTaddressTransactions" => {
-                            let (s, e) = (r["start"].as_u64().unwrap(), r["end"].as_u64().unwrap());
-                            if r["address"] == address.as_str() && (s..=e).contains(&mined) {
-                                json!([{"height": mined, "data": hex::encode(&raw)}])
-                            } else {
-                                json!([])
-                            }
-                        }
-                        m => panic!("unexpected request {m}"),
-                    };
-                    replies.insert(id, answer);
-                }
+        let mut replies: HashMap<String, Value> = HashMap::new();
+        for _ in 0..64 {
+            let out = sync(
+                &mut f.db,
+                f.account,
+                replies.clone(),
+                ConfirmationsPolicy::default(),
+            )?;
+            if out["status"] != "needs" {
+                return Ok(out);
             }
-            panic!("discovery did not converge");
+            for r in out["requests"].as_array().unwrap() {
+                let id = r["id"].as_str().unwrap().to_owned();
+                assert!(!replies.contains_key(&id), "answered {id} asked again");
+                asked
+                    .borrow_mut()
+                    .push(r["method"].as_str().unwrap().to_owned());
+                let answer = match r["method"].as_str().unwrap() {
+                    "getLightdInfo" => {
+                        json!({"pqTransparentSupport": true, "chainName": "regtest"})
+                    }
+                    "getBlock" => block(r["height"].as_u64().unwrap()),
+                    "getBlockRange" => (r["start"].as_u64().unwrap()..=r["end"].as_u64().unwrap())
+                        .map(block)
+                        .collect(),
+                    "getTaddressTransactions" => {
+                        streamed.set(true);
+                        let (s, e) = (r["start"].as_u64().unwrap(), r["end"].as_u64().unwrap());
+                        if r["address"] == f.address.as_str() && (s..=e).contains(&f.mined) {
+                            json!([{"height": f.mined, "data": hex::encode(&f.raw)}])
+                        } else {
+                            json!([])
+                        }
+                    }
+                    m => panic!("unexpected request {m}"),
+                };
+                replies.insert(id, answer);
+            }
+        }
+        panic!("discovery did not converge");
+    }
+
+    /// #453 B3: upstream re-reads the tip block after streaming receiver histories to
+    /// detect a chain switch. Replayed answers must not serve that re-read from the block
+    /// fetched before the stream, or a history from one branch is committed against the
+    /// other's checkpoint. The switch is detected and nothing is stored.
+    #[test]
+    fn a_chain_switch_during_a_receiver_read_is_detected() {
+        let mut f = fixture();
+        let asked = RefCell::new(vec![]);
+        let err = sync_all(&mut f, true, &asked).unwrap_err();
+        assert_eq!(err.0, "SYNC_REQUIRED");
+        let stored = read(&mut f.db, f.account, ConfirmationsPolicy::default()).unwrap();
+        assert_eq!(stored["history"], json!([]), "{stored}");
+        assert_eq!(stored["balance"], Value::Null, "{stored}");
+        let path = f.path.clone();
+        drop(f);
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// #453 B3, broadcast: the latest block re-read after the funding reads is a new
+    /// request, while a transaction by txid stays memoized.
+    #[test]
+    fn a_tip_reread_after_a_stream_is_a_new_request() {
+        let mut index = replay(json!({"latest": {"height": 9, "hash": "aa"}, "utxos:t1": []}));
+        assert_eq!(run(index.latest_block()).unwrap().unwrap().height, 9);
+        let arg = GetAddressUtxosArg {
+            addresses: vec!["t1".into()],
+            ..Default::default()
         };
-        let first = sync_all(&mut db);
+        assert!(
+            run(async { index.address_utxos(arg).await.map(|_| ()) })
+                .unwrap()
+                .is_ok()
+        );
+        assert!(run(index.latest_block()).unwrap().is_err());
+        let miss = index.misses.borrow()[0].json();
+        assert_eq!(miss["id"], "latest@utxos:t1");
+        assert_eq!(miss["method"], "getLatestBlock");
+        let mut index = replay(json!({"tx:00": {"height": 3, "data": ""}}));
+        let filter = || TxFilter {
+            hash: vec![0],
+            ..Default::default()
+        };
+        assert!(run(index.transaction(filter())).unwrap().is_ok());
+        assert!(run(index.transaction(filter())).unwrap().is_ok());
+        assert!(index.misses.borrow().is_empty());
+    }
+    /// receiver is discovered through host answers: balance and history appear, and a
+    /// second sync over the same chain finds nothing new.
+    #[test]
+    fn a_synthetic_bonsai_receipt_is_discovered_and_resync_is_idempotent() {
+        let mut f = fixture();
+        let asked = RefCell::new(vec![]);
+        let mined = f.mined;
+        let first = sync_all(&mut f, false, &asked).unwrap();
         assert_eq!(first["status"], "complete", "{first}");
         assert_eq!(first["balance"]["total"], "5000", "{first}");
         let history = first["history"].as_array().unwrap();
         assert_eq!(history.len(), 1, "{first}");
-        assert_eq!(history[0]["txid"], tx.txid().to_string());
+        assert_eq!(history[0]["txid"], f.txid);
         assert_eq!(history[0]["value"], "5000");
         assert_eq!(history[0]["minedHeight"], mined);
         assert!(
@@ -741,11 +849,11 @@ mod tests {
                 .any(|m| m == "getTaddressTransactions")
         );
 
-        let again = sync_all(&mut db);
+        let again = sync_all(&mut f, false, &asked).unwrap();
         assert_eq!(again["status"], "complete");
         assert_eq!(again["history"], first["history"], "re-sync adds nothing");
         assert_eq!(again["balance"]["total"], "5000");
-        let stored = read(&mut db, account, ConfirmationsPolicy::default()).unwrap();
+        let stored = read(&mut f.db, f.account, ConfirmationsPolicy::default()).unwrap();
         assert_eq!(stored["history"], first["history"]);
         // #453 regression: the wallet's configured confirmations govern spendability. The
         // receipt has 5 confirmations: enough for the SDK default (3/3), not for upstream's
@@ -754,7 +862,7 @@ mod tests {
         let configured = confirmations(&json!({"confirmations":
             {"trusted": 3, "untrusted": 3, "allowZeroConfirmationShielding": false}}))
         .unwrap();
-        let stored = read(&mut db, account, configured).unwrap();
+        let stored = read(&mut f.db, f.account, configured).unwrap();
         assert_eq!(stored["balance"]["spendable"], "5000", "{stored}");
         for bad in [
             json!({"confirmations": {"trusted": 0, "untrusted": 3, "allowZeroConfirmationShielding": false}}),
@@ -763,7 +871,8 @@ mod tests {
         ] {
             assert_eq!(confirmations(&bad).unwrap_err().0, "INVALID_ARGUMENT");
         }
-        drop(db);
+        let path = f.path.clone();
+        drop(f);
         std::fs::remove_file(&path).ok();
     }
 }

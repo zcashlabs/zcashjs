@@ -37,12 +37,15 @@ test('wallet.bonsai.broadcast checks over the light client, submits the exact by
     rounds.push(structuredClone(replies));
     const needs=[];
     for(const r of [{id:'info',method:'getLightdInfo'},{id:'latest',method:'getLatestBlock'},
-      {id:'utxos:tmFunding',method:'getAddressUtxos',addresses:['tmFunding']},{id:'tx:'+fundingTxid,method:'getTransaction',txid:fundingTxid}]) {
+      {id:'utxos:tmFunding',method:'getAddressUtxos',addresses:['tmFunding']},{id:'tx:'+fundingTxid,method:'getTransaction',txid:fundingTxid},
+      // Upstream re-reads the tip after the funding reads (#453 B3): a distinct request.
+      {id:'latest@tx:'+fundingTxid,method:'getLatestBlock'}]) {
       if(!(r.id in replies))needs.push(r);
     }
     if(needs.length)return {status:'needs',requests:needs.slice(0,2)};
     // Upstream's checks: the index's block must be the wallet's discovery tip.
     if(replies.latest.hash!==reverse(tipHash))throw Error('SYNC_REQUIRED');
+    if(replies['latest@tx:'+fundingTxid].hash!==replies.latest.hash)throw Error('SYNC_REQUIRED');
     return {status:'ready',paymentId,txid,tx:signedTx};
   };
   mock.module('../../dist/src/runtime/wallet.js',{namedExports:{clearStorageKey,runtimeOptions,walletStorage,openWalletRuntime:async()=>{
@@ -67,12 +70,13 @@ test('wallet.bonsai.broadcast checks over the light client, submits the exact by
     // Success: every listed read is fetched, then the exact stored bytes are submitted once.
     assert.deepEqual(await wallet.bonsai.broadcast({paymentId}),{paymentId,txid,outcome:'acknowledged',sourceId:'s',observedAt:'t'});
     assert.deepEqual(submitted,[signedTx]);
-    assert.equal(rounds.length,3);
+    assert.equal(rounds.length,4);
     const answers=rounds.at(-1);
     assert.deepEqual(answers.info,{pqTransparentSupport:true,chainName:'regtest'});
     assert.deepEqual(answers.latest,{height:120,hash:reverse(tipHash)},'hashes go to upstream in protocol order');
     assert.deepEqual(answers['utxos:tmFunding'],[{address:'tmFunding',txid:fundingTxid,index:1,script:'76a9',valueZat:5000,height:100}]);
     assert.deepEqual(answers['tx:'+fundingTxid],{data:'010203',height:100});
+    assert.deepEqual(answers['latest@tx:'+fundingTxid],answers.latest);
 
     // Transport failure: the error surfaces, nothing is re-submitted automatically.
     submitted.length=0;
@@ -97,6 +101,12 @@ test('wallet.bonsai.broadcast checks over the light client, submits the exact by
     submitted.length=0;
     latest=()=>({height:120,hash:'ee'.repeat(32)});
     await assert.rejects(wallet.bonsai.broadcast({paymentId}),{code:'SYNC_REQUIRED'});
+    // The chain moves between the first tip read and the re-read after the funding reads:
+    // the re-read is fetched fresh, not served the first answer, and nothing is submitted.
+    let reads=0;
+    latest=()=>({height:120,hash:reads++===0?tipHash:'ee'.repeat(32)});
+    await assert.rejects(wallet.bonsai.broadcast({paymentId}),{code:'SYNC_REQUIRED'});
+    assert.equal(reads,2);
     latest=()=>({height:120,hash:tipHash});
     pqSupport=false;
     await assert.rejects(wallet.bonsai.broadcast({paymentId}),{code:'METHOD_NOT_SUPPORTED'});
