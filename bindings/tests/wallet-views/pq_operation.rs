@@ -458,13 +458,24 @@ fn bonsai_funded(path: &str) -> (u32, String) {
             )
         })
         .collect();
-    let hash = |h: u64| match h {
+    let funding: Vec<(String, u64)> = funding.into_iter().map(|d| (d, 39999)).collect();
+    discover(g, &account, &ours, &funding);
+    (g, account)
+}
+
+fn index_hash(h: u64) -> String {
+    match h {
         40000 => "08".repeat(32),
         39999 => "09".repeat(32),
         39998 => "07".repeat(32),
         h => hex::encode([h as u8; 32]),
-    };
-    let block = |h: u64| json!({"height":h,"hash":hash(h),"prevHash":hash(h-1)});
+    }
+}
+
+/// Runs the account's Bonsai discovery to completion over synthetic index answers at tip
+/// 40000, in which `ours` received `txs` (raw transaction hex, mined height).
+fn discover(g: u32, account: &str, ours: &str, txs: &[(String, u64)]) {
+    let block = |h: u64| json!({"height":h,"hash":index_hash(h),"prevHash":index_hash(h-1)});
     let mut replies = serde_json::Map::new();
     for _ in 0..64 {
         let out: Value = serde_json::from_str(
@@ -479,7 +490,7 @@ fn bonsai_funded(path: &str) -> (u32, String) {
         )
         .unwrap();
         match out["status"].as_str().unwrap() {
-            "complete" => return (g, account),
+            "complete" => return,
             "needs" => {
                 for r in out["requests"].as_array().unwrap() {
                     let range =
@@ -488,7 +499,7 @@ fn bonsai_funded(path: &str) -> (u32, String) {
                         "getLightdInfo" => {
                             json!({"pqTransparentSupport":true,"chainName":"regtest"})
                         }
-                        "getLatestBlock" => json!({"height":40000,"hash":hash(40000)}),
+                        "getLatestBlock" => json!({"height":40000,"hash":index_hash(40000)}),
                         "getBlock" => block(r["height"].as_u64().unwrap()),
                         "getBlockRange" => {
                             let (s, e) = range(r);
@@ -496,16 +507,12 @@ fn bonsai_funded(path: &str) -> (u32, String) {
                         }
                         "getTaddressTransactions" => {
                             let (s, e) = range(r);
-                            if r["address"] == json!(ours) && (s..=e).contains(&39999) {
-                                Value::Array(
-                                    funding
-                                        .iter()
-                                        .map(|d| json!({"data":d,"height":39999}))
-                                        .collect(),
-                                )
-                            } else {
-                                json!([])
-                            }
+                            Value::Array(
+                                txs.iter()
+                                    .filter(|(_, h)| r["address"] == json!(ours) && (s..=e).contains(h))
+                                    .map(|(d, h)| json!({"data":d,"height":h}))
+                                    .collect(),
+                            )
                         }
                         m => panic!("unexpected request {m}"),
                     };
@@ -791,6 +798,144 @@ fn pq_operation_legacy_payment_joins_the_journal() {
     let state = pay(g, "payment_get", json!({"operationId":op_b})).unwrap();
     assert_eq!(state["state"]["phase"], "ready");
     assert_eq!(state["state"]["steps"][0]["txid"], signed["txid"]);
+    crate::wallet::storage_close(g).unwrap();
+    std::fs::remove_file(&path).ok();
+}
+
+/// Admits a signed operation through engine broadcast admission over synthetic index
+/// answers at tip 40000 (bounded rounds), returning the ready reply.
+fn admit(g: u32, operation: &str, path: &str, funding: &[(String, String)]) -> Value {
+    let observed = pay(g, "payment_observe", json!({"operationId":operation,"stepIndex":0,"wallTimeMs":1000,
+        "observation":{"sourceId":"fixture","observedAt":"2026-12-13T00:00:00.000Z",
+        "txid":pay(g,"payment_get",json!({"operationId":operation})).unwrap()["state"]["steps"][0]["txid"],
+        "state":"notSeen","inclusion":null,"tip":{"height":40000,"hash":"08".repeat(32)},"priorInclusion":null}})).unwrap();
+    let begin = json!({"operationId":operation,"stepIndex":0,"sourceId":"fixture","routeBinding":null,"mode":"explicit",
+        "origin":"broadcast","wallTimeMs":1000,"monotonicElapsedMs":0,"observationSequence":observed["observationSequence"],"maximum":2097152});
+    let block = |h: u64| json!({"height":h,"hash":index_hash(h),"prevHash":index_hash(h-1)});
+    let mut replies = serde_json::Map::new();
+    for _ in 0..16 {
+        let mut input = begin.clone();
+        input["replies"] = Value::Object(replies.clone());
+        let out = pq(g, "pq_broadcast", input).unwrap();
+        if out["status"] == "ready" {
+            return out;
+        }
+        assert_eq!(out["status"], "needs", "{out}");
+        let started = format!("SELECT count(*) FROM ext_wallet_attempts WHERE operation=X'{operation}'");
+        assert_eq!(count(path, &started), 0, "no attempt before admission");
+        for r in out["requests"].as_array().unwrap() {
+            let answer = match r["method"].as_str().unwrap() {
+                "getLightdInfo" => json!({"pqTransparentSupport":true,"chainName":"regtest"}),
+                "getLatestBlock" => json!({"height":40000,"hash":"08".repeat(32)}),
+                "getBlock" => block(r["height"].as_u64().unwrap()),
+                "getTransaction" => {
+                    let (_, data) = funding
+                        .iter()
+                        .find(|(id, _)| json!(id) == r["txid"])
+                        .unwrap_or_else(|| panic!("unexpected tx {r}"));
+                    json!({"data":data,"height":40000})
+                }
+                m => panic!("unexpected {m}: {r}"),
+            };
+            replies.insert(r["id"].as_str().unwrap().to_owned(), answer);
+        }
+    }
+    panic!("admission did not complete")
+}
+
+/// The central round trip through the SDK operations: Ironwood funds pay the account's own
+/// Bonsai key; the wallet is reopened; the received Bonsai coin pays back to the account's
+/// own Ironwood address, with the Ironwood output proof made at signing, and is admitted
+/// for broadcast.
+#[test]
+fn pq_operation_ironwood_bonsai_ironwood_spend_back() {
+    use zcash_keys::keys::{ReceiverRequirement, UnifiedAddressRequest};
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let path = format!("{root}/pq-op-spendback-{}.db", uuid::Uuid::new_v4());
+    let (g, account, token) = funded(&path);
+    let params = nu8_params();
+    let p = crate::Document::parse(&params).unwrap();
+    let seed = crate::wallet::pq_address::seed_from_mnemonic(
+        secrecy::SecretVec::new(WORDS.into()),
+        secrecy::SecretVec::new(vec![]),
+    )
+    .unwrap();
+    let ours = crate::wallet::pq_send::tests::bonsai_coin(&seed, 0, 1).1.address();
+    let confirmations = json!({"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false});
+
+    // 1. Ironwood -> own Bonsai key.
+    let out = pq(g, "pq_propose", json!({"revision":revision(g),"accountId":account,"to":ours,
+        "amount":"2000000","funding":"ironwood","allowBonsaiRecipient":true,"confirmations":confirmations}))
+    .unwrap();
+    assert_eq!(out["route"], "ironwood-bonsai");
+    let op1 = out["operationId"].as_str().unwrap().to_owned();
+    let signed: Value = serde_json::from_str(
+        &crate::wallet::pq_operation_sign(g, &json!({"operationId":op1}).to_string(), token).unwrap(),
+    )
+    .unwrap();
+    let ready = admit(g, &op1, &path, &[]);
+    assert_eq!(ready["txid"], signed["txid"]);
+    let tx1 = ready["bytes"].as_str().unwrap().to_owned();
+
+    // 2. Reopen in the middle: the journal and engine state survive.
+    crate::wallet::storage_close(g).unwrap();
+    let g = crate::wallet::initialize_path(&path, "zcash-js-network/3", &params, &[3; 32]).unwrap();
+    assert_eq!(
+        pay(g, "payment_get", json!({"operationId":op1})).unwrap()["state"]["phase"],
+        "observing"
+    );
+    // The account provisions its Bonsai keys (initial discovery still pending), then the
+    // mined payment arrives at its first key through discovery.
+    assert_eq!(
+        crate::wallet::pq_address_call(
+            g,
+            &json!({"accountId":account}).to_string(),
+            WORDS.as_bytes().to_vec(),
+            vec![],
+        )
+        .unwrap_err(),
+        "SYNC_REQUIRED"
+    );
+    discover(g, &account, &ours, &[(tx1.clone(), 40000)]);
+
+    // 3. Bonsai -> own Ironwood address.
+    let key = UnifiedSpendingKey::from_seed(&p, &bip39::Mnemonic::parse(WORDS).unwrap().to_seed(""), zip32::AccountId::ZERO)
+        .unwrap()
+        .to_unified_full_viewing_key();
+    let (back, _) = key
+        .default_address(
+            UnifiedAddressRequest::custom(ReceiverRequirement::Require, ReceiverRequirement::Omit, ReceiverRequirement::Omit)
+                .unwrap(),
+        )
+        .unwrap();
+    let out = pq(g, "pq_propose", json!({"revision":revision(g),"accountId":account,"to":back.encode(&p),
+        "amount":"1000000","funding":"bonsai","confirmations":confirmations}))
+    .unwrap();
+    assert_eq!(out["route"], "bonsai-ironwood");
+    let op2 = out["operationId"].as_str().unwrap().to_owned();
+    let signed: Value = serde_json::from_str(
+        &crate::wallet::pq_operation_sign_bonsai(
+            g,
+            &json!({"operationId":op2}).to_string(),
+            WORDS.as_bytes().to_vec(),
+            vec![],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let txid1 = zcash_primitives::transaction::Transaction::read(&hex::decode(&tx1).unwrap()[..], zcash_protocol::consensus::BranchId::Nu8)
+        .unwrap()
+        .txid()
+        .to_string();
+    let ready = admit(g, &op2, &path, &[(txid1, tx1)]);
+    assert_eq!(ready["txid"], signed["txid"]);
+    let bytes = hex::decode(ready["bytes"].as_str().unwrap()).unwrap();
+    let tx = zcash_primitives::transaction::Transaction::read(&bytes[..], zcash_protocol::consensus::BranchId::Nu8).unwrap();
+    assert_eq!(tx.txid().to_string(), signed["txid"].as_str().unwrap());
+    assert_eq!(
+        pay(g, "payment_get", json!({"operationId":op2})).unwrap()["state"]["phase"],
+        "observing"
+    );
     crate::wallet::storage_close(g).unwrap();
     std::fs::remove_file(&path).ok();
 }
