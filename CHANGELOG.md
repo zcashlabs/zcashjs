@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Operation storage for Bonsai and Ironwood payments (#459)
+- The first open by this version upgrades the wallet's operation storage in one
+  transaction: proposals gain an operation kind (ordinary, or post-quantum with no
+  ordinary plan), finalized transactions record whether their bytes are kept by the SDK
+  or by the wallet engine, and a new table holds post-quantum payment details. Existing
+  operations, intents, PCZTs, finalized bytes, submissions and attempts are kept byte
+  for byte. An interrupted upgrade leaves the previous file, which the next open
+  upgrades. The upgrade is one-way: earlier versions fail to open an upgraded wallet
+  with `MIGRATION_REQUIRED`.
+- Ordinary operation commands never read post-quantum operations: lists skip them,
+  lookups report them as not found, and account removal treats them as pending.
+
 ### NU8 network schedule (#453)
 - Network parameter documents gain version 3 (`zcash-js-network/3`), which adds `Nu8`
   after `Nu7`. Version-1 and version-2 documents parse unchanged, with identical bytes.

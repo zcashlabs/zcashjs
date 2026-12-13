@@ -201,6 +201,7 @@ fn with_bonsai_wallet<T>(
     })
 }
 
+mod operations;
 mod revision;
 mod schema;
 
@@ -355,7 +356,9 @@ fn schema(
     pczt_build::initialize(conn)?;
     pczt_import::initialize(conn)?;
     pczt_finalize::initialize(conn)?;
-    payment::initialize(conn)
+    payment::initialize(conn)?;
+    // One-way v1 -> v2 operation storage (#459), before the wallet is exposed.
+    operations::upgrade(conn)
 }
 
 fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<u32, String> {

@@ -48,7 +48,8 @@ pub fn fused_send_call(
             let genesis:Vec<u8>=ext.query_row("SELECT genesis FROM ext_wallet_storage WHERE id=1",[],|r|r.get(0))?;
             if review["proposalId"]!=proposal_id||review["reviewCommitment"]!=review_commitment{return Err("PCZT_ASSOCIATION_MISMATCH".into());}
             let branch=zcash_protocol::consensus::BranchId::for_height(&p,wire.min_target_height.into());
-            let (count,size):(i64,i64)=ext.query_row("SELECT COUNT(*),COALESCE(SUM(length(bytes)),0) FROM ext_wallet_finalized WHERE operation=?1",[&operation],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            let (count,size,foreign):(i64,i64,bool)=ext.query_row("SELECT COUNT(*),COALESCE(SUM(length(bytes)),0),COALESCE(MAX(source),0)!=0 FROM ext_wallet_finalized WHERE operation=?1",[&operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            if foreign{return Err("STORAGE_ERROR".into());}
             if count!=0 {
                 if count!=wire.steps.len() as i64{return Err("STORAGE_ERROR".into());}
                 if size>i64::from(maximum){return Err("RESOURCE_LIMIT".into());}
@@ -73,7 +74,7 @@ pub fn fused_send_call(
                     let tx=db.get_transaction(*txid)?.ok_or(Failure::from("STORAGE_ERROR"))?;let mut bytes=vec![];tx.write(&mut bytes).map_err(|_|Failure::from("STORAGE_ERROR"))?;
                     size=size.checked_add(bytes.len()).ok_or(Failure::from("RESOURCE_LIMIT"))?;if size>maximum as usize{return Err("RESOURCE_LIMIT".into());}
                     let digest=Sha256::digest(&bytes).to_vec();let txid=txid.as_ref().to_vec();
-                    ext.execute("INSERT INTO ext_wallet_finalized VALUES(?1,?2,NULL,?3,?4,?5)",rusqlite::params![operation,step as u32,txid,bytes,digest])?;
+                    ext.execute("INSERT INTO ext_wallet_finalized(operation,step,artifact,txid,bytes,digest,source) VALUES(?1,?2,NULL,?3,?4,?5,0)",rusqlite::params![operation,step as u32,txid,bytes,digest])?;
                     transactions.push((step as u32,(None,txid,bytes,digest)));
                 }
                 super::revision::advance(ext)?;let revision=super::revision::read(ext)?;

@@ -7,7 +7,6 @@ use sha2::{Digest, Sha256};
 use zcash_client_backend::data_api::WalletRead;
 use zcash_protocol::consensus::BranchId;
 pub(super) const TABLE: &str = "ext_wallet_finalized";
-pub(super) const SQL: &str = "CREATE TABLE ext_wallet_finalized(operation BLOB NOT NULL REFERENCES ext_wallet_proposals(operation) CHECK(typeof(operation)='blob' AND length(operation)=32),step INTEGER NOT NULL CHECK(step>=0 AND step<=4294967295),artifact TEXT CHECK(artifact IS NULL OR (typeof(artifact)='text' AND length(artifact)=64)),txid BLOB NOT NULL CHECK(typeof(txid)='blob' AND length(txid)=32),bytes BLOB NOT NULL CHECK(typeof(bytes)='blob' AND length(bytes)>0 AND length(bytes)<=4194304),digest BLOB NOT NULL CHECK(typeof(digest)='blob' AND length(digest)=32),PRIMARY KEY(operation,step))";
 pub(super) fn initialize(conn: &mut rusqlite::Connection) -> std::result::Result<(), String> {
     if !conn
         .query_row(
@@ -17,7 +16,7 @@ pub(super) fn initialize(conn: &mut rusqlite::Connection) -> std::result::Result
         )
         .map_err(|_| "STORAGE_INIT_FAILED")?
     {
-        conn.execute_batch(SQL).map_err(|_| "STORAGE_INIT_FAILED")?;
+        super::operations::create_v1(conn, TABLE)?;
     }
     Ok(())
 }
@@ -66,9 +65,13 @@ pub(super) fn read_step(
     step: u32,
 ) -> Result<Value> {
     let operation = id(operation_id)?;
-    let row=ext.query_row("SELECT artifact,txid,CASE WHEN length(bytes)<=4194304 THEN bytes END,digest FROM ext_wallet_finalized WHERE operation=?1 AND step=?2",rusqlite::params![operation,step],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+    // Engine-owned (source 1) rows belong to post-quantum operations, never read here (#459).
+    if super::proposal::is_pq(ext, &operation)? {
+        return Err("OPERATION_NOT_FOUND".into());
+    }
+    let row=ext.query_row("SELECT artifact,txid,CASE WHEN length(bytes)<=4194304 THEN bytes END,digest FROM ext_wallet_finalized WHERE operation=?1 AND step=?2 AND source=0",rusqlite::params![operation,step],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
     if let Some(row) = row {
-        let plan:Vec<u8>=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END FROM ext_wallet_proposals WHERE operation=?1",[&operation],|r|r.get(0))?;
+        let plan:Vec<u8>=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END FROM ext_wallet_proposals WHERE operation=?1 AND kind=0",[&operation],|r|r.get(0))?;
         let plan = zcash_client_backend::proto::proposal::Proposal::decode(&plan[..])
             .map_err(|_| Failure::from("STORAGE_ERROR"))?;
         project(
@@ -88,13 +91,19 @@ pub(super) fn read_all(
     operation_id: &str,
 ) -> Result<Value> {
     let operation = id(operation_id)?;
-    let(count,size):(i64,i64)=ext.query_row("SELECT COUNT(*),COALESCE(SUM(length(bytes)),0) FROM ext_wallet_finalized WHERE operation=?1",[&operation],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    if super::proposal::is_pq(ext, &operation)? {
+        return Err("OPERATION_NOT_FOUND".into());
+    }
+    let(count,size,foreign):(i64,i64,bool)=ext.query_row("SELECT COUNT(*),COALESCE(SUM(length(bytes)),0),COALESCE(MAX(source),0)!=0 FROM ext_wallet_finalized WHERE operation=?1",[&operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    if foreign {
+        return Err("STORAGE_ERROR".into());
+    }
     if count > 16 || size > 4194304 {
         return Err("RESOURCE_LIMIT".into());
     }
     let mut transactions = vec![];
     if count > 0 {
-        let plan:Vec<u8>=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END FROM ext_wallet_proposals WHERE operation=?1",[&operation],|r|r.get(0))?;
+        let plan:Vec<u8>=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END FROM ext_wallet_proposals WHERE operation=?1 AND kind=0",[&operation],|r|r.get(0))?;
         let plan = zcash_client_backend::proto::proposal::Proposal::decode(&plan[..])
             .map_err(|_| Failure::from("STORAGE_ERROR"))?;
         if plan.steps.len() > 16 || plan.steps.len() as i64 != count {
@@ -207,7 +216,7 @@ pub fn pczt_finalize_call(
             let transaction=db.get_transaction(txid)?.ok_or(Failure::from("STORAGE_ERROR"))?;let mut bytes=vec![];transaction.write(&mut bytes).map_err(|_|Failure::from("STORAGE_ERROR"))?;
             if bytes.len()>maximum as usize{return Err("RESOURCE_LIMIT".into());}
             let digest=Sha256::digest(&bytes).to_vec();let txid_bytes=txid.as_ref().to_vec();
-            ext.execute("INSERT INTO ext_wallet_finalized VALUES(?1,0,?2,?3,?4,?5)",rusqlite::params![operation,artifact_id,txid_bytes,bytes,digest])?;
+            ext.execute("INSERT INTO ext_wallet_finalized(operation,step,artifact,txid,bytes,digest,source) VALUES(?1,0,?2,?3,?4,?5,0)",rusqlite::params![operation,artifact_id,txid_bytes,bytes,digest])?;
             super::revision::advance(ext)?;
             project(operation_id,0,(Some(artifact_id.into()),txid_bytes,bytes,digest),super::revision::read(ext)?,branch)
         })

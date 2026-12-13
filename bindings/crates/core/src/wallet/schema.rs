@@ -288,13 +288,31 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             ),
         );
     }
-    if actual.contains_key(super::proposal::TABLE) {
+    // Operation storage (#459): v1 until the one-way upgrade writes the version table, then
+    // exactly v2. A file is never admitted with a mix of the two.
+    let v2 = actual.contains_key(super::operations::VERSION);
+    if v2 {
+        for (table, sql) in [
+            (super::operations::VERSION, super::operations::VERSION_SQL),
+            (super::proposal::TABLE, super::operations::PROPOSALS_V2),
+            (super::pczt_finalize::TABLE, super::operations::FINALIZED_V2),
+            (super::operations::PQ, super::operations::PQ_SQL),
+        ] {
+            expected.insert(
+                table.into(),
+                ("table".into(), table.into(), Some(sql.into())),
+            );
+        }
+        for (index, table) in super::operations::V2_INDEXES {
+            expected.insert(index.into(), ("index".into(), table.into(), None));
+        }
+    } else if actual.contains_key(super::proposal::TABLE) {
         expected.insert(
             super::proposal::TABLE.into(),
             (
                 "table".into(),
                 super::proposal::TABLE.into(),
-                Some(super::proposal::SQL.into()),
+                Some(super::operations::PROPOSALS_V1.into()),
             ),
         );
         expected.insert(
@@ -330,13 +348,13 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             ("index".into(), super::pczt_build::TABLE.into(), None),
         );
     }
-    if actual.contains_key(super::pczt_finalize::TABLE) {
+    if !v2 && actual.contains_key(super::pczt_finalize::TABLE) {
         expected.insert(
             super::pczt_finalize::TABLE.into(),
             (
                 "table".into(),
                 super::pczt_finalize::TABLE.into(),
-                Some(super::pczt_finalize::SQL.into()),
+                Some(super::operations::FINALIZED_V1.into()),
             ),
         );
         expected.insert(
@@ -384,6 +402,9 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
     }
     if actual.contains_key(super::revision::TABLE) {
         super::revision::validate(conn).map_err(|_| MISMATCH.to_string())?;
+    }
+    if v2 && !super::operations::validate(conn).map_err(|_| MISMATCH.to_string())? {
+        return Err(MISMATCH.into());
     }
     Ok(true)
 }

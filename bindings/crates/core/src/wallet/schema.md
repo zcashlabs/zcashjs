@@ -18,6 +18,42 @@ separate acceptance gate. This is structural admission, not general wallet
 import, authentication of wallet data, or a guarantee that populated migrations
 can finish without a seed. Backend network/key/data checks remain unchanged.
 
+## Operation storage v2 (#459)
+
+`operations.rs` owns the operation tables' two admitted shapes. **v1** is the
+`ext_wallet_proposals` and `ext_wallet_finalized` producer SQL of every earlier
+release, without `ext_wallet_operations_version` or `ext_wallet_pq_operations`.
+**v2** is marked by `ext_wallet_operations_version` (one row, `(1,2)`) and admits
+exactly: `ext_wallet_proposals` with `kind` (0 ordinary with its protobuf `plan`,
+1 post-quantum with `plan` NULL, one CHECK) and `UNIQUE(operation,kind)`;
+`ext_wallet_finalized` with `source` (0 retained `bytes`, 1 engine-owned and
+`bytes` NULL; `txid` and `digest` always present); and `ext_wallet_pq_operations`,
+whose `(operation,kind)` foreign key can only name a kind-1 root. Every SQL text
+and automatic index is exact; a file holding any mix of the two shapes is
+`SCHEMA_MISMATCH`.
+
+Initialization creates v1 shapes where the tables are missing, then upgrades
+once, before the wallet is exposed, so new and existing files take one path. The
+upgrade follows SQLite's table-rebuild procedure: `PRAGMA foreign_keys=OFF`
+outside the transaction; one `BEGIN IMMEDIATE` that copies both tables (with
+rowids) to temporary tables, drops them, recreates them from the exact v2 SQL
+(never `ALTER TABLE ... RENAME`, which would rewrite the stored SQL), copies every
+row back byte for byte with kind 0 and source 0, creates the post-quantum and
+version tables, and requires an empty `PRAGMA foreign_key_check` before
+`COMMIT`; foreign keys are then switched back on and verified. The dependents
+(`ext_wallet_proposal_intents`, `ext_wallet_pczt`, `ext_wallet_abandoned`,
+`ext_wallet_submission` and, through it, `ext_wallet_attempts`) keep their SQL
+and rows. The rollback journal makes the transaction all or nothing: a failure or
+power loss at any point leaves the v1 file, and the next open upgrades it. The
+upgrade is one-way; earlier releases refuse a v2 file with `SCHEMA_MISMATCH`
+(`MIGRATION_REQUIRED` at the SDK).
+
+Ordinary commands read only kind-0 roots and source-0 rows: inventories skip
+kind-1 roots (the shared sequence still advances), plan readers treat them as not
+found, finalized readers refuse them with `OPERATION_NOT_FOUND`, an idempotency
+key that names one is `IDEMPOTENCY_CONFLICT`, and account removal treats them as
+pending.
+
 ## Contract and ordering
 
 `schema.rs` reads only `user_version`, the full main-schema inventory, the exact

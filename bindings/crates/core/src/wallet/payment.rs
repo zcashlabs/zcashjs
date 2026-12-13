@@ -422,7 +422,7 @@ fn list(ext: &ExtensionTransaction<'_>, input: &Value) -> Result<Value> {
     } else {
         None
     };
-    let rows:String=ext.query_row("SELECT json_group_array(json_object('sequence',CAST(sequence AS TEXT),'operationId',lower(hex(operation)))) FROM (SELECT sequence,operation FROM ext_wallet_proposals WHERE sequence>?1 AND sequence<=?2 AND (?3 IS NULL OR account=?3) ORDER BY sequence LIMIT ?4)",params![after,high,account,limit],|r|r.get(0))?;
+    let rows:String=ext.query_row("SELECT json_group_array(json_object('sequence',CAST(sequence AS TEXT),'operationId',lower(hex(operation)))) FROM (SELECT sequence,operation FROM ext_wallet_proposals WHERE sequence>?1 AND sequence<=?2 AND (?3 IS NULL OR account=?3) AND kind=0 ORDER BY sequence LIMIT ?4)",params![after,high,account,limit],|r|r.get(0))?;
     let position: i64 = ext.query_row(
         "SELECT position FROM ext_wallet_submission_meta WHERE id=1",
         [],
@@ -524,7 +524,7 @@ where
     }
     let length: Option<i64> = ext
         .query_row(
-            "SELECT length(bytes) FROM ext_wallet_finalized WHERE operation=?1 AND step=?2",
+            "SELECT length(bytes) FROM ext_wallet_finalized WHERE operation=?1 AND step=?2 AND source=0",
             params![raw, index],
             |r| r.get(0),
         )
@@ -546,7 +546,7 @@ where
     }
     let(consent,max,interval,count,last,next,observed,used,observation)=ext.query_row("SELECT CASE WHEN length(consent)<=4096 THEN consent END,max_attempts,min_interval,automatic_count,last_start,next_eligible,observation_sequence,used_observation,CASE WHEN length(observation)<=8192 THEN observation END FROM ext_wallet_submission WHERE operation=?1 AND step=?2",params![raw,index],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,i64>(3)?,r.get::<_,Option<i64>>(4)?,r.get::<_,Option<i64>>(5)?,r.get::<_,i64>(6)?,r.get::<_,i64>(7)?,r.get::<_,Option<String>>(8)?)))?;
     let (identity,epoch,parameters,genesis):(Vec<u8>,i64,Vec<u8>,Vec<u8>)=ext.query_row("SELECT m.identity,m.retry_epoch,s.parameters,s.genesis FROM ext_wallet_submission_meta m JOIN ext_wallet_storage s ON s.id=m.id WHERE m.id=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
-    let (encoded,policy_text):(Vec<u8>,String)=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END,CASE WHEN length(policy)<=16384 THEN policy END FROM ext_wallet_proposals WHERE operation=?1",[&raw],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let (encoded,policy_text):(Vec<u8>,String)=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END,CASE WHEN length(policy)<=16384 THEN policy END FROM ext_wallet_proposals WHERE operation=?1 AND kind=0",[&raw],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let binding = super::proposal::digest(
         b"zakura-submission-consent/1",
         &[
@@ -740,7 +740,7 @@ pub fn payment_call(
                 let operation=string(&input,"operationId")?;let raw=id(operation)?;
                 if command=="payment_get"{return state(db,ext,&p,operation);}
                 if command=="payment_abandon"{
-                    let encoded:Vec<u8>=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END FROM ext_wallet_proposals WHERE operation=?1",[&raw],|r|r.get(0)).optional()?.ok_or(Failure("OPERATION_NOT_FOUND".into()))?;
+                    let encoded:Vec<u8>=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END FROM ext_wallet_proposals WHERE operation=?1 AND kind=0",[&raw],|r|r.get(0)).optional()?.ok_or(Failure("OPERATION_NOT_FOUND".into()))?;
                     if abandoned(ext,&raw)?{return state(db,ext,&p,operation);}
                     let used:bool=ext.query_row("SELECT EXISTS(SELECT 1 FROM ext_wallet_pczt WHERE operation=?1 UNION ALL SELECT 1 FROM ext_wallet_pczt_artifacts WHERE operation=?1 UNION ALL SELECT 1 FROM ext_wallet_finalized WHERE operation=?1 UNION ALL SELECT 1 FROM ext_wallet_attempts WHERE operation=?1)",[&raw],|r|r.get(0))?;
                     if used{return Err("ROLE_PRECONDITION".into());}

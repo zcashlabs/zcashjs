@@ -928,7 +928,7 @@ fn payment_migration_enumerates_unfinalized_and_preserves_identity() {
     for sequence in 2u32..=205 {
         let mut operation = [0; 32];
         operation[..4].copy_from_slice(&sequence.to_le_bytes());
-        conn.execute("INSERT INTO ext_wallet_proposals SELECT ?1,?2,account,plan,policy,revision FROM ext_wallet_proposals WHERE sequence=1",rusqlite::params![sequence,operation]).unwrap();
+        conn.execute("INSERT INTO ext_wallet_proposals SELECT ?1,?2,account,plan,policy,revision,kind FROM ext_wallet_proposals WHERE sequence=1",rusqlite::params![sequence,operation]).unwrap();
     }
     drop(conn);
     let g = crate::wallet::initialize_path(&path, "zcash-js-network/1", PARAMS, &[3; 32]).unwrap();
