@@ -13,32 +13,23 @@
 //
 // ZAKURAD=... PQ_SIGNER=... LEGACY_SDK=/path/to/pre-459/dist/src/index.js node tests/integration/pq-recovery.mjs
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { spawn } from 'node:child_process';
+import { closeSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createLightClient, defineNetwork, encodeNetworkParameters } from '@zcashlabs/zcash.js';
+import { IMAGE, J, NU8, PARAMETERS, startStack } from './pq-stack.mjs';
 
-const exec = promisify(execFile);
 const ZAKURAD = process.env.ZAKURAD, SIGNER = process.env.PQ_SIGNER, LEGACY = process.env.LEGACY_SDK;
 assert.ok(ZAKURAD && SIGNER, 'Set ZAKURAD and PQ_SIGNER');
 const SDK = fileURLToPath(new URL('../../dist/src/index.js', import.meta.url));
 const CHILD = fileURLToPath(new URL('./pq-recovery-child.mjs', import.meta.url));
-const IMAGE = process.env.ZTREAMER_IMAGE
-  ?? 'ghcr.io/zcashlabs/ztreamer@sha256:8dcd7d4517e664bc3333a3fa05a88bede06682987f2e39c65bf13f120e322711';
-const DOCKER = ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o',
-  `UserKnownHostsFile=${process.env.SSH_KNOWN_HOSTS ?? '/home/jack/nu8-ssh-known'}`, 'localhost', 'docker'];
-const MINER = 'tmLPctKo9j49rtCSKpwEBpLBeykiTGomGQs';
-const NU8 = 120;
 const id = `pq-recovery-${Date.now().toString(36)}`;
 const dir = resolve(process.env.EVIDENCE_DIR ?? '.cache/pq-recovery', id);
 mkdirSync(dir, { recursive: true });
 const PHRASE_W = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
 const PHRASE_D = 'letter advice cage absurd amount doctor acoustic avoid letter advice cage above';
-const J = v => JSON.stringify(v, (_, x) => typeof x === 'bigint' ? x.toString() : x);
 const steps = [];
 async function step(label, run) {
   try {
@@ -52,46 +43,10 @@ async function step(label, run) {
     throw e;
   }
 }
-const port = () => new Promise(r => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
-const [rpcPort, p2pPort, gPort, mPort] = [await port(), await port(), await port(), await port()];
-writeFileSync(`${dir}/zakurad.toml`, `[network]
-p2p_stack = "legacy"
-network = "Regtest"
-listen_addr = "127.0.0.1:${p2pPort}"
-[network.testnet_parameters]
-lockbox_disbursements = [{ address = "t26YoyZ1iPgiMEWL4zGUm74eVWfhyDMXzY2", amount = 0 }]
-[network.testnet_parameters.activation_heights]
-"NU5" = 1
-"NU6" = 1
-"NU6.1" = 1
-"NU6.2" = 1
-"NU6.3" = 1
-"NU7" = 1
-"NU8" = ${NU8}
-[rpc]
-listen_addr = "127.0.0.1:${rpcPort}"
-enable_cookie_auth = true
-cookie_dir = "${dir}/cookie"
-[state]
-cache_dir = "${dir}/chain"
-[mining]
-miner_address = "${MINER}"
-`);
-const nodeLog = openSync(`${dir}/zakurad.log`, 'w');
-const node = spawn(ZAKURAD, ['--config', `${dir}/zakurad.toml`, 'start'], { stdio: ['ignore', nodeLog, nodeLog] });
-let cookie;
-const rpc = async (method, params = []) => {
-  const r = await fetch(`http://127.0.0.1:${rpcPort}`, {
-    method: 'POST', signal: AbortSignal.timeout(30_000),
-    headers: { 'content-type': 'application/json', authorization: `Basic ${Buffer.from(cookie).toString('base64')}` },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-  });
-  const d = await r.json();
-  if (d.error) throw new Error(`${method}: ${J(d.error)}`);
-  return d.result;
-};
-const container = `pqrec-${id}`;
-let light, genesisHash, children = 0;
+const stack = await startStack({ dir, label: 'pq-recovery', zakurad: ZAKURAD, signer: SIGNER });
+const { rpc, mine } = stack;
+let light, genesisHash = stack.genesisHash, children = 0;
+const gPort = stack.grpc.split(':')[1];
 
 /** Runs one wallet process. With `kill`, SIGKILLs it at its announced point. */
 function child(config, { kill = false, hook } = {}) {
@@ -127,45 +82,17 @@ function child(config, { kill = false, hook } = {}) {
 }
 
 try {
-  for (let i = 0; ; i++) {
-    try { cookie = readFileSync(`${dir}/cookie/.cookie`, 'utf8').trim(); await rpc('getblockhash', [0]); break; }
-    catch (e) { if (i > 240) throw e; await delay(500); }
-  }
-  async function tipSync() {
-    const t = (await rpc('getblockchaininfo')).blocks;
-    for (let i = 0; i < 120; i++) { if (light && (await light.getTip()).height >= t) return; await delay(500); }
-    if (light) throw new Error('indexer did not reach tip');
-  }
-  const mine = async n => { await rpc('generate', [n]); await tipSync(); };
-  await rpc('generate', [NU8 + 8]);
-  await exec(DOCKER[0], [...DOCKER.slice(1), 'run', '-d', '--name', container, '--label', 'zcashjs=pq-recovery',
-    '--network', 'host', '--read-only', '--user', '1000:1000', '--tmpfs', '/var/lib/ztreamer:rw,size=2g,uid=1000',
-    '--tmpfs', '/tmp', '-v', `${dir}/cookie/.cookie:/run/zakura/cookie:ro`, IMAGE,
-    '--remote-rpc', `http://127.0.0.1:${rpcPort}`, '--remote-rpc-cookie', '/run/zakura/cookie',
-    '--grpc-listen', `127.0.0.1:${gPort}`, '--metrics-listen', `127.0.0.1:${mPort}`,
-    '--index-dir', '/var/lib/ztreamer/index', '--index-map-size', '1073741824']);
-  genesisHash = await rpc('getblockhash', [0]);
-  const network = await defineNetwork({ identity: id, genesisHash,
-    ...encodeNetworkParameters({ encoding: 'regtest', Overwinter: 1, Sapling: 1, Blossom: 1, Heartwood: 1, Canopy: 1,
-      Nu5: 1, Nu6: 1, Nu6_1: 1, Nu6_2: 1, Nu6_3: 1, Nu7: 1, Nu8: NU8 }) });
+  const network = await defineNetwork({ identity: id, genesisHash, ...encodeNetworkParameters(PARAMETERS) });
   for (let i = 0; ; i++) {
     try { light = await createLightClient(`http://127.0.0.1:${gPort}`, { network }); await light.getTip(); break; }
     catch (e) { if (i > 120) throw e; await delay(500); }
   }
+  stack.useLight(light);
+  const tipSync = stack.tipSync;
   await tipSync();
   const W = { path: `${dir}/wallet-w`, phrase: PHRASE_W };
   const D = { path: `${dir}/wallet-d`, phrase: PHRASE_D };
-  let coin = 0;
-  async function fund(address, zat, label) {
-    const tip = (await rpc('getblockchaininfo')).blocks;
-    const fee = (await rpc('getstandardfee', []))?.standard_fee ?? 5000;
-    const u = (await rpc('getaddressutxos', [{ addresses: [MINER] }]))
-      .filter(x => x.height > 0 && x.height + 100 <= tip).sort((x, y) => x.height - y.height)[coin++];
-    writeFileSync(`${dir}/coinbase-${label}.hex`, await rpc('getrawtransaction', [u.txid, 0]));
-    await exec(SIGNER, ['fund', '1', String(NU8), String(tip + 1), String(fee), `${dir}/coinbase-${label}.hex`,
-      String(u.outputIndex), String(u.height), address, String(zat), `${dir}/fund-${label}.hex`]);
-    return rpc('sendrawtransaction', [readFileSync(`${dir}/fund-${label}.hex`, 'utf8').trim()]);
-  }
+  const fund = stack.fund;
   const offline = op => child({ ...W, action: 'inspect' }).then(r => {
     const found = r.result.operations.find(o => o.operationId === op);
     assert.ok(found, `offline reopen lists ${op}`);
@@ -282,13 +209,7 @@ try {
     console.log('HARNESS FAIL', e.stack);
   }
 } finally {
-  await exec(DOCKER[0], [...DOCKER.slice(1), 'logs', container]).then(r => writeFileSync(`${dir}/ztreamerd.log`, r.stdout + r.stderr)).catch(() => {});
-  await exec(DOCKER[0], [...DOCKER.slice(1), 'rm', '-f', container]).catch(e => console.log('container rm failed', e.message));
-  node.kill('SIGINT');
-  await Promise.race([new Promise(r => node.once('exit', r)), delay(15_000)]);
-  if (node.exitCode === null) node.kill('SIGKILL');
-  closeSync(nodeLog);
-  if (!process.env.KEEP_CHAIN) rmSync(`${dir}/chain`, { recursive: true, force: true });
+  await stack.stop();
   writeFileSync(`${dir}/results.json`, J({ id, image: IMAGE, legacySdk: LEGACY ?? null, steps }) + '\n');
   console.log(`Evidence: ${dir}/results.json`);
   process.exit(steps.length && steps.every(s => s.outcome !== 'FAIL') ? 0 : 1);
