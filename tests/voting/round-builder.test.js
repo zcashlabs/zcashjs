@@ -28,7 +28,11 @@ const engine = calls => ({ start: async (runtime, name, args) => {
 } });
 // A vote end a day from now, in Unix seconds.
 const future = Math.floor(Date.now() / 1000) + 86_400;
-const light = { getTreeState: async ({ height }) => ({ height, encoded: new Uint8Array([1, 2, 3]) }) };
+const TESTNET = '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38';
+const MAINNET = '00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08';
+const lightOn = genesisHash => ({ network: { identity: 'fixture', genesisHash },
+  getTreeState: async ({ height }) => ({ height, encoded: new Uint8Array([1, 2, 3]) }) });
+const light = lightOn(TESTNET);
 
 test('resolveAnchor joins the PIR snapshot with the tree state at its height (#95)', async () => {
   const calls = [];
@@ -132,5 +136,18 @@ test('describeRound takes voteEndTime in future Unix seconds; attestRound takes 
   assert.deepEqual(sent[0], sent[1]);
   for (const bad of ['not base64!', crypto.randomBytes(31).toString('base64'), 'abc']) {
     await assert.rejects(attesting.attestRound({ ...args, eaPk: bad }), { code: 'INVALID_ARGUMENT', message: /eaPk/ }, bad);
+  }
+});
+
+test('resolveAnchor refuses a light client on another network before reading anything (#455 I13)', async () => {
+  for (const [label, client, network] of [['mainnet light, testnet round', lightOn(MAINNET), 'testnet'],
+    ['testnet light, mainnet round', lightOn(TESTNET), 'mainnet'], ['custom light, mainnet round', lightOn('11'.repeat(32)), 'mainnet']]) {
+    const calls = [];
+    let fetched = false, read = false;
+    const fetch = async url => { fetched = true; return fetchRoot({ ...root, zcash_network: network === 'mainnet' ? 'main' : 'test' })(url); };
+    const watched = { ...client, getTreeState: async args => { read = true; return client.getTreeState(args); } };
+    await assert.rejects(createRoundBuilder({ engine: engine(calls), fetch })
+      .resolveAnchor({ pir: 'https://pir.example', light: watched, network }), { code: 'NETWORK_MISMATCH' }, label);
+    assert.deepEqual([fetched, read, calls], [false, false, []], label);
   }
 });
