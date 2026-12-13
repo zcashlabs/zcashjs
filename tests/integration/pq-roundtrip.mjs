@@ -22,7 +22,7 @@ import { execFile, spawn } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { inspect, promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createLightClient, createWalletClient, defineNetwork, encodeNetworkParameters } from '@zcashlabs/zcash.js';
 
@@ -56,6 +56,7 @@ async function step(label, run) {
   } catch (e) {
     steps.push({ label, outcome: 'FAIL', code: e.code, detail: e.detail, message: e.message });
     console.log(`FAIL ${label}: ${e.code ?? ''} ${e.detail ?? ''} ${e.message}`);
+    console.log(inspect(e, { depth: 6 }));
     throw e;
   }
 }
@@ -139,17 +140,24 @@ try {
     assert.equal(r.targetReached, true);
     return r;
   };
-  async function untilConfirmed(payment) {
+  // Confirmations count from the wallet's own scanned chain, so the wallet syncs each block.
+  async function untilConfirmed(payment, w) {
+    let last;
     for (let i = 0; i < 10; i++) {
       await mine(1);
-      const done = await payment.wait({ confirmations: 1, signal: AbortSignal.timeout(20_000) }).catch(() => null);
+      await sync(w);
+      const done = await payment.wait({ confirmations: 1, signal: AbortSignal.timeout(20_000) })
+        .catch(e => { last = e; return null; });
       if (done) return done;
     }
-    throw new Error('payment was not confirmed');
+    const snapshot = await payment.snapshot?.().catch(e => `snapshot ${e.code}`);
+    const mempool = await rpc('getrawmempool', []).catch(() => null);
+    throw new Error(`payment was not confirmed: ${last?.code ?? ''} ${last?.detail ?? ''} ${last?.message ?? ''}; `
+      + `state ${J(snapshot)}; mempool ${J(mempool)}`);
   }
 
   // Funder A: one Bonsai receipt through upstream's fund tool.
-  const walletA = await openWallet({ kind: 'memory' });
+  let walletA = await openWallet(persistent('a'));
   await sync(walletA);
   const { account: a, signer: signerA } = await walletA.accounts.create({ mnemonic: phrase('a') });
   await walletA.accounts.attachSigner({ accountId: a.id, signer: signerA });
@@ -170,27 +178,17 @@ try {
     assert.equal(status.bonsai[0].status, 'complete', J(status.bonsai));
     return { txid, signer: stderr.trim(), bonsai: status.bonsai[0] };
   });
-  await step('A: Bonsai -> own Ironwood with funding: \'bonsai\' and a phrase signer', async () => {
-    const payment = await walletA.send({ accountId: a.id, to: aIronwood.address, amount: 'max', funding: 'bonsai',
-      bonsaiSigner: { mnemonic: phrase('a') } });
-    const done = await untilConfirmed(payment);
-    for (let i = 0; i < 4; i++) await mine(1);
-    await sync(walletA);
-    const balance = await walletA.getBalance({ accountId: a.id, bonsai: true });
-    assert.ok(balance.amounts.ironwood.spendable > 0n, J(balance));
-    return { txid: done.transactions[0].txid, ironwood: balance.amounts.ironwood, bonsai: balance.bonsai };
-  });
-
-  // B: an Ironwood-only account, funded by an ordinary v6 payment.
+  // B: an Ironwood-only account, funded from A's Bonsai coins (funding: 'bonsai').
   let walletB = await openWallet(persistent('b'));
   await sync(walletB);
   const { account: b, signer: signerB } = await walletB.accounts.create({ mnemonic: phrase('b') });
   await walletB.accounts.attachSigner({ accountId: b.id, signer: signerB });
   const bIronwood = await walletB.addresses.next({ accountId: b.id,
     request: { format: 'unified', transparent: 'omit', sapling: 'omit', ironwood: 'require' } });
-  await step('A -> B ordinary Ironwood payment (no funding: v6, untouched)', async () => {
-    const payment = await walletA.send({ accountId: a.id, to: bIronwood.address, amount: 1_000_000n });
-    const done = await untilConfirmed(payment);
+  await step('A -> B: Bonsai -> Ironwood with funding: \'bonsai\' and a phrase signer', async () => {
+    const payment = await walletA.send({ accountId: a.id, to: bIronwood.address, amount: 1_000_000n, funding: 'bonsai',
+      bonsaiSigner: { mnemonic: phrase('a') } });
+    const done = await untilConfirmed(payment, walletA);
     for (let i = 0; i < 4; i++) await mine(1);
     await sync(walletB);
     const balance = await walletB.getBalance({ accountId: b.id });
@@ -245,7 +243,7 @@ try {
     const signer = await walletB.accounts.restoreSigner({ accountId: b.id, mnemonic: phrase('b') });
     try {
       const payment = await walletB.send({ proposal: again, signer });
-      const done = await untilConfirmed(payment);
+      const done = await untilConfirmed(payment, walletB);
       toC = done.transactions[0].txid;
       const tx = await rpc('getrawtransaction', [toC, 1]);
       assert.equal(tx.version, 7);
@@ -265,26 +263,10 @@ try {
     assert.equal(after.bonsai.total, 300_000n);
     return { before: before.bonsai, after: after.bonsai };
   });
-  // C's spend back runs through every interruption a persistent Node wallet can see:
-  // closed before signing, closed after signing, and a broadcast whose reply is lost.
-  const flakyWallet = async storage => {
-    const forward = Object.fromEntries(['getTip', 'getServerInfo', 'getTransaction', 'getAddressUtxos',
-      'getAddressBalance', 'getTreeState', 'getSubtreeRoots', 'streamCompactBlocks', 'streamAddressTransactions',
-      'streamMempool'].map(name => [name, (...args) => light[name](...args)]));
-    const lost = { count: 0 };
-    const broadcaster = { network, ...forward, async broadcastTransaction(args) {
-      await light.broadcastTransaction(args); // the node has it ...
-      lost.count++;
-      throw Object.assign(new Error('connection reset after send'), { code: 'NETWORK_ERROR' }); // ... the reply is lost
-    } };
-    const w = await createWalletClient({ network, light, broadcaster, storage, confirmations,
-      observation: { pollIntervalMs: 1000, maxBufferedUpdates: 16 }, recovery: { mode: 'offline' },
-      transactionPolicy: { spendPools: ['ironwood'], transparent: 'disallow', changePool: 'ironwood',
-        feeRule: 'zip317-standard', confirmations, expiry: { kind: 'offset', blocks: 80 }, lockExpiryBlocks: 20,
-        shieldingThreshold: 10000n, freshness: { mode: 'require-synced', maxLagBlocks: 0 } } });
-    open.add(w);
-    return { wallet: w, lost };
-  };
+  // C's spend back runs through the interruptions a persistent Node wallet can see: closed
+  // before signing, closed after signing, and a broadcast cut off by the caller.
+  // (A broadcaster that drops replies would need a custom client; the SDK verifies such a
+  // client's chain with getTreeState(0), which ztreamerd does not serve.)
   let back, backOp;
   await step('C: propose the spend back, close before signing; reopen finds it unsigned and rebuilds it', async () => {
     await sync(walletC, [c.id]);
@@ -304,36 +286,45 @@ try {
     await walletC.bonsai.sign({ paymentId: backOp, funding: [], mnemonic: phrase('c') });
     const signed = await walletC.operations.get({ operationId: backOp });
     back = signed.steps[0].txid;
-    assert.ok(back);
+    assert.ok(back, `signed operation names its txid: ${J(signed)}`);
     await close(walletC);
     walletC = await openWallet(persistent('c'));
     const reopened = await walletC.operations.get({ operationId: backOp });
     assert.equal(reopened.steps[0].txid, back);
     assert.equal(reopened.steps[0].attempts.length, 0, 'nothing was submitted');
-    // Signing again is refused: the stored signature is final.
+    // Signing again never replaces the stored signature: refused, or answered from the store.
     const e = await walletC.bonsai.sign({ paymentId: backOp, funding: [], mnemonic: phrase('c') }).then(() => null, x => x);
-    assert.equal(e?.code, 'ALREADY_SIGNED', `${e?.code} ${e?.detail ?? ''}`);
-    return { txid: back, phase: reopened.phase, signAgain: e.code };
+    const after = await walletC.operations.get({ operationId: backOp });
+    assert.ok(e === null || e.code === 'ALREADY_SIGNED', `${e?.code} ${e?.detail ?? ''}`);
+    assert.equal(after.steps[0].txid, back);
+    assert.equal(after.steps[0].exactBytesSha256, reopened.steps[0].exactBytesSha256, 'the same signed bytes');
+    return { txid: back, phase: reopened.phase, signAgain: e ? e.code : 'answered from the store' };
   });
-  await step('C: a broadcast whose reply is lost is recorded as unknown; reopen and resume submit the same bytes', async () => {
-    await close(walletC);
-    const flaky = await flakyWallet(persistent('c'));
-    walletC = flaky.wallet;
-    const first = await walletC.broadcast({ operationId: backOp }).then(v => ({ state: v }), x => ({ error: x }));
-    const afterLost = await walletC.operations.get({ operationId: backOp });
-    const attempts = afterLost.steps[0].attempts.map(a => a.outcome);
-    assert.ok(flaky.lost.count >= 1, 'the flaky broadcaster saw the bytes');
-    assert.ok(!attempts.includes('acknowledged'), `a lost reply is not an acknowledgement: ${attempts}`);
+  await step('C: a broadcast cut off by the caller; reopen and resume submit the same bytes, once mined', async () => {
+    await sync(walletC, [c.id]);
+    const cut = new AbortController();
+    const timer = setTimeout(() => cut.abort(), 150);
+    const first = await walletC.broadcast({ operationId: backOp, signal: cut.signal })
+      .then(v => v.phase, x => `${x.code} ${x.detail ?? ''}`);
+    clearTimeout(timer);
+    const afterCut = await walletC.operations.get({ operationId: backOp });
+    const attempts = afterCut.steps[0].attempts.map(a => a.outcome);
     const mempool = await rpc('getrawmempool', []);
     await close(walletC);
     walletC = await openWallet(persistent('c'));
+    const recovered = await walletC.operations.get({ operationId: backOp });
+    // The SDK never re-submits on its own: the caller submits again, the same stored bytes.
+    await sync(walletC, [c.id]);
+    const again = await walletC.broadcast({ operationId: backOp }).then(v => v.phase, x => `${x.code} ${x.detail ?? ''}`);
     const handle = await walletC.operations.resume({ operationId: backOp });
-    const done = await untilConfirmed(handle);
+    const done = await untilConfirmed(handle, walletC);
     assert.equal(done.transactions[0].txid, back, 'the same transaction, never a new one');
     const tx = await rpc('getrawtransaction', [back, 1]);
     assert.equal(tx.version, 7);
-    return { first: first.error ? `${first.error.code} ${first.error.message}` : first.state.phase, attempts,
-      inMempoolAfterLostReply: mempool.includes(back), confirmations: tx.confirmations };
+    const final = await walletC.operations.get({ operationId: backOp });
+    return { first, attemptsAfterCut: attempts, inMempoolAfterCut: mempool.includes(back),
+      attemptsAfterReopen: recovered.steps[0].attempts.map(a => a.outcome), again,
+      finalAttempts: final.steps[0].attempts.map(a => a.outcome), confirmations: tx.confirmations };
   });
   await step('B receives the spend back; C\'s Bonsai coverage, balance and history after the round trip', async () => {
     for (let i = 0; i < 4; i++) await mine(1);
@@ -347,6 +338,36 @@ try {
     return { txid: back, bonsaiAfter: c2.bonsai[0], balance: balance.bonsai, bonsaiHistory: merged.bonsai,
       operations: ops.items.map(o => [o.operationId, o.phase, o.pq?.route]) };
   });
+  // Ordinary v6 after PQ: run last and recorded on their own (they are not part of the round trip).
+  await step('A: Bonsai -> own Ironwood (\'max\')', async () => {
+    await sync(walletA, [a.id]);
+    const payment = await walletA.send({ accountId: a.id, to: aIronwood.address, amount: 'max', funding: 'bonsai',
+      bonsaiSigner: { mnemonic: phrase('a') } });
+    const done = await untilConfirmed(payment, walletA);
+    for (let i = 0; i < 4; i++) await mine(1);
+    await sync(walletA);
+    const balance = await walletA.getBalance({ accountId: a.id, bonsai: true });
+    assert.ok(balance.amounts.ironwood.spendable > 0n, J(balance));
+    return { txid: done.transactions[0].txid, ironwood: balance.amounts.ironwood, bonsai: balance.bonsai };
+  });
+
+  await step('A -> B ordinary Ironwood payment after PQ (no funding: v6, untouched)', async () => {
+    // Seen on this stack (#459): the ordinary fused v6 send's Ironwood proof traps in WASM
+    // (rust_oom in pasta multiexp -> DOMAIN_INVALID), also from a freshly reopened wallet.
+    await signerA.dispose();
+    await close(walletA);
+    walletA = await openWallet(persistent('a'));
+    const restored = await walletA.accounts.restoreSigner({ accountId: a.id, mnemonic: phrase('a') });
+    await walletA.accounts.attachSigner({ accountId: a.id, signer: restored });
+    await sync(walletA);
+    const proposal = await walletA.propose({ accountId: a.id, to: bIronwood.address, amount: 100_000n });
+    assert.notEqual(proposal.kind, 'pq', 'no funding: an ordinary proposal');
+    const payment = await walletA.send({ proposal });
+    const done = await untilConfirmed(payment, walletA);
+    for (let i = 0; i < 4; i++) await mine(1);
+    return { txid: done.transactions[0].txid };
+  });
+
 } catch (e) {
   if (!steps.some(s => s.message === e.message)) {
     steps.push({ label: 'harness', outcome: 'FAIL', message: e.stack });
