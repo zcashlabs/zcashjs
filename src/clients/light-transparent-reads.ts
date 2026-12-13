@@ -47,7 +47,10 @@ interface UtxoDto {
   height: number;
 }
 function utxo(value: unknown): UtxoDto {
-  const item = responseFields(value, ['address', 'txid', 'index', 'script', 'value_zat', 'height']);
+  // The codec reports `pq` (GetAddressUtxosReply field 7) on every row, null for legacy
+  // outputs. These reads query legacy t-addresses only, so a PQ row is not one of theirs.
+  const item = responseFields(value, ['address', 'txid', 'index', 'script', 'value_zat', 'height', 'pq']);
+  if (item.pq !== undefined && item.pq !== null) throw protocol();
   if (typeof item.address !== 'string'
     || typeof item.txid !== 'string' || !/^[0-9a-f]{64}$/.test(item.txid)
     || typeof item.index !== 'number' || !Number.isInteger(item.index) || item.index < 0 || item.index > 0x7fffffff
