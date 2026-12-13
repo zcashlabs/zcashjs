@@ -188,13 +188,15 @@ try {
     const restricted = await createWalletClient(endpoints.lightwalletd, { ...options, ...policy(['ironwood'], 'sapling') });
     const saplingOnly = await createWalletClient(endpoints.lightwalletd, { ...options, ...policy(['sapling'], 'sapling') });
     const ironwoodToSapling = await createWalletClient(endpoints.lightwalletd, { ...options, ...policy(['ironwood'], 'ironwood') });
+    // Each row imports the same mnemonic, so each needs its own wallet.
+    const saplingToIronwood = await createWalletClient(endpoints.lightwalletd, { ...options, ...policy(['sapling'], 'sapling') });
     try {
       const results = {};
       for (const [label, client, to, expectRefusal] of [
         ['Ironwood change to Sapling', restricted, ironwood.address, true],
         ['Ironwood payment to Sapling', ironwoodToSapling, sapling.address, true],
         ['Sapling to Sapling', saplingOnly, sapling.address, false],
-        ['Sapling to Ironwood', saplingOnly, ironwood.address, false],
+        ['Sapling to Ironwood', saplingToIronwood, ironwood.address, false],
       ]) {
         const imported = await client.accounts.import({ mnemonic: mnemonic(), accountIndex: 0, birthday });
         try {
@@ -209,7 +211,7 @@ try {
         } finally { await imported.signer.dispose(); }
       }
       return results;
-    } finally { await Promise.allSettled([restricted.close(), saplingOnly.close(), ironwoodToSapling.close()]); }
+    } finally { await Promise.allSettled([restricted.close(), saplingOnly.close(), ironwoodToSapling.close(), saplingToIronwood.close()]); }
   });
   await check('reorg across the activation height', async () => {
     const before = await rpc('getblockchaininfo');
