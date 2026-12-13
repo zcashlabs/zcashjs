@@ -931,6 +931,18 @@ fn export(active: &mut super::Active, input: &Value) -> Result<Value> {
     fields(input, &["operationId"])?;
     let (operation, raw) = operation_id(input)?;
     let p = active.wallet.params().clone();
+    // The same funding evidence signing and import need: an export the wallet could never
+    // complete is refused before the request leaves it.
+    let payment = active
+        .wallet
+        .transactionally_with_extension(|_, ext| -> Result<Option<Uuid>> {
+            if !super::proposal::is_pq(ext, &raw)? {
+                return Ok(None);
+            }
+            Ok(Some(row(ext, &raw)?.payment))
+        })?
+        .ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+    let evidence = funding(active, payment);
     active
         .wallet
         .transactionally_with_extension(|db, ext| -> Result<Value> {
@@ -939,6 +951,9 @@ fn export(active: &mut super::Active, input: &Value) -> Result<Value> {
             }
             super::payment::require_active(ext, &raw)?;
             let row = row(ext, &raw)?;
+            if row.payment != payment {
+                return Err("STORAGE_ERROR".into());
+            }
             if row.route == "ironwood-bonsai" {
                 return Err("EXTERNAL_SIGNING_UNSUPPORTED".into());
             }
@@ -957,8 +972,11 @@ fn export(active: &mut super::Active, input: &Value) -> Result<Value> {
                 .map(|h| h + 1)
                 .ok_or(Failure::from("SYNC_REQUIRED"))?;
             let pczt = super::pq_send::import(request.expose_secret(), &p, target)?;
+            pczt.verify_spent_coins(&evidence?)
+                .map_err(super::pq_send::pczt_failure)?;
+            // From none or unknown: the wallet now knows this request left it.
             if ext.execute(
-                "UPDATE ext_wallet_pq_operations SET exposure=1 WHERE operation=?1 AND exposure=0",
+                "UPDATE ext_wallet_pq_operations SET exposure=1 WHERE operation=?1 AND exposure IN (0,2)",
                 [&raw],
             )? > 0
             {

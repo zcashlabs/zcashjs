@@ -939,3 +939,35 @@ fn pq_operation_ironwood_bonsai_ironwood_spend_back() {
     crate::wallet::storage_close(g).unwrap();
     std::fs::remove_file(&path).ok();
 }
+
+/// Export applies the funding checks signing and import apply: without the retained
+/// funding transactions it is refused and the request never counts as exposed.
+#[test]
+fn pq_operation_export_requires_funding_evidence() {
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let path = format!("{root}/pq-op-export-{}.db", uuid::Uuid::new_v4());
+    let (g, account) = bonsai_funded(&path);
+    let out = pq(
+        g,
+        "pq_propose",
+        json!({"revision":revision(g),"accountId":account,"to":bonsai_address(),"amount":"1000000",
+        "funding":"bonsai","allowBonsaiRecipient":true,
+        "confirmations":{"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false}}),
+    )
+    .unwrap();
+    let op = out["operationId"].as_str().unwrap().to_owned();
+    // Fixture: the engine loses its retained copies of the funding transactions.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM pq_transparent_transactions;")
+        .unwrap();
+    assert_eq!(
+        pq(g, "pq_export", json!({"operationId":op})).unwrap_err(),
+        "FUNDING_EVIDENCE_REQUIRED"
+    );
+    let state = pay(g, "payment_get", json!({"operationId":op})).unwrap();
+    assert_eq!(state["state"]["pq"]["exposure"], "none");
+    assert_eq!(state["state"]["phase"], "proposed");
+    crate::wallet::storage_close(g).unwrap();
+    std::fs::remove_file(&path).ok();
+}
