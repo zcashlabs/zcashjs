@@ -95,18 +95,20 @@ fn saved<C: std::borrow::BorrowMut<Connection>>(db: &mut Db<C>, id: Uuid) -> Res
 
 /// Refuses a reply that does not combine with the payment this wallet saved: one for
 /// another chain sharing the coin type, another wallet's payment, or an altered one.
+/// Returns the saved payment combined with the reply, so what is completed and stored
+/// is this wallet's payment plus the signer's signatures, not the signer's bytes.
 fn bind<C: std::borrow::BorrowMut<Connection>>(
     db: &mut Db<C>,
     id: Uuid,
     reply: &[u8],
-) -> Result<()> {
+) -> Result<Vec<u8>> {
     let at = target(db)?;
     let params = db.params().clone();
     let saved = pq_send::import(&saved(db, id)?, &params, at)?;
     let reply = pq_send::import(reply, &params, at)?;
     saved
         .combine(reply)
-        .map(drop)
+        .map(|combined| combined.serialize())
         .map_err(|_| Failure::from("NETWORK_MISMATCH"))
 }
 
@@ -149,9 +151,9 @@ fn store<C: std::borrow::BorrowMut<Connection>>(
     reply: &[u8],
     funding: &[Transaction],
 ) -> Result<Value> {
-    bind(db, id, reply)?;
+    let combined = bind(db, id, reply)?;
     let at = target(db)?;
-    let reply = pq_send::complete_ironwood(reply, &db.params().clone(), at)?;
+    let reply = pq_send::complete_ironwood(&combined, &db.params().clone(), at)?;
     db.store_signed_pq_transparent_payment(id, &reply, funding)
         .map_err(wallet_failure)?;
     Ok(json!({ "paymentId": id.to_string(), "status": "signed" }))
