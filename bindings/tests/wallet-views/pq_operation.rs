@@ -520,6 +520,19 @@ fn index_hash(h: u64) -> String {
 /// Runs the account's Bonsai discovery to completion over synthetic index answers at tip
 /// 40000, in which `ours` received `txs` (raw transaction hex, mined height).
 fn discover(g: u32, account: &str, ours: &str, txs: &[(String, u64)]) {
+    discover_with(g, account, ours, txs, false).unwrap()
+}
+
+/// [`discover`], returning the native failure. With `moved`, every block read made after a
+/// receiver-history read answers a different hash at the same height: the index changed
+/// branches while the history was read.
+fn discover_with(
+    g: u32,
+    account: &str,
+    ours: &str,
+    txs: &[(String, u64)],
+    moved: bool,
+) -> std::result::Result<(), String> {
     let block = |h: u64| json!({"height":h,"hash":index_hash(h),"prevHash":index_hash(h-1)});
     let mut replies = serde_json::Map::new();
     for _ in 0..64 {
@@ -530,12 +543,11 @@ fn discover(g: u32, account: &str, ours: &str, txs: &[(String, u64)]) {
                 &json!({"accountId":account,"replies":replies,
                     "confirmations":{"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false}})
                 .to_string(),
-            )
-            .unwrap(),
+            )?,
         )
         .unwrap();
         match out["status"].as_str().unwrap() {
-            "complete" => return,
+            "complete" => return Ok(()),
             "needs" => {
                 for r in out["requests"].as_array().unwrap() {
                     let range =
@@ -545,6 +557,10 @@ fn discover(g: u32, account: &str, ours: &str, txs: &[(String, u64)]) {
                             json!({"pqTransparentSupport":true,"chainName":"regtest"})
                         }
                         "getLatestBlock" => json!({"height":40000,"hash":index_hash(40000)}),
+                        "getBlock" if moved && r["id"].as_str().unwrap().contains(":after:") => {
+                            let h = r["height"].as_u64().unwrap();
+                            json!({"height":h,"hash":"aa".repeat(32),"prevHash":index_hash(h-1)})
+                        }
                         "getBlock" => block(r["height"].as_u64().unwrap()),
                         "getBlockRange" => {
                             let (s, e) = range(r);
@@ -1240,4 +1256,43 @@ fn bonsai_funding(path: &str) -> Vec<(String, String)> {
             (zcash_protocol::TxId::from_bytes(txid).to_string(), hex::encode(raw))
         })
         .collect()
+}
+
+/// The index changing branches while a receiver's history is read must not yield complete
+/// coverage: the block check after the history read is its own request, answered after
+/// the history, never the pre-read answer at the same height (B1). A consistent retry
+/// completes.
+#[test]
+fn pq_discovery_refuses_a_branch_change_during_the_history_read() {
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let path = format!("{root}/pq-disc-moved-{}.db", uuid::Uuid::new_v4());
+    let (g, account, _) = funded(&path);
+    assert_eq!(
+        crate::wallet::pq_address_call(
+            g,
+            &json!({"accountId":account}).to_string(),
+            WORDS.as_bytes().to_vec(),
+            vec![],
+        )
+        .unwrap_err(),
+        "SYNC_REQUIRED"
+    );
+    let seed = crate::wallet::pq_address::seed_from_mnemonic(
+        secrecy::SecretVec::new(WORDS.into()),
+        secrecy::SecretVec::new(vec![]),
+    )
+    .unwrap();
+    let ours = crate::wallet::pq_send::tests::bonsai_coin(&seed, 0, 1).1.address();
+    assert_eq!(
+        discover_with(g, &account, &ours, &[], true).unwrap_err(),
+        "SYNC_REQUIRED"
+    );
+    let read: Value = serde_json::from_str(
+        &crate::wallet::pq_history_call(g, "read", &json!({"accountId":account}).to_string()).unwrap(),
+    )
+    .unwrap();
+    assert!(read["balance"].is_null(), "no complete coverage: {read}");
+    discover_with(g, &account, &ours, &[], false).unwrap();
+    crate::wallet::storage_close(g).unwrap();
+    std::fs::remove_file(&path).ok();
 }
