@@ -88,7 +88,10 @@ discovery last completed, and a stale tip fails `SYNC_REQUIRED`.
 receiver (including the account's own): an Ironwood recipient is paid in the Ironwood pool,
 encrypted to the account's outgoing viewing key. A recipient whose only shielded receiver is
 Sapling fails `UNSUPPORTED_POOL`. Coins are spendable under the wallet's `confirmations`
-policy, as for `getBalance` and `propose`.
+policy, as for `getBalance` and `propose`. A PQ signer signs only the Bonsai inputs: for an
+Ironwood recipient the SDK finalizes and proves the Ironwood bundle itself when `sign` or
+`importPczt` stores the reply, which takes a few seconds the first time (the proving key is
+built once per process).
 `sign` signs that saved request (never a caller-supplied one) with the account's phrase,
 used for this call only, then verifies and stores the signed payment. The SDK fetches the
 `funding` transactions over the wallet's light client.

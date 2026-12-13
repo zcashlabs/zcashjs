@@ -150,7 +150,9 @@ fn store<C: std::borrow::BorrowMut<Connection>>(
     funding: &[Transaction],
 ) -> Result<Value> {
     bind(db, id, reply)?;
-    db.store_signed_pq_transparent_payment(id, reply, funding)
+    let at = target(db)?;
+    let reply = pq_send::complete_ironwood(reply, &db.params().clone(), at)?;
+    db.store_signed_pq_transparent_payment(id, &reply, funding)
         .map_err(wallet_failure)?;
     Ok(json!({ "paymentId": id.to_string(), "status": "signed" }))
 }
@@ -433,6 +435,162 @@ mod tests {
             }
             m => panic!("unexpected request {m}"),
         }
+    }
+
+    /// #453 regression: a Bonsai payment into the account's own Ironwood UA, signed by an
+    /// external PQ signer that signs only the PQ inputs, imports: the wallet IO-finalizes
+    /// and proves the Ironwood bundle. Before, import failed SIGNATURE_INVALID.
+    #[test]
+    fn bonsai_payment_into_ironwood_signs_proves_and_imports() {
+        let path = std::env::temp_dir().join(format!("pq-send-iw-{}.sqlite", Uuid::new_v4()));
+        let net = regtest();
+        let seed = seed();
+        let mut db: Db<Connection> = WalletDb::for_path(
+            &path,
+            net.clone(),
+            super::super::HostClock,
+            rand_core::UnwrapErr(getrandom::SysRng),
+        )
+        .unwrap();
+        WalletMigrator::new().init_or_migrate(&mut db).unwrap();
+        // As the bound wallet handle is configured.
+        db.set_transparent_ledger_mode(
+            zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+        );
+        let birthday =
+            AccountBirthday::from_parts(ChainState::empty(1.into(), BlockHash([0; 32])), None);
+        let (account, _) = db
+            .create_account_from_new_seed("pq", &seed, &birthday, None)
+            .unwrap();
+        // Deep enough that the received coin has the default untrusted confirmations.
+        db.update_chain_tip(29.into()).unwrap();
+        let at: BlockHeight = 30.into();
+        let issued = super::super::pq_address::issue(&mut db, account, &seed, true).unwrap();
+        let our_address = issued["address"].as_str().unwrap().to_owned();
+        let account_id = account.expose_uuid().to_string();
+
+        // Before discovery completes nothing can be proposed.
+        let other = SecretVec::new(vec![3u8; 32]);
+        let (_, recipient) = bonsai_coin(&other, 0, 1);
+        let propose =
+            json!({"accountId": account_id, "to": recipient.address(), "amount": "1000000"});
+        assert_eq!(
+            execute(&mut db, "propose", &propose, None).unwrap_err().0,
+            "SYNC_REQUIRED"
+        );
+
+        // A funding transaction from another seed paying our first Bonsai key.
+        let (theirs, _) = bonsai_coin(&other, 1, 9_000_000);
+        let to_us = pq_send::destination(&net, TARGET.into(), &our_address)
+            .unwrap()
+            .unwrap();
+        let q = pq_send::quote(
+            &net,
+            TARGET.into(),
+            &[theirs],
+            &to_us,
+            PaymentAmount::Max,
+            None,
+        )
+        .unwrap();
+        let mut f = pq_send::import(&q.pczt.serialize(), &net, TARGET.into()).unwrap();
+        assert_eq!(
+            pq_send::sign_with_seed(&mut f, &other, &net, TARGET.into()).unwrap(),
+            1
+        );
+        let (_, funding_raw) =
+            pq_send::verify_and_extract(&q.pczt.serialize(), &f.serialize(), &net, TARGET.into())
+                .unwrap();
+
+        // Upstream discovery from synthetic answers until it completes.
+        let mut replies = HashMap::new();
+        let mut done = false;
+        for _ in 0..64 {
+            let out = super::super::pq_history::sync(
+                &mut db,
+                account,
+                replies.clone(),
+                zcash_client_backend::data_api::wallet::ConfirmationsPolicy::default(),
+            )
+            .unwrap();
+            match out["status"].as_str().unwrap() {
+                "complete" => {
+                    assert_eq!(out["history"].as_array().unwrap().len(), 1, "{out}");
+                    done = true;
+                    break;
+                }
+                "needs" => {
+                    for r in out["requests"].as_array().unwrap() {
+                        replies.insert(
+                            r["id"].as_str().unwrap().to_owned(),
+                            answer(r, &our_address, &funding_raw),
+                        );
+                    }
+                }
+                s => panic!("{s}: {out}"),
+            }
+        }
+        assert!(done, "discovery did not complete");
+
+        use zcash_client_backend::data_api::{Account, WalletRead};
+        use zcash_keys::address::UnifiedAddress;
+        let _ = (&propose, at);
+        let ufvk = db
+            .get_account(account)
+            .unwrap()
+            .unwrap()
+            .ufvk()
+            .unwrap()
+            .clone();
+        let orchard = ufvk
+            .orchard()
+            .unwrap()
+            .address_at(0u32, orchard::keys::Scope::External);
+        let ironwood = UnifiedAddress::from_receivers(Some(orchard), None, None, None, None)
+            .unwrap()
+            .encode(&net);
+        let p = execute(
+            &mut db,
+            "propose",
+            &json!({"accountId": account_id, "to": ironwood, "amount": "1500000"}),
+            None,
+        )
+        .unwrap();
+        let id = p["paymentId"].as_str().unwrap().to_owned();
+        let request = hex::decode(p["pczt"].as_str().unwrap()).unwrap();
+        let now = target(&db).unwrap();
+        let mut signed = pq_send::import(&request, &net, now).unwrap();
+        assert_eq!(
+            pq_send::sign_with_seed(&mut signed, &seed, &net, now).unwrap(),
+            1
+        );
+        let signed = signed.serialize();
+        // The completed reply extracts with a verifying Ironwood proof.
+        let completed = pq_send::complete_ironwood(&signed, &net, now).unwrap();
+        let tx = pq_send::import(&completed, &net, now)
+            .unwrap()
+            .finalize()
+            .unwrap()
+            .extract()
+            .unwrap();
+        let bundle = tx.ironwood_bundle().expect("ironwood bundle");
+        let vk = orchard::circuit::VerifyingKey::build(bundle.bundle_version().circuit_version());
+        bundle.verify_proof(&vk).unwrap();
+        // Completing is idempotent on a reply that is already complete.
+        assert_eq!(
+            pq_send::complete_ironwood(&completed, &net, now).unwrap(),
+            completed
+        );
+        let out = execute(
+            &mut db,
+            "import",
+            &json!({"paymentId": id, "pczt": hex::encode(&signed), "funding": [hex::encode(&funding_raw)]}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(out["status"], "signed");
+        drop(db);
+        std::fs::remove_file(&path).ok();
     }
 
     /// Reserve → sign → verify over a wallet whose Bonsai receipt was recorded by upstream

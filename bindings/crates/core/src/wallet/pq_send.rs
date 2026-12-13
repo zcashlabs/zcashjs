@@ -171,6 +171,45 @@ pub fn verify_and_extract<P: Parameters>(
     Ok((tx, raw))
 }
 
+/// A Bonsai payment into Ironwood (#453) carries an Ironwood bundle that needs the ZIP 374
+/// IO Finalizer (`bsk`, dummy-spend signatures) and the Prover before it can be extracted:
+/// PQ signers (`SeedPqSigner`, `bonsai.sign`) only sign the PQ inputs, as upstream's own
+/// shielding flow expects of the wallet. Proving after signing does not change any PQ
+/// sighash. A reply that already extracts with a verifying proof is returned unchanged.
+pub fn complete_ironwood<P: Parameters>(
+    signed: &[u8],
+    params: &P,
+    target: BlockHeight,
+) -> Result<Vec<u8>> {
+    use orchard::circuit::{OrchardCircuitVersion, ProvingKey, VerifyingKey};
+    let mut pczt = import(signed, params, target)?;
+    if pczt.ironwood_outputs().map_err(pczt_failure)?.is_empty() {
+        return Ok(signed.to_vec());
+    }
+    let ready = import(signed, params, target)?
+        .finalize()
+        .and_then(|p| p.extract())
+        .ok()
+        .and_then(|tx| {
+            tx.ironwood_bundle().map(|b| {
+                let vk = VerifyingKey::build(b.bundle_version().circuit_version());
+                b.verify_proof(&vk).is_ok()
+            })
+        })
+        .unwrap_or(false);
+    if ready {
+        return Ok(signed.to_vec());
+    }
+    static KEY: std::sync::OnceLock<Option<ProvingKey>> = std::sync::OnceLock::new();
+    let key = KEY
+        .get_or_init(|| ProvingKey::build(OrchardCircuitVersion::PostNu6_3).ok())
+        .as_ref()
+        .ok_or(Failure::from("ROLE_PRECONDITION"))?;
+    pczt.finalize_io().map_err(pczt_failure)?;
+    pczt.prove(key).map_err(pczt_failure)?;
+    Ok(pczt.serialize())
+}
+
 /// The capability a PQ signer advertises: v7/PCZT v3, for this network, only once NU8 is
 /// active at `target`.
 pub fn capability<P: Parameters>(params: &P, target: BlockHeight) -> serde_json::Value {
