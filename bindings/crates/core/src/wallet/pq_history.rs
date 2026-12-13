@@ -584,10 +584,26 @@ mod tests {
     }
 
     /// #453: a synthetic v7 transaction (upstream builder) paying the account's Bonsai
-    /// receiver is discovered through host answers: balance and history appear, and a
-    /// second sync over the same chain finds nothing new.
-    #[test]
-    fn a_synthetic_bonsai_receipt_is_discovered_and_resync_is_idempotent() {
+    type TestDb = zcash_client_sqlite::WalletDb<
+        Connection,
+        crate::Document,
+        super::super::HostClock,
+        rand_core::UnwrapErr<getrandom::SysRng>,
+    >;
+
+    /// A regtest wallet with one Bonsai account and a synthetic v7 transaction paying its
+    /// receiver, mined at height 6 of a 10-block chain.
+    struct Fixture {
+        db: TestDb,
+        account: AccountUuid,
+        address: String,
+        raw: Vec<u8>,
+        txid: String,
+        mined: u64,
+        path: std::path::PathBuf,
+    }
+
+    fn fixture() -> Fixture {
         use rusqlite::Connection;
         use secrecy::SecretVec;
         use zcash_address::unified::{self, Container, Encoding};
@@ -682,56 +698,129 @@ mod tests {
         let mut raw = vec![];
         tx.write(&mut raw).unwrap();
         let mined = 6u64;
+        Fixture {
+            db,
+            account,
+            address,
+            raw,
+            txid: tx.txid().to_string(),
+            mined,
+            path,
+        }
+    }
 
-        // The host: answers exactly what upstream asks, over a 10-block regtest chain.
+    /// The host: answers exactly what upstream asks over a 10-block regtest chain, until
+    /// discovery completes or fails. With `reorg`, the chain is replaced by another at every
+    /// height once a receiver history has been streamed, as if the server switched branches
+    /// during the read; the stream itself already reflects the new branch.
+    fn sync_all(f: &mut Fixture, reorg: bool, asked: &RefCell<Vec<String>>) -> Result<Value> {
+        let streamed = std::cell::Cell::new(false);
         let block = |h: u64| {
-            json!({"height": h, "hash": hex::encode([h as u8; 32]),
-            "prevHash": hex::encode([h.saturating_sub(1) as u8; 32])})
+            let branch = if reorg && streamed.get() { 100 } else { 0 };
+            json!({"height": h, "hash": hex::encode([h as u8 + branch; 32]),
+            "prevHash": hex::encode([h.saturating_sub(1) as u8 + branch; 32])})
         };
-        let asked = RefCell::new(vec![]);
-        let sync_all = |db: &mut WalletDb<Connection, _, _, _>| {
-            let mut replies: HashMap<String, Value> = HashMap::new();
-            for _ in 0..64 {
-                let out =
-                    sync(db, account, replies.clone(), ConfirmationsPolicy::default()).unwrap();
-                if out["status"] != "needs" {
-                    return out;
-                }
-                for r in out["requests"].as_array().unwrap() {
-                    let id = r["id"].as_str().unwrap().to_owned();
-                    asked
-                        .borrow_mut()
-                        .push(r["method"].as_str().unwrap().to_owned());
-                    let answer = match r["method"].as_str().unwrap() {
-                        "getLightdInfo" => {
-                            json!({"pqTransparentSupport": true, "chainName": "regtest"})
-                        }
-                        "getBlock" => block(r["height"].as_u64().unwrap()),
-                        "getBlockRange" => (r["start"].as_u64().unwrap()
-                            ..=r["end"].as_u64().unwrap())
-                            .map(block)
-                            .collect(),
-                        "getTaddressTransactions" => {
-                            let (s, e) = (r["start"].as_u64().unwrap(), r["end"].as_u64().unwrap());
-                            if r["address"] == address.as_str() && (s..=e).contains(&mined) {
-                                json!([{"height": mined, "data": hex::encode(&raw)}])
-                            } else {
-                                json!([])
-                            }
-                        }
-                        m => panic!("unexpected request {m}"),
-                    };
-                    replies.insert(id, answer);
-                }
+        let mut replies: HashMap<String, Value> = HashMap::new();
+        for _ in 0..64 {
+            let out = sync(
+                &mut f.db,
+                f.account,
+                replies.clone(),
+                ConfirmationsPolicy::default(),
+            )?;
+            if out["status"] != "needs" {
+                return Ok(out);
             }
-            panic!("discovery did not converge");
+            for r in out["requests"].as_array().unwrap() {
+                let id = r["id"].as_str().unwrap().to_owned();
+                assert!(!replies.contains_key(&id), "answered {id} asked again");
+                asked
+                    .borrow_mut()
+                    .push(r["method"].as_str().unwrap().to_owned());
+                let answer = match r["method"].as_str().unwrap() {
+                    "getLightdInfo" => {
+                        json!({"pqTransparentSupport": true, "chainName": "regtest"})
+                    }
+                    "getBlock" => block(r["height"].as_u64().unwrap()),
+                    "getBlockRange" => (r["start"].as_u64().unwrap()..=r["end"].as_u64().unwrap())
+                        .map(block)
+                        .collect(),
+                    "getTaddressTransactions" => {
+                        streamed.set(true);
+                        let (s, e) = (r["start"].as_u64().unwrap(), r["end"].as_u64().unwrap());
+                        if r["address"] == f.address.as_str() && (s..=e).contains(&f.mined) {
+                            json!([{"height": f.mined, "data": hex::encode(&f.raw)}])
+                        } else {
+                            json!([])
+                        }
+                    }
+                    m => panic!("unexpected request {m}"),
+                };
+                replies.insert(id, answer);
+            }
+        }
+        panic!("discovery did not converge");
+    }
+
+    /// #453 B3: upstream re-reads the tip block after streaming receiver histories to
+    /// detect a chain switch. Replayed answers must not serve that re-read from the block
+    /// fetched before the stream, or a history from one branch is committed against the
+    /// other's checkpoint. The switch is detected and nothing is stored.
+    #[test]
+    fn a_chain_switch_during_a_receiver_read_is_detected() {
+        let mut f = fixture();
+        let asked = RefCell::new(vec![]);
+        let err = sync_all(&mut f, true, &asked).unwrap_err();
+        assert_eq!(err.0, "SYNC_REQUIRED");
+        let stored = read(&mut f.db, f.account, ConfirmationsPolicy::default()).unwrap();
+        assert_eq!(stored["history"], json!([]), "{stored}");
+        assert_eq!(stored["balance"], Value::Null, "{stored}");
+        let path = f.path.clone();
+        drop(f);
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// #453 B3, broadcast: the latest block re-read after the funding reads is a new
+    /// request, while a transaction by txid stays memoized.
+    #[test]
+    fn a_tip_reread_after_a_stream_is_a_new_request() {
+        let mut index = replay(json!({"latest": {"height": 9, "hash": "aa"}, "utxos:t1": []}));
+        assert_eq!(run(index.latest_block()).unwrap().unwrap().height, 9);
+        let arg = GetAddressUtxosArg {
+            addresses: vec!["t1".into()],
+            ..Default::default()
         };
-        let first = sync_all(&mut db);
+        assert!(
+            run(async { index.address_utxos(arg).await.map(|_| ()) })
+                .unwrap()
+                .is_ok()
+        );
+        assert!(run(index.latest_block()).unwrap().is_err());
+        let miss = index.misses.borrow()[0].json();
+        assert_eq!(miss["id"], "latest@utxos:t1");
+        assert_eq!(miss["method"], "getLatestBlock");
+        let mut index = replay(json!({"tx:00": {"height": 3, "data": ""}}));
+        let filter = || TxFilter {
+            hash: vec![0],
+            ..Default::default()
+        };
+        assert!(run(index.transaction(filter())).unwrap().is_ok());
+        assert!(run(index.transaction(filter())).unwrap().is_ok());
+        assert!(index.misses.borrow().is_empty());
+    }
+    /// receiver is discovered through host answers: balance and history appear, and a
+    /// second sync over the same chain finds nothing new.
+    #[test]
+    fn a_synthetic_bonsai_receipt_is_discovered_and_resync_is_idempotent() {
+        let mut f = fixture();
+        let asked = RefCell::new(vec![]);
+        let mined = f.mined;
+        let first = sync_all(&mut f, false, &asked).unwrap();
         assert_eq!(first["status"], "complete", "{first}");
         assert_eq!(first["balance"]["total"], "5000", "{first}");
         let history = first["history"].as_array().unwrap();
         assert_eq!(history.len(), 1, "{first}");
-        assert_eq!(history[0]["txid"], tx.txid().to_string());
+        assert_eq!(history[0]["txid"], f.txid);
         assert_eq!(history[0]["value"], "5000");
         assert_eq!(history[0]["minedHeight"], mined);
         assert!(
@@ -741,11 +830,11 @@ mod tests {
                 .any(|m| m == "getTaddressTransactions")
         );
 
-        let again = sync_all(&mut db);
+        let again = sync_all(&mut f, false, &asked).unwrap();
         assert_eq!(again["status"], "complete");
         assert_eq!(again["history"], first["history"], "re-sync adds nothing");
         assert_eq!(again["balance"]["total"], "5000");
-        let stored = read(&mut db, account, ConfirmationsPolicy::default()).unwrap();
+        let stored = read(&mut f.db, f.account, ConfirmationsPolicy::default()).unwrap();
         assert_eq!(stored["history"], first["history"]);
         // #453 regression: the wallet's configured confirmations govern spendability. The
         // receipt has 5 confirmations: enough for the SDK default (3/3), not for upstream's
@@ -754,7 +843,7 @@ mod tests {
         let configured = confirmations(&json!({"confirmations":
             {"trusted": 3, "untrusted": 3, "allowZeroConfirmationShielding": false}}))
         .unwrap();
-        let stored = read(&mut db, account, configured).unwrap();
+        let stored = read(&mut f.db, f.account, configured).unwrap();
         assert_eq!(stored["balance"]["spendable"], "5000", "{stored}");
         for bad in [
             json!({"confirmations": {"trusted": 0, "untrusted": 3, "allowZeroConfirmationShielding": false}}),
@@ -763,7 +852,8 @@ mod tests {
         ] {
             assert_eq!(confirmations(&bad).unwrap_err().0, "INVALID_ARGUMENT");
         }
-        drop(db);
+        let path = f.path.clone();
+        drop(f);
         std::fs::remove_file(&path).ok();
     }
 }
