@@ -70,3 +70,27 @@ test('wallet.bonsai sync and read through the wallet API',async()=>{
     await assert.rejects(wallet.bonsai.sync({accountId,signal:AbortSignal.abort()}),{code:'ABORTED'});
   } finally {await wallet.close();}
 });
+
+test('a block read after a receiver-history read is its own request, answered in its own round (#459 B1)',async()=>{
+  const {syncBonsaiReceive}=await import('../../dist/src/wallet/bonsai-receive.js');
+  const taddr=`taddr:${address}:5:6`,after=`block:6:after:${taddr}`;
+  const reads=[],rounds=[];
+  const source={
+    info:async()=>({pqTransparentSupport:true,chainName:'regtest'}),
+    block:async height=>{reads.push(['block',height,reads.length]);return {height,hash:hash(height+reads.length),prevHash:hash(height-1)};},
+    blockRange:async()=>{throw Error('unexpected');},
+    addressTransactions:async(a,start,end)=>{reads.push(['taddr',a,start,end]);return [{height:6,data:'0a0b'}];},
+  };
+  const call=async(_op,input)=>{
+    const {replies}=JSON.parse(input);rounds.push(Object.keys(replies));
+    if(!Object.hasOwn(replies,'block:6'))return JSON.stringify({status:'needs',requests:[{id:'block:6',method:'getBlock',height:6},{id:taddr,method:'getTaddressTransactions',address,start:5,end:6}]});
+    // Upstream asks for the same height again after the history read; its own id, its own answer.
+    if(!Object.hasOwn(replies,after))return JSON.stringify({status:'needs',requests:[{id:after,method:'getBlock',height:6}]});
+    assert.notDeepEqual(replies[after],replies['block:6'],'a fresh read, not the earlier reply');
+    return JSON.stringify({status:'complete',balance:{tipHeight:6,tipHash:hash(6),spendable:'0',locked:'0',pending:'0',total:'0'},history:[]});
+  };
+  const result=await syncBonsaiReceive(source,call,accountId);
+  assert.equal(result.status,'complete');
+  assert.equal(rounds.length,3);
+  assert.deepEqual(reads.map(r=>r[0]),['block','taddr','block'],'the later block read follows the history read');
+});
