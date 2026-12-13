@@ -148,24 +148,43 @@ where
     let state = &mut value["state"];
     if let Some(missing) = state["missing"].as_array_mut() {
         for m in missing.iter_mut() {
+            // The public vocabulary: an unsigned PQ operation lacks its signing authority.
             if m == "artifact" {
-                *m = json!("authorization");
+                *m = json!("authority");
             }
         }
     }
     if state["phase"] == "proposed" && row.exposure == 1 {
         state["phase"] = json!("awaitingAuthorization");
     }
-    // The engine deletes an expired unsigned payment and its reservation: nothing remains to
-    // authorize or send, so the operation is terminal, as an abandoned ordinary one is.
+    // An unsigned payment whose hold lapsed (or that the engine already deleted) can no
+    // longer be authorized or sent: the operation is terminal, as an abandoned ordinary one
+    // is. `pq.expired` says why; `pq.recoverable` whether a rewind could still revive it
+    // (the engine keeps the row until its cleanup).
     let unsigned = state["steps"][0]["txid"].is_null();
-    if summary.is_none() && unsigned && state["phase"] != "abandoned" {
+    let lapsed = summary.as_ref().is_none_or(|s| s.hold_active == Some(false));
+    let expired = unsigned && lapsed && state["phase"] != "abandoned";
+    if expired {
         state["phase"] = json!("abandoned");
         state["missing"] = json!([]);
     }
+    // The height from which the inputs are available again: a signed payment's engine hold
+    // runs through the settlement window after its expiry (a rewind can revive it).
+    if let Some(expiry) = row.review["expiryHeight"].as_u64()
+        && !unsigned
+        && expiry != 0
+    {
+        state["lockExpiryHeight"] = json!(
+            expiry
+                .saturating_add(zcash_client_sqlite::wallet::pq_transparent::PQ_TRANSPARENT_SETTLEMENT_DEPTH)
+                .min(u64::from(u32::MAX))
+        );
+    }
     state["pq"] = json!({"route":row.route,"funding":row.review["funding"],
         "exposure":EXPOSURE.get(row.exposure as usize).copied().unwrap_or("unknown"),
-        "restricted":row.review["restricted"].as_bool().unwrap_or(true),"engine":summary_json(summary.as_ref())});
+        "restricted":row.review["restricted"].as_bool().unwrap_or(true),
+        "routeKnown":row.review["routeKnown"].as_bool().unwrap_or(true),
+        "expired":expired,"recoverable":expired && summary.is_some(),"engine":summary_json(summary.as_ref())});
     Ok(value)
 }
 

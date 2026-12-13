@@ -207,7 +207,7 @@ fn pq_operation_ironwood_to_bonsai_lifecycle() {
     assert_eq!(state["state"]["phase"], "proposed");
     assert_eq!(
         state["state"]["missing"],
-        json!(["authorization", "finalizedBytes"])
+        json!(["authority", "finalizedBytes"])
     );
     assert_eq!(state["state"]["pq"]["engine"]["holdActive"], true);
     let list = pay(g, "payment_list", json!({"afterSequence":"0","limit":10})).unwrap();
@@ -317,6 +317,9 @@ fn pq_operation_ironwood_to_bonsai_lifecycle() {
     let state = pay(g, "payment_get", json!({"operationId":op3})).unwrap();
     assert_eq!(state["state"]["phase"], "ready");
     assert_eq!(state["state"]["steps"][0]["txid"], signed["txid"]);
+    // A signed payment's inputs stay held through the engine's settlement window.
+    let expiry = state["state"]["steps"][0]["expiry"]["height"].as_u64().unwrap();
+    assert_eq!(state["state"]["lockExpiryHeight"], json!(expiry + 1000));
     // Attempts start only through engine admission.
     let observed = pay(g, "payment_observe", json!({"operationId":op3,"stepIndex":0,"wallTimeMs":1000,
         "observation":{"sourceId":"fixture","observedAt":"2026-12-13T00:00:00.000Z","txid":signed["txid"],
@@ -968,6 +971,42 @@ fn pq_operation_export_requires_funding_evidence() {
     let state = pay(g, "payment_get", json!({"operationId":op})).unwrap();
     assert_eq!(state["state"]["pq"]["exposure"], "none");
     assert_eq!(state["state"]["phase"], "proposed");
+    crate::wallet::storage_close(g).unwrap();
+    std::fs::remove_file(&path).ok();
+}
+
+/// An unsigned payment whose engine hold lapsed is terminal (it can no longer be signed or
+/// sent) while the engine still keeps it: a rewind could revive it, so it stays recoverable.
+#[test]
+fn pq_operation_lapsed_hold_is_terminal_but_recoverable() {
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let path = format!("{root}/pq-op-lapsed-{}.db", uuid::Uuid::new_v4());
+    let (g, account) = bonsai_funded(&path);
+    let out = pq(
+        g,
+        "pq_propose",
+        json!({"revision":revision(g),"accountId":account,"to":bonsai_address(),"amount":"1000000",
+        "funding":"bonsai","allowBonsaiRecipient":true,
+        "confirmations":{"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false}}),
+    )
+    .unwrap();
+    let op = out["operationId"].as_str().unwrap().to_owned();
+    let state = pay(g, "payment_get", json!({"operationId":op})).unwrap();
+    assert_eq!(state["state"]["missing"], json!(["authority", "finalizedBytes"]));
+    assert_eq!(state["state"]["pq"]["expired"], false);
+    // Fixture: the payment's expiry passes (the engine's hold rule reads it).
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "UPDATE pq_transparent_proposals SET expiry_height=39000 WHERE id=(SELECT payment FROM ext_wallet_pq_operations WHERE operation=X'{op}')"
+        ))
+        .unwrap();
+    let state = pay(g, "payment_get", json!({"operationId":op})).unwrap();
+    assert_eq!(state["state"]["pq"]["engine"]["holdActive"], false);
+    assert_eq!(state["state"]["phase"], "abandoned");
+    assert_eq!(state["state"]["missing"], json!([]));
+    assert_eq!(state["state"]["pq"]["expired"], true);
+    assert_eq!(state["state"]["pq"]["recoverable"], true);
     crate::wallet::storage_close(g).unwrap();
     std::fs::remove_file(&path).ok();
 }
