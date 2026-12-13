@@ -185,19 +185,17 @@ try {
     return { received: txid, sent, version: tx.version };
   });
   await check('ZIP 219 refuses Sapling deposits after activation, allows withdrawals', async () => {
-    const restricted = await createWalletClient(endpoints.lightwalletd, { ...options, ...policy(['ironwood'], 'sapling') });
-    const saplingOnly = await createWalletClient(endpoints.lightwalletd, { ...options, ...policy(['sapling'], 'sapling') });
-    const ironwoodToSapling = await createWalletClient(endpoints.lightwalletd, { ...options, ...policy(['ironwood'], 'ironwood') });
-    // Each row imports the same mnemonic, so each needs its own wallet.
-    const saplingToIronwood = await createWalletClient(endpoints.lightwalletd, { ...options, ...policy(['sapling'], 'sapling') });
-    try {
-      const results = {};
-      for (const [label, client, to, expectRefusal] of [
-        ['Ironwood change to Sapling', restricted, ironwood.address, true],
-        ['Ironwood payment to Sapling', ironwoodToSapling, sapling.address, true],
-        ['Sapling to Sapling', saplingOnly, sapling.address, false],
-        ['Sapling to Ironwood', saplingToIronwood, ironwood.address, false],
-      ]) {
+    // Each row imports the same mnemonic into its own wallet, opened for that row and
+    // closed after it: memory wallets in one process share the runtime's storage budget.
+    const results = {};
+    for (const [label, spendPools, changePool, to, expectRefusal] of [
+      ['Ironwood change to Sapling', ['ironwood'], 'sapling', ironwood.address, true],
+      ['Ironwood payment to Sapling', ['ironwood'], 'ironwood', sapling.address, true],
+      ['Sapling to Sapling', ['sapling'], 'sapling', sapling.address, false],
+      ['Sapling to Ironwood', ['sapling'], 'sapling', ironwood.address, false],
+    ]) {
+      const client = await createWalletClient(endpoints.lightwalletd, { ...options, ...policy(spendPools, changePool) });
+      try {
         const imported = await client.accounts.import({ mnemonic: mnemonic(), accountIndex: 0, birthday });
         try {
           await client.sync({ signal: AbortSignal.timeout(120_000) });
@@ -209,9 +207,9 @@ try {
             results[label] = 'allowed';
           }
         } finally { await imported.signer.dispose(); }
-      }
-      return results;
-    } finally { await Promise.allSettled([restricted.close(), saplingOnly.close(), ironwoodToSapling.close(), saplingToIronwood.close()]); }
+      } finally { await client.close(); }
+    }
+    return results;
   });
   await check('reorg across the activation height', async () => {
     const before = await rpc('getblockchaininfo');
