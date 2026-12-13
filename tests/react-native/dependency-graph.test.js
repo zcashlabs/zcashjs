@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkMobileNotices, dependencyGraph, dependencyGraphLines } from '../../scripts/build-native-wallet.js';
@@ -56,4 +56,31 @@ test('cargo tree from two checkouts gives one graph, and a receipt from one pass
         checkMobileNotices({ source: copy }, { dependencyGraphSha256: sha(here.join('\n')) }, { voting });
       }
     } finally { rmSync(resolve(copy, '../..'), { recursive: true, force: true }); }
+  });
+
+test('a supplied voting build is refused when either shipped native notice differs from HEAD (#454)',
+  { skip: !cargo && 'cargo is not installed' }, () => {
+    const source = join(root, 'bindings');
+    const receipt = { dependencyGraphSha256: sha(dependencyGraph(source, { voting: true }).join('\n')) };
+    const base = mkdtempSync(join(tmpdir(), 'zcash-notices-'));
+    const git = (...args) => { const r = spawnSync('git', ['-C', base, ...args], { stdio: 'ignore' }); assert.equal(r.status, 0, args.join(' ')); };
+    try {
+      mkdirSync(join(base, 'licenses'));
+      const names = ['NATIVE.txt', 'native-sources.json'];
+      for (const name of names) cpSync(join(root, 'licenses', name), join(base, 'licenses', name));
+      git('init', '-q'); git('add', 'licenses');
+      git('-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', 'commit', '-q', '-m', 'notices');
+      // The committed copy is admitted, so each refusal below is the altered file alone.
+      checkMobileNotices({ source }, receipt, { voting: true, base });
+      for (const name of names) {
+        const path = join(base, 'licenses', name), committed = readFileSync(path);
+        const altered = Buffer.from(committed); altered[altered.length - 2] ^= 1;
+        assert.ok(altered.length > 0 && !altered.equals(committed));
+        writeFileSync(path, altered);
+        assert.throws(() => checkMobileNotices({ source }, receipt, { voting: true, base }),
+          new RegExp(`licenses/${name.replace('.', '\\.')} differs from HEAD`));
+        writeFileSync(path, committed);
+      }
+      checkMobileNotices({ source }, receipt, { voting: true, base });
+    } finally { rmSync(base, { recursive: true, force: true }); }
   });
