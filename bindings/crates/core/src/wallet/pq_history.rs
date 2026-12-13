@@ -45,7 +45,11 @@ pub(super) enum Request {
     Block(u64),
     Range(u64, u64),
     Taddr(String, u64, u64),
-    Latest,
+    /// The `n`th latest-tip read of one call (from 1; the first keeps the id `latest`). Each read is its own request, so a
+    /// check that compares two tips (broadcast admission reads one before and one after
+    /// validating) gets two observations the host fetched at different times, never the
+    /// same answer twice (#459).
+    Latest(u32),
     Utxos(Vec<String>),
     /// A transaction by txid, hex in protocol byte order.
     Tx(String),
@@ -58,7 +62,8 @@ impl Request {
             Request::Block(h) => format!("block:{h}"),
             Request::Range(s, e) => format!("range:{s}:{e}"),
             Request::Taddr(a, s, e) => format!("taddr:{a}:{s}:{e}"),
-            Request::Latest => "latest".into(),
+            Request::Latest(1) => "latest".into(),
+            Request::Latest(n) => format!("latest:{n}"),
             Request::Utxos(a) => format!("utxos:{}", a.join(",")),
             Request::Tx(t) => format!("tx:{t}"),
         }
@@ -75,7 +80,7 @@ impl Request {
             Request::Taddr(a, s, e) => json!({
                 "id": id, "method": "getTaddressTransactions", "address": a, "start": s, "end": e
             }),
-            Request::Latest => json!({ "id": id, "method": "getLatestBlock" }),
+            Request::Latest(_) => json!({ "id": id, "method": "getLatestBlock" }),
             Request::Utxos(a) => json!({ "id": id, "method": "getAddressUtxos", "addresses": a }),
             Request::Tx(t) => json!({ "id": id, "method": "getTransaction", "txid": t }),
         }
@@ -87,6 +92,7 @@ impl Request {
 pub(super) struct Replay {
     replies: Rc<HashMap<String, Value>>,
     pub(super) misses: Rc<RefCell<Vec<Request>>>,
+    latest: u32,
 }
 
 impl Replay {
@@ -94,6 +100,7 @@ impl Replay {
         Self {
             replies: Rc::new(replies),
             misses: Rc::default(),
+            latest: 0,
         }
     }
 }
@@ -200,7 +207,12 @@ impl PqIndex for Replay {
     }
 
     async fn latest_block(&mut self) -> std::result::Result<BlockId, Status> {
-        let v = self.answer(Request::Latest)?;
+        // A bounded transcript: no upstream check reads the tip more than a few times.
+        if self.latest >= 16 {
+            return Err(bad("latest"));
+        }
+        self.latest += 1;
+        let v = self.answer(Request::Latest(self.latest))?;
         Ok(BlockId {
             height: number(v, "height")?,
             hash: bytes(v, "hash")?,
@@ -498,6 +510,7 @@ mod tests {
         Replay {
             replies: Rc::new(replies),
             misses: Rc::default(),
+            latest: 0,
         }
     }
 

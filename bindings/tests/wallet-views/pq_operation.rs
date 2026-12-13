@@ -327,6 +327,31 @@ fn pq_operation_ironwood_to_bonsai_lifecycle() {
         pay(g, "payment_attempt_begin", begin.clone()).unwrap_err(),
         "ROLE_PRECONDITION"
     );
+    // The tip moving between the engine's two index reads (before and
+    // after it validates the payment) must refuse admission and record no attempt.
+    let mut moving = serde_json::Map::new();
+    let refused = loop {
+        let mut input = begin.clone();
+        input["replies"] = Value::Object(moving.clone());
+        match pq(g, "pq_broadcast", input) {
+            Ok(out) if out["status"] == "needs" => {
+                for r in out["requests"].as_array().unwrap() {
+                    let id = r["id"].as_str().unwrap();
+                    let answer = match r["method"].as_str().unwrap() {
+                        "getLightdInfo" => json!({"pqTransparentSupport":true,"chainName":"regtest"}),
+                        "getLatestBlock" if id == "latest" => json!({"height":40000,"hash":"08".repeat(32)}),
+                        "getLatestBlock" => json!({"height":40001,"hash":"09".repeat(32)}),
+                        m => panic!("unexpected {m}"),
+                    };
+                    moving.insert(id.to_owned(), answer);
+                }
+                assert!(moving.len() < 16, "bounded replay");
+            }
+            other => break other,
+        }
+    };
+    assert!(refused.is_err(), "a moved tip must refuse admission");
+    assert_eq!(count(&path, "SELECT count(*) FROM ext_wallet_attempts"), 0);
     let mut replies = serde_json::Map::new();
     let ready = loop {
         let mut input = begin.clone();

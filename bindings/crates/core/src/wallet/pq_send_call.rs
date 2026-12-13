@@ -810,7 +810,8 @@ mod tests {
             }
         }
         // A Bonsai-coin payment has no legacy funding to look up.
-        assert_eq!(asked, ["info", "latest"]);
+        // Each tip read is its own request, fetched in turn.
+        assert_eq!(asked, ["info", "latest", "latest:2"]);
         // An index at another block than the wallet's discovery fails the checks.
         let mut forked = replies.clone();
         forked.insert("latest".into(), json!({"height": 29, "hash": hash(77)}));
