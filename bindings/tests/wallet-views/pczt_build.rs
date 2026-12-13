@@ -924,19 +924,8 @@ fn payment_migration_enumerates_unfinalized_and_preserves_identity() {
     // An older database has no submission records: migration must not invent consent.
     // Its genuine shape predates operation storage v2 too (#459): v2 requires the journal.
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(&format!(
-        "PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON; BEGIN;
-         DROP TABLE ext_wallet_attempts; DROP TABLE ext_wallet_submission; DROP TABLE ext_wallet_submission_meta;
-         DROP TABLE ext_wallet_pq_operations;
-         ALTER TABLE ext_wallet_finalized RENAME TO old_finalized; ALTER TABLE ext_wallet_proposals RENAME TO old_proposals;
-         {}; {};
-         INSERT INTO ext_wallet_proposals(rowid,sequence,operation,account,plan,policy,revision) SELECT rowid,sequence,operation,account,plan,policy,revision FROM old_proposals;
-         INSERT INTO ext_wallet_finalized(rowid,operation,step,artifact,txid,bytes,digest) SELECT rowid,operation,step,artifact,txid,bytes,digest FROM old_finalized;
-         DROP TABLE old_finalized; DROP TABLE old_proposals; COMMIT;",
-        crate::wallet::operations::PROPOSALS_V1,
-        crate::wallet::operations::FINALIZED_V1
-    ))
-    .unwrap();
+    super::operations::to_v1(&conn);
+    conn.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE ext_wallet_attempts; DROP TABLE ext_wallet_submission; DROP TABLE ext_wallet_submission_meta;").unwrap();
     // Closed-DB inventory fixture: native retained plan shape, no txid/artifact/consent.
     for sequence in 2u32..=205 {
         let mut operation = [0; 32];

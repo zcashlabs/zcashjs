@@ -830,3 +830,18 @@ fn operations_upgrades_external_v1_file() {
     assert_v2(&conn);
     assert_eq!(ordinary(&conn), before);
 }
+
+/// Returns a v2 file's operation tables to their exact v1 shapes, rows kept: older test
+/// scenarios that drop a journal table describe a database from before v2 (#459).
+pub(super) fn to_v1(conn: &rusqlite::Connection) {
+    conn.execute_batch(&format!(
+        "PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON; BEGIN;
+         DROP TABLE ext_wallet_pq_operations;
+         ALTER TABLE ext_wallet_finalized RENAME TO old_finalized; ALTER TABLE ext_wallet_proposals RENAME TO old_proposals;
+         {PROPOSALS_V1}; {FINALIZED_V1};
+         INSERT INTO ext_wallet_proposals(rowid,sequence,operation,account,plan,policy,revision) SELECT rowid,sequence,operation,account,plan,policy,revision FROM old_proposals;
+         INSERT INTO ext_wallet_finalized(rowid,operation,step,artifact,txid,bytes,digest) SELECT rowid,operation,step,artifact,txid,bytes,digest FROM old_finalized;
+         DROP TABLE old_finalized; DROP TABLE old_proposals; COMMIT; PRAGMA legacy_alter_table=OFF;"
+    ))
+    .unwrap();
+}
