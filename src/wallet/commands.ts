@@ -102,10 +102,12 @@ export interface NativeWalletCalls {
   account_create_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
   address_bonsai(args: BonsaiAddressInput): NativeBonsaiAddress;
   /** One Bonsai discovery round over host-fetched answers (`replies` is JSON object text). */
-  bonsai_sync(args: { accountId: string; replies: string }): Record<string, unknown>;
-  bonsai_read(args: { accountId: string }): Record<string, unknown>;
+  bonsai_sync(args: { accountId: string; replies: string; confirmations: ConfirmationsPolicy }):
+  Record<string, unknown>;
+  bonsai_read(args: { accountId: string; confirmations: ConfirmationsPolicy }): Record<string, unknown>;
   /** Bonsai sends over pq_send_call / pq_send_sign; byte fields travel as hex (#453). */
-  bonsai_propose(args: { accountId: string; to: string; amount: string }): NativeBonsaiPayment;
+  bonsai_propose(args: { accountId: string; to: string; amount: string; confirmations: ConfirmationsPolicy }):
+  NativeBonsaiPayment;
   bonsai_sign(args: BonsaiSignInput): { paymentId: string; status: 'signed' };
   bonsai_export(args: { paymentId: string }): { paymentId: string; pczt: string; funding: string[] };
   bonsai_import(args: { paymentId: string; pczt: string; funding: string[] }): { paymentId: string; status: 'signed' };

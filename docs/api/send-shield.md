@@ -84,6 +84,11 @@ recipient that accepts only Bonsai payments makes `propose` fail with
 discovery last completed, and a stale tip fails `SYNC_REQUIRED`.
 
 `wallet.bonsai.propose` selects coins, reserves them and saves a PCZT v3 signing request.
+`to` may be a Bonsai address, a transparent address, or a unified address with an Ironwood
+receiver (including the account's own): an Ironwood recipient is paid in the Ironwood pool,
+encrypted to the account's outgoing viewing key. A recipient whose only shielded receiver is
+Sapling fails `UNSUPPORTED_POOL`. Coins are spendable under the wallet's `confirmations`
+policy, as for `getBalance` and `propose`.
 `sign` signs that saved request (never a caller-supplied one) with the account's phrase,
 used for this call only, then verifies and stores the signed payment. The SDK fetches the
 `funding` transactions over the wallet's light client.
@@ -136,7 +141,8 @@ export async function submitBonsai(wallet: WalletClient, paymentId: string) {
 }
 ```
 
-Errors: `BONSAI_SEND_REQUIRED`, `NOT_FOUND` (unknown payment), `ALREADY_SIGNED`,
+Errors: `BONSAI_SEND_REQUIRED`, `UNSUPPORTED_POOL` (a Sapling-only recipient),
+`NOT_FOUND` (unknown payment), `ALREADY_SIGNED`,
 `INPUT_UNAVAILABLE` (an input is spent, immature or held: sync and propose again),
 `SIGNATURE_INVALID`, `SIGNER_MISMATCH` (the phrase or signer owns none of the inputs),
 `CHANGE_UNAVAILABLE` (no change key: provision with `addresses.bonsai`, or send `'max'`),

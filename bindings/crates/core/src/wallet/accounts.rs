@@ -285,7 +285,22 @@ fn address_record(
     let expected = key
         .address(j, req)
         .map_err(|_| Failure::from("INVALID_STORED_ADDRESS"))?;
-    if &expected != ua || !ua.unknown().is_empty() {
+    // #453: upstream stores the Bonsai Revision 2 address (`addresses.bonsai`) as the
+    // derived Ironwood address at `j` plus a PQ transparent receiver. Its derived part is
+    // checked; the PQ receiver is upstream's own provisioned commitment.
+    let derived = if ua.has_pq_transparent() {
+        UnifiedAddress::from_receivers(
+            ua.orchard().copied(),
+            ua.sapling().copied(),
+            ua.transparent().copied(),
+            None,
+            None,
+        )
+        .ok_or(Failure::from("INVALID_STORED_ADDRESS"))?
+    } else {
+        ua.clone()
+    };
+    if expected != derived || !ua.unknown().is_empty() {
         return Err("INVALID_STORED_ADDRESS".into());
     }
     let mut receivers = Vec::new();
@@ -301,6 +316,9 @@ fn address_record(
     if ua.has_orchard() {
         receivers.push("orchard");
         pools.push("ironwood");
+    }
+    if ua.has_pq_transparent() {
+        receivers.push("bonsai");
     }
     let mut bytes = [0u8; 16];
     bytes[..11].copy_from_slice(j.as_bytes());

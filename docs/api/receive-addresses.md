@@ -45,7 +45,7 @@ At least one of `sapling` and `ironwood` must be `'require'`; `transparent` also
 
 ## Bonsai (post-quantum transparent) addresses
 
-From NU8, an account derived from a mnemonic can also hand out a Bonsai address: a Revision 2 unified address with a ZIP 333 post-quantum transparent receiver and an Ironwood receiver (`pqOnly: true` gives the Bonsai receiver alone). Pass the account's phrase: the SDK derives the public post-quantum keys for this call only and stores only those keys and their commitments, never the phrase or the seed.
+From NU8, an account derived from a mnemonic can also hand out a Bonsai address: a Revision 2 unified address with a ZIP 333 post-quantum transparent receiver and an Ironwood receiver (`pqOnly: true` gives the Bonsai receiver alone). The Revision 2 address also appears in `addresses.list` with `receiverTypes` `['orchard', 'bonsai']`; ordinary `addresses.next` keeps working after it. Pass the account's phrase: the SDK derives the public post-quantum keys for this call only and stores only those keys and their commitments, never the phrase or the seed.
 
 ```ts
 import type { AccountRecord, WalletClient } from '@zcashlabs/zcash.js';
@@ -68,7 +68,7 @@ export async function bonsaiAddress(wallet: WalletClient, account: AccountRecord
 
 ### Discover Bonsai receipts
 
-Bonsai receipts are not part of `getBalance` or `sync`: post-quantum outputs are found by asking the light server's address index about each provisioned Bonsai receiver. `wallet.bonsai.sync` runs that discovery over the wallet's light client and stores what it finds; `wallet.bonsai.read` answers the stored result without a server request.
+Bonsai receipts are not part of `getBalance` or `sync`: post-quantum outputs are found by asking the light server's address index about each provisioned Bonsai receiver. `wallet.bonsai.sync` runs that discovery over the wallet's light client and stores what it finds; `wallet.bonsai.read` answers the stored result without a server request. `spendable` follows the wallet's `confirmations` policy (`createWalletClient({ confirmations })`), as `getBalance` does.
 
 ```ts
 import type { WalletClient, AccountRecord } from '@zcashlabs/zcash.js';

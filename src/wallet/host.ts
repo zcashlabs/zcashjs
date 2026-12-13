@@ -592,9 +592,12 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
       bonsai: (args: BonsaiAddressInput & Op) => call('address_bonsai', args),
     },
     bonsai: {
-      sync: (args: { accountId: string; replies: string } & Op) => call('bonsai_sync', args),
-      read: (args: { accountId: string } & Op) => call('bonsai_read', args),
-      propose: (args: { accountId: string; to: string; amount: string } & Op) => call('bonsai_propose', args),
+      // The wallet's confirmations policy governs Bonsai spendability too (#453).
+      sync: (args: { accountId: string; replies: string; confirmations: ConfirmationsPolicy } & Op) =>
+        call('bonsai_sync', args),
+      read: (args: { accountId: string; confirmations: ConfirmationsPolicy } & Op) => call('bonsai_read', args),
+      propose: (args: { accountId: string; to: string; amount: string; confirmations: ConfirmationsPolicy } & Op) =>
+        call('bonsai_propose', args),
       sign: (args: BonsaiSignInput & Op) => call('bonsai_sign', args),
       export: (args: { paymentId: string } & Op) => call('bonsai_export', args),
       import: (args: { paymentId: string; pczt: string; funding: string[] } & Op) => call('bonsai_import', args),

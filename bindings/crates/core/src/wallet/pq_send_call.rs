@@ -19,10 +19,7 @@ use rusqlite::{Connection, OptionalExtension};
 use secrecy::SecretVec;
 use serde_json::{Value, json};
 use uuid::Uuid;
-use zcash_client_backend::{
-    data_api::wallet::ConfirmationsPolicy, pq_transparent::payment::PaymentAmount,
-    proto::service::BlockId,
-};
+use zcash_client_backend::{pq_transparent::payment::PaymentAmount, proto::service::BlockId};
 use zcash_client_sqlite::{
     AccountUuid, WalletDb,
     error::{PqTransparentWalletError as E, SqliteClientError},
@@ -158,6 +155,43 @@ fn store<C: std::borrow::BorrowMut<Connection>>(
     Ok(json!({ "paymentId": id.to_string(), "status": "signed" }))
 }
 
+/// Upstream's `Destination::from_payment_address` leaves an address with a payable
+/// shielded receiver to the ordinary proposal path, but a Bonsai spend can still pay its
+/// Ironwood (Orchard-protocol) receiver: upstream builds `Destination::Ironwood` outputs from
+/// PQ coins (as its shielding does). The output is encrypted to the account's external
+/// Ironwood OVK so the wallet can recover what it sent. Upstream has no Sapling
+/// destination, so a Sapling-only recipient fails `UNSUPPORTED_POOL` (#453).
+fn ironwood_destination<C: std::borrow::BorrowMut<Connection>>(
+    db: &Db<C>,
+    params: &crate::Document,
+    account: AccountUuid,
+    to: &str,
+) -> Result<zcash_client_backend::pq_transparent::payment::Destination> {
+    use zcash_client_backend::data_api::{Account, WalletRead};
+    use zcash_keys::address::Address;
+    let receiver = match Address::decode(params, to) {
+        Some(Address::Unified(ua)) => ua.orchard().copied(),
+        Some(_) => None,
+        None => return Err("INVALID_ADDRESS".into()),
+    };
+    let address = receiver.ok_or(Failure::from("UNSUPPORTED_POOL"))?;
+    let record = db
+        .get_account(account)
+        .map_err(wallet_failure)?
+        .ok_or(Failure::from("ACCOUNT_NOT_FOUND"))?;
+    let ovk = record
+        .ufvk()
+        .and_then(|k| k.orchard())
+        .map(|fvk| fvk.to_ovk(orchard::keys::Scope::External));
+    Ok(
+        zcash_client_backend::pq_transparent::payment::Destination::Ironwood {
+            network: params.network_type(),
+            address,
+            ovk,
+        },
+    )
+}
+
 pub(super) fn execute<C>(
     db: &mut Db<C>,
     op: &str,
@@ -169,7 +203,8 @@ where
 {
     match op {
         "propose" => {
-            fields(v, &["accountId", "to", "amount"])?;
+            fields(v, &["accountId", "to", "amount", "confirmations"])?;
+            let confirmations = super::pq_history::confirmations(v)?;
             let account = v
                 .get("accountId")
                 .and_then(Value::as_str)
@@ -196,11 +231,13 @@ where
             let at = target(db)?;
             let params = db.params().clone();
             // An address of another network does not decode here.
-            let dest =
-                pq_send::destination(&params, at, to)?.ok_or(Failure::from("INVALID_ADDRESS"))?;
+            let dest = match pq_send::destination(&params, at, to)? {
+                Some(dest) => dest,
+                None => ironwood_destination(db, &params, account, to)?,
+            };
             // Spend at the tip discovery last completed; a stale tip asks for a sync.
             let tip = match db
-                .pq_transparent_balance(account, ConfirmationsPolicy::default())
+                .pq_transparent_balance(account, confirmations)
                 .map_err(wallet_failure)?
             {
                 PqTransparentBalanceStatus::Complete(b) => BlockId {
@@ -216,7 +253,7 @@ where
                     vec![],
                     &dest,
                     amount,
-                    ConfirmationsPolicy::default(),
+                    confirmations,
                     &FeeRule::standard(),
                 )
                 .map_err(wallet_failure)?;
@@ -466,7 +503,13 @@ mod tests {
         let mut replies = HashMap::new();
         let mut done = false;
         for _ in 0..64 {
-            let out = super::super::pq_history::sync(&mut db, account, replies.clone()).unwrap();
+            let out = super::super::pq_history::sync(
+                &mut db,
+                account,
+                replies.clone(),
+                zcash_client_backend::data_api::wallet::ConfirmationsPolicy::default(),
+            )
+            .unwrap();
             match out["status"].as_str().unwrap() {
                 "complete" => {
                     assert_eq!(out["history"].as_array().unwrap().len(), 1, "{out}");
@@ -485,6 +528,55 @@ mod tests {
             }
         }
         assert!(done, "discovery did not complete");
+
+        // #453 regression: a Bonsai spend pays the account's own Ironwood UA (upstream's
+        // Destination::Ironwood); a Sapling-only UA is refused with UNSUPPORTED_POOL.
+        {
+            use zcash_client_backend::data_api::{Account, WalletRead};
+            use zcash_keys::address::UnifiedAddress;
+            let ufvk = db
+                .get_account(account)
+                .unwrap()
+                .unwrap()
+                .ufvk()
+                .unwrap()
+                .clone();
+            let orchard = ufvk
+                .orchard()
+                .unwrap()
+                .address_at(0u32, orchard::keys::Scope::External);
+            let ironwood = UnifiedAddress::from_receivers(Some(orchard), None, None, None, None)
+                .unwrap()
+                .encode(&net);
+            let p = execute(
+                &mut db,
+                "propose",
+                &json!({"accountId": account_id, "to": ironwood, "amount": "1500000"}),
+                None,
+            )
+            .unwrap();
+            assert_eq!(p["recipientValue"], "1500000");
+            let id = p["paymentId"].as_str().unwrap();
+            assert_eq!(
+                execute(&mut db, "cancel", &json!({"paymentId": id}), None).unwrap()["cancelled"],
+                true
+            );
+            let (_, sapling) = ufvk.sapling().unwrap().default_address();
+            let sapling = UnifiedAddress::from_receivers(None, Some(sapling), None, None, None)
+                .unwrap()
+                .encode(&net);
+            assert_eq!(
+                execute(
+                    &mut db,
+                    "propose",
+                    &json!({"accountId": account_id, "to": sapling, "amount": "1500000"}),
+                    None,
+                )
+                .unwrap_err()
+                .0,
+                "UNSUPPORTED_POOL"
+            );
+        }
 
         // Propose: upstream selects and reserves the discovered coin; PCZT v3 for regtest.
         let p = execute(&mut db, "propose", &propose, None).unwrap();

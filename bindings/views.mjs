@@ -40,7 +40,7 @@ function lower(value, name = '', depth = 0) {
   if (typeof value==='number'&&Number.isSafeInteger(value)) return value;
   if (Array.isArray(value)) {if(name!=='enabledPools'||value.length<1||value.length>3)throw TypeError('INVALID_ARGUMENT');return value.map(v=>lower(v,'',depth+1));}
   if (!value||Object.getPrototypeOf(value)!==Object.prototype) throw TypeError('INVALID_ARGUMENT');
-  const allowed=depth===0?['confirmations','accountIndex','accountId','viewingKey','birthday','name','viewOnly','enabledPools','request','index','signal']:name==='confirmations'?['trusted','untrusted','allowZeroConfirmationShielding']:name==='birthday'?['parameters','genesis','firstScanHeight','priorTreeState','recoverUntilExclusive','source']:name==='request'?['format','transparent','sapling','ironwood']:[];
+  const allowed=depth===0?['confirmations','accountIndex','accountId','viewingKey','birthday','name','viewOnly','enabledPools','request','index','pqOnly','signal']:name==='confirmations'?['trusted','untrusted','allowZeroConfirmationShielding']:name==='birthday'?['parameters','genesis','firstScanHeight','priorTreeState','recoverUntilExclusive','source']:name==='request'?['format','transparent','sapling','ironwood']:[];
   const result=Object.create(null);
   for (const key of Reflect.ownKeys(value)) {
     if (typeof key!=='string'||!allowed.includes(key))throw TypeError('INVALID_ARGUMENT');
@@ -163,7 +163,8 @@ function lowerPir(args,operation) {
 function lowerScan(args,operation,native=false) {
   if(pqSends.has(operation)) {
     const names=operation==='bonsai_propose'?['accountId','to','amount']:operation==='bonsai_sign'?['paymentId','funding']:operation==='bonsai_import'?['paymentId','pczt','funding']:operation==='bonsai_broadcast'?['paymentId','replies']:['paymentId'];
-    const input=scanFields(args,[...names,'signal']);delete input.signal;
+    const input=scanFields(args,[...names,...(operation==='bonsai_propose'?['confirmations']:[]),'signal']);delete input.signal;
+    if(Object.hasOwn(input,'confirmations'))input.confirmations=lower(input.confirmations,'confirmations',1);
     for(const name of names)if(name!=='funding'&&(typeof input[name]!=='string'||input[name].length>(32<<20)))throw TypeError('INVALID_ARGUMENT');
     if(names.includes('funding')&&(!Array.isArray(input.funding)||input.funding.length>256||input.funding.some(t=>typeof t!=='string')))throw TypeError('INVALID_ARGUMENT');
     if(names.includes('funding'))input.funding=[...input.funding];
@@ -176,7 +177,9 @@ function lowerScan(args,operation,native=false) {
     return input;
   }
   if(bonsais.has(operation)) {
-    const input=scanFields(args,operation==='bonsai_sync'?['accountId','replies','signal']:['accountId','signal']);delete input.signal;
+    const input=scanFields(args,operation==='bonsai_sync'?['accountId','replies','confirmations','signal']:['accountId','confirmations','signal']);delete input.signal;
+    // The wallet's configured confirmations policy (#453); Rust validates its values.
+    if(Object.hasOwn(input,'confirmations'))input.confirmations=lower(input.confirmations,'confirmations',1);
     if(typeof input.accountId!=='string'||input.accountId.length!==36)throw TypeError('INVALID_ARGUMENT');
     if(operation==='bonsai_sync') {
       // Host-fetched answers travel as one JSON object text; Rust bounds and decodes each answer.

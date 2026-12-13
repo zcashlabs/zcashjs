@@ -356,7 +356,13 @@ export async function createWalletClient(
       };
     const execute = walletExecute(runtimeOwner, accountOwner, proposals, paymentOwner, propose);
     // Submission goes over the configured broadcaster, else the light client, as payments do.
-    const bonsaiSends = () => bonsaiSend(runtimeOwner.session.bonsai, light, broadcaster ?? light);
+    // Bonsai spends use the wallet's configured confirmations, as getBalance and propose do (#453).
+    const bonsaiSession = {
+      ...runtimeOwner.session.bonsai,
+      propose: (args: { accountId: string; to: string; amount: string } & Op) =>
+        runtimeOwner.session.bonsai.propose({ ...args, confirmations }),
+    };
+    const bonsaiSends = () => bonsaiSend(bonsaiSession, light, broadcaster ?? light);
     const api: WalletClient = {
       network: input.network,
       recovery: report,
@@ -396,7 +402,7 @@ export async function createWalletClient(
           const op: Op = signal ? { signal } : {};
           const native: PqHistoryCall = async (_op, input) => {
             const replies = JSON.stringify((JSON.parse(input) as { replies: object }).replies);
-            return JSON.stringify(await runtimeOwner.session.bonsai.sync({ accountId, replies, ...op }));
+            return JSON.stringify(await runtimeOwner.session.bonsai.sync({ accountId, replies, confirmations, ...op }));
           };
           const source = lightBonsaiSource(light, lightPqAddressReads(light), op);
           return Object.freeze(await syncBonsaiReceive(source, native, accountId)) as BonsaiSyncResult;
@@ -405,7 +411,9 @@ export async function createWalletClient(
           const { accountId, signal } = snapshot(args, ['accountId', 'signal']);
           if (typeof accountId !== 'string') throw invalidArgument();
           const op: Op = signal ? { signal } : {};
-          const native = async () => JSON.stringify(await runtimeOwner.session.bonsai.read({ accountId, ...op }));
+          const native = async () => JSON.stringify(
+            await runtimeOwner.session.bonsai.read({ accountId, confirmations, ...op }),
+          );
           return Object.freeze(await readBonsaiReceive(native, accountId)) as BonsaiReceiveState;
         }),
         propose: call(async (args: BonsaiProposeArgs) => {

@@ -349,12 +349,40 @@ where
         .map(Value::Array)
 }
 
-fn parse(input: &str) -> Result<(AccountUuid, HashMap<String, Value>)> {
+/// The wallet's configured confirmations policy (`createWalletClient({ confirmations })`),
+/// which governs Bonsai spendability as it does `getBalance` and `propose` (#453). The
+/// host always sends it; an absent field keeps upstream's default for direct callers.
+pub(crate) fn confirmations(v: &Value) -> Result<ConfirmationsPolicy> {
+    let Some(c) = v.get("confirmations") else {
+        return Ok(ConfirmationsPolicy::default());
+    };
+    fields(
+        c,
+        &["trusted", "untrusted", "allowZeroConfirmationShielding"],
+    )?;
+    let count = |name: &str| {
+        c.get(name)
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .and_then(std::num::NonZeroU32::new)
+            .ok_or(Failure::from("INVALID_ARGUMENT"))
+    };
+    let zero = c
+        .get("allowZeroConfirmationShielding")
+        .and_then(Value::as_bool)
+        .ok_or(Failure::from("INVALID_ARGUMENT"))?;
+    ConfirmationsPolicy::new(count("trusted")?, count("untrusted")?, zero)
+        .map_err(|_| Failure::from("INVALID_ARGUMENT"))
+}
+
+type Parsed = (AccountUuid, HashMap<String, Value>, ConfirmationsPolicy);
+
+fn parse(input: &str) -> Result<Parsed> {
     if input.len() > 64 << 20 {
         return Err("INVALID_ARGUMENT".into());
     }
     let v: Value = serde_json::from_str(input).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
-    fields(&v, &["accountId", "replies"])?;
+    fields(&v, &["accountId", "replies", "confirmations"])?;
     let account = v
         .get("accountId")
         .and_then(Value::as_str)
@@ -366,7 +394,7 @@ fn parse(input: &str) -> Result<(AccountUuid, HashMap<String, Value>)> {
         Some(Value::Object(m)) => m.clone().into_iter().collect(),
         Some(_) => return Err("INVALID_ARGUMENT".into()),
     };
-    Ok((account, replies))
+    Ok((account, replies, confirmations(&v)?))
 }
 
 /// One discovery pass over `db` with the host's `replies`.
@@ -374,17 +402,14 @@ pub(super) fn sync<C, P, CL, R>(
     db: &mut zcash_client_sqlite::WalletDb<C, P, CL, R>,
     account: AccountUuid,
     replies: HashMap<String, Value>,
+    confirmations: ConfirmationsPolicy,
 ) -> Result<Value>
 where
     C: std::borrow::BorrowMut<Connection>,
     P: zcash_protocol::consensus::Parameters,
 {
     let mut index = Replay::new(replies);
-    let result = run(db.sync_pq_transparent_account_with(
-        &mut index,
-        account,
-        ConfirmationsPolicy::default(),
-    ))?;
+    let result = run(db.sync_pq_transparent_account_with(&mut index, account, confirmations))?;
     let misses = index.misses.borrow();
     match result {
         Ok(PqTransparentSync::Complete(balance)) => Ok(json!({
@@ -410,12 +435,13 @@ where
 pub(super) fn read<C, P, CL, R>(
     db: &mut zcash_client_sqlite::WalletDb<C, P, CL, R>,
     account: AccountUuid,
+    confirmations: ConfirmationsPolicy,
 ) -> Result<Value>
 where
     C: std::borrow::BorrowMut<Connection>,
     P: zcash_protocol::consensus::Parameters,
 {
-    let balance = match db.pq_transparent_balance(account, ConfirmationsPolicy::default())? {
+    let balance = match db.pq_transparent_balance(account, confirmations)? {
         PqTransparentBalanceStatus::Complete(b) => balance_json(&b),
         _ => Value::Null,
     };
@@ -430,7 +456,7 @@ pub fn pq_history_call(
     input: &str,
 ) -> std::result::Result<String, String> {
     let run = || -> Result<Value> {
-        let (account, replies) = parse(input)?;
+        let (account, replies, policy) = parse(input)?;
         super::DOMAIN.with(|domain| {
             let mut domain = domain
                 .try_borrow_mut()
@@ -444,8 +470,8 @@ pub fn pq_history_call(
                 .find(|a| a.generation == generation)
                 .ok_or(Failure::from("STALE_HANDLE"))?;
             match op {
-                "sync" => sync(&mut active.wallet, account, replies),
-                "read" => read(&mut active.wallet, account),
+                "sync" => sync(&mut active.wallet, account, replies, policy),
+                "read" => read(&mut active.wallet, account, policy),
                 _ => Err("INVALID_ARGUMENT".into()),
             }
         })
@@ -625,7 +651,8 @@ mod tests {
         let sync_all = |db: &mut WalletDb<Connection, _, _, _>| {
             let mut replies: HashMap<String, Value> = HashMap::new();
             for _ in 0..64 {
-                let out = sync(db, account, replies.clone()).unwrap();
+                let out =
+                    sync(db, account, replies.clone(), ConfirmationsPolicy::default()).unwrap();
                 if out["status"] != "needs" {
                     return out;
                 }
@@ -677,8 +704,24 @@ mod tests {
         assert_eq!(again["status"], "complete");
         assert_eq!(again["history"], first["history"], "re-sync adds nothing");
         assert_eq!(again["balance"]["total"], "5000");
-        let stored = read(&mut db, account).unwrap();
+        let stored = read(&mut db, account, ConfirmationsPolicy::default()).unwrap();
         assert_eq!(stored["history"], first["history"]);
+        // #453 regression: the wallet's configured confirmations govern spendability. The
+        // receipt has 5 confirmations: enough for the SDK default (3/3), not for upstream's
+        // default untrusted 10.
+        assert_eq!(stored["balance"]["spendable"], "0", "{stored}");
+        let configured = confirmations(&json!({"confirmations":
+            {"trusted": 3, "untrusted": 3, "allowZeroConfirmationShielding": false}}))
+        .unwrap();
+        let stored = read(&mut db, account, configured).unwrap();
+        assert_eq!(stored["balance"]["spendable"], "5000", "{stored}");
+        for bad in [
+            json!({"confirmations": {"trusted": 0, "untrusted": 3, "allowZeroConfirmationShielding": false}}),
+            json!({"confirmations": {"trusted": 3, "untrusted": 3}}),
+            json!({"confirmations": {"trusted": 3, "untrusted": 3, "allowZeroConfirmationShielding": false, "x": 1}}),
+        ] {
+            assert_eq!(confirmations(&bad).unwrap_err().0, "INVALID_ARGUMENT");
+        }
         drop(db);
         std::fs::remove_file(&path).ok();
     }

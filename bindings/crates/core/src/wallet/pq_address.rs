@@ -377,4 +377,126 @@ mod tests {
         drop(db);
         std::fs::remove_file(&path).ok();
     }
+
+    /// #453 regression: a PQ-only address is issued for a fresh account, first or after
+    /// the Revision 2 address, and the wallet keeps working afterwards.
+    #[test]
+    fn pq_only_address_first_and_after_revision2() {
+        let params = document("regtest");
+        let seed = seed();
+        for rev2_first in [false, true] {
+            let path =
+                std::env::temp_dir().join(format!("pq-only-{}.sqlite", uuid::Uuid::new_v4()));
+            let mut db = open(&path, params.clone());
+            WalletMigrator::new().init_or_migrate(&mut db).unwrap();
+            let birthday =
+                AccountBirthday::from_parts(ChainState::empty(1.into(), BlockHash([0; 32])), None);
+            let (account, _) = db
+                .create_account_from_new_seed("pq", &seed, &birthday, None)
+                .unwrap();
+            db.update_chain_tip(10.into()).unwrap();
+            if rev2_first {
+                issue(&mut db, account, &seed, false).unwrap();
+            }
+            let out = issue(&mut db, account, &seed, true).unwrap();
+            let (_, items) = receivers(out["address"].as_str().unwrap());
+            assert!(
+                !items
+                    .iter()
+                    .any(|r| matches!(r, unified::Receiver::Orchard(_))),
+                "pq-only: {items:?}"
+            );
+            assert!(items.iter().any(|r| format!("{r:?}").contains("Bonsai")));
+            drop(db);
+            std::fs::remove_file(&path).ok();
+        }
+    }
+
+    /// #453 regression: upstream stores the Revision 2 address in the account's address
+    /// table, so unified `addresses.next` / `list` / `current` verify it as the derived
+    /// Ironwood address plus the Bonsai receiver instead of failing STORAGE_ERROR.
+    #[test]
+    fn unified_addresses_keep_working_after_a_bonsai_address() {
+        use prost::Message;
+        let bytes = br#"{"encoding":"regtest","Overwinter":1,"Sapling":1,"Blossom":1,"Heartwood":1,"Canopy":1,"Nu5":1,"Nu6":1,"Nu6_1":1,"Nu6_2":1,"Nu6_3":1,"Nu7":1,"Nu8":5}"#;
+        let genesis = [3u8; 32];
+        let path = std::env::temp_dir().join(format!("pq-list-{}.sqlite", uuid::Uuid::new_v4()));
+        let generation = crate::wallet::storage_initialize_path(
+            path.to_str().unwrap(),
+            "zcash-js-network/3",
+            bytes,
+            &genesis,
+        )
+        .unwrap();
+        let tree = zcash_client_backend::proto::service::TreeState {
+            network: "regtest".into(),
+            height: 0,
+            hash: hex::encode(genesis),
+            ..Default::default()
+        };
+        let birthday = json!({"parameters":hex::encode(bytes),"genesis":hex::encode(genesis),
+            "firstScanHeight":1,"priorTreeState":hex::encode(tree.encode_to_vec()),"source":"checkpoint"});
+        let (created, _) = super::super::accounts::mnemonic_account(
+            generation,
+            "account_create_hd",
+            &json!({ "birthday": birthday }).to_string(),
+            SecretVec::new(PHRASE.into()),
+            SecretVec::new(vec![]),
+        )
+        .unwrap();
+        let account_id = created["id"].as_str().unwrap().to_owned();
+        let account = AccountUuid::from_uuid(uuid::Uuid::parse_str(&account_id).unwrap());
+        let views = |op: &str, input: Value| {
+            super::super::accounts::views_call(generation, op, &input.to_string())
+                .map(|s| serde_json::from_str::<Value>(&s).unwrap())
+        };
+        let ironwood =
+            json!({"format":"unified","transparent":"omit","sapling":"omit","ironwood":"require"});
+        let allow =
+            json!({"format":"unified","transparent":"allow","sapling":"omit","ironwood":"require"});
+        let with_wallet = |pq_only: bool| {
+            super::super::DOMAIN.with(|d| {
+                let mut d = d.borrow_mut();
+                let active = d
+                    .active
+                    .iter_mut()
+                    .find(|a| a.generation == generation)
+                    .unwrap();
+                active.wallet.update_chain_tip(10.into()).unwrap();
+                issue(&mut active.wallet, account, &seed(), pq_only).unwrap()
+            })
+        };
+        let rev2 = with_wallet(false);
+        // The fix is load-bearing: before it, this failed INVALID_STORED_ADDRESS
+        // (STORAGE_ERROR in JS) because the stored Rev2 address carries a Bonsai receiver.
+        let rev2 = rev2["address"].as_str().unwrap().to_owned();
+        let next = views(
+            "address_next",
+            json!({"accountId": account_id, "request": ironwood}),
+        )
+        .expect("unified address_next after a Bonsai address");
+        assert_ne!(next["address"], json!(rev2));
+        let list = views("address_list", json!({"accountId": account_id})).expect("address_list");
+        let row = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["address"] == json!(rev2))
+            .expect("Bonsai address listed");
+        assert_eq!(row["receiverTypes"], json!(["orchard", "bonsai"]));
+        views(
+            "address_current",
+            json!({"accountId": account_id, "request": allow}),
+        )
+        .expect("address_current");
+        // A PQ-only address afterwards leaves the wallet usable too.
+        with_wallet(true);
+        views(
+            "address_next",
+            json!({"accountId": account_id, "request": ironwood}),
+        )
+        .unwrap();
+        crate::wallet::storage_close(generation).unwrap();
+        std::fs::remove_file(&path).ok();
+    }
 }
