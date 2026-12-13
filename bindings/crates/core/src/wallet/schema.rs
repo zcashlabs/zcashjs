@@ -58,6 +58,8 @@ fn internal_genesis(display: &str) -> Vec<u8> {
 /// Also refused, before any mutation, while a retained operation is unresolved (#459):
 /// its intent, review and consent bind the old bytes (see operations::rebind_blocked).
 /// Resolved operations are not rewritten or re-signed; their byte-exact checks fail closed.
+/// Account birthdays embed the document bytes: each must be exactly the old preset and is
+/// rewritten to the successor in the same transaction; any other birthday refuses (#455).
 pub(super) fn rebind_preset(
     conn: &Connection,
     bytes: &[u8],
@@ -122,6 +124,56 @@ pub(super) fn rebind_preset(
     // the wallet on them until each is resolved (abandoned or mined) (#459 I4).
     if super::operations::rebind_blocked(conn).map_err(|_| MISMATCH)? {
         return Err("NETWORK_MISMATCH".into());
+    }
+    let table = |name: &str| -> Result<bool, String> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+            [name],
+            |r| r.get(0),
+        )
+        .map_err(|_| MISMATCH.into())
+    };
+    // Account birthdays embed the bound document's exact bytes, and every later onboarding
+    // revalidates them against the bound document. Rewrite each one, in this transaction,
+    // only when it is exactly the old preset for this genesis and validates under both
+    // documents; anything else refuses the rebind. "fullScan" embeds no document.
+    if table("ext_viewing_accounts")? {
+        let (from_hex, to_hex, genesis_hex) =
+            (hex::encode(from), hex::encode(to), hex::encode(genesis));
+        let mut statement = conn
+            .prepare("SELECT rowid,metadata FROM ext_viewing_accounts")
+            .map_err(|_| MISMATCH)?;
+        let rows: Vec<(i64, String)> = statement
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .and_then(Iterator::collect)
+            .map_err(|_| MISMATCH)?;
+        for (rowid, metadata) in rows {
+            let metadata: serde_json::Value =
+                serde_json::from_str(&metadata).map_err(|_| "NETWORK_MISMATCH")?;
+            let birthday = metadata.get("birthday").ok_or("NETWORK_MISMATCH")?;
+            if birthday.as_str() == Some("fullScan") {
+                continue;
+            }
+            if birthday.get("parameters").and_then(|v| v.as_str()) != Some(from_hex.as_str())
+                || birthday.get("genesis").and_then(|v| v.as_str()) != Some(genesis_hex.as_str())
+            {
+                return Err("NETWORK_MISMATCH".into());
+            }
+            let mut rebound = birthday.clone();
+            rebound["parameters"] = to_hex.clone().into();
+            crate::birthday::validate(birthday, from.as_bytes(), genesis, &old)
+                .and_then(|_| crate::birthday::validate(&rebound, to.as_bytes(), genesis, &new))
+                .map_err(|_| "NETWORK_MISMATCH")?;
+            let changed = conn
+                .execute(
+                    "UPDATE ext_viewing_accounts SET metadata=json_set(metadata,'$.birthday.parameters',?1) WHERE rowid=?2 AND length(CAST(json_set(metadata,'$.birthday.parameters',?1) AS BLOB))<=160000",
+                    rusqlite::params![to_hex, rowid],
+                )
+                .map_err(|_| "STORAGE_INIT_FAILED")?;
+            if changed != 1 {
+                return Err("NETWORK_MISMATCH".into());
+            }
+        }
     }
     conn.execute(
         "UPDATE ext_wallet_storage SET parameters=?1 WHERE id=1",
