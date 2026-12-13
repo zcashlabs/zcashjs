@@ -120,7 +120,12 @@ try {
   assert.equal(results.wasm, 'undefined');
   assert.deepEqual(results.viewing, { operations: 7, independentAuthorities: 3, cancelled: 2, unknownReceivers: true });
   assert.ok(results.birthday && results.pczt && results.signer);
-  assert.equal(results.example.length, 4);
+  // Every example check ran and passed on Hermes, with the host's timers measuring the JS thread (#453).
+  assert.deepEqual(results.example.map(line => line.replace(/ \(.*\)$/, '')), [
+    'Viewing keys and addresses: ok', 'Proving parameter options: ok', 'Memory wallet: ok',
+    'Encrypted durable wallet and reopen: ok', 'NU8 network document (version 3): ok',
+    'Testnet preset NU8 at 4726000: ok', 'NU8 wallet create/open and network binding: ok',
+    'Bonsai without a server: ok', 'Proving files verified off the JS thread: ok']);
   assert.deepEqual(results.missingNative, Array(6).fill('RUNTIME_UNAVAILABLE'));
   assert.deepEqual(results.leaked, [], 'the SDK installs no globals beyond TextDecoder/TextEncoder (#343)');
   assert.equal(results.abortApi, rnAbortApi ? 'react-native' : 'abort-controller');

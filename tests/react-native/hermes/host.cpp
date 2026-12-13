@@ -48,10 +48,10 @@ class Loop : public react::CallInvoker {
     return tasks_.size();
   }
 
-  uint64_t addTimer(double ms, std::shared_ptr<jsi::Function> fn) {
-    auto when = Clock::now() + std::chrono::microseconds(static_cast<int64_t>(std::max(0.0, ms) * 1000));
+  // `repeat`: an interval, rescheduled under the same id each time it fires until cleared.
+  uint64_t addTimer(double ms, std::shared_ptr<jsi::Function> fn, bool repeat = false) {
     uint64_t id = ++nextTimer_;
-    timers_.emplace(std::make_pair(when, id), std::move(fn));
+    schedule(id, std::max(0.0, ms), std::move(fn), repeat);
     return id;
   }
   void clearTimer(uint64_t id) {
@@ -80,19 +80,32 @@ class Loop : public react::CallInvoker {
       if (task) {
         task(rt);
       } else if (!timers_.empty() && timers_.begin()->first.first <= Clock::now()) {
-        auto fn = timers_.begin()->second;
+        auto id = timers_.begin()->first.second;
+        auto timer = timers_.begin()->second;
         timers_.erase(timers_.begin());
-        fn->call(rt);
+        // Rescheduled before the call, so that the callback can clear its own interval.
+        if (timer.repeat) schedule(id, timer.ms, timer.fn, true);
+        timer.fn->call(rt);
       }
       rt.drainMicrotasks();
     }
   }
 
  private:
+  struct Timer {
+    std::shared_ptr<jsi::Function> fn;
+    double ms;
+    bool repeat;
+  };
+  void schedule(uint64_t id, double ms, std::shared_ptr<jsi::Function> fn, bool repeat) {
+    auto when = Clock::now() + std::chrono::microseconds(static_cast<int64_t>(ms * 1000));
+    timers_.emplace(std::make_pair(when, id), Timer{std::move(fn), ms, repeat});
+  }
+
   std::mutex mutex_;
   std::condition_variable ready_;
   std::deque<react::CallFunc> tasks_;
-  std::map<std::pair<Clock::time_point, uint64_t>, std::shared_ptr<jsi::Function>> timers_;
+  std::map<std::pair<Clock::time_point, uint64_t>, Timer> timers_;
   uint64_t nextTimer_ = 0;
 };
 
@@ -124,6 +137,18 @@ int runScript(const std::shared_ptr<Loop> &loop, const char *path, const char *s
         return jsi::Value(static_cast<double>(loop->addTimer(ms, fn)));
       }));
   global.setProperty(rt, "clearTimeout", method(rt, "clearTimeout", 1,
+      [loop](jsi::Runtime &, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
+        if (count && args[0].isNumber()) loop->clearTimer(static_cast<uint64_t>(args[0].asNumber()));
+        return jsi::Value::undefined();
+      }));
+  // React Native's setInterval/clearInterval; timers and intervals share one id space.
+  global.setProperty(rt, "setInterval", method(rt, "setInterval", 2,
+      [loop](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
+        auto fn = std::make_shared<jsi::Function>(args[0].asObject(rt).asFunction(rt));
+        double ms = count > 1 && args[1].isNumber() ? args[1].asNumber() : 0;
+        return jsi::Value(static_cast<double>(loop->addTimer(ms, fn, true)));
+      }));
+  global.setProperty(rt, "clearInterval", method(rt, "clearInterval", 1,
       [loop](jsi::Runtime &, const jsi::Value &, const jsi::Value *args, size_t count) -> jsi::Value {
         if (count && args[0].isNumber()) loop->clearTimer(static_cast<uint64_t>(args[0].asNumber()));
         return jsi::Value::undefined();
