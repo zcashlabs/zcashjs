@@ -20,39 +20,61 @@ can finish without a seed. Backend network/key/data checks remain unchanged.
 
 ## Operation storage v2 (#459)
 
-`operations.rs` owns the operation tables' two admitted shapes. **v1** is the
+`operations.rs` owns the operation tables' two admitted shapes, and the root's exact
+SQL is the version: there is no separate marker. **v1** is the
 `ext_wallet_proposals` and `ext_wallet_finalized` producer SQL of every earlier
-release, without `ext_wallet_operations_version` or `ext_wallet_pq_operations`.
-**v2** is marked by `ext_wallet_operations_version` (one row, `(1,2)`) and admits
-exactly: `ext_wallet_proposals` with `kind` (0 ordinary with its protobuf `plan`,
-1 post-quantum with `plan` NULL, one CHECK) and `UNIQUE(operation,kind)`;
-`ext_wallet_finalized` with `source` (0 retained `bytes`, 1 engine-owned and
-`bytes` NULL; `txid` and `digest` always present); and `ext_wallet_pq_operations`,
-whose `(operation,kind)` foreign key can only name a kind-1 root. Every SQL text
-and automatic index is exact; a file holding any mix of the two shapes is
+release, with the historical optional journal tables and without
+`ext_wallet_pq_operations`. **v2** is `ext_wallet_proposals` with `kind` (0 ordinary
+with its protobuf `plan`, 1 post-quantum with `plan` NULL, one CHECK) and
+`UNIQUE(operation,kind)`, and then requires the complete operation inventory:
+`ext_wallet_finalized` with `source` (0 retained `bytes`, 1 engine-owned and `bytes`
+NULL; `txid` and `digest` always present) whose `FOREIGN KEY(operation,source)`
+names `(operation,kind)`, so a step's source always matches its root's kind;
+`ext_wallet_pq_operations`, whose `(operation,kind)` key can only name a kind-1 root,
+with a byte-bounded, NUL-free JSON-object `review`; its
+`ext_wallet_pq_operations_immutable` trigger (association, route and review never
+change; `exposure` and `reply` advance); and the intent, PCZT, artifact, abandonment,
+submission-identity, submission and attempt tables. The upgrade commits only once all
+of them exist, so a missing one is tampering, not an interrupted upgrade. Every SQL
+text, trigger and automatic index is exact; any mix of the two shapes is
 `SCHEMA_MISMATCH`.
 
-Initialization creates v1 shapes where the tables are missing, then upgrades
-once, before the wallet is exposed, so new and existing files take one path. The
-upgrade follows SQLite's table-rebuild procedure: `PRAGMA foreign_keys=OFF`
-outside the transaction; one `BEGIN IMMEDIATE` that copies both tables (with
-rowids) to temporary tables, drops them, recreates them from the exact v2 SQL
-(never `ALTER TABLE ... RENAME`, which would rewrite the stored SQL), copies every
-row back byte for byte with kind 0 and source 0, creates the post-quantum and
-version tables, and requires an empty `PRAGMA foreign_key_check` before
-`COMMIT`; foreign keys are then switched back on and verified. The dependents
-(`ext_wallet_proposal_intents`, `ext_wallet_pczt`, `ext_wallet_abandoned`,
-`ext_wallet_submission` and, through it, `ext_wallet_attempts`) keep their SQL
-and rows. The rollback journal makes the transaction all or nothing: a failure or
-power loss at any point leaves the v1 file, and the next open upgrades it. The
-upgrade is one-way; earlier releases refuse a v2 file with `SCHEMA_MISMATCH`
-(`MIGRATION_REQUIRED` at the SDK).
+Initialization creates missing v1 shapes, then upgrades once, before the wallet is
+exposed, so new and existing files take one path. The rebuild requires the
+initializer's exclusive file claim (`STORAGE_BUSY` without it) and follows SQLite's
+table-rebuild procedure: `PRAGMA foreign_keys=OFF` and `legacy_alter_table=ON`
+outside one `BEGIN IMMEDIATE` transaction; the two tables are renamed to staging names
+(legacy renaming leaves every dependent's `REFERENCES` text unchanged), recreated
+from the exact v2 SQL, filled by `INSERT ... SELECT` with their rowids (kind 0,
+source 0) within the main database, the staging tables dropped, the post-quantum table
+and trigger created, and `PRAGMA foreign_key_check` must be empty before `COMMIT`.
+Memory stays bounded by the page cache, which spills to the rollback journal: a
+54 MB history upgrades under a 16 MiB SQLite heap limit, the WASM pool size. Foreign
+keys are then restored and verified.
 
-Ordinary commands read only kind-0 roots and source-0 rows: inventories skip
-kind-1 roots (the shared sequence still advances), plan readers treat them as not
-found, finalized readers refuse them with `OPERATION_NOT_FOUND`, an idempotency
-key that names one is `IDEMPOTENCY_CONFLICT`, and account removal treats them as
-pending.
+Atomicity covers this one transaction. Before it, an open has already committed its
+own steps (network binding, upstream migrations, the owner's revision epoch), so an
+interruption need not leave the file byte-for-byte as it was. Any failure before the
+operation commit, including a power loss (the hot journal rolls back on the next
+open), leaves the operation tables v1 and the next open upgrades them. The one failure
+after it (restoring foreign-key enforcement, `STORAGE_POLICY_FAILED`) leaves them v2,
+with the connection closed unexposed. Failures keep their codes: `STORAGE_BUSY`,
+`RESOURCE_LIMIT` (SQLite out of memory), `STORAGE_QUOTA`, `STORAGE_ERROR` (I/O,
+corruption, or existing rows that reference no operation), otherwise
+`MIGRATION_REQUIRED`. The upgrade is one-way; earlier releases refuse a v2 file with
+`SCHEMA_MISMATCH` (`MIGRATION_REQUIRED` at the SDK).
+
+Ordinary commands admit the kind first, through `proposal::require_ordinary`,
+`load_active` and `pczt_finalize::ordinary_finalized`: inventories skip kind-1 roots
+(the shared sequence still advances), `proposal_get` and `payment_get` return null,
+other ordinary commands report `OPERATION_NOT_FOUND` (abandoned or not), an
+idempotency key that names one is `IDEMPOTENCY_CONFLICT`, and account removal treats
+them as pending.
+
+A built-in preset rebind (#453) is refused with `NETWORK_MISMATCH`, before any
+mutation, while a retained operation is neither abandoned nor observed mined in every
+step: its intent digest, review commitment and submission consent cover the stored
+network bytes.
 
 ## Contract and ordering
 

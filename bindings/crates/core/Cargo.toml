@@ -34,6 +34,11 @@ path = "../../tests/wallet_setup.rs"
 required-features = ["wallet-storage"]
 
 [[test]]
+name = "operations_heap"
+path = "../../tests/operations_heap.rs"
+required-features = ["wallet-storage"]
+
+[[test]]
 name = "birthday"
 path = "../../tests/birthday.rs"
 

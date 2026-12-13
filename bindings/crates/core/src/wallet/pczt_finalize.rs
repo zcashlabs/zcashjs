@@ -58,6 +58,25 @@ pub(super) fn project(
         json!({"operationId":operation,"stepIndex":step,"artifactId":artifact,"txid":zcash_protocol::TxId::from_bytes(txid.try_into().map_err(|_|Failure::from("STORAGE_ERROR"))?).to_string(),"bytes":hex::encode(bytes),"exactBytesSha256":hex::encode(digest),"revision":revision}),
     )
 }
+/// The finalized step count and retained byte size of an ordinary operation: the one check
+/// every ordinary finalized reader uses (#459). A post-quantum operation is not found; an
+/// engine-owned row under an ordinary root (which the schema's source-kind key forbids) is
+/// damaged storage.
+pub(super) fn ordinary_finalized(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    operation: &[u8],
+) -> Result<(i64, i64)> {
+    super::proposal::require_ordinary(ext, operation)?;
+    let (count, size, foreign): (i64, i64, bool) = ext.query_row(
+        "SELECT COUNT(*),COALESCE(SUM(length(bytes)),0),COALESCE(MAX(source),0)!=0 FROM ext_wallet_finalized WHERE operation=?1",
+        [operation],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if foreign {
+        return Err("STORAGE_ERROR".into());
+    }
+    Ok((count, size))
+}
 pub(super) fn read_step(
     ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
     parameters: &crate::Document,
@@ -65,13 +84,20 @@ pub(super) fn read_step(
     step: u32,
 ) -> Result<Value> {
     let operation = id(operation_id)?;
-    // Engine-owned (source 1) rows belong to post-quantum operations, never read here (#459).
-    if super::proposal::is_pq(ext, &operation)? {
-        return Err("OPERATION_NOT_FOUND".into());
-    }
+    super::proposal::require_ordinary(ext, &operation)?;
+    step_row(ext, parameters, operation_id, &operation, step)
+}
+/// One retained (source 0) step of an operation already admitted as ordinary.
+fn step_row(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    parameters: &crate::Document,
+    operation_id: &str,
+    operation: &[u8],
+    step: u32,
+) -> Result<Value> {
     let row=ext.query_row("SELECT artifact,txid,CASE WHEN length(bytes)<=4194304 THEN bytes END,digest FROM ext_wallet_finalized WHERE operation=?1 AND step=?2 AND source=0",rusqlite::params![operation,step],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
     if let Some(row) = row {
-        let plan:Vec<u8>=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END FROM ext_wallet_proposals WHERE operation=?1 AND kind=0",[&operation],|r|r.get(0))?;
+        let plan:Vec<u8>=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END FROM ext_wallet_proposals WHERE operation=?1 AND kind=0",[operation],|r|r.get(0))?;
         let plan = zcash_client_backend::proto::proposal::Proposal::decode(&plan[..])
             .map_err(|_| Failure::from("STORAGE_ERROR"))?;
         project(
@@ -91,13 +117,7 @@ pub(super) fn read_all(
     operation_id: &str,
 ) -> Result<Value> {
     let operation = id(operation_id)?;
-    if super::proposal::is_pq(ext, &operation)? {
-        return Err("OPERATION_NOT_FOUND".into());
-    }
-    let(count,size,foreign):(i64,i64,bool)=ext.query_row("SELECT COUNT(*),COALESCE(SUM(length(bytes)),0),COALESCE(MAX(source),0)!=0 FROM ext_wallet_finalized WHERE operation=?1",[&operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-    if foreign {
-        return Err("STORAGE_ERROR".into());
-    }
+    let (count, size) = ordinary_finalized(ext, &operation)?;
     if count > 16 || size > 4194304 {
         return Err("RESOURCE_LIMIT".into());
     }
@@ -110,7 +130,7 @@ pub(super) fn read_all(
             return Err("STORAGE_ERROR".into());
         }
         for step in 0..count as u32 {
-            let row = read_step(ext, parameters, operation_id, step)?;
+            let row = step_row(ext, parameters, operation_id, &operation, step)?;
             if row.is_null() {
                 return Err("STORAGE_ERROR".into());
             }

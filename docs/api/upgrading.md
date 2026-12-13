@@ -134,9 +134,10 @@ it up to date:
 - **Operation storage (#459).** The first open by this version rebuilds the tables
   that hold proposals and finalized transactions, so the same records can also hold
   Bonsai and Ironwood payments. Every existing operation, its bytes and its retry
-  history are kept exactly. The rebuild is one transaction: if it is interrupted, the
-  file is left as it was and the next open runs it again. It cannot be undone, so an
-  earlier SDK version then fails to open the wallet with `MIGRATION_REQUIRED`.
+  history are kept exactly. The rebuild itself is one transaction: if it is
+  interrupted, the operation tables keep their previous form and the next open runs it
+  again (other steps of that open may already have committed). It cannot be undone, so
+  an earlier SDK version then fails to open the wallet with `MIGRATION_REQUIRED`.
 - **Damage.** A truncated or overwritten file fails with `STORAGE_ERROR` instead (see
   [errors](errors-lifecycle.md)).
 

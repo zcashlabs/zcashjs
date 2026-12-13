@@ -41,15 +41,13 @@ pub fn fused_send_call(
         let active=domain.active.iter_mut().find(|a|a.generation==generation).ok_or(Failure::from("STALE_HANDLE"))?;
         let p=active.wallet.params().clone();let parameters=active.bytes.clone();
         active.wallet.transactionally_with_extension(|db,ext|->Result<Value>{
-            super::payment::require_active(ext,&operation)?;
-            let stored=super::proposal::load(ext,&operation)?.ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+            let stored=super::proposal::load_active(ext,&operation)?;
             let review=stored.bound_review(ext,&p,&parameters,operation_id)?;
             let super::proposal::Stored{wire,account,revision,..}=stored;
             let genesis:Vec<u8>=ext.query_row("SELECT genesis FROM ext_wallet_storage WHERE id=1",[],|r|r.get(0))?;
             if review["proposalId"]!=proposal_id||review["reviewCommitment"]!=review_commitment{return Err("PCZT_ASSOCIATION_MISMATCH".into());}
             let branch=zcash_protocol::consensus::BranchId::for_height(&p,wire.min_target_height.into());
-            let (count,size,foreign):(i64,i64,bool)=ext.query_row("SELECT COUNT(*),COALESCE(SUM(length(bytes)),0),COALESCE(MAX(source),0)!=0 FROM ext_wallet_finalized WHERE operation=?1",[&operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-            if foreign{return Err("STORAGE_ERROR".into());}
+            let (count,size)=super::pczt_finalize::ordinary_finalized(ext,&operation)?;
             if count!=0 {
                 if count!=wire.steps.len() as i64{return Err("STORAGE_ERROR".into());}
                 if size>i64::from(maximum){return Err("RESOURCE_LIMIT".into());}

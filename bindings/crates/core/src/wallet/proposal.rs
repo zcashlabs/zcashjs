@@ -83,6 +83,27 @@ pub(super) fn is_pq(
         |r| r.get(0),
     )?)
 }
+/// Refuses a post-quantum root in an ordinary command, before any lifecycle check, so it is
+/// never reported as anything but not found (#459).
+pub(super) fn require_ordinary(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    operation: &[u8],
+) -> Result<()> {
+    if is_pq(ext, operation)? {
+        return Err("OPERATION_NOT_FOUND".into());
+    }
+    Ok(())
+}
+/// The active (not abandoned) ordinary proposal for an ordinary command, or the failure it
+/// reports: the shared entry of construction and signing commands.
+pub(super) fn load_active(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    operation: &[u8],
+) -> Result<Stored> {
+    require_ordinary(ext, operation)?;
+    super::payment::require_active(ext, operation)?;
+    load(ext, operation)?.ok_or(Failure::from("OPERATION_NOT_FOUND"))
+}
 /// The ordinary proposal retained for `operation`, or `None` if there is none. A
 /// post-quantum operation (kind 1) has no ordinary plan and is never returned (#459).
 pub(super) fn load(
@@ -596,6 +617,7 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                 let id=string(input,"operationId")?;
                 let bytes=hex::decode(id).map_err(|_|Failure::from("INVALID_ARGUMENT"))?;
                 if bytes.len()!=32||hex::encode(&bytes)!=id{return Err("INVALID_ARGUMENT".into());}
+                if is_pq(ext,&bytes)?{return Ok(Value::Null);}
                 super::payment::require_active(ext,&bytes)?;
                 return match load(ext,&bytes)? {None=>Ok(Value::Null),Some(stored)=>{
                     stored.wire.try_into_standard_proposal(&p,db).map_err(|_|Failure::from("STALE_PROPOSAL"))?;
@@ -660,11 +682,8 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                     if stored!=*intent{return Err("IDEMPOTENCY_CONFLICT".into());}
                     // A key that names a post-quantum operation is never an ordinary replay.
                     if is_pq(ext,&id)?{return Err("IDEMPOTENCY_CONFLICT".into());}
-                    super::payment::require_active(ext,&id)?;
-                    let (encoded,policy,revision):(Vec<u8>,String,String)=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END,policy,revision FROM ext_wallet_proposals WHERE operation=?1 AND kind=0",[&id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-                    let plan=wire::Proposal::decode(&encoded[..]).map_err(|_|Failure::from("STORAGE_ERROR"))?;
-                    let policy=serde_json::from_str(&policy).map_err(|_|Failure::from("STORAGE_ERROR"))?;
-                    return Ok(bind_review(review(&plan,&p,account_text,&hex::encode(id),&policy,&revision)?,&encoded,&parameters,&genesis,&policy));
+                    // The intent digest covers the account, so the stored one is the caller's.
+                    return load_active(ext,&id)?.bound_review(ext,&p,&parameters,&hex::encode(id));
                 }
             }
             if operation=="proposal_lookup_intent" {if identity.is_none(){return Err("INVALID_ARGUMENT".into());}return Ok(Value::Null);}

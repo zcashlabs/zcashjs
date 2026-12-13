@@ -8,9 +8,13 @@
   ordinary plan), finalized transactions record whether their bytes are kept by the SDK
   or by the wallet engine, and a new table holds post-quantum payment details. Existing
   operations, intents, PCZTs, finalized bytes, submissions and attempts are kept byte
-  for byte. An interrupted upgrade leaves the previous file, which the next open
-  upgrades. The upgrade is one-way: earlier versions fail to open an upgraded wallet
-  with `MIGRATION_REQUIRED`.
+  for byte. The rebuild is one transaction with bounded memory: if it is interrupted,
+  the operation tables keep their previous form and the next open upgrades them. The
+  upgrade is one-way: earlier versions fail to open an upgraded wallet with
+  `MIGRATION_REQUIRED`.
+- A wallet stored under an older built-in preset is not rebound to its successor while
+  an operation is still pending (neither abandoned nor mined in every step); it keeps
+  failing with `NETWORK_MISMATCH` until each is resolved.
 - Ordinary operation commands never read post-quantum operations: lists skip them,
   lookups report them as not found, and account removal treats them as pending.
 

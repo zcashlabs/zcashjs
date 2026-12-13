@@ -2,7 +2,8 @@
 //! constraints, and ordinary readers that never see post-quantum (kind 1) operations.
 use super::*;
 use crate::wallet::operations::{
-    CRASH_AT, FAIL_AT, FINALIZED_V1, FINALIZED_V2, PQ_SQL, PROPOSALS_V1, PROPOSALS_V2, VERSION_SQL,
+    CRASH_AT, FAIL_AT, FINALIZED_V1, FINALIZED_V2, PQ_IMMUTABLE_SQL, PQ_SQL, PROPOSALS_V1,
+    PROPOSALS_V2,
 };
 use rusqlite::OptionalExtension;
 use rusqlite::types::Value as Sql;
@@ -65,6 +66,15 @@ fn fk_violations(conn: &rusqlite::Connection) -> i64 {
     })
     .unwrap()
 }
+fn trigger_sql(conn: &rusqlite::Connection) -> Option<String> {
+    conn.query_row(
+        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='ext_wallet_pq_operations_immutable'",
+        [],
+        |r| r.get(0),
+    )
+    .optional()
+    .unwrap()
+}
 fn assert_v1(conn: &rusqlite::Connection) {
     assert_eq!(table_sql(conn, OPERATION).as_deref(), Some(PROPOSALS_V1));
     assert_eq!(
@@ -72,7 +82,10 @@ fn assert_v1(conn: &rusqlite::Connection) {
         Some(FINALIZED_V1)
     );
     assert_eq!(table_sql(conn, "ext_wallet_pq_operations"), None);
-    assert_eq!(table_sql(conn, "ext_wallet_operations_version"), None);
+    assert_eq!(trigger_sql(conn), None);
+    for staging in ["ext_upgrade_proposals", "ext_upgrade_finalized"] {
+        assert_eq!(table_sql(conn, staging), None);
+    }
 }
 fn assert_v2(conn: &rusqlite::Connection) {
     assert_eq!(table_sql(conn, OPERATION).as_deref(), Some(PROPOSALS_V2));
@@ -84,14 +97,10 @@ fn assert_v2(conn: &rusqlite::Connection) {
         table_sql(conn, "ext_wallet_pq_operations").as_deref(),
         Some(PQ_SQL)
     );
-    assert_eq!(
-        table_sql(conn, "ext_wallet_operations_version").as_deref(),
-        Some(VERSION_SQL)
-    );
-    assert_eq!(
-        rows(conn, "SELECT * FROM ext_wallet_operations_version"),
-        vec![vec![Sql::Integer(1), Sql::Integer(2)]]
-    );
+    assert_eq!(trigger_sql(conn).as_deref(), Some(PQ_IMMUTABLE_SQL));
+    for staging in ["ext_upgrade_proposals", "ext_upgrade_finalized"] {
+        assert_eq!(table_sql(conn, staging), None);
+    }
     assert_eq!(fk_violations(conn), 0);
 }
 fn the_operation(conn: &rusqlite::Connection) -> String {
@@ -233,11 +242,14 @@ fn operations_interrupted_upgrade_leaves_v1_then_upgrades() {
     }
 }
 
-/// A power loss mid-rebuild: the file and its rollback journal as they are on disk at each
-/// step. SQLite rolls the hot journal back on the next open, leaving exactly v1.
+/// A power loss mid-rebuild, with dirty pages already spilled: the file holds a valid hot
+/// journal and changed pages, which are inconsistent on their own. Opening the copy through
+/// the wallet rolls the journal back to v1 and upgrades it; a plain connection on a second
+/// copy shows the rolled-back state is exactly v1.
 #[test]
 fn operations_crash_mid_upgrade_rolls_back_to_v1() {
-    for step in 2..=5u8 {
+    const MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+    for step in 1..=5u8 {
         let path = v1_file();
         let conn = rusqlite::Connection::open(&path).unwrap();
         let before = ordinary(&conn);
@@ -247,11 +259,32 @@ fn operations_crash_mid_upgrade_rolls_back_to_v1() {
         let g = reopen(&path);
         CRASH_AT.with(|c| *c.borrow_mut() = None);
         crate::wallet::storage_close(g.unwrap()).unwrap();
-        assert!(
-            std::path::Path::new(&format!("{crashed}-journal")).exists(),
-            "a hot journal exists at step {step}"
+
+        let journal = std::fs::read(format!("{crashed}-journal")).unwrap();
+        assert_eq!(journal[..8], MAGIC, "a valid journal header at step {step}");
+        assert_ne!(
+            journal[8..12],
+            [0, 0, 0, 0],
+            "a synced record count at step {step}"
         );
-        let conn = rusqlite::Connection::open(&crashed).unwrap();
+        // Without its journal the crashed file is not v1: the rebuild's pages are in it.
+        let alone = format!("{crashed}.alone");
+        std::fs::copy(&crashed, &alone).unwrap();
+        let conn = rusqlite::Connection::open_with_flags(
+            format!("file:{alone}?immutable=1"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )
+        .unwrap();
+        assert!(
+            table_sql(&conn, OPERATION).as_deref() != Some(PROPOSALS_V1),
+            "the main file holds the interrupted rebuild at step {step}"
+        );
+        drop(conn);
+        // SQLite's own recovery, on a second copy.
+        let copy = format!("{crashed}.copy");
+        std::fs::copy(&crashed, &copy).unwrap();
+        std::fs::copy(format!("{crashed}-journal"), format!("{copy}-journal")).unwrap();
+        let conn = rusqlite::Connection::open(&copy).unwrap();
         let check: String = conn
             .query_row("PRAGMA integrity_check", [], |r| r.get(0))
             .unwrap();
@@ -259,11 +292,69 @@ fn operations_crash_mid_upgrade_rolls_back_to_v1() {
         assert_v1(&conn);
         assert_eq!(ordinary(&conn), before, "step {step}");
         drop(conn);
+        // The wallet's own open of the crashed file: recovery, then the upgrade.
         crate::wallet::storage_close(reopen(&crashed).unwrap()).unwrap();
         let conn = rusqlite::Connection::open(&crashed).unwrap();
         assert_v2(&conn);
         assert_eq!(ordinary(&conn), before, "step {step}");
     }
+}
+
+/// The one failure after the commit: restoring foreign-key enforcement. The operation tables
+/// are already v2; the connection closes unexposed and the next open admits v2.
+#[test]
+fn operations_failure_after_commit_leaves_v2() {
+    let path = v1_file();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let before = ordinary(&conn);
+    drop(conn);
+    FAIL_AT.with(|f| f.set(Some(6)));
+    let failed = reopen(&path);
+    FAIL_AT.with(|f| f.set(None));
+    assert_eq!(failed.unwrap_err(), "STORAGE_POLICY_FAILED");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    assert_v2(&conn);
+    assert_eq!(ordinary(&conn), before);
+    drop(conn);
+    crate::wallet::storage_close(reopen(&path).unwrap()).unwrap();
+}
+
+/// A dependent row that names no stored operation fails the foreign-key check: the rebuild
+/// rolls back, the file stays v1, and the failure is reported as damaged storage.
+#[test]
+fn operations_orphaned_dependent_refuses_upgrade() {
+    let path = v1_file();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(&format!(
+        "PRAGMA foreign_keys=OFF; INSERT INTO ext_wallet_proposal_intents VALUES('{}','{}',zeroblob(32));",
+        "a".repeat(64),
+        "b".repeat(64)
+    ))
+    .unwrap();
+    let before = ordinary(&conn);
+    drop(conn);
+    assert_eq!(reopen(&path).unwrap_err(), "STORAGE_ERROR");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    assert_v1(&conn);
+    assert_eq!(ordinary(&conn), before);
+}
+
+/// Another connection holding the file: the initializer's claim reports contention and the
+/// file stays v1. The rebuild itself refuses a connection without the exclusive claim.
+#[test]
+fn operations_upgrade_requires_exclusive_ownership() {
+    let path = v1_file();
+    let other = rusqlite::Connection::open(&path).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(reopen(&path).unwrap_err(), "STORAGE_BUSY");
+    other.execute_batch("ROLLBACK").unwrap();
+    drop(other);
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        crate::wallet::operations::upgrade(&mut conn).unwrap_err(),
+        "STORAGE_BUSY"
+    );
+    assert_v1(&conn);
 }
 
 fn pq_root(conn: &rusqlite::Connection, operation: &[u8], account: &[u8]) {
@@ -338,17 +429,27 @@ fn operations_v2_constraints() {
         "review JSON"
     );
     assert!(
-        pq(
-            &[6; 32],
-            1,
-            "bonsai-bonsai",
-            &format!("\"{}\"", "a".repeat(16383)),
-            0,
-            None
-        )
-        .is_err(),
-        "review size"
+        pq(&[6; 32], 1, "bonsai-bonsai", "[]", 0, None).is_err(),
+        "review is an object"
     );
+    assert!(
+        pq(&[6; 32], 1, "bonsai-bonsai", "{}\0", 0, None).is_err(),
+        "embedded NUL"
+    );
+    let padded = format!("{{}}\0{}", "a".repeat(17000));
+    assert!(
+        pq(&[6; 32], 1, "bonsai-bonsai", &padded, 0, None).is_err(),
+        "NUL-hidden size"
+    );
+    // 5462 three-byte characters: 16388 bytes in fewer than 16384 characters.
+    let wide = format!("{{\"a\":\"{}\"}}", "\u{20ac}".repeat(5460));
+    assert!(wide.chars().count() < 16384 && wide.len() > 16384);
+    assert!(
+        pq(&[6; 32], 1, "bonsai-bonsai", &wide, 0, None).is_err(),
+        "byte size"
+    );
+    let fits = format!("{{\"a\":\"{}\"}}", "\u{20ac}".repeat(5455));
+    assert!(fits.len() <= 16384);
     assert!(
         pq(&[6; 32], 1, "bonsai-bonsai", "{}", 3, None).is_err(),
         "exposure"
@@ -357,7 +458,7 @@ fn operations_v2_constraints() {
         pq(&[6; 32], 1, "bonsai-bonsai", "{}", 0, Some(vec![0; 31])).is_err(),
         "reply size"
     );
-    pq(&[6; 32], 1, "ironwood-bonsai", "{}", 2, Some(vec![0; 32])).unwrap();
+    pq(&[6; 32], 1, "ironwood-bonsai", &fits, 2, Some(vec![0; 32])).unwrap();
     insert(8, None, Sql::Integer(1)).unwrap();
     assert!(
         pq(&[8; 32], 1, "bonsai-transparent", "{}", 0, None).is_err(),
@@ -372,6 +473,26 @@ fn operations_v2_constraints() {
         .is_err(),
         "a referenced root cannot change kind"
     );
+    // The association, route and review are immutable; journal facts advance.
+    for change in [
+        "review='{\"b\":1}'",
+        "route='bonsai-bonsai'",
+        "payment=zeroblob(16)",
+    ] {
+        assert!(
+            conn.execute(
+                &format!("UPDATE ext_wallet_pq_operations SET {change} WHERE operation=?1"),
+                [vec![8u8; 32]]
+            )
+            .is_err(),
+            "{change}"
+        );
+    }
+    conn.execute(
+        "UPDATE ext_wallet_pq_operations SET exposure=1,reply=zeroblob(32) WHERE operation=?1",
+        [vec![8u8; 32]],
+    )
+    .unwrap();
 
     let finalized = |op: &[u8], step: i64, bytes: Option<&[u8]>, source: Sql| {
         conn.execute(
@@ -389,6 +510,15 @@ fn operations_v2_constraints() {
     );
     assert!(finalized(&[6; 32], 0, None, Sql::Integer(2)).is_err());
     assert!(finalized(&[6; 32], 0, None, Sql::Null).is_err());
+    // The source follows the root's kind, in both directions.
+    assert!(
+        finalized(&[6; 32], 1, Some(b"tx"), Sql::Integer(0)).is_err(),
+        "retained bytes under a PQ root"
+    );
+    assert!(
+        finalized(&ordinary_op, 1, None, Sql::Integer(1)).is_err(),
+        "engine-owned step under an ordinary root"
+    );
     assert!(
         conn.execute("INSERT INTO ext_wallet_finalized(operation,step,artifact,txid,bytes,digest,source) VALUES(?1,0,NULL,NULL,NULL,zeroblob(32),1)", [vec![6u8; 32]]).is_err(),
         "txid is always required"
@@ -398,7 +528,7 @@ fn operations_v2_constraints() {
         "digest is always required"
     );
     finalized(&[6; 32], 0, None, Sql::Integer(1)).unwrap();
-    finalized(&[6; 32], 1, Some(b"tx"), Sql::Integer(0)).unwrap();
+    finalized(&ordinary_op, 1, Some(b"tx"), Sql::Integer(0)).unwrap();
     assert_eq!(fk_violations(&conn), 0);
     drop(conn);
     // The constrained rows are admitted on reopen.
@@ -421,6 +551,9 @@ fn operations_ordinary_readers_refuse_pq_rows() {
     pq_root(&conn, &pq, &account);
     conn.execute("INSERT INTO ext_wallet_pq_operations(operation,payment,route,review,exposure) VALUES(?1,zeroblob(16),'bonsai-bonsai','{}',0)", [&pq[..]]).unwrap();
     conn.execute("INSERT INTO ext_wallet_finalized(operation,step,artifact,txid,bytes,digest,source) VALUES(?1,0,NULL,zeroblob(32),NULL,zeroblob(32),1)", [&pq[..]]).unwrap();
+    // Abandoned, too: kind admission precedes the lifecycle checks, so it stays not found.
+    conn.execute("INSERT INTO ext_wallet_abandoned VALUES(?1)", [&pq[..]])
+        .unwrap();
     let tables = [
         "ext_wallet_proposals",
         "ext_wallet_finalized",
@@ -535,26 +668,44 @@ fn operations_admission_rejects_tampered_storage() {
         reopen(&path).unwrap_err()
     };
     let mismatch = "SCHEMA_MISMATCH";
-    // v2 tables without the version table, and the version table over v1 tables.
+    // v2 requires its complete operation inventory: losing any table would let
+    // initialization recreate it empty, dropping idempotency keys, consent or history.
+    for table in [
+        "ext_wallet_proposal_intents",
+        "ext_wallet_pczt",
+        "ext_wallet_pczt_artifacts",
+        "ext_wallet_abandoned",
+        "ext_wallet_attempts",
+        "ext_wallet_submission",
+        "ext_wallet_submission_meta",
+        "ext_wallet_finalized",
+        "ext_wallet_pq_operations",
+    ] {
+        assert_eq!(
+            tampered(&format!("DROP TABLE {table}")),
+            mismatch,
+            "{table}"
+        );
+    }
     assert_eq!(
-        tampered("DROP TABLE ext_wallet_operations_version"),
+        tampered(
+            "DROP TABLE ext_wallet_attempts; DROP TABLE ext_wallet_submission; DROP TABLE ext_wallet_submission_meta;"
+        ),
+        mismatch
+    );
+    assert_eq!(
+        tampered("DROP TRIGGER ext_wallet_pq_operations_immutable"),
+        mismatch
+    );
+    // Mixed shapes.
+    assert_eq!(
+        tampered(&format!("DROP TABLE ext_wallet_finalized; {FINALIZED_V1}")),
         mismatch
     );
     assert_eq!(
         tampered(&format!(
-            "DROP TABLE ext_wallet_pq_operations; DROP TABLE ext_wallet_finalized; {FINALIZED_V1}"
+            "DROP TABLE ext_wallet_pq_operations; PRAGMA legacy_alter_table=ON; ALTER TABLE ext_wallet_proposals RENAME TO old; {PROPOSALS_V1}; DROP TABLE old"
         )),
-        mismatch
-    );
-    assert_eq!(
-        tampered(&format!(
-            "DROP TABLE ext_wallet_pq_operations; ALTER TABLE ext_wallet_proposals RENAME TO old; {PROPOSALS_V1}; {PQ_SQL}; DROP TABLE old"
-        )),
-        mismatch
-    );
-    assert_eq!(tampered("DROP TABLE ext_wallet_pq_operations"), mismatch);
-    assert_eq!(
-        tampered("DELETE FROM ext_wallet_operations_version"),
         mismatch
     );
     assert_eq!(
@@ -583,11 +734,84 @@ fn operations_admission_rejects_tampered_storage() {
         mismatch
     );
     // A v1 file with v2 pieces is not admitted either.
-    let path = v1_file();
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(VERSION_SQL).unwrap();
-    drop(conn);
-    assert_eq!(reopen(&path).unwrap_err(), mismatch);
+    for piece in [
+        PQ_SQL.to_string(),
+        format!("{}; {PQ_IMMUTABLE_SQL}", PQ_SQL),
+    ] {
+        let path = v1_file();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(&piece).unwrap();
+        drop(conn);
+        assert_eq!(reopen(&path).unwrap_err(), mismatch);
+    }
+}
+
+/// Opening a wallet stored under an older built-in preset with its successor rebinds the
+/// stored network bytes (#453). Retained operations are bound to those bytes, so the rebind
+/// is refused before any mutation until each is resolved (#459 I4).
+#[test]
+fn operations_preset_rebind_waits_for_retained_operations() {
+    const TEST_V2: &str = r#"{"encoding":"test","Overwinter":207500,"Sapling":280000,"Blossom":584000,"Heartwood":903800,"Canopy":1028500,"Nu5":1842420,"Nu6":2976000,"Nu6_1":3536500,"Nu6_2":4052000,"Nu6_3":4134000,"Nu7":4465026}"#;
+    let v3 = TEST_V2.replace('}', ",\"Nu8\":4726000}");
+    let mut genesis =
+        hex::decode("05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38").unwrap();
+    genesis.reverse();
+    let fixture = rusqlite::Connection::open_in_memory().unwrap();
+    fixture.execute_batch(V1).unwrap();
+    let plan: Vec<u8> = fixture
+        .query_row("SELECT plan FROM ext_wallet_proposals", [], |r| r.get(0))
+        .unwrap();
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    for resolution in ["abandoned", "mined"] {
+        let path = format!("{root}/operations-rebind-{}.db", uuid::Uuid::new_v4());
+        let open = |format: &str, bytes: &str| {
+            crate::wallet::initialize_path(&path, format, bytes.as_bytes(), &genesis)
+        };
+        crate::wallet::storage_close(open("zcash-js-network/2", TEST_V2).unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO ext_wallet_proposals(sequence,operation,account,plan,policy,revision,kind) VALUES(1,zeroblob(32),zeroblob(16),?1,'{}','r',0)",
+            [&plan],
+        )
+        .unwrap();
+        let schema = rows(&conn, "SELECT * FROM ext_wallet_storage");
+        drop(conn);
+        assert_eq!(
+            open("zcash-js-network/3", &v3).unwrap_err(),
+            "NETWORK_MISMATCH"
+        );
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            rows(&conn, "SELECT * FROM ext_wallet_storage"),
+            schema,
+            "refused before mutation"
+        );
+        if resolution == "abandoned" {
+            conn.execute("INSERT INTO ext_wallet_abandoned VALUES(zeroblob(32))", [])
+                .unwrap();
+        } else {
+            conn.execute_batch("INSERT INTO ext_wallet_finalized(operation,step,artifact,txid,bytes,digest,source) VALUES(zeroblob(32),0,NULL,zeroblob(32),X'00',zeroblob(32),0); INSERT INTO ext_wallet_submission(operation,step,observation) VALUES(zeroblob(32),0,'{\"state\":\"mempool\"}');").unwrap();
+            drop(conn);
+            assert_eq!(
+                open("zcash-js-network/3", &v3).unwrap_err(),
+                "NETWORK_MISMATCH",
+                "not yet mined"
+            );
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute(
+                "UPDATE ext_wallet_submission SET observation='{\"state\":\"mined\"}'",
+                [],
+            )
+            .unwrap();
+        }
+        let g = open("zcash-js-network/3", &v3).unwrap();
+        assert_eq!(
+            crate::wallet::storage_binding(g).unwrap(),
+            v3.as_bytes(),
+            "{resolution}"
+        );
+        crate::wallet::storage_close(g).unwrap();
+    }
 }
 
 /// Upgrades a copy of any v1 wallet file on this test network (for example the gunzipped

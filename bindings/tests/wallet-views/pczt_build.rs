@@ -922,13 +922,26 @@ fn payment_migration_enumerates_unfinalized_and_preserves_identity() {
     );
     crate::wallet::storage_close(g).unwrap();
     // An older database has no submission records: migration must not invent consent.
+    // Its genuine shape predates operation storage v2 too (#459): v2 requires the journal.
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch("DROP TABLE ext_wallet_attempts; DROP TABLE ext_wallet_submission; DROP TABLE ext_wallet_submission_meta;").unwrap();
+    conn.execute_batch(&format!(
+        "PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON; BEGIN;
+         DROP TABLE ext_wallet_attempts; DROP TABLE ext_wallet_submission; DROP TABLE ext_wallet_submission_meta;
+         DROP TABLE ext_wallet_pq_operations;
+         ALTER TABLE ext_wallet_finalized RENAME TO old_finalized; ALTER TABLE ext_wallet_proposals RENAME TO old_proposals;
+         {}; {};
+         INSERT INTO ext_wallet_proposals(rowid,sequence,operation,account,plan,policy,revision) SELECT rowid,sequence,operation,account,plan,policy,revision FROM old_proposals;
+         INSERT INTO ext_wallet_finalized(rowid,operation,step,artifact,txid,bytes,digest) SELECT rowid,operation,step,artifact,txid,bytes,digest FROM old_finalized;
+         DROP TABLE old_finalized; DROP TABLE old_proposals; COMMIT;",
+        crate::wallet::operations::PROPOSALS_V1,
+        crate::wallet::operations::FINALIZED_V1
+    ))
+    .unwrap();
     // Closed-DB inventory fixture: native retained plan shape, no txid/artifact/consent.
     for sequence in 2u32..=205 {
         let mut operation = [0; 32];
         operation[..4].copy_from_slice(&sequence.to_le_bytes());
-        conn.execute("INSERT INTO ext_wallet_proposals SELECT ?1,?2,account,plan,policy,revision,kind FROM ext_wallet_proposals WHERE sequence=1",rusqlite::params![sequence,operation]).unwrap();
+        conn.execute("INSERT INTO ext_wallet_proposals SELECT ?1,?2,account,plan,policy,revision FROM ext_wallet_proposals WHERE sequence=1",rusqlite::params![sequence,operation]).unwrap();
     }
     drop(conn);
     let g = crate::wallet::initialize_path(&path, "zcash-js-network/1", PARAMS, &[3; 32]).unwrap();

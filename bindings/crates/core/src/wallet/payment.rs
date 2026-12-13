@@ -738,6 +738,8 @@ pub fn payment_call(
                     return Ok(json!({"revision":super::revision::read(ext)?,"observationPosition":position.to_string()}));
                 }
                 let operation=string(&input,"operationId")?;let raw=id(operation)?;
+                // Kind admission precedes every lifecycle check (#459).
+                if super::proposal::is_pq(ext,&raw)?{return if command=="payment_get"{Ok(Value::Null)}else{Err("OPERATION_NOT_FOUND".into())};}
                 if command=="payment_get"{return state(db,ext,&p,operation);}
                 if command=="payment_abandon"{
                     let encoded:Vec<u8>=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END FROM ext_wallet_proposals WHERE operation=?1 AND kind=0",[&raw],|r|r.get(0)).optional()?.ok_or(Failure("OPERATION_NOT_FOUND".into()))?;
