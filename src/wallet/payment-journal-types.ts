@@ -82,3 +82,57 @@ export interface NativeFused {
   readonly transactions: readonly (Omit<NativeFinalized, 'stepIndex' | 'artifactId'>
     & { readonly stepIndex: number; readonly artifactId: string | null })[];
 }
+
+/** `pq_propose` input (#459): Rust resolves the route; nothing is inferred here. */
+export interface NativePqProposeInput {
+  readonly revision: string;
+  readonly accountId: string;
+  readonly to: string;
+  readonly amount: string; // decimal zatoshis or 'max'
+  readonly funding: 'ironwood' | 'bonsai';
+  readonly allowBonsaiRecipient?: boolean;
+  readonly allowTransparentRecipient?: boolean;
+  readonly confirmations: import('../types.js').ConfirmationsPolicy;
+  readonly maxFee?: string;
+  readonly idempotencyKey?: string;
+}
+/** The immutable review of a PQ operation, bound to the network by `reviewCommitment`. */
+export interface NativePqReview {
+  readonly version: number;
+  readonly kind: 'pq';
+  readonly origin: 'proposal' | 'backfill';
+  readonly operationId: string;
+  readonly accountId: string;
+  readonly route: string;
+  readonly funding: string;
+  readonly recipient: { readonly address: string; readonly receiver: string; readonly visibility: string } | null;
+  readonly recipientValue?: string;
+  readonly fee?: string;
+  readonly change?: { readonly pool: string; readonly amount: string };
+  readonly txVersion: number;
+  readonly pcztVersion: number;
+  readonly branchId: number;
+  readonly targetHeight: number | null;
+  readonly expiryHeight: number;
+  readonly lockExpiryHeight: number;
+  readonly restricted: boolean;
+  readonly revision?: string;
+  readonly reviewCommitment: string;
+}
+export interface NativePqExport {
+  readonly operationId: string;
+  readonly pczt: string;
+  readonly funding: readonly string[];
+  readonly txVersion: number;
+  readonly pcztVersion: number;
+  readonly coinType: number;
+}
+export interface NativePqSigned {
+  readonly operationId: string;
+  readonly txid: string;
+  readonly exactBytesSha256: string;
+  readonly revision: string;
+}
+export type NativePqBroadcast
+  = | { readonly status: 'ready'; readonly attemptId: string; readonly txid: TxId; readonly bytes: Uint8Array }
+    | { readonly status: 'needs'; readonly requests: readonly Record<string, unknown>[] };

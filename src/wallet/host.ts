@@ -11,6 +11,7 @@ import type {
   PaymentAttemptFinish,
   NativeFusedInput,
   PaymentReconcile,
+  NativePqProposeInput,
 } from './payment-journal-types.js';
 import type { AccountsApi, ConfirmationsPolicy, Op, ViewingImport, WalletAddressesApi, ZcashError } from '../types.js';
 import type { WalletClient } from '../types.js';
@@ -603,6 +604,18 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
       import: (args: { paymentId: string; pczt: string; funding: string[] } & Op) => call('bonsai_import', args),
       cancel: (args: { paymentId: string } & Op) => call('bonsai_cancel', args),
       broadcast: (args: { paymentId: string; replies: string } & Op) => call('bonsai_broadcast', args),
+    },
+    // PQ v7 operations on the one journal (#459).
+    pq: {
+      propose: (args: NativePqProposeInput & Op) => call('pq_propose', args),
+      get: (args: { operationId: string } & Op) => call('pq_get', args),
+      export: (args: { operationId: string } & Op) => call('pq_export', args),
+      import: (args: { operationId: string; pczt: string } & Op) => call('pq_import', args),
+      cancel: (args: { operationId: string; confirmNoExternalSignature?: boolean } & Op) => call('pq_cancel', args),
+      broadcast: (args: PaymentAttemptInput & { replies: string } & Op) => call('pq_broadcast', args),
+      sign: (args: { operationId: string; token: number } & Op) => call('pq_sign', args),
+      signBonsai: (args: { operationId: string; mnemonic: Uint8Array; passphrase?: Uint8Array } & Op) =>
+        call('pq_sign_bonsai', args),
     },
     getBalance: (args: { accountId: string; confirmations: ConfirmationsPolicy } & Op) => call('account_balance', args),
     listNotes: (args: Parameters<WalletClient['listNotes']>[0]) => call('wallet_notes', args),

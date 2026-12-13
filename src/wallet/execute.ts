@@ -1,4 +1,4 @@
-import type { Proposal, WalletClient, Signer } from '../types.js';
+import type { Proposal, WalletClient, Signer, PqProposal, BonsaiPhraseSigner, PendingPayment } from '../types.js';
 import type { openWalletRuntime } from '../runtime/wallet.js';
 import type { walletAccounts } from './accounts.js';
 import type { WalletPayments } from './payments.js';
@@ -10,6 +10,7 @@ import { pczt } from '../pczt.js';
 import { snapshot } from '../clients/owned-plumbing.js';
 import { operation } from '../clients/light-chain-reads.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
+import { isPqFunding, isPqProposal, pqBinding, pqSignLocal } from './pq-payments.js';
 
 /** Choose the existing local fused or explicit PCZT route; native code owns execution. */
 export function walletExecute(
@@ -17,8 +18,8 @@ export function walletExecute(
   accounts: ReturnType<typeof walletAccounts>,
   proposals: WalletProposals,
   payments: WalletPayments,
-  propose: WalletClient['propose'],
-): Pick<WalletClient, 'send' | 'shield'> {
+  propose: (args: object) => Promise<unknown>,
+): { send: (args: object) => Promise<PendingPayment>; shield: WalletClient['shield'] } {
   const sign = walletSign(proposals, wallet.session, accounts);
   async function finalizeWithCustomSigner(proposal: Proposal, signer: Signer, signal: AbortSignal) {
     if (proposal.steps.length !== 1) {
@@ -95,33 +96,60 @@ export function walletExecute(
     await finalizeWithCustomSigner(proposal, signerForAccount, signal);
   }
 
+  /** A PQ operation's local signing, once: a signed operation is never signed again (#459). */
+  async function ensurePqSigned(
+    proposal: PqProposal, signer: Signer | undefined, bonsaiSigner: BonsaiPhraseSigner | undefined,
+    signal: AbortSignal,
+  ) {
+    const state = await payments.operations.get({ operationId: proposal.operationId, signal });
+    if (!state) throw failure('OPERATION_NOT_FOUND', 'proposal', 'reopen', 'Retained operation is unavailable.');
+    if (state.steps.length > 0 && state.steps.every(step => step.txid !== null)) return;
+    await pqSignLocal(wallet, id => accounts.attachedSigner(id), proposal, { signer, bonsaiSigner }, signal);
+  }
+
   async function execute(
     kind: 'send' | 'shield',
-    args: Parameters<WalletClient['send']>[0] | Parameters<WalletClient['shield']>[0],
+    args: object,
   ) {
     const input = snapshot(args, kind === 'send'
-      ? ['proposal', 'accountId', 'to', 'amount', 'memo', 'payments', 'idempotencyKey', 'maxFee', 'signer', 'signal']
-      : ['accountId', 'fromAddresses', 'toPool', 'threshold', 'idempotencyKey', 'maxFee', 'signer', 'signal']);
-    const { signer, signal, ...intent } = input,
+      ? ['proposal', 'accountId', 'to', 'amount', 'memo', 'payments', 'idempotencyKey', 'maxFee', 'signer', 'signal',
+          'funding', 'allowBonsaiRecipient', 'allowTransparentRecipient', 'bonsaiSigner']
+      : ['accountId', 'fromAddresses', 'toPool', 'threshold', 'idempotencyKey', 'maxFee', 'signer', 'signal']) as
+      unknown as Record<string, unknown> & { signer?: Signer; signal?: AbortSignal; bonsaiSigner?: BonsaiPhraseSigner };
+    const { signer, signal, bonsaiSigner, ...intent } = input,
       pending = operation(signal);
-    let proposal: Proposal | undefined;
+    let proposal: Proposal | PqProposal | undefined;
     try {
       pending.check();
       wallet.session.check();
+      const supplied = Object.hasOwn(intent, 'proposal');
+      if (supplied ? isPqProposal(intent.proposal) : isPqFunding(intent.funding)) {
+        // A post-quantum payment (#459): explicit funding or a PQ proposal, never inferred.
+        if (supplied) {
+          if (Object.keys(intent).some(key => key !== 'proposal')) throw invalidArgument();
+          proposal = await pqBinding(wallet.session, intent.proposal as PqProposal, pending.signal);
+        } else {
+          proposal = await propose({ ...intent, signal: pending.signal }) as PqProposal;
+        }
+        await ensurePqSigned(proposal, signer, bonsaiSigner, pending.signal);
+        pending.check();
+        return await payments.dispatch({ operationId: proposal.operationId, origin: 'send', signal: pending.signal });
+      }
+      if (bonsaiSigner !== undefined) throw invalidArgument();
       if ('proposal' in intent) {
         if (Object.keys(intent).some(key => key !== 'proposal')) throw invalidArgument();
-        proposalBinding(intent.proposal, wallet.session);
-        proposal = intent.proposal;
+        proposalBinding(intent.proposal as Proposal, wallet.session);
+        proposal = intent.proposal as Proposal;
       } else {
         proposal = await propose(
           {
             ...intent,
             ...(kind === 'shield' ? { kind: 'shield' as const } : {}),
             signal: pending.signal,
-          } as Parameters<WalletClient['propose']>[0],
-        );
+          },
+        ) as Proposal;
       }
-      await ensureFinalized(proposal, signer, pending.signal);
+      await ensureFinalized(proposal as Proposal, signer, pending.signal);
       pending.check();
       return await payments.dispatch({ operationId: proposal.operationId, origin: kind, signal: pending.signal });
     } catch (error) {
@@ -146,5 +174,8 @@ export function walletExecute(
       pending.close();
     }
   }
-  return { send: args => execute('send', args), shield: args => execute('shield', args) };
+  return {
+    send: (args: object) => execute('send', args),
+    shield: args => execute('shield', args),
+  };
 }

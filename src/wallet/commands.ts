@@ -19,6 +19,11 @@ import type {
   NativeFusedInput,
   NativeFused,
   PaymentReconcile,
+  NativePqProposeInput,
+  NativePqReview,
+  NativePqExport,
+  NativePqSigned,
+  NativePqBroadcast,
 } from './payment-journal-types.js';
 import type {
   AccountRecord,
@@ -114,6 +119,18 @@ export interface NativeWalletCalls {
   bonsai_cancel(args: { paymentId: string }): { cancelled: boolean };
   /** One checked-broadcast round over host-fetched answers (`replies` is JSON object text). */
   bonsai_broadcast(args: { paymentId: string; replies: string }): Record<string, unknown>;
+  /** PQ v7 operations on the one journal (#459); byte fields travel as hex. */
+  pq_propose(args: NativePqProposeInput): NativePqReview;
+  pq_get(args: { operationId: string }): { review: NativePqReview; state: NativePayment['state'] } | null;
+  pq_export(args: { operationId: string }): NativePqExport;
+  pq_import(args: { operationId: string; pczt: string }): NativePqSigned;
+  pq_cancel(args: { operationId: string; confirmNoExternalSignature?: boolean }): NativePayment;
+  /** Engine broadcast admission plus the shared attempt start; `replies` is JSON object text. */
+  pq_broadcast(args: PaymentAttemptInput & { replies: string }): NativePqBroadcast | null;
+  /** Signs an Ironwood-funded operation with a bound native signer token. */
+  pq_sign(args: { operationId: string; token: number }): NativePqSigned;
+  /** Signs a Bonsai-funded operation with the phrase, for this call only. */
+  pq_sign_bonsai(args: { operationId: string; mnemonic: Uint8Array; passphrase?: Uint8Array }): NativePqSigned;
   pczt_prove(
     args: { operationId: string; artifactId: string; spend: Uint8Array; output: Uint8Array; maximum: number },
   ): NativePcztArtifact;
@@ -252,6 +269,17 @@ export const walletCommands: Record<keyof NativeWalletCalls, CommandPolicy> = {
   bonsai_import: { stage: 'authorization', write: true },
   bonsai_cancel: { stage: 'proposal', write: true },
   bonsai_broadcast: { stage: 'submission', write: true },
+  pq_propose: { stage: 'proposal', write: true, proposal: true },
+  pq_get: { stage: 'proposal' },
+  // Records the external exposure before the request is returned.
+  pq_export: { stage: 'authorization', write: true },
+  pq_import: { stage: 'authorization', write: true },
+  pq_cancel: { stage: 'proposal', write: true },
+  pq_broadcast: { stage: 'submission', write: true },
+  // A bound native signer token, as signer commands take.
+  pq_sign: { stage: 'authorization', write: true, signer: true },
+  // Takes the phrase for one signature; issues no signer token.
+  pq_sign_bonsai: { stage: 'authorization', write: true, secret: true },
   pczt_prove: { stage: 'proving', write: true },
   pczt_import: { stage: 'proposal', write: true },
   pczt_build: { stage: 'proposal', write: true },
@@ -337,8 +365,9 @@ export const mnemonicCommand = (value: unknown): boolean => typeof value === 'st
   && Object.hasOwn(commands, value) && commands[value as WalletCommand].secret === true;
 /** Secret commands that answer a signer token (every one but the Bonsai address and sign). */
 export const signerCommand = (value: unknown): boolean => mnemonicCommand(value)
-  && value !== 'address_bonsai' && value !== 'bonsai_sign';
+  && value !== 'address_bonsai' && value !== 'bonsai_sign' && value !== 'pq_sign_bonsai';
 /** Commands over a saved Bonsai payment, whose SIGNER_MISMATCH is the payment's own. */
 export const bonsaiSendCommand = (value: unknown): boolean => typeof value === 'string'
-  && ['bonsai_propose', 'bonsai_sign', 'bonsai_export', 'bonsai_import', 'bonsai_cancel', 'bonsai_broadcast']
+  && ['bonsai_propose', 'bonsai_sign', 'bonsai_export', 'bonsai_import', 'bonsai_cancel', 'bonsai_broadcast',
+    'pq_propose', 'pq_export', 'pq_import', 'pq_cancel', 'pq_broadcast', 'pq_sign', 'pq_sign_bonsai']
     .includes(value);
