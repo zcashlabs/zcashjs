@@ -31,11 +31,10 @@ voting-circuits = { git = "https://github.com/jp4g/voting-circuits", rev = "bd9e
 voting-crypto-deps = { git = "https://github.com/jp4g/voting-circuits", rev = "bd9ec2588555749a325aec8e11a6d236a6f1da4a" }
 
 [patch."https://github.com/zakura-core/wallet-libraries"]
-# DEV PIN (#459): frozen fork worktree /home/jack/nu8-wl-pin-4ccc4a0 (4ccc4a0). Swap these
-# path overrides for a git rev before merging; this commit holds nothing else.
-zakura-wallet-lib = { path = "/home/jack/nu8-wl-pin-4ccc4a0/wallet-lib" }
-zakura-client-backend = { path = "/home/jack/nu8-wl-pin-4ccc4a0/librustzcash/zcash_client_backend" }
-zakura-client-sqlite = { path = "/home/jack/nu8-wl-pin-4ccc4a0/librustzcash/zcash_client_sqlite" }
-zakura-pczt = { path = "/home/jack/nu8-wl-pin-4ccc4a0/librustzcash/pczt" }
-zakura-pq-keys = { path = "/home/jack/nu8-wl-pin-4ccc4a0/zakura/pq-keys" }
-zakura-pir-client = { path = "/home/jack/nu8-wl-pin-4ccc4a0/zakura/pir-client" }
+# #459: jp4g/wallet-libraries zcashjs/459-tx-scoped-pq (10593c9 + transaction-scoped-pq feature)
+zakura-wallet-lib = { git = "https://github.com/jp4g/wallet-libraries", rev = "4ccc4a0f4742d706db41711e88d0a89885f304a8" }
+zakura-client-backend = { git = "https://github.com/jp4g/wallet-libraries", rev = "4ccc4a0f4742d706db41711e88d0a89885f304a8" }
+zakura-client-sqlite = { git = "https://github.com/jp4g/wallet-libraries", rev = "4ccc4a0f4742d706db41711e88d0a89885f304a8" }
+zakura-pczt = { git = "https://github.com/jp4g/wallet-libraries", rev = "4ccc4a0f4742d706db41711e88d0a89885f304a8" }
+zakura-pq-keys = { git = "https://github.com/jp4g/wallet-libraries", rev = "4ccc4a0f4742d706db41711e88d0a89885f304a8" }
+zakura-pir-client = { git = "https://github.com/jp4g/wallet-libraries", rev = "4ccc4a0f4742d706db41711e88d0a89885f304a8" }
