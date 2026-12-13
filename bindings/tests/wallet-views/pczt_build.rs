@@ -152,6 +152,9 @@ fn prepared_mode(
             .unwrap();
     let mut input = json!({"revision":state["revision"],"accountId":account["id"],"payments":[{"to":t["address"],"amount":"10000"},{"to":s["address"],"amount":"10000","memo":hex::encode(zcash_protocol::memo::MemoBytes::empty().as_array())}],
         "policy":{"spendPools":["sapling"],"transparent":"disallow","changePool":if ironwood{"ironwood"}else{"sapling"},"feeRule":"zip317-standard","confirmations":{"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false},"expiry":{"kind":"offset","blocks":40},"lockExpiryBlocks":20}});
+    if mode == "transfer-keyed" {
+        input["idempotencyKey"] = json!("operations-v1-fixture");
+    }
     if mode == "tex" {
         input["payments"] = json!([{"to":zcash_keys::address::Address::Tex([4;20]).encode(&crate::Document::parse(PARAMS).unwrap()),"amount":"10000"}]);
     }
@@ -1876,4 +1879,68 @@ fn view_only_account_scans_without_marks_and_cannot_propose() {
             "view-only value is reported as pending, not hidden"
         );
     }
+}
+
+/// Writes the v1 operation-storage database behind `tests/fixtures/operations-v1.sql`, from
+/// the 077b59e producer: an ordinary keyed proposal with its intent, a retained PCZT and its
+/// artifacts, finalized bytes, a submission and an attempt (#459). Regenerate only from that
+/// producer, then `python3 -I tests/fixtures/sqlite-dump.py dump|check <db> <sql>`.
+#[test]
+#[ignore = "generates the committed v1 operation-storage fixture; requires proving parameters"]
+fn operations_v1_fixture_generate() {
+    let out = std::env::var("OPERATIONS_V1_FIXTURE_OUT").unwrap();
+    let root = std::env::var("PCZT_PROVING_PARAMETERS").unwrap();
+    let spend = std::fs::read(format!("{root}/sapling-spend.params")).unwrap();
+    let output = std::fs::read(format!("{root}/sapling-output.params")).unwrap();
+    let (path, g, plan, token) = prepared_mode(true, true, false, false, "transfer-keyed");
+    let token = token.unwrap();
+    let id = plan["operationId"].as_str().unwrap();
+    let original = invoke(g, "pczt_build", request(&plan)).unwrap();
+    let signed = crate::wallet::signer::signer_authorize(
+        token,
+        PARAMS,
+        &[3; 32],
+        40001,
+        plan["branchId"].as_u64().unwrap() as u32,
+        &hex::decode(original["bytes"].as_str().unwrap()).unwrap(),
+        4194304,
+    )
+    .unwrap();
+    let retained: Value = serde_json::from_str(
+        &crate::wallet::pczt_build::pczt_import_call(g, id, &signed, 4194304).unwrap(),
+    )
+    .unwrap();
+    let proven: Value = serde_json::from_str(
+        &crate::wallet::pczt_prove::pczt_prove_call(
+            g,
+            id,
+            retained["artifactId"].as_str().unwrap(),
+            &spend,
+            &output,
+            4194304,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let finalized: Value = serde_json::from_str(
+        &crate::wallet::pczt_finalize::pczt_finalize_call(
+            g,
+            id,
+            proven["artifactId"].as_str().unwrap(),
+            &spend,
+            &output,
+            4194304,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let finalized = json!({"transactions":[finalized]});
+    let operation = &plan["operationId"];
+    let observed = payment(g,"payment_observe",json!({"operationId":operation,"stepIndex":0,"wallTimeMs":1000,"observation":{"sourceId":"fixture","observedAt":"2026-09-13T00:00:00.000Z","txid":finalized["transactions"][0]["txid"],"state":"notSeen","inclusion":null,"tip":{"height":40000,"hash":"08".repeat(32)},"priorInclusion":null}})).unwrap();
+    let begin = json!({"operationId":operation,"stepIndex":0,"sourceId":"fixture","routeBinding":"01".repeat(32),"mode":"explicit","origin":"broadcast","wallTimeMs":1000,"monotonicElapsedMs":1000,"observationSequence":observed["observationSequence"],"policy":{"maxAttempts":2,"minIntervalMs":100},"maximum":2097152});
+    let started = payment(g, "payment_attempt_begin", begin).unwrap();
+    assert_eq!(started["txid"], finalized["transactions"][0]["txid"]);
+    crate::wallet::storage_close(g).unwrap();
+    crate::wallet::signer::signer_release(token).unwrap();
+    std::fs::copy(&path, &out).unwrap();
 }
