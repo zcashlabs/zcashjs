@@ -159,7 +159,7 @@ try {
     const chain = await rpc('getblockchaininfo');
     assert.equal(chain.consensus.chaintip, '42e13092');
     const code = await rejects(() => wallet.send({ proposal: straddling }),
-      ['PAYMENT_BLOCKED', 'PROPOSAL_STALE', 'STALE_REVISION', 'TRANSACTION_EXPIRED']);
+      ['PAYMENT_BLOCKED', 'STALE_PROPOSAL', 'TRANSACTION_EXPIRED']);
     await wallet.operations.abandon({ operationId: straddling.operationId }).catch(() => {});
     const rebuilt = await wallet.send({ accountId, to: recipient.address, amount: 50_000n,
       idempotencyKey: 'nu8-straddle-rebuilt', signal: AbortSignal.timeout(180_000) });
