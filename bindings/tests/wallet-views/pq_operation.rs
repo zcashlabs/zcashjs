@@ -680,3 +680,117 @@ fn pq_operation_bonsai_funded_export_import_sign_and_backfill() {
     crate::wallet::storage_close(g).unwrap();
     std::fs::remove_file(&path).ok();
 }
+
+/// A payment made through the legacy `pq_send_*` commands joins the one journal: once
+/// backfill associates it (on reopen), the legacy commands act as the operation's commands,
+/// so they can never leave the engine signed while the journal shows it unsigned. Its
+/// backfilled review names no effects, so it can be cancelled but not authorized. A
+/// payment signed through the legacy path before association gets its finalized step.
+#[test]
+fn pq_operation_legacy_payment_joins_the_journal() {
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let path = format!("{root}/pq-op-legacy-{}.db", uuid::Uuid::new_v4());
+    let (g, account) = bonsai_funded(&path);
+    let confirmations = json!({"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false});
+    let legacy = |g: u32, op: &str, v: Value| {
+        crate::wallet::pq_send_call(g, op, &v.to_string())
+            .map(|s| serde_json::from_str::<Value>(&s).unwrap())
+    };
+    let sign = |g: u32, id: &Value| {
+        crate::wallet::pq_send_sign(
+            g,
+            &json!({"paymentId":id,"funding":[]}).to_string(),
+            WORDS.as_bytes().to_vec(),
+            vec![],
+        )
+    };
+    let propose = |g: u32| {
+        legacy(
+            g,
+            "propose",
+            json!({"accountId":account,"to":bonsai_address(),"amount":"1000000","confirmations":confirmations}),
+        )
+        .unwrap()["paymentId"]
+            .clone()
+    };
+    let unsigned = propose(g);
+    crate::wallet::storage_close(g).unwrap();
+    let g = crate::wallet::initialize_path(&path, "zcash-js-network/3", &nu8_params(), &[3; 32])
+        .unwrap();
+    let operation_of = |id: &Value| -> String {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let uuid = uuid::Uuid::parse_str(id.as_str().unwrap()).unwrap();
+        conn.query_row(
+            "SELECT lower(hex(operation)) FROM ext_wallet_pq_operations WHERE payment=?1",
+            [uuid.as_bytes().to_vec()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let op = operation_of(&unsigned);
+    // Associated and unsigned: unknown exposure, restricted, nothing to authorize.
+    let state = pay(g, "payment_get", json!({"operationId":op})).unwrap();
+    assert_eq!(state["state"]["pq"]["restricted"], true);
+    assert_eq!(
+        sign(g, &unsigned).unwrap_err(),
+        "ROLE_PRECONDITION",
+        "a legacy sign of a journal payment runs as the operation's sign"
+    );
+    assert_eq!(
+        legacy(g, "export", json!({"paymentId":unsigned})).unwrap_err(),
+        "ROLE_PRECONDITION"
+    );
+    assert_eq!(
+        legacy(g, "broadcast", json!({"paymentId":unsigned,"replies":{}})).unwrap_err(),
+        "ROLE_PRECONDITION"
+    );
+    let state = pay(g, "payment_get", json!({"operationId":op})).unwrap();
+    assert!(state["state"]["steps"][0]["txid"].is_null());
+    assert_eq!(
+        state["state"]["pq"]["engine"]["signed"], false,
+        "the engine and the journal agree"
+    );
+    // A legacy cancel records the abandonment.
+    assert_eq!(
+        legacy(g, "cancel", json!({"paymentId":unsigned})).unwrap()["cancelled"],
+        true
+    );
+    assert_eq!(
+        pay(g, "payment_get", json!({"operationId":op})).unwrap()["state"]["phase"],
+        "abandoned"
+    );
+    // Signed outside the journal (an older binary): reopen reconciles the finalized step
+    // from the engine's facts.
+    let b = pq(
+        g,
+        "pq_propose",
+        json!({"revision":revision(g),"accountId":account,"to":bonsai_address(),
+        "amount":"1000000","funding":"bonsai","allowBonsaiRecipient":true,"confirmations":confirmations}),
+    )
+    .unwrap();
+    let op_b = b["operationId"].as_str().unwrap().to_owned();
+    let signed: Value = serde_json::from_str(
+        &crate::wallet::pq_operation_sign_bonsai(
+            g,
+            &json!({"operationId":op_b}).to_string(),
+            WORDS.as_bytes().to_vec(),
+            vec![],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    crate::wallet::storage_close(g).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "DELETE FROM ext_wallet_finalized WHERE operation=X'{op_b}'"
+        ))
+        .unwrap();
+    let g = crate::wallet::initialize_path(&path, "zcash-js-network/3", &nu8_params(), &[3; 32])
+        .unwrap();
+    let state = pay(g, "payment_get", json!({"operationId":op_b})).unwrap();
+    assert_eq!(state["state"]["phase"], "ready");
+    assert_eq!(state["state"]["steps"][0]["txid"], signed["txid"]);
+    crate::wallet::storage_close(g).unwrap();
+    std::fs::remove_file(&path).ok();
+}

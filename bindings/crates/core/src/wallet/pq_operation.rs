@@ -63,6 +63,12 @@ pub(super) struct Row {
     pub(super) reply: Option<Vec<u8>>,
 }
 
+/// A restricted operation has no usable review (a backfilled request whose effects nobody
+/// reviewed): it can be cancelled, never authorized.
+fn restricted(row: &Row) -> bool {
+    row.review["restricted"] != json!(false)
+}
+
 fn row(ext: &ExtensionTransaction<'_>, operation: &[u8]) -> Result<Row> {
     let (payment, route, review, exposure, reply): (Vec<u8>, String, String, i64, Option<Vec<u8>>) = ext
         .query_row(
@@ -159,7 +165,7 @@ where
     }
     state["pq"] = json!({"route":row.route,"funding":row.review["funding"],
         "exposure":EXPOSURE.get(row.exposure as usize).copied().unwrap_or("unknown"),
-        "restricted":row.review["restricted"].as_bool().unwrap_or(false),"engine":summary_json(summary.as_ref())});
+        "restricted":row.review["restricted"].as_bool().unwrap_or(true),"engine":summary_json(summary.as_ref())});
     Ok(value)
 }
 
@@ -263,6 +269,16 @@ pub(super) fn backfill(wallet: &mut super::Wallet) -> Result<usize> {
                     |r| r.get(0),
                 )?;
                 if known {
+                    // Reconcile with the engine's authoritative facts: a payment signed
+                    // outside the journal (an older binary) gets its source-1 step.
+                    if let (Some(txid), Some(digest)) = (s.txid, s.signed_tx_digest) {
+                        inserted += ext.execute(
+                            "INSERT INTO ext_wallet_finalized(operation,step,artifact,txid,bytes,digest,source)
+                             SELECT operation,0,NULL,?2,NULL,?3,1 FROM ext_wallet_pq_operations o WHERE payment=?1
+                             AND NOT EXISTS(SELECT 1 FROM ext_wallet_finalized f WHERE f.operation=o.operation AND f.step=0)",
+                            params![s.id.as_bytes(), txid.as_ref().to_vec(), digest.to_vec()],
+                        )?;
+                    }
                     continue;
                 }
                 let request = db.pq_payment_envelope(s.id).map_err(wallet_failure)?;
@@ -286,8 +302,13 @@ pub(super) fn backfill(wallet: &mut super::Wallet) -> Result<usize> {
                 let mut id = [0; 32];
                 getrandom::fill(&mut id).map_err(|_| Failure::from("ENTROPY_UNAVAILABLE"))?;
                 let expiry = s.expiry_height.map(u32::from).unwrap_or(0);
-                let restricted =
-                    classified.is_none() || !s.envelope_retained || (s.signed && s.txid.is_none());
+                // The review below names no recipient, value or fee: nobody reviewed the
+                // effects of an unsigned backfilled request, so it may be cancelled but never
+                // authorized (signed, imported or exported).
+                let restricted = classified.is_none()
+                    || !s.envelope_retained
+                    || !s.signed
+                    || s.txid.is_none();
                 let review = json!({"version":1,"kind":"pq","origin":"backfill","operationId":hex::encode(id),
                     "accountId":s.account.expose_uuid().to_string(),"route":route,
                     "funding":funding,"routeKnown":classified.is_some(),"recipient":null,
@@ -653,7 +674,7 @@ fn start(active: &mut super::Active, operation: &str, raw: &[u8], bonsai: bool) 
             }
             super::payment::require_active(ext, raw)?;
             let row = row(ext, raw)?;
-            if (row.route == "ironwood-bonsai") == bonsai {
+            if (row.route == "ironwood-bonsai") == bonsai || restricted(&row) {
                 return Err("ROLE_PRECONDITION".into());
             }
             if let Some(done) = signed_result(ext, operation, raw)? {
@@ -921,6 +942,9 @@ fn export(active: &mut super::Active, input: &Value) -> Result<Value> {
             if row.route == "ironwood-bonsai" {
                 return Err("EXTERNAL_SIGNING_UNSUPPORTED".into());
             }
+            if restricted(&row) {
+                return Err("ROLE_PRECONDITION".into());
+            }
             if !finalized_step(ext, &operation, &raw, 0)?.is_null() {
                 return Err("ALREADY_SIGNED".into());
             }
@@ -1174,6 +1198,72 @@ pub fn pq_operation_call(
     })()
     .map(|v| v.to_string())
     .map_err(|e| e.0)
+}
+
+/// The legacy `pq_send_*` commands on a payment the journal knows (#459). The journal is the
+/// one lifecycle: signing, import, export and cancel run as the operation's commands (so the
+/// finalized step, reply, exposure and abandonment are recorded), and a broadcast must go
+/// through `pq_broadcast`, which records the attempt. `Ok(None)`: the payment is not
+/// associated, and the legacy command runs as before (backfill associates it on reopen).
+pub(super) fn legacy(
+    generation: u32,
+    op: &str,
+    v: &Value,
+    seed: Option<&SecretVec<u8>>,
+) -> Result<Option<Value>> {
+    let Some(payment) = v
+        .get("paymentId")
+        .and_then(Value::as_str)
+        .and_then(|t| Uuid::parse_str(t).ok())
+    else {
+        return Ok(None);
+    };
+    let found = with_active(generation, |active| {
+        active
+            .wallet
+            .transactionally_with_extension(|_, ext| -> Result<Option<Vec<u8>>> {
+                Ok(ext
+                    .query_row(
+                        "SELECT operation FROM ext_wallet_pq_operations WHERE payment=?1",
+                        [payment.as_bytes()],
+                        |r| r.get(0),
+                    )
+                    .optional()?)
+            })
+    })?;
+    let Some(raw) = found else { return Ok(None) };
+    let operation = hex::encode(raw);
+    let input = json!({ "operationId": operation });
+    let id = payment.to_string();
+    Ok(Some(match op {
+        "sign" => {
+            fields(v, &["paymentId", "funding"])?;
+            let seed = seed.ok_or(Failure::from("INVALID_ARGUMENT"))?;
+            sign_bonsai(generation, &input, seed)?;
+            json!({ "paymentId": id, "status": "signed" })
+        }
+        "import" => {
+            fields(v, &["paymentId", "pczt", "funding"])?;
+            let input = json!({ "operationId": operation, "pczt": v["pczt"] });
+            with_active(generation, |active| import(active, &input))?;
+            json!({ "paymentId": id, "status": "signed" })
+        }
+        "export" => {
+            fields(v, &["paymentId"])?;
+            let out = with_active(generation, |active| export(active, &input))?;
+            json!({ "paymentId": id, "pczt": out["pczt"], "funding": out["funding"] })
+        }
+        "cancel" => {
+            fields(v, &["paymentId"])?;
+            // The legacy command has no confirmation step: calling it is the caller's
+            // explicit release, as it always was.
+            let input = json!({ "operationId": operation, "confirmNoExternalSignature": true });
+            with_active(generation, |active| cancel(active, &input))?;
+            json!({ "cancelled": true })
+        }
+        "broadcast" => return Err("ROLE_PRECONDITION".into()),
+        _ => return Err("INVALID_ARGUMENT".into()),
+    }))
 }
 
 /// Signs an Ironwood-funded PQ operation with the bound signer `token`'s spending key.

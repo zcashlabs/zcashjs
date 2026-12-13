@@ -316,6 +316,11 @@ fn call(generation: u32, op: &str, input: &str, seed: Option<&SecretVec<u8>>) ->
         return Err("INVALID_ARGUMENT".into());
     }
     let v: Value = serde_json::from_str(input).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
+    if op != "propose"
+        && let Some(done) = super::pq_operation::legacy(generation, op, &v, seed)?
+    {
+        return Ok(done);
+    }
     super::with_bonsai_wallet(generation, |db| execute(db, op, &v, seed))
 }
 
