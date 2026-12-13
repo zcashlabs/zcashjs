@@ -154,7 +154,8 @@ export function walletExecute(
       return await payments.dispatch({ operationId: proposal.operationId, origin: kind, signal: pending.signal });
     } catch (error) {
       if (proposal && isZcashError(error) && error.operationId === undefined) {
-        const state = await payments.operations.get({ operationId: proposal.operationId }).catch(() => null);
+        const state = await (async () => payments.operations.get({ operationId: proposal!.operationId }))()
+          .catch(() => null); // a closed wallet throws synchronously; keep the original error
         const enriched = failure(
           error.code,
           error.stage,
