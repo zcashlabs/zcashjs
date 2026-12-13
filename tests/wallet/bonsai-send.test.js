@@ -45,7 +45,9 @@ test('wallet.bonsai propose, sign, export, import and cancel through the wallet 
     if(command==='payment_list')return {revision:'1',highWater:'0',observationPosition:'0',items:[]};
     if(command==='account_list')return [];
     if(command==='bonsai_propose'){
-      assert.deepEqual({...args},{accountId,to:'utest1bonsai',amount:args.amount});
+      // The wallet's configured confirmations travel with the proposal (#453).
+      assert.deepEqual({...args},{accountId,to:'utest1bonsai',amount:args.amount,
+        confirmations:{trusted:1,untrusted:3,allowZeroConfirmationShielding:false}});
       return {paymentId,pczt,recipientValue:'4000',changeValue:'500',fee:'500',funding:[fundingTxid],txVersion:7,pcztVersion:3,coinType:1};
     }
     if(args.paymentId===otherPayment)throw Error('NOT_FOUND');

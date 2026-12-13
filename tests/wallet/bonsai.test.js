@@ -23,8 +23,8 @@ test('wallet.bonsai sync and read through the wallet API',async()=>{
     calls.push({command,args});
     if(command==='payment_list')return {revision:'1',highWater:'0',observationPosition:'0',items:[]};
     if(command==='account_list')return [];
-    // The wallet's configured confirmations (here the SDK default) reach native (#453).
-    if(command.startsWith('bonsai_'))assert.deepEqual(args.confirmations,{trusted:3,untrusted:3,allowZeroConfirmationShielding:false});
+    // The wallet's configured confirmations (createWalletClient below) reach native (#453).
+    if(command.startsWith('bonsai_'))assert.deepEqual(args.confirmations,{trusted:1,untrusted:3,allowZeroConfirmationShielding:false});
     if(command==='bonsai_read')return stored??{balance:null,history:[]};
     if(command!=='bonsai_sync')throw Error(command);
     assert.equal(args.accountId,accountId);
