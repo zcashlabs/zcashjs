@@ -349,7 +349,12 @@ pub(super) fn state<D: ChainView>(
         let expiry = step["expiryHeight"]
             .as_u64()
             .ok_or(Failure("STORAGE_ERROR".into()))?;
-        let reached = if expiry == 0 {
+        // A transaction mined at or before its expiry height, in a block still on the
+        // wallet's chain, cannot expire: it keeps accumulating confirmations past expiry.
+        // An unmined one expires with the tip; a displaced inclusion is checked as unmined.
+        let coherent = inclusion["confirmations"].as_u64().is_some_and(|n| n > 0)
+            && inclusion["height"].as_u64().is_some_and(|h| h <= expiry);
+        let reached = if expiry == 0 || coherent {
             json!(false)
         } else if known {
             json!(observation["tip"]["height"].as_u64().unwrap() >= expiry)
@@ -639,8 +644,14 @@ pub(super) fn begin<D: ChainView>(
                 .as_bytes(),
         ],
     );
+    // Automatic recovery retries only bytes with evidence of a dispatch: an attempt the
+    // host finished. A start that reconciliation found interrupted (still `started` when
+    // the wallet reopened; outcome `unknown`, diagnostic `INTERRUPTED`) may have been
+    // interrupted before or after dispatch, so it fails closed: only an explicit
+    // submission (or an observation) may follow it. An attempt still in flight is no
+    // evidence either (#459).
     let prior: bool = ext.query_row(
-        "SELECT EXISTS(SELECT 1 FROM ext_wallet_attempts WHERE operation=?1 AND step=?2)",
+        "SELECT EXISTS(SELECT 1 FROM ext_wallet_attempts WHERE operation=?1 AND step=?2 AND outcome!='started' AND diagnostic IS NOT 'INTERRUPTED')",
         params![raw, index],
         |r| r.get(0),
     )?;

@@ -822,7 +822,7 @@ fn prove_retained(ironwood: bool, finalize: bool) {
                     .as_array()
                     .unwrap()
                     .len(),
-                2
+                3
             );
             let conn = rusqlite::Connection::open(&path).unwrap();
             assert_eq!(
@@ -847,6 +847,12 @@ fn prove_retained(ironwood: bool, finalize: bool) {
     crate::wallet::signer::signer_release(token).unwrap();
     if finalize && !ironwood {
         payment_expiry_branch_edges(&path, &plan);
+        mined_payment_waits_past_expiry(
+            &path,
+            plan["operationId"].as_str().unwrap(),
+            "zcash-js-network/1",
+            PARAMS,
+        );
     }
 }
 
@@ -1088,6 +1094,25 @@ fn payment_real_journal(g: u32, path: &str, plan: &Value, finalized: &Value) {
     begin.as_object_mut().unwrap().remove("origin");
     begin["observationSequence"] = observe(g)["observationSequence"].clone();
     begin["wallTimeMs"] = json!(1000000);
+    begin["monotonicElapsedMs"] = json!(100);
+    // An interrupted start carries no evidence of dispatch: automatic recovery does not
+    // follow it, with every other condition met; only an explicit submission may (#459 B3).
+    assert!(
+        payment(g, "payment_attempt_begin", begin.clone())
+            .unwrap()
+            .is_null(),
+        "an interrupted start is not a dispatch"
+    );
+    let mut explicit = begin.clone();
+    explicit["mode"] = json!("explicit");
+    explicit["origin"] = json!("broadcast");
+    explicit["wallTimeMs"] = json!(1002);
+    let dispatched = payment(g, "payment_attempt_begin", explicit).unwrap();
+    assert_eq!(dispatched["bytes"], started["bytes"]);
+    // The host dispatched it and could not learn the outcome: a genuine dispatch, which
+    // automatic recovery may retry.
+    payment(g,"payment_attempt_finish",json!({"operationId":operation,"attemptId":dispatched["attemptId"],"outcome":"unknown","wallTimeMs":1003})).unwrap();
+    begin["observationSequence"] = observe(g)["observationSequence"].clone();
     begin["monotonicElapsedMs"] = json!(99);
     assert!(
         payment(g, "payment_attempt_begin", begin.clone())
@@ -1132,7 +1157,7 @@ fn payment_real_journal(g: u32, path: &str, plan: &Value, finalized: &Value) {
             .as_array()
             .unwrap()
             .len(),
-        2
+        3
     );
     let mut mined = json!({"operationId":operation,"stepIndex":0,"wallTimeMs":2000001,"observation":{"sourceId":"fixture","observedAt":"2026-09-13T00:00:00.000Z","txid":finalized["txid"],"state":"mined","inclusion":{"height":40000,"blockHash":"08".repeat(32),"confirmations":1},"tip":{"height":40000,"hash":"08".repeat(32)},"priorInclusion":null}});
     let included = payment(g, "payment_observe", mined.clone()).unwrap();
@@ -1945,4 +1970,64 @@ fn operations_v1_fixture_generate() {
     crate::wallet::storage_close(g).unwrap();
     crate::wallet::signer::signer_release(token).unwrap();
     std::fs::copy(&path, &out).unwrap();
+}
+
+/// Copies `path` and extends the copy's chain with blocks up to `tip` (each a copy of block
+/// 40000, hash 08..). Only synthetic chain evidence changes (as in
+/// `payment_expiry_branch_edges`).
+fn extend_chain(path: &str, fork: &str, tip: u32) {
+    if !std::path::Path::new(fork).exists() {
+        std::fs::copy(path, fork).unwrap();
+    }
+    let conn = rusqlite::Connection::open(fork).unwrap();
+    for h in 40001..=tip {
+        conn.execute("INSERT OR IGNORE INTO blocks SELECT ?1,hash,time,sapling_tree,sapling_commitment_tree_size,orchard_commitment_tree_size,sapling_output_count,orchard_action_count,ironwood_commitment_tree_size,ironwood_action_count FROM blocks WHERE height=40000",[h]).unwrap();
+    }
+    conn.execute("DELETE FROM scan_queue", []).unwrap();
+    conn.execute(
+        "INSERT INTO scan_queue(block_range_start,block_range_end,priority) VALUES(20,?1,0)",
+        [tip + 1],
+    )
+    .unwrap();
+}
+
+/// B2: a payment mined at its expiry height minus one keeps accumulating confirmations
+/// past expiry (never `expiry.reached`), so a wait for 3 confirmations succeeds at expiry
+/// plus one. An unmined or displaced one still reaches expiry. Shared by ordinary and PQ
+/// operations (one journal).
+pub(super) fn mined_payment_waits_past_expiry(path: &str, operation: &str, network: &str, params: &[u8]) {
+    let fork = format!("{path}-mined-expiry");
+    let g = crate::wallet::initialize_path(path, network, params, &[3; 32]).unwrap();
+    let state = payment(g, "payment_get", json!({"operationId":operation})).unwrap();
+    crate::wallet::storage_close(g).unwrap();
+    let txid = state["state"]["steps"][0]["txid"].clone();
+    assert!(txid.is_string(), "{state}");
+    let expiry = state["state"]["steps"][0]["expiry"]["height"].as_u64().unwrap() as u32;
+    let observe = |tip: u32, inclusion: Value| {
+        extend_chain(path, &fork, tip);
+        let g = crate::wallet::initialize_path(&fork, network, params, &[3; 32]).unwrap();
+        let mined = !inclusion.is_null();
+        let out = payment(g,"payment_observe",json!({"operationId":operation,"stepIndex":0,"wallTimeMs":5000000+tip,
+            "observation":{"sourceId":"fixture","observedAt":"2026-12-13T00:00:00.000Z","txid":txid,
+            "state":if mined{"mined"}else{"notSeen"},"inclusion":inclusion,
+            "tip":{"height":tip,"hash":"08".repeat(32)},"priorInclusion":null}})).unwrap();
+        crate::wallet::storage_close(g).unwrap();
+        out["state"]["steps"][0].clone()
+    };
+    let at = |h: u32, hash: &str| json!({"height":h,"blockHash":hash.repeat(32),"confirmations":1});
+    // Unmined at expiry: expired.
+    assert_eq!(observe(expiry, Value::Null)["expiry"]["reached"], true);
+    // Mined at expiry - 1, tip at expiry: two confirmations, not expired.
+    let step = observe(expiry, at(expiry - 1, "08"));
+    assert_eq!(step["inclusion"]["confirmations"], 2);
+    assert_eq!(step["expiry"]["reached"], false, "{step}");
+    // Displaced (the block at that height is another one): re-evaluated as unmined.
+    let step = observe(expiry, at(expiry - 1, "09"));
+    assert!(step["inclusion"].is_null(), "{step}");
+    assert_eq!(step["expiry"]["reached"], true);
+    // Tip at expiry + 1: three confirmations, still not expired.
+    let step = observe(expiry + 1, at(expiry - 1, "08"));
+    assert_eq!(step["inclusion"]["confirmations"], 3);
+    assert_eq!(step["expiry"]["reached"], false);
+    std::fs::remove_file(&fork).ok();
 }
