@@ -1010,3 +1010,87 @@ fn pq_operation_lapsed_hold_is_terminal_but_recoverable() {
     crate::wallet::storage_close(g).unwrap();
     std::fs::remove_file(&path).ok();
 }
+
+/// PQ proposals use the shared idempotency rules: a key replays its operation, a lookup
+/// needs no revision, and an abandoned operation is terminal for both (as ordinary ones
+/// are: `payment_abandon_keeps_idempotency_terminal`).
+#[test]
+fn pq_operation_idempotency_is_terminal_after_cancel() {
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let path = format!("{root}/pq-op-idem-{}.db", uuid::Uuid::new_v4());
+    let (g, account) = bonsai_funded(&path);
+    let input = json!({"revision":revision(g),"accountId":account,"to":bonsai_address(),"amount":"1000000",
+        "funding":"bonsai","allowBonsaiRecipient":true,"idempotencyKey":"pq-abandoned",
+        "confirmations":{"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false}});
+    let mut lookup = input.clone();
+    lookup.as_object_mut().unwrap().remove("revision");
+    assert_eq!(pq(g, "pq_lookup_intent", lookup.clone()).unwrap(), Value::Null);
+    let plan = pq(g, "pq_propose", input.clone()).unwrap();
+    // A replay with a stale revision returns what was committed.
+    assert_eq!(pq(g, "pq_propose", input.clone()).unwrap(), plan);
+    assert_eq!(pq(g, "pq_lookup_intent", lookup.clone()).unwrap(), plan);
+    // The same key for other work conflicts.
+    let mut other = input.clone();
+    other["amount"] = json!("2000000");
+    assert_eq!(
+        pq(g, "pq_propose", other).unwrap_err(),
+        "IDEMPOTENCY_CONFLICT"
+    );
+    pq(g, "pq_cancel", json!({"operationId":plan["operationId"]})).unwrap();
+    assert_eq!(
+        pq(g, "pq_propose", input.clone()).unwrap_err(),
+        "ROLE_PRECONDITION"
+    );
+    assert_eq!(
+        pq(g, "pq_lookup_intent", lookup).unwrap_err(),
+        "ROLE_PRECONDITION"
+    );
+    crate::wallet::storage_close(g).unwrap();
+    std::fs::remove_file(&path).ok();
+}
+
+/// A PQ proposal carries the ordinary envelope's identity and fee fields and its effects as
+/// step outputs; execution checks a supplied identity; `pq_get` returns the review and the
+/// payment envelope.
+#[test]
+fn pq_operation_proposal_envelope_binds_execution() {
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let path = format!("{root}/pq-op-envelope-{}.db", uuid::Uuid::new_v4());
+    let (g, account) = bonsai_funded(&path);
+    let plan = pq(
+        g,
+        "pq_propose",
+        json!({"revision":revision(g),"accountId":account,"to":bonsai_address(),"amount":"1000000",
+        "funding":"bonsai","allowBonsaiRecipient":true,
+        "confirmations":{"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false}}),
+    )
+    .unwrap();
+    assert_eq!(plan["proposalId"].as_str().unwrap().len(), 64);
+    assert_eq!(plan["totalFee"], plan["fee"]);
+    let outputs = plan["steps"][0]["outputs"].as_array().unwrap();
+    assert_eq!(outputs[0]["kind"], "payment");
+    assert_eq!(outputs[0]["amount"], "1000000");
+    assert_eq!(outputs[0]["address"], json!(bonsai_address()));
+    let op = plan["operationId"].as_str().unwrap().to_owned();
+    let got = pq(g, "pq_get", json!({"operationId":op})).unwrap();
+    assert_eq!(got["review"], plan);
+    assert_eq!(got["payment"]["state"]["phase"], "proposed");
+    let sign = |extra: Value| {
+        let mut input = json!({"operationId":op});
+        for (k, v) in extra.as_object().unwrap() {
+            input[k] = v.clone();
+        }
+        crate::wallet::pq_operation_sign_bonsai(g, &input.to_string(), WORDS.as_bytes().to_vec(), vec![])
+    };
+    assert_eq!(
+        sign(json!({"reviewCommitment":"00".repeat(32)})).unwrap_err(),
+        "PCZT_ASSOCIATION_MISMATCH"
+    );
+    assert_eq!(
+        pq(g, "pq_export", json!({"operationId":op,"proposalId":"11".repeat(32)})).unwrap_err(),
+        "PCZT_ASSOCIATION_MISMATCH"
+    );
+    sign(json!({"proposalId":plan["proposalId"],"reviewCommitment":plan["reviewCommitment"]})).unwrap();
+    crate::wallet::storage_close(g).unwrap();
+    std::fs::remove_file(&path).ok();
+}

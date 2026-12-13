@@ -671,20 +671,11 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                 if shielding{Some(u64::from(threshold).to_string())}else{None},
                 if input.get("fromAddresses").is_some(){Some(sources.keys().cloned().collect::<Vec<_>>())}else{None},
                 canonical_policy,max_fee.map(|v|u64::from(v).to_string())]).to_string();
-            let identity=if let Some(value)=input.get("idempotencyKey") {
-                let key=value.as_str().ok_or(Failure::from("INVALID_ARGUMENT"))?;
-                if key.is_empty()||key.len()>1024{return Err("INVALID_ARGUMENT".into());}
-                Some((digest(b"zakura-wallet-idempotency-key/1",&[key.as_bytes()]),digest(b"zakura-wallet-intent/1",&[&parameters,&genesis,intent.as_bytes()])))
-            }else{None};
-            if let Some((key,intent))=&identity {
-                let found=ext.query_row("SELECT intent,operation FROM ext_wallet_proposal_intents WHERE key=?1",[key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()?;
-                if let Some((stored,id))=found {
-                    if stored!=*intent{return Err("IDEMPOTENCY_CONFLICT".into());}
-                    // A key that names a post-quantum operation is never an ordinary replay.
-                    if is_pq(ext,&id)?{return Err("IDEMPOTENCY_CONFLICT".into());}
-                    // The intent digest covers the account, so the stored one is the caller's.
-                    return load_active(ext,&id)?.bound_review(ext,&p,&parameters,&hex::encode(id));
-                }
+            let identity=intent_identity(input,&parameters,&genesis,&intent)?;
+            // A key that names a post-quantum operation is never an ordinary replay.
+            if let Some(id)=replayed(ext,identity.as_ref(),false)? {
+                // The intent digest covers the account, so the stored one is the caller's.
+                return load_active(ext,&id)?.bound_review(ext,&p,&parameters,&hex::encode(id));
             }
             if operation=="proposal_lookup_intent" {if identity.is_none(){return Err("INVALID_ARGUMENT".into());}return Ok(Value::Null);}
             if super::revision::read(ext)?!=string(input,"revision")? {return Err("STALE_REVISION".into());}
@@ -733,13 +724,85 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
             let revision=super::revision::read(ext)?;
             let genesis:Vec<u8>=ext.query_row("SELECT genesis FROM ext_wallet_storage WHERE id=1",[],|r|r.get(0))?;
             let review=bind_review(review(&wire,&p,account_text,&hex::encode(id),policy,&revision)?,&encoded,&parameters,&genesis,policy);
-            let sequence=ext.query_row("SELECT COALESCE(MAX(sequence),0) FROM ext_wallet_proposals",[],|r|r.get::<_,i64>(0))?.checked_add(1).ok_or(Failure::from("RESOURCE_LIMIT"))?;
+            let sequence=next_sequence(ext)?;
             ext.execute("INSERT INTO ext_wallet_proposals(sequence,operation,account,plan,policy,revision,kind) VALUES(?1,?2,?3,?4,?5,?6,0)",rusqlite::params![sequence,&id[..],uuid,encoded,policy.to_string(),revision])?;
-            if let Some((key,intent))=identity {ext.execute("INSERT INTO ext_wallet_proposal_intents VALUES(?1,?2,?3)",rusqlite::params![key,intent,&id[..]])?;}
+            record_intent(ext,identity,&id)?;
             Ok(review)
         })
     })
 }
+/// The idempotency identity of a request: its key digest and its canonical intent digest
+/// (bound to the network and wallet). Shared by ordinary and PQ proposals (#459).
+pub(super) fn intent_identity(
+    input: &Value,
+    parameters: &[u8],
+    genesis: &[u8],
+    intent: &str,
+) -> Result<Option<(String, String)>> {
+    let Some(value) = input.get("idempotencyKey") else {
+        return Ok(None);
+    };
+    let key = value.as_str().ok_or(Failure::from("INVALID_ARGUMENT"))?;
+    if key.is_empty() || key.len() > 1024 {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    Ok(Some((
+        digest(b"zakura-wallet-idempotency-key/1", &[key.as_bytes()]),
+        digest(b"zakura-wallet-intent/1", &[parameters, genesis, intent.as_bytes()]),
+    )))
+}
+
+/// The operation a key already names, if any: another intent, or an operation of the other
+/// kind, is a conflict. The caller admits the replay (an abandoned operation is terminal).
+pub(super) fn replayed(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    identity: Option<&(String, String)>,
+    pq: bool,
+) -> Result<Option<Vec<u8>>> {
+    let Some((key, intent)) = identity else {
+        return Ok(None);
+    };
+    let found = ext
+        .query_row(
+            "SELECT intent,operation FROM ext_wallet_proposal_intents WHERE key=?1",
+            [key],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )
+        .optional()?;
+    let Some((stored, id)) = found else {
+        return Ok(None);
+    };
+    if stored != *intent || is_pq(ext, &id)? != pq {
+        return Err("IDEMPOTENCY_CONFLICT".into());
+    }
+    Ok(Some(id))
+}
+
+/// The next value of the journal's shared operation sequence.
+pub(super) fn next_sequence(ext: &zcash_client_sqlite::ExtensionTransaction<'_>) -> Result<i64> {
+    ext.query_row(
+        "SELECT COALESCE(MAX(sequence),0) FROM ext_wallet_proposals",
+        [],
+        |r| r.get::<_, i64>(0),
+    )?
+    .checked_add(1)
+    .ok_or(Failure::from("RESOURCE_LIMIT"))
+}
+
+pub(super) fn record_intent(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    identity: Option<(String, String)>,
+    id: &[u8],
+) -> Result<()> {
+    if let Some((key, intent)) = identity {
+        ext.execute(
+            "INSERT INTO ext_wallet_proposal_intents VALUES(?1,?2,?3)",
+            rusqlite::params![key, intent, id],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn proposal_call(
     generation: u32,
     operation: &str,

@@ -224,10 +224,65 @@ fn review_commitment(ext: &ExtensionTransaction<'_>, review: &Value) -> Result<S
 
 /// What a caller sees of a PQ proposal: its immutable review, bound to this network. Never
 /// the signing request.
+///
+/// It carries the ordinary proposal envelope's identity and fee fields (`proposalId`,
+/// `reviewCommitment`, `totalFee`) and projects the reviewed effects as step outputs. Inputs
+/// are the engine's selection and are not projected; a backfilled review with unknown
+/// effects has no outputs (and is restricted).
 fn projection(ext: &ExtensionTransaction<'_>, operation: &[u8]) -> Result<Value> {
     let mut review = stored_review(ext, operation)?;
-    review["reviewCommitment"] = json!(review_commitment(ext, &review)?);
+    let request = review["requestSha256"].as_str().unwrap_or("").to_owned();
+    review["proposalId"] = json!(super::proposal::digest(
+        b"zakura-wallet-pq-proposal/1",
+        &[hex::encode(operation).as_bytes(), request.as_bytes()],
+    ));
+    review["totalFee"] = review.get("fee").cloned().unwrap_or(Value::Null);
+    if review["origin"] == "proposal" {
+        let pool = match review["route"].as_str() {
+            Some("bonsai-ironwood") => "ironwood",
+            Some("bonsai-transparent") => "transparent",
+            _ => "bonsai",
+        };
+        let mut outputs = vec![json!({"kind":"payment","accountId":null,"pool":pool,
+            "address":review["recipient"]["address"],"amount":review["recipientValue"],"memo":null})];
+        if review["change"]["amount"].as_str().is_some_and(|a| a != "0") {
+            outputs.push(json!({"kind":"change","accountId":review["accountId"],
+                "pool":review["change"]["pool"],"address":null,"amount":review["change"]["amount"],"memo":null}));
+        }
+        let (fee, version) = (review["fee"].clone(), review["txVersion"].clone());
+        if let Some(step) = review["steps"].get_mut(0) {
+            step["inputs"] = json!([]);
+            step["outputs"] = Value::Array(outputs);
+            step["fee"] = fee;
+            step["transactionVersion"] = version;
+        }
+    }
+    review["reviewCommitment"] = json!(review_commitment(ext, &stored_review(ext, operation)?)?);
     Ok(review)
+}
+
+/// Execution binds to what was reviewed: the engine's retained request must still be the
+/// one the immutable review names, and a caller-supplied proposal identity or review
+/// commitment must be this operation's.
+fn check_association(
+    ext: &ExtensionTransaction<'_>,
+    raw: &[u8],
+    input: &Value,
+    request_digest: Option<[u8; 32]>,
+) -> Result<()> {
+    let review = stored_review(ext, raw)?;
+    if review["requestSha256"].as_str() != request_digest.map(hex::encode).as_deref() {
+        return Err("PCZT_ASSOCIATION_MISMATCH".into());
+    }
+    let projected = projection(ext, raw)?;
+    for name in ["proposalId", "reviewCommitment"] {
+        if let Some(v) = input.get(name)
+            && *v != projected[name]
+        {
+            return Err("PCZT_ASSOCIATION_MISMATCH".into());
+        }
+    }
+    Ok(())
 }
 
 /// Classifies a payment the journal does not know from its saved request: which pool funds
@@ -250,15 +305,6 @@ fn classify(
     })
 }
 
-fn next_sequence(ext: &ExtensionTransaction<'_>) -> Result<i64> {
-    ext.query_row(
-        "SELECT COALESCE(MAX(sequence),0) FROM ext_wallet_proposals",
-        [],
-        |r| r.get::<_, i64>(0),
-    )?
-    .checked_add(1)
-    .ok_or(Failure::from("RESOURCE_LIMIT"))
-}
 
 /// Associates every engine PQ payment the journal does not know with a kind-1 operation,
 /// before the wallet is exposed (#459 Stage 2). One transaction per engine page, so memory
@@ -338,7 +384,7 @@ pub(super) fn backfill(wallet: &mut super::Wallet) -> Result<usize> {
                 let revision = super::revision::read(ext)?;
                 ext.execute(
                     "INSERT INTO ext_wallet_proposals(sequence,operation,account,plan,policy,revision,kind) VALUES(?1,?2,?3,NULL,?4,?5,1)",
-                    params![next_sequence(ext)?, &id[..], s.account.expose_uuid().as_bytes(), json!({"origin":"backfill"}).to_string(), revision],
+                    params![super::proposal::next_sequence(ext)?, &id[..], s.account.expose_uuid().as_bytes(), json!({"origin":"backfill"}).to_string(), revision],
                 )?;
                 ext.execute(
                     "INSERT INTO ext_wallet_pq_operations(operation,payment,route,review,exposure) VALUES(?1,?2,?3,?4,2)",
@@ -393,7 +439,12 @@ fn flag(v: &Value, name: &str) -> Result<bool> {
     }
 }
 
-fn propose(active: &mut super::Active, input: &Value) -> Result<Value> {
+/// `pq_propose`, or with `lookup` (`pq_lookup_intent`) only the replay of an idempotency
+/// key: no revision, freshness or sync is needed, and an unknown key returns null.
+fn propose(active: &mut super::Active, input: &Value, lookup: bool) -> Result<Value> {
+    if lookup && input.get("idempotencyKey").is_none() {
+        return Err("INVALID_ARGUMENT".into());
+    }
     fields(
         input,
         &[
@@ -435,7 +486,14 @@ fn propose(active: &mut super::Active, input: &Value) -> Result<Value> {
         .get("maxFee")
         .map(|_| super::proposal::money(input, "maxFee"))
         .transpose()?;
-    // Canonical intent: the requested work, never the inputs, tip or engine identity.
+    // Canonical intent: the requested work, never the inputs, tip or engine identity. The
+    // confirmations are the effective policy, so an omitted default and the same values
+    // supplied explicitly are one intent.
+    let effective = json!([
+        confirmations.trusted().get(),
+        confirmations.untrusted().get(),
+        confirmations.allow_zero_conf_shielding()
+    ]);
     let intent = json!([
         "pq",
         account_text,
@@ -444,19 +502,11 @@ fn propose(active: &mut super::Active, input: &Value) -> Result<Value> {
         funding,
         allow_bonsai,
         allow_transparent,
-        input.get("confirmations"),
+        effective,
         max_fee.map(|v| u64::from(v).to_string())
     ]);
     let policy = json!({"funding":funding,"allowBonsaiRecipient":allow_bonsai,"allowTransparentRecipient":allow_transparent,
         "confirmations":input.get("confirmations"),"maxFee":max_fee.map(|v|u64::from(v).to_string())});
-    let key = input
-        .get("idempotencyKey")
-        .map(|v| {
-            v.as_str()
-                .filter(|k| !k.is_empty() && k.len() <= 1024)
-                .ok_or(Failure::from("INVALID_ARGUMENT"))
-        })
-        .transpose()?;
     // A Bonsai-funded spend selects at the tip the account's discovery completed.
     let bonsai_tip = if funding == "bonsai" {
         match active
@@ -478,30 +528,20 @@ fn propose(active: &mut super::Active, input: &Value) -> Result<Value> {
                 [],
                 |r| r.get(0),
             )?;
-            let identity = key.map(|key| {
-                (
-                    super::proposal::digest(b"zakura-wallet-idempotency-key/1", &[key.as_bytes()]),
-                    super::proposal::digest(
-                        b"zakura-wallet-intent/1",
-                        &[&parameters, &genesis, intent.to_string().as_bytes()],
-                    ),
-                )
-            });
-            if let Some((key, intent)) = &identity {
-                let found = ext
-                    .query_row(
-                        "SELECT intent,operation FROM ext_wallet_proposal_intents WHERE key=?1",
-                        [key],
-                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
-                    )
-                    .optional()?;
-                if let Some((stored, id)) = found {
-                    // A retry never reprices or reselects: it returns what was committed.
-                    if stored != *intent || !super::proposal::is_pq(ext, &id)? {
-                        return Err("IDEMPOTENCY_CONFLICT".into());
-                    }
-                    return projection(ext, &id);
-                }
+            let identity = super::proposal::intent_identity(
+                input,
+                &parameters,
+                &genesis,
+                &intent.to_string(),
+            )?;
+            // A retry never reprices or reselects: it returns what was committed, unless the
+            // operation was abandoned (terminal, as an ordinary replay is).
+            if let Some(id) = super::proposal::replayed(ext, identity.as_ref(), true)? {
+                super::payment::require_active(ext, &id)?;
+                return projection(ext, &id);
+            }
+            if lookup {
+                return Ok(Value::Null);
             }
             if super::revision::read(ext)? != string(input, "revision")? {
                 return Err("STALE_REVISION".into());
@@ -567,18 +607,13 @@ fn propose(active: &mut super::Active, input: &Value) -> Result<Value> {
                 "steps":[{"index":0,"dependsOn":[],"expiryHeight":expiry}]});
             ext.execute(
                 "INSERT INTO ext_wallet_proposals(sequence,operation,account,plan,policy,revision,kind) VALUES(?1,?2,?3,NULL,?4,?5,1)",
-                params![next_sequence(ext)?, &id[..], uuid.as_bytes(), policy.to_string(), revision],
+                params![super::proposal::next_sequence(ext)?, &id[..], uuid.as_bytes(), policy.to_string(), revision],
             )?;
             ext.execute(
                 "INSERT INTO ext_wallet_pq_operations(operation,payment,route,review,exposure) VALUES(?1,?2,?3,?4,0)",
                 params![&id[..], payment.as_bytes(), route, review.to_string()],
             )?;
-            if let Some((key, intent)) = identity {
-                ext.execute(
-                    "INSERT INTO ext_wallet_proposal_intents VALUES(?1,?2,?3)",
-                    params![key, intent, &id[..]],
-                )?;
-            }
+            super::proposal::record_intent(ext, identity, &id)?;
             projection(ext, &id)
         })
 }
@@ -684,7 +719,13 @@ enum Begun {
 }
 
 /// Reads what signing needs: the engine's saved request, unsigned and still held.
-fn start(active: &mut super::Active, operation: &str, raw: &[u8], bonsai: bool) -> Result<Begun> {
+fn start(
+    active: &mut super::Active,
+    operation: &str,
+    raw: &[u8],
+    bonsai: bool,
+    input: &Value,
+) -> Result<Begun> {
     active
         .wallet
         .transactionally_with_extension(|db, ext| -> Result<Begun> {
@@ -716,6 +757,7 @@ fn start(active: &mut super::Active, operation: &str, raw: &[u8], bonsai: bool) 
             let request_digest = summary
                 .envelope_digest
                 .ok_or(Failure::from("STORAGE_ERROR"))?;
+            check_association(ext, raw, input, Some(request_digest))?;
             let target = db
                 .chain_height()?
                 .map(|h| h + 1)
@@ -820,10 +862,10 @@ fn with_active<T>(generation: u32, f: impl FnOnce(&mut super::Active) -> Result<
 /// request (which holds the full viewing key) never leaves Rust. A repeated call returns
 /// the committed result without proving again.
 fn sign_ironwood(generation: u32, input: &Value, token: u32) -> Result<Value> {
-    fields(input, &["operationId"])?;
+    fields(input, &["operationId", "proposalId", "reviewCommitment"])?;
     let (operation, raw) = operation_id(input)?;
     with_active(generation, |active| {
-        let started = match start(active, &operation, &raw, false)? {
+        let started = match start(active, &operation, &raw, false, input)? {
             Begun::Done(done) => return Ok(done),
             Begun::Start(s) => s,
         };
@@ -880,10 +922,10 @@ fn sign_ironwood(generation: u32, input: &Value, token: u32) -> Result<Value> {
 /// Signs a Bonsai-funded operation with a seed that exists only for this call, after
 /// authenticating the reserved coins against the retained funding transactions.
 fn sign_bonsai(generation: u32, input: &Value, seed: &SecretVec<u8>) -> Result<Value> {
-    fields(input, &["operationId"])?;
+    fields(input, &["operationId", "proposalId", "reviewCommitment"])?;
     let (operation, raw) = operation_id(input)?;
     with_active(generation, |active| {
-        let started = match start(active, &operation, &raw, true)? {
+        let started = match start(active, &operation, &raw, true, input)? {
             Begun::Done(done) => return Ok(done),
             Begun::Start(s) => s,
         };
@@ -907,7 +949,7 @@ fn sign_bonsai(generation: u32, input: &Value, seed: &SecretVec<u8>) -> Result<V
 /// reply after a lost response returns the committed result without proving again; a
 /// different reply never replaces it.
 fn import(active: &mut super::Active, input: &Value) -> Result<Value> {
-    fields(input, &["operationId", "pczt"])?;
+    fields(input, &["operationId", "pczt", "proposalId", "reviewCommitment"])?;
     let (operation, raw) = operation_id(input)?;
     let text = string(input, "pczt")?;
     if text.len() > 8 << 20 {
@@ -915,7 +957,7 @@ fn import(active: &mut super::Active, input: &Value) -> Result<Value> {
     }
     let bytes = hex::decode(text).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
     let reply: [u8; 32] = Sha256::digest(&bytes).into();
-    let started = match start(active, &operation, &raw, true) {
+    let started = match start(active, &operation, &raw, true, input) {
         Ok(Begun::Start(s)) => s,
         Ok(Begun::Done(done)) => {
             let stored = active.wallet.transactionally_with_extension(
@@ -935,7 +977,8 @@ fn import(active: &mut super::Active, input: &Value) -> Result<Value> {
     let theirs = super::pq_send::import(&bytes, &p, started.target)?;
     let combined = saved
         .combine(theirs)
-        .map_err(|_| Failure::from("NETWORK_MISMATCH"))?;
+        // A reply whose effects differ from the saved request is not this payment's.
+        .map_err(|_| Failure::from("PCZT_ASSOCIATION_MISMATCH"))?;
     combined
         .verify_spent_coins(&funding)
         .map_err(super::pq_send::pczt_failure)?;
@@ -947,7 +990,7 @@ fn import(active: &mut super::Active, input: &Value) -> Result<Value> {
 /// the request is returned. An Ironwood-funded request carries the account's full viewing
 /// key and has no reviewed external signer profile: it is refused before anything is read.
 fn export(active: &mut super::Active, input: &Value) -> Result<Value> {
-    fields(input, &["operationId"])?;
+    fields(input, &["operationId", "proposalId", "reviewCommitment"])?;
     let (operation, raw) = operation_id(input)?;
     let p = active.wallet.params().clone();
     // The same funding evidence signing and import need: an export the wallet could never
@@ -990,6 +1033,8 @@ fn export(active: &mut super::Active, input: &Value) -> Result<Value> {
                 .chain_height()?
                 .map(|h| h + 1)
                 .ok_or(Failure::from("SYNC_REQUIRED"))?;
+            let digest: [u8; 32] = Sha256::digest(request.expose_secret()).into();
+            check_association(ext, &raw, input, Some(digest))?;
             let pczt = super::pq_send::import(request.expose_secret(), &p, target)?;
             pczt.verify_spent_coins(&evidence?)
                 .map_err(super::pq_send::pczt_failure)?;
@@ -1062,7 +1107,8 @@ fn get(active: &mut super::Active, input: &Value) -> Result<Value> {
             if !super::proposal::is_pq(ext, &raw)? {
                 return Ok(Value::Null);
             }
-            Ok(json!({"review":projection(ext,&raw)?,"state":state(db,ext,&p,&operation)?}))
+            // The review alone, and the payment as the ordinary `payment_get` envelope.
+            Ok(json!({"review":projection(ext,&raw)?,"payment":state(db,ext,&p,&operation)?}))
         })
 }
 
@@ -1224,7 +1270,8 @@ pub fn pq_operation_call(
     (|| -> Result<Value> {
         let input = parse(input)?;
         with_active(generation, |active| match op {
-            "pq_propose" => propose(active, &input),
+            "pq_propose" => propose(active, &input, false),
+            "pq_lookup_intent" => propose(active, &input, true),
             "pq_get" => get(active, &input),
             "pq_export" => export(active, &input),
             "pq_import" => import(active, &input),
