@@ -63,7 +63,7 @@ test('native PQ operation tags map to public codes, keep their detail and never 
   for(const tag of ['DOMAIN_INVALID','INTERNAL','BACKEND_ERROR'])assert.equal(errorInfo(Error(tag),'pq_broadcast').invalid,true,tag);
 });
 
-async function harness(t,{policy=true,light=false,script}={}) {
+async function harness(t,{policy=true,light=false,lightMethods={},script}={}) {
   const network=await defineNetwork(networkDefinition());
   const calls=[];const secrets=[];
   const native=(command,args,_seed,mnemonic,passphrase)=>{
@@ -85,11 +85,11 @@ async function harness(t,{policy=true,light=false,script}={}) {
   }}});
   const {createWalletClient}=await import('../../dist/src/index.js');
   const lightClient=light?{network}:undefined;
-  if(lightClient)for(const method of ['getServerInfo','streamCompactBlocks','streamAddressTransactions','getTip','getTransaction','getAddressUtxos','getAddressBalance','getTreeState','getSubtreeRoots','streamMempool','broadcastTransaction'])lightClient[method]=()=>{throw Error(method);};
+  if(lightClient)for(const method of ['getServerInfo','streamCompactBlocks','streamAddressTransactions','getTip','getTransaction','getAddressUtxos','getAddressBalance','getTreeState','getSubtreeRoots','streamMempool','broadcastTransaction'])lightClient[method]=lightMethods[method]??(()=>{throw Error(method);});
   const wallet=await createWalletClient({network,storage:{kind:'memory'},
     runtime:{baseline:{manifestUrl:'https://example.test/manifest.json',manifestSha256:'01'.repeat(32)},threading:{mode:'baseline'},maxMemoryBytes:1024**3,maxQueuedJobs:8,maxQueuedBytes:1<<20,maxPcztBytes:65536,scanBatchSize:8},
     confirmations,observation:{pollIntervalMs:5,maxBufferedUpdates:2},recovery:{mode:'offline'},
-    ...(lightClient?{light:lightClient}:{}),
+    ...(lightClient?{light:lightClient,...(lightMethods.broadcastTransaction?{broadcaster:lightClient}:{})}:{}),
     ...(policy?{transactionPolicy:{spendPools:['ironwood'],transparent:'disallow',changePool:'ironwood',feeRule:'zip317-standard',confirmations,expiry:{kind:'offset',blocks:40},lockExpiryBlocks:20,shieldingThreshold:10000n,freshness:{mode:'require-synced',maxLagBlocks:0}}}:{})});
   t.after(()=>wallet.close());
   const count=command=>calls.filter(c=>c.command===command).length;
@@ -329,4 +329,52 @@ test('deprecated wallet.bonsai sends map onto the journal: operation ids use the
   assert.equal(calls.find(c=>c.command==='pq_cancel').args.confirmNoExternalSignature,true);
   await assert.rejects(wallet.bonsai.sign({paymentId:op,funding:'x',mnemonic}),{code:'INVALID_ARGUMENT'});
   assert.equal(count('bonsai_propose')+count('bonsai_sign')+count('bonsai_export')+count('bonsai_import')+count('bonsai_cancel'),0);
+});
+
+test('operations.proposal rebuilds a PQ proposal from the stored review, with no idempotency key',async t=>{
+  if(reexec(t))return;
+  let restricted=false;
+  const {wallet,count}=await harness(t,{script(command,args){
+    if(command==='pq_get'){
+      if(args.operationId===other)return null;
+      return {review:review('bonsai',restricted?{restricted:true}:{}),state:state(false).state};
+    }
+    if(command==='payment_get')return state(false);
+  }});
+  const proposal=await wallet.operations.proposal({operationId:op});
+  assert.equal(proposal.kind,'pq');assert.equal(proposal.operationId,op);assert.equal(proposal.route,'bonsai-ironwood');
+  assert.equal(proposal.reviewCommitment,'99'.repeat(32));assert.equal(proposal.totalFee,15000n);
+  assert.equal(count('pq_propose'),0,'nothing is proposed again');
+  await assert.rejects(wallet.operations.proposal({operationId:other}),{code:'OPERATION_NOT_FOUND'});
+  await assert.rejects(wallet.operations.proposal({operationId:'nope'}),{code:'INVALID_ARGUMENT'});
+  restricted=true;
+  await assert.rejects(wallet.operations.proposal({operationId:op}),{code:'ROLE_PRECONDITION'});
+});
+
+test('getHistory adds Bonsai movements only when asked, apart from the ordinary amounts',async t=>{
+  if(reexec(t))return;
+  let stored=null;
+  const spend='aa'.repeat(32),receipt='bb'.repeat(32);
+  const entry={accountId,txid:spend,balanceDelta:-5000n,totalReceived:0n,totalSpent:5000n,fee:1000n,minedHeight:9,transactionIndex:1,
+    blockTime:null,expiryHeight:null,expiredAtMaxScannedHeight:null,isShielding:false,poolCrossing:true,pools:['ironwood'],unsupportedLegacy:null};
+  const page={items:[entry],nextCursor:'c1',scan:{revision:'r1',tipHeight:10,fullyScannedHeight:10,maxScannedHeight:10,scanComplete:true},historyComplete:'unknown'};
+  const {wallet,count}=await harness(t,{script(command,args){
+    if(command==='wallet_history')return page;
+    if(command==='bonsai_read'){assert.deepEqual({...args},{accountId,confirmations});return {balance:stored,history:stored?[
+      {txid:receipt,outputIndex:0,keyIndex:0,value:'7000',minedHeight:5,spentBy:spend},
+      {txid:receipt,outputIndex:1,keyIndex:1,value:'3000',minedHeight:5,spentBy:null}]:[]};}
+  }});
+  const plain=await wallet.getHistory({accountId});
+  assert.equal('bonsai' in plain,false);assert.equal(count('bonsai_read'),0);
+  assert.deepEqual((await wallet.getHistory({accountId,bonsai:true})).bonsai,{coverage:'incomplete'});
+  stored={tipHeight:10,tipHash:'cc'.repeat(32),total:'3000',spendable:'3000',locked:'0',pending:'0'};
+  const merged=await wallet.getHistory({accountId,bonsai:true});
+  assert.deepEqual(merged.items,page.items,'ordinary entries and amounts are unchanged');
+  assert.deepEqual(merged.bonsai,{coverage:'complete',items:[
+    {txid:receipt,pool:'bonsai',received:10000n,spent:0n,minedHeight:5,inOrdinaryHistory:false},
+    {txid:spend,pool:'bonsai',received:0n,spent:7000n,minedHeight:null,inOrdinaryHistory:true}].sort((a,b)=>(b.minedHeight??Infinity)-(a.minedHeight??Infinity))});
+  const reads=count('bonsai_read');
+  assert.equal('bonsai' in await wallet.getHistory({accountId,bonsai:true,cursor:'c1'}),false,'later pages carry no Bonsai section');
+  assert.equal(count('bonsai_read'),reads);
+  await assert.rejects(wallet.getHistory({accountId,bonsai:'yes'}),{code:'INVALID_ARGUMENT'});
 });

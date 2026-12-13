@@ -162,9 +162,24 @@ external signature, so it also needs `confirmNoExternalSignature: true` (else
 `ALREADY_SIGNED`. A missing funding transaction fails `SYNC_REQUIRED` with `detail`
 `FUNDING_EVIDENCE_REQUIRED`: run Bonsai discovery again.
 
-`getBalance({ accountId, bonsai: true })` adds `bonsai`: the stored Bonsai balance with
-`coverage: 'complete'`, or `coverage: 'incomplete'` when no discovery has completed at the
-current state. It is never reported as zero, and it is not added to `amounts.total`.
+After a reopen, `operations.list` shows the operation (its `pq` field) and
+`operations.proposal({ operationId })` rebuilds its `PqProposal` from the wallet's committed
+review, ready for `send({ proposal })`; no idempotency key or app-saved copy is needed. An
+operation with no reviewed proposal (restricted, or from an earlier version) fails
+`ROLE_PRECONDITION`: it can only be cancelled.
+
+Bonsai value is opt-in and never part of the ordinary totals. `getBalance({ accountId,
+bonsai: true })` adds `bonsai`: the stored Bonsai balance with `coverage: 'complete'`, or
+`coverage: 'incomplete'` when no discovery has completed at the current state. It is never
+reported as zero, and it is not added to `amounts.total` or any pool in `amounts`: add it
+yourself if your app shows one total. Without `bonsai: true` the result is unchanged.
+
+`getHistory({ accountId, bonsai: true })` adds `bonsai` to the first page (no `cursor`): the
+same coverage, and per transaction the Bonsai value `received` and `spent`, with `pool:
+'bonsai'`. `items` and their amounts never include Bonsai value, so nothing is counted twice;
+a transaction in both lists (an Ironwood payment to your own Bonsai address, or a Bonsai
+spend with Ironwood change) is marked `inOrdinaryHistory`. A spend-only entry has
+`minedHeight: null`, since discovery records which transaction spent a coin but not where.
 
 ### Compatibility: `wallet.bonsai`
 

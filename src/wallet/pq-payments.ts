@@ -131,6 +131,19 @@ export function pqProposal(review: NativePqReview): PqProposal {
 export const isPqProposal = (value: unknown): value is PqProposal =>
   !!value && typeof value === 'object' && Object.getOwnPropertyDescriptor(value, 'kind')?.value === 'pq';
 
+/**
+ * The reviewed proposal of a stored PQ operation, rebuilt from its committed review (#459):
+ * after a reopen, `send({ proposal })` needs no idempotency key or app-saved copy.
+ */
+export async function pqStoredProposal(session: Session, args: { operationId: unknown } & Op) {
+  const { operationId: raw, signal } = snapshot(args, ['operationId', 'signal']);
+  const stored = await session.pq.get({ operationId: operationId(raw), ...(signal ? { signal } : {}) });
+  if (!stored) {
+    throw failure('OPERATION_NOT_FOUND', 'proposal', 'correct-input', 'The wallet operation does not exist.');
+  }
+  return pqProposal(stored.review);
+}
+
 /** Re-reads a supplied PQ proposal's stored review; the caller's copy is never trusted. */
 export async function pqBinding(session: Session, proposal: PqProposal, signal?: AbortSignal) {
   const input = snapshot(proposal, ['kind', 'operationId', 'accountIds', 'revision', 'reviewCommitment', 'route',

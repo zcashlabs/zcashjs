@@ -34,6 +34,7 @@ import { networkBinding } from '../network.js';
 import { PaymentSource, isPendingObservation } from './payment-source.js';
 import { WalletProposals } from './proposals.js';
 import type { BonsaiIndexFetch } from './bonsai-send.js';
+import { pqStoredProposal } from './pq-payments.js';
 /** Rounds of index reads PQ broadcast admission may ask for before giving up (#459). */
 const PQ_ADMISSION_ROUNDS = 8;
 const id = (value: unknown): string => {
@@ -137,6 +138,7 @@ export class WalletPayments {
         get: args => this.get(args),
         list: args => this.list(args),
         resume: args => this.resume(args),
+        proposal: args => pqStoredProposal(this.wallet.session, args),
       } satisfies OperationsApi,
     );
   }

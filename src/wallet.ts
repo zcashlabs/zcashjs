@@ -35,7 +35,7 @@ import { lightBonsaiSource, readBonsaiReceive, syncBonsaiReceive } from './walle
 import type { PqHistoryCall } from './wallet/bonsai-receive.js';
 import { bonsaiIndexFetcher, bonsaiSend } from './wallet/bonsai-send.js';
 import { bonsaiCompat } from './wallet/bonsai-compat.js';
-import { bonsaiBalance } from './wallet/bonsai-receive.js';
+import { bonsaiBalance, bonsaiHistory } from './wallet/bonsai-receive.js';
 import { pqExport, pqImport, pqPropose, routePropose, isPqProposal } from './wallet/pq-payments.js';
 import { publicClientBinding } from './public.js';
 import { composedOperation, operation } from './clients/light-chain-reads.js';
@@ -476,6 +476,7 @@ export async function createWalletClient(
         get: call(paymentOwner.operations.get),
         list: call(paymentOwner.operations.list, true),
         resume: call(paymentOwner.operations.resume),
+        proposal: call(paymentOwner.operations.proposal),
       }),
       propose: call(propose as (args: Op) => Promise<unknown>) as WalletClient['propose'],
       send: call(execute.send as (args: Op) => Promise<import('./types.js').PendingPayment>) as WalletClient['send'],
@@ -505,7 +506,25 @@ export async function createWalletClient(
             : { coverage: 'incomplete' as const }),
         });
       }),
-      getHistory: call(runtimeOwner.session.getHistory),
+      getHistory: call(async (args) => {
+        // `bonsai: true` adds stored Bonsai movements on the first page (#459).
+        if (!Object.hasOwn(args, 'bonsai')) return runtimeOwner.session.getHistory(args);
+        const { bonsai, ...input } = snapshot(args, ['accountId', 'bonsai', 'cursor', 'limit', 'signal']);
+        if (typeof bonsai !== 'boolean') throw invalidArgument();
+        type HistoryArgs = Parameters<typeof runtimeOwner.session.getHistory>[0];
+        const page = await runtimeOwner.session.getHistory(input as HistoryArgs);
+        if (!bonsai || input.cursor !== undefined) return page;
+        const stored = await readBonsaiReceive(async () => JSON.stringify(await runtimeOwner.session.bonsai.read({
+          accountId: input.accountId, confirmations, ...(input.signal ? { signal: input.signal } : {}),
+        })), String(input.accountId));
+        const ordinary = new Set(page.items.map(item => item.txid as string));
+        return Object.freeze({
+          ...page,
+          bonsai: Object.freeze(stored.balance === null
+            ? { coverage: 'incomplete' as const }
+            : { coverage: 'complete' as const, items: Object.freeze(bonsaiHistory(stored.history, ordinary)) }),
+        });
+      }),
       getTransaction: call(runtimeOwner.session.getTransaction),
       listNotes: call(runtimeOwner.session.listNotes),
       listUtxos: call(runtimeOwner.session.listUtxos),

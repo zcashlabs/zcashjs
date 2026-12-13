@@ -1100,6 +1100,11 @@ export interface OperationsApi {
   get(args: { operationId: string } & Op): Promise<PaymentState | null>;
   /** Rehydrate behavior only; no propose/sign/broadcast or implicit signer prompt. */
   resume(args: { operationId: string } & Op): Promise<PendingPayment>;
+  /**
+   * The reviewed proposal of a PQ operation, rebuilt from the wallet's committed review (#459).
+   * ROLE_PRECONDITION when the operation has none (restricted, or predates this version).
+   */
+  proposal(args: { operationId: string } & Op): Promise<PqProposal>;
 }
 export interface OperationPage {
   readonly items: readonly PaymentState[];
@@ -1166,7 +1171,27 @@ export interface HistoryPage {
   readonly nextCursor: string | null;
   readonly scan: ScanState;
   readonly historyComplete: 'unknown';
+  /** Only with `getHistory({ bonsai: true })`, on the first page (#459). */
+  readonly bonsai?: BonsaiHistoryCoverage;
 }
+/**
+ * Bonsai value movements per transaction, from the stored discovery (never a query). Kept
+ * apart from `items`, whose amounts never include Bonsai value, so nothing is counted twice:
+ * a transaction in both (an Ironwood -> Bonsai send to yourself, or a Bonsai spend with
+ * Ironwood change) is marked `inOrdinaryHistory`.
+ */
+export interface BonsaiHistoryEntry {
+  readonly txid: TxId;
+  readonly pool: 'bonsai';
+  readonly received: bigint;
+  readonly spent: bigint;
+  /** Height of the receipt; null for a spend-only entry (not recorded by discovery). */
+  readonly minedHeight: number | null;
+  readonly inOrdinaryHistory: boolean;
+}
+export type BonsaiHistoryCoverage
+  = | { readonly coverage: 'complete'; readonly items: readonly BonsaiHistoryEntry[] }
+    | { readonly coverage: 'incomplete' };
 export type ObservedPool = Pool | 'legacyOrchard'; // historical data only; never selection/routing
 export interface TransactionOutput {
   readonly txid: TxId;
@@ -1321,7 +1346,7 @@ export interface WalletClient {
 
   getBalance(args: { accountId: AccountId; bonsai?: boolean } & Op): Promise<WalletBalance>;
 
-  getHistory(args: { accountId: AccountId } & PageArgs & Op): Promise<HistoryPage>;
+  getHistory(args: { accountId: AccountId; bonsai?: boolean } & PageArgs & Op): Promise<HistoryPage>;
 
   getTransaction(args: { txid: TxId } & Op): Promise<WalletTransaction | null>; // wallet-wide
 

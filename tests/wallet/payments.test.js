@@ -12,10 +12,11 @@ import {scalar,bytesField,concat} from '../clients/light-chain-reads-fixtures.js
 const network=await defineNetwork(networkDefinition()),txid='12'.repeat(32),hash='34'.repeat(32);
 const operationId=n=>n.toString(16).padStart(64,'0');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delayed=false,steps=1,retry,submissionSync=false,recoveryTimeoutMs=30}={}){
+function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delayed=false,steps=1,retry,submissionSync=false,recoveryTimeoutMs=30,pq=null}={}){
   const journal=Array.from({length:count},(_,index)=>({sequence:String(index+1),observationSequence:'0',state:{operationId:operationId(index+1),revision:'1',accountIds:['account'],lockExpiryHeight:40021,phase:finalized?'ready':'proposed',missing:finalized?[]:['artifact','finalizedBytes'],steps:[{index:0,dependsOn:[],txid:finalized?txid:null,exactBytesSha256:finalized?'56'.repeat(32):null,attempts:[],inclusion:null,observation:null,expiry:{height:0,reached:false,confirmedUnminedAt:null},blockedBy:[]}]}}));
   const stepTxid=index=>(0x12+index).toString(16).repeat(32);
   for(const row of journal){row.state.steps=Array.from({length:steps},(_,index)=>({...structuredClone(row.state.steps[0]),index,dependsOn:index?[index-1]:[],txid:finalized?stepTxid(index):null}));row.observationSequences=Array(steps).fill('0');}
+  if(pq)for(const row of journal)row.state.pq={route:'bonsai-ironwood',funding:'bonsai',exposure:'none',restricted:false,routeKnown:true,expired:false,recoverable:false,engine:{present:true}};
   const control={revision:1,calls:[],requests:0,dispatches:0,finish:0,position:'0',closed:0,reads:0,mined:false,stalled:false,started:null,reply:null};
   control.seen=new Set();control.order=[];control.policies=[];
   control.scannedHeight=19;control.sourceHeight=20;control.refreshes=0;
@@ -34,7 +35,18 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
     const step=command==='payment_attempt_finish'?row.state.steps.find(step=>step.attempts.some(attempt=>attempt.attemptId===args.attemptId)):row.state.steps[args.stepIndex??0];
     if(command==='payment_reconcile'){if(args.policy)control.policies.push(args.policy);for(const step of row.state.steps)for(const attempt of step.attempts)if(attempt.outcome==='started')attempt.outcome='unknown';control.revision++;return current(row);}
     if(command==='payment_observe'){if(control.observeError)throw Object.assign(Error(control.observeError),{commit:control.observeCommit??'none'});step.observation=args.observation;step.inclusion=args.observation.inclusion;row.observationSequence=String(+row.observationSequence+1);row.observationSequences[step.index]=row.observationSequence;control.revision++;if(control.observeGate){control.observeStarted?.();return control.observeGate.then(()=>current(row));}return current(row);}
+    if(command==='pq_broadcast'){
+      // PQ admission (#459): the engine names index reads until every answer is in.
+      assert.ok(pq,'only a PQ operation reaches the engine admission');
+      const replies=JSON.parse(args.replies);control.pqRounds=[...(control.pqRounds??[]),replies];
+      const missing=pq.requests.filter(request=>!Object.hasOwn(replies,request.id));
+      if(missing.length)return {status:'needs',requests:missing.slice(0,1)};
+      const step=row.state.steps[args.stepIndex??0];
+      step.attempts.push({attemptId:step.index+':'+(step.attempts.length+1),outcome:'started',sourceId:args.sourceId,startedAt:args.wallTimeMs,completedAt:null,diagnosticCode:null});control.revision++;
+      return {status:'ready',attemptId:step.attempts.at(-1).attemptId,bytes:new Uint8Array([step.index+1,2,3]),txid:step.txid};
+    }
     if(command==='payment_attempt_begin'){
+      assert.ok(!pq,'a PQ operation never uses the ordinary attempt');
       if(submissionSync)assert.equal(control.scannedHeight,control.sourceHeight,'submission requires the scanned observation tip');
       assert.equal(args.maximum,65536);if(!step.txid)throw Object.assign(Error('NOT_FINALIZED'),{commit:'none'});
       if(args.mode==='automatic')return null;
@@ -63,7 +75,7 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
     if(control.refreshError)throw control.refreshError;
     control.scannedHeight=control.sourceHeight;
     if(control.advanceOnRefresh)control.sourceHeight++;
-  }:undefined);
+  }:undefined,pq?async(request)=>{control.indexReads=[...(control.indexReads??[]),request.id];return pq.answers[request.id];}:undefined);
   t.after(async()=>{await payments.close();await session.close();assert.equal(budget.proving.bytes,0);});
   return {payments,session,journal,control,budget,client,wallet,options};
 }
@@ -363,4 +375,30 @@ test('confirmation helper preserves payment timeout context and drains scanning'
   });
   assert.equal(scanClosed, true);
   assert.equal(control.dispatches, 0);
+});
+
+test('PQ submission repeats engine admission with each index answer, then sends the exact admitted bytes (#459)', async t => {
+  const requests=[{id:'info',method:'getLightdInfo'},{id:'block',method:'getBlock',height:19}];
+  const answers={info:{pqTransparentSupport:true,chainName:'regtest'},block:{height:19,hash:'ab'.repeat(32)}};
+  const { payments, control, journal } = setup(t, { pq: { requests, answers } });
+  await payments.recover();
+  const state = await payments.broadcast({ operationId: operationId(1) });
+  // One round per missing read, each repeating every earlier answer; nothing recorded before.
+  assert.deepEqual(control.pqRounds, [{}, { info: answers.info }, answers]);
+  assert.deepEqual(control.indexReads, ['info', 'block']);
+  assert.equal(control.calls.includes('payment_attempt_begin'), false);
+  assert.equal(control.dispatches, 1, 'the admitted bytes are sent once');
+  assert.equal(journal[0].state.steps[0].attempts[0].outcome, 'acknowledged');
+  assert.equal(control.finish, 1);
+  assert.ok(state.steps[0].attempts.length === 1);
+});
+
+test('PQ submission admission that never converges starts no attempt (#459)', async t => {
+  const looping = setup(t, { pq: { requests: Array.from({ length: 12 }, (_, i) => ({ id: `r${i}`, method: 'getLightdInfo' })),
+    answers: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`r${i}`, { ok: i }])) } });
+  await looping.payments.recover();
+  await assert.rejects(looping.payments.broadcast({ operationId: operationId(1) }), { code: 'RESOURCE_LIMIT' });
+  assert.equal(looping.control.dispatches, 0);
+  assert.equal(looping.journal[0].state.steps[0].attempts.length, 0);
+  assert.equal(looping.control.pqRounds.length, 8, 'admission is bounded');
 });

@@ -82,6 +82,8 @@ export type {
   BonsaiSyncOptions,
   BonsaiCoverage,
   BonsaiBalanceCoverage,
+  BonsaiHistoryEntry,
+  BonsaiHistoryCoverage,
   BonsaiPhraseSigner,
   PaymentFunding,
   PqSendIntent,
