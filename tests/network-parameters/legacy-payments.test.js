@@ -24,7 +24,10 @@ test('RC4 prepared and finalized payments retain exact bytes, identity and retry
           'ext_wallet_pczt_artifacts', 'ext_wallet_finalized', 'ext_wallet_submission_meta',
           'ext_wallet_submission', 'ext_wallet_attempts', 'ext_wallet_abandoned', 'addresses'];
         return { migrations: db.prepare('SELECT count(*) AS n FROM schemer_migrations').get().n,
-          rows: Object.fromEntries(tables.map(name => [name, db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all()])) };
+          // node:sqlite rows have a null prototype; compare plain objects (strict deepEqual
+          // checks prototypes, and the expected rows below are built with spreads).
+          rows: Object.fromEntries(tables.map(name => [name,
+            db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all().map(row => ({ ...row }))])) };
       } finally { db.close(); }
     };
     const before = inspect();
