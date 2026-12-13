@@ -8,7 +8,7 @@ import { attach, file_open, file_read, file_write, RC } from '../../bindings/wal
 test('file reads and writes survive WASM memory growth inside the backend call', () => {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 64 });
   const stored = new Uint8Array(4096).map((_, i) => i * 7);
-  let written;
+  let written, failRead = false;
   const handle = {};
   attach(memory, {
     owned: true,
@@ -16,6 +16,7 @@ test('file reads and writes survive WASM memory growth inside the backend call',
     close() {},
     read(h, target, at) {
       memory.grow(1); // detaches every earlier view of memory.buffer
+      if (failRead) throw Object.assign(Error('damaged block'), { code: 'EIO' });
       target.set(stored.subarray(at, at + target.length));
       return Math.min(target.length, stored.length - at);
     },
@@ -39,6 +40,13 @@ test('file reads and writes survive WASM memory growth inside the backend call',
   assert.equal(file_read(id, BUF, 512, 3840n), RC.SHORT);
   assert.deepEqual(view().subarray(BUF, BUF + 256), stored.subarray(3840));
   assert.ok(view().subarray(BUF + 256, BUF + 512).every(b => b === 0));
+
+  // A failing read leaves the caller's buffer zeroed, not holding earlier contents.
+  view().fill(0xff, BUF, BUF + 512);
+  failRead = true;
+  assert.equal(file_read(id, BUF, 512, 0n), RC.READ);
+  assert.ok(view().subarray(BUF, BUF + 512).every(b => b === 0));
+  failRead = false;
 
   const source = new Uint8Array(300).map((_, i) => 255 - i);
   view().set(source, BUF);

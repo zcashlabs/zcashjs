@@ -95,13 +95,17 @@ export function file_read(id, ptr, n, at) {
     // The backend may call back into this WASM (encrypted storage uses its primitives) and
     // grow its memory, which detaches any view taken before the call: read into a buffer
     // of our own and take the view of WASM memory afterwards.
-    const read = new Uint8Array(n);
+    // A failed read still leaves the caller's buffer zeroed.
+    const read = new Uint8Array(n); let filled = false;
     try {
       const count = f.backend.read(f.handle, read, offset(at));
       if (!Number.isInteger(count) || count < 0 || count > n) return RC.READ;
-      const target = bytes(ptr, n); target.fill(0); target.set(read.subarray(0, count));
+      const target = bytes(ptr, n); target.fill(0); target.set(read.subarray(0, count)); filled = true;
       return count === n ? RC.OK : RC.SHORT;
-    } finally { read.fill(0); }
+    } finally {
+      read.fill(0);
+      if (!filled) bytes(ptr, n).fill(0);
+    }
   });
 }
 export function file_write(id, ptr, n, at) {
