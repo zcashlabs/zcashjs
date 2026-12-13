@@ -123,7 +123,7 @@ pub(super) fn finalized_step(
 fn summary_json(s: Option<&PqPaymentSummary>) -> Value {
     match s {
         None => json!({"present":false}),
-        Some(s) => json!({"present":true,"signed":s.signed,"requestRetained":s.envelope_retained,
+        Some(s) => json!({"present":true,"signed":s.is_signed(),"requestRetained":s.has_envelope(),
             "holdActive":s.hold_active,"reservedOutpoints":s.reserved_outpoints,"lockedNotes":s.locked_notes,
             "expiryHeight":s.expiry_height.map(u32::from)}),
     }
@@ -371,8 +371,8 @@ pub(super) fn backfill(wallet: &mut super::Wallet) -> Result<usize> {
                 // effects of an unsigned backfilled request, so it may be cancelled but never
                 // authorized (signed, imported or exported).
                 let restricted = classified.is_none()
-                    || !s.envelope_retained
-                    || !s.signed
+                    || !s.has_envelope()
+                    || !s.is_signed()
                     || s.txid.is_none();
                 let review = json!({"version":1,"kind":"pq","origin":"backfill","operationId":hex::encode(id),
                     "accountId":s.account.expose_uuid().to_string(),"route":route,
@@ -744,7 +744,7 @@ fn start(
                 .get_pq_payment(row.payment)
                 .map_err(wallet_failure)?
                 .ok_or(Failure::from("TRANSACTION_EXPIRED"))?;
-            if summary.signed {
+            if summary.is_signed() {
                 return Err("STORAGE_ERROR".into());
             }
             if summary.hold_active == Some(false) {
@@ -802,7 +802,7 @@ fn commit(
                 .get_pq_payment(started.row.payment)
                 .map_err(wallet_failure)?
                 .ok_or(Failure::from("TRANSACTION_EXPIRED"))?;
-            if summary.signed || summary.envelope_digest != Some(started.request_digest) {
+            if summary.is_signed() || summary.envelope_digest != Some(started.request_digest) {
                 return Err("STALE_PROPOSAL".into());
             }
             db.store_signed_pq_transparent_payment_in_tx(started.row.payment, signed, funding)
@@ -1079,7 +1079,7 @@ fn cancel(active: &mut super::Active, input: &Value) -> Result<Value> {
                 let row = row(ext, &raw)?;
                 let summary = db.get_pq_payment(row.payment).map_err(wallet_failure)?;
                 if !finalized_step(ext, &operation, &raw, 0)?.is_null()
-                    || summary.as_ref().is_some_and(|s| s.signed)
+                    || summary.as_ref().is_some_and(|s| s.is_signed())
                 {
                     return Err("ALREADY_SIGNED".into());
                 }
@@ -1160,6 +1160,9 @@ fn broadcast(active: &mut super::Active, input: &Value) -> Result<Value> {
         ],
     )?;
     let (operation, raw) = operation_id(input)?;
+    let maximum = input["maximum"]
+        .as_u64()
+        .ok_or(Failure::from("INVALID_ARGUMENT"))?;
     let p = active.wallet.params().clone();
     let mut submission = input.clone();
     if let Some(o) = submission.as_object_mut() {
@@ -1223,6 +1226,11 @@ fn broadcast(active: &mut super::Active, input: &Value) -> Result<Value> {
                 &mut index,
                 discovery,
                 |ext, admission| -> std::result::Result<Value, Admission> {
+                    // The caller's size bound applies to the exact bytes the engine would
+                    // release, before any attempt is recorded.
+                    if admission.tx_len as u64 > maximum {
+                        return Err(Failure::from("RESOURCE_LIMIT").into());
+                    }
                     let step = finalized_step(ext, &operation, &raw, 0)?;
                     if step["txid"] != json!(admission.txid.to_string())
                         || step["exactBytesSha256"] != json!(hex::encode(admission.tx_digest))

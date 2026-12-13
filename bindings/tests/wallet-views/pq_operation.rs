@@ -355,6 +355,29 @@ fn pq_operation_ironwood_to_bonsai_lifecycle() {
     };
     assert!(refused.is_err(), "a moved tip must refuse admission");
     assert_eq!(count(&path, "SELECT count(*) FROM ext_wallet_attempts"), 0);
+    // The size bound applies to the engine's exact bytes, before any attempt is recorded.
+    let mut small = serde_json::Map::new();
+    let oversized = loop {
+        let mut input = begin.clone();
+        input["maximum"] = json!(100);
+        input["replies"] = Value::Object(small.clone());
+        match pq(g, "pq_broadcast", input) {
+            Ok(out) if out["status"] == "needs" => {
+                for r in out["requests"].as_array().unwrap() {
+                    let answer = match r["method"].as_str().unwrap() {
+                        "getLightdInfo" => json!({"pqTransparentSupport":true,"chainName":"regtest"}),
+                        "getLatestBlock" => json!({"height":40000,"hash":"08".repeat(32)}),
+                        m => panic!("unexpected {m}"),
+                    };
+                    small.insert(r["id"].as_str().unwrap().to_owned(), answer);
+                }
+                assert!(small.len() < 16, "bounded replay");
+            }
+            other => break other,
+        }
+    };
+    assert_eq!(oversized.unwrap_err(), "RESOURCE_LIMIT");
+    assert_eq!(count(&path, "SELECT count(*) FROM ext_wallet_attempts"), 0);
     let mut replies = serde_json::Map::new();
     let ready = loop {
         let mut input = begin.clone();
