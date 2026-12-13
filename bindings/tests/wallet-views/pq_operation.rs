@@ -390,3 +390,268 @@ fn pq_operation_ironwood_to_bonsai_lifecycle() {
     crate::wallet::storage_close(g).unwrap();
     std::fs::remove_file(&path).ok();
 }
+
+/// A Bonsai-funded wallet: the account's first Bonsai key receives two coins, found by the
+/// wallet's own PQ discovery from synthetic index answers (no network).
+fn bonsai_funded(path: &str) -> (u32, String) {
+    use crate::wallet::pq_send::{self, tests::bonsai_coin};
+    use zcash_client_backend::pq_transparent::payment::PaymentAmount;
+    let (g, account, _) = funded(path);
+    // A restored account provisions its keys, then needs initial discovery before issuing.
+    assert_eq!(
+        crate::wallet::pq_address_call(
+            g,
+            &json!({"accountId":account}).to_string(),
+            WORDS.as_bytes().to_vec(),
+            vec![],
+        )
+        .unwrap_err(),
+        "SYNC_REQUIRED"
+    );
+    // The account's first Bonsai key, derived as its signer derives it.
+    let seed = crate::wallet::pq_address::seed_from_mnemonic(
+        secrecy::SecretVec::new(WORDS.into()),
+        secrecy::SecretVec::new(vec![]),
+    )
+    .unwrap();
+    let ours = bonsai_coin(&seed, 0, 1).1.address();
+    let p = crate::Document::parse(&nu8_params()).unwrap();
+    let at = 40001u32.into();
+    let other = secrecy::SecretVec::new(vec![3u8; 32]);
+    let to_us = pq_send::destination(&p, at, &ours).unwrap().unwrap();
+    let funding: Vec<String> = [1u32, 2]
+        .iter()
+        .map(|i| {
+            let (theirs, _) = bonsai_coin(&other, *i, 9_000_000);
+            let q = pq_send::quote(&p, at, &[theirs], &to_us, PaymentAmount::Max, None).unwrap();
+            let mut f = pq_send::import(&q.pczt.serialize(), &p, at).unwrap();
+            assert_eq!(pq_send::sign_with_seed(&mut f, &other, &p, at).unwrap(), 1);
+            hex::encode(
+                pq_send::verify_and_extract(&q.pczt.serialize(), &f.serialize(), &p, at)
+                    .unwrap()
+                    .1,
+            )
+        })
+        .collect();
+    let hash = |h: u64| match h {
+        40000 => "08".repeat(32),
+        39999 => "09".repeat(32),
+        39998 => "07".repeat(32),
+        h => hex::encode([h as u8; 32]),
+    };
+    let block = |h: u64| json!({"height":h,"hash":hash(h),"prevHash":hash(h-1)});
+    let mut replies = serde_json::Map::new();
+    for _ in 0..64 {
+        let out: Value = serde_json::from_str(
+            &crate::wallet::pq_history_call(
+                g,
+                "sync",
+                &json!({"accountId":account,"replies":replies,
+                    "confirmations":{"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false}})
+                .to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        match out["status"].as_str().unwrap() {
+            "complete" => return (g, account),
+            "needs" => {
+                for r in out["requests"].as_array().unwrap() {
+                    let range =
+                        |r: &Value| (r["start"].as_u64().unwrap(), r["end"].as_u64().unwrap());
+                    let answer = match r["method"].as_str().unwrap() {
+                        "getLightdInfo" => {
+                            json!({"pqTransparentSupport":true,"chainName":"regtest"})
+                        }
+                        "getLatestBlock" => json!({"height":40000,"hash":hash(40000)}),
+                        "getBlock" => block(r["height"].as_u64().unwrap()),
+                        "getBlockRange" => {
+                            let (s, e) = range(r);
+                            Value::Array((s.min(e)..=s.max(e)).map(block).collect())
+                        }
+                        "getTaddressTransactions" => {
+                            let (s, e) = range(r);
+                            if r["address"] == json!(ours) && (s..=e).contains(&39999) {
+                                Value::Array(
+                                    funding
+                                        .iter()
+                                        .map(|d| json!({"data":d,"height":39999}))
+                                        .collect(),
+                                )
+                            } else {
+                                json!([])
+                            }
+                        }
+                        m => panic!("unexpected request {m}"),
+                    };
+                    replies.insert(r["id"].as_str().unwrap().to_owned(), answer);
+                }
+            }
+            s => panic!("{s}: {out}"),
+        }
+    }
+    panic!("discovery did not complete")
+}
+
+#[test]
+fn pq_operation_bonsai_funded_export_import_sign_and_backfill() {
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let path = format!("{root}/pq-op-bonsai-{}.db", uuid::Uuid::new_v4());
+    let (g, account) = bonsai_funded(&path);
+    let confirmations = json!({"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false});
+    let propose = |g: u32, amount: &str| {
+        pq(
+            g,
+            "pq_propose",
+            json!({"revision":revision(g),"accountId":account,"to":bonsai_address(),
+            "amount":amount,"funding":"bonsai","allowBonsaiRecipient":true,"confirmations":confirmations}),
+        )
+    };
+    let seed = crate::wallet::pq_address::seed_from_mnemonic(
+        secrecy::SecretVec::new(WORDS.into()),
+        secrecy::SecretVec::new(vec![]),
+    )
+    .unwrap();
+    let p = crate::Document::parse(&nu8_params()).unwrap();
+
+    // External signer: the exposure is committed before the request is returned.
+    let a = propose(g, "1000000").unwrap();
+    assert_eq!(a["route"], "bonsai-bonsai");
+    let op_a = a["operationId"].clone();
+    let exported = pq(g, "pq_export", json!({"operationId":op_a})).unwrap();
+    assert_eq!(exported["funding"].as_array().unwrap().len(), 1);
+    let state = pay(g, "payment_get", json!({"operationId":op_a})).unwrap();
+    assert_eq!(state["state"]["phase"], "awaitingAuthorization");
+    assert_eq!(state["state"]["pq"]["exposure"], "external");
+    let mut external = crate::wallet::pq_send::import(
+        &hex::decode(exported["pczt"].as_str().unwrap()).unwrap(),
+        &p,
+        40001u32.into(),
+    )
+    .unwrap();
+    assert_eq!(
+        crate::wallet::pq_send::sign_with_seed(&mut external, &seed, &p, 40001u32.into()).unwrap(),
+        1
+    );
+    let reply = hex::encode(external.serialize());
+    // The unsigned request is no authorization.
+    assert_eq!(
+        pq(
+            g,
+            "pq_import",
+            json!({"operationId":op_a,"pczt":exported["pczt"]})
+        )
+        .unwrap_err(),
+        "SIGNATURE_INVALID"
+    );
+    let imported = pq(g, "pq_import", json!({"operationId":op_a,"pczt":reply})).unwrap();
+    // A replayed reply returns the committed result.
+    assert_eq!(
+        pq(g, "pq_import", json!({"operationId":op_a,"pczt":reply})).unwrap(),
+        imported
+    );
+    assert_eq!(
+        pq(
+            g,
+            "pq_cancel",
+            json!({"operationId":op_a,"confirmNoExternalSignature":true})
+        )
+        .unwrap_err(),
+        "ALREADY_SIGNED"
+    );
+    assert_eq!(
+        pay(g, "payment_get", json!({"operationId":op_a})).unwrap()["state"]["phase"],
+        "ready"
+    );
+
+    // Local Bonsai signing with a seed for this call only.
+    let b = propose(g, "1000000").unwrap();
+    let op_b = b["operationId"].as_str().unwrap().to_owned();
+    let sign = || -> Value {
+        serde_json::from_str(
+            &crate::wallet::pq_operation_sign_bonsai(
+                g,
+                &json!({"operationId":op_b}).to_string(),
+                WORDS.as_bytes().to_vec(),
+                vec![],
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let signed = sign();
+    assert_eq!(sign(), signed);
+    // Ironwood signing authority is refused for a Bonsai-funded operation.
+    assert_eq!(
+        crate::wallet::pq_operation_sign(g, &json!({"operationId":op_b}).to_string(), 0)
+            .unwrap_err(),
+        "ROLE_PRECONDITION"
+    );
+
+    // Backfill of signed payments: B as stored, A as a historical row without its request.
+    crate::wallet::storage_close(g).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let a_hex = op_a.as_str().unwrap();
+        let payment_a: Vec<u8> = conn
+            .query_row(
+                &format!("SELECT payment FROM ext_wallet_pq_operations WHERE operation=X'{a_hex}'"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut batch = String::from("PRAGMA foreign_keys=OFF;");
+        for op in [a_hex, op_b.as_str()] {
+            batch += &format!(
+                "DELETE FROM ext_wallet_finalized WHERE operation=X'{op}'; DELETE FROM ext_wallet_pq_operations WHERE operation=X'{op}'; DELETE FROM ext_wallet_proposals WHERE operation=X'{op}';"
+            );
+        }
+        conn.execute_batch(&batch).unwrap();
+        // As upstream's key-path-reset migration leaves it: signed, request discarded.
+        conn.execute(
+            "UPDATE pq_transparent_proposals SET envelope=x'' WHERE id=?1",
+            [payment_a],
+        )
+        .unwrap();
+    }
+    let g = crate::wallet::initialize_path(&path, "zcash-js-network/3", &nu8_params(), &[3; 32])
+        .unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let mut rows = conn
+        .prepare("SELECT lower(hex(o.operation)),o.route,o.exposure,json_extract(o.review,'$.restricted'),json_extract(o.review,'$.routeKnown'),(SELECT lower(hex(txid)) FROM ext_wallet_finalized f WHERE f.operation=o.operation AND f.source=1) FROM ext_wallet_pq_operations o")
+        .unwrap()
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, Option<String>>(5)?)))
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    rows.sort_by_key(|r| r.4);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    // Historical: best-known route (reserved coins: Bonsai funding), restricted, still signed.
+    assert_eq!(
+        (rows[0].1.as_str(), rows[0].2, rows[0].3, rows[0].4),
+        ("bonsai-bonsai", 2, 1, 0)
+    );
+    assert!(rows[0].5.is_some());
+    // Stored: route from the request, unknown exposure, the same signed transaction.
+    assert_eq!(
+        (rows[1].1.as_str(), rows[1].2, rows[1].3, rows[1].4),
+        ("bonsai-bonsai", 2, 0, 1)
+    );
+    let state = pay(g, "payment_get", json!({"operationId":rows[1].0})).unwrap();
+    assert_eq!(state["state"]["phase"], "ready");
+    assert_eq!(state["state"]["steps"][0]["txid"], signed["txid"]);
+    let historical = pay(g, "payment_get", json!({"operationId":rows[0].0})).unwrap();
+    assert_eq!(historical["state"]["pq"]["restricted"], true);
+    // Both signed payments are held, so the account cannot be removed.
+    assert_eq!(
+        crate::wallet::account_lifecycle_call(
+            g,
+            "account_remove",
+            &json!({"accountId":account,"acknowledge":"deletes-local-history"}).to_string()
+        )
+        .unwrap_err(),
+        "OPERATION_PENDING"
+    );
+    crate::wallet::storage_close(g).unwrap();
+    std::fs::remove_file(&path).ok();
+}
