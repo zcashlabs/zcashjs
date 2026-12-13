@@ -3,7 +3,7 @@ use bip39::{Language, Mnemonic};
 use secrecy::{ExposeSecret, Secret, SecretString, SecretVec};
 use serde_json::{Value, json};
 use std::borrow::Cow;
-use zcash_address::unified::{Container, Encoding, Fvk, Ufvk};
+use zcash_address::unified::{Container, Encoding, Fvk, Ufvk, Uitem};
 use zcash_client_backend::data_api::ll::LowLevelWalletRead;
 use zcash_client_backend::data_api::{
     Account, AccountBirthday, AccountPurpose, AddressSource, WalletRead, WalletWrite,
@@ -64,16 +64,14 @@ pub(super) fn initialize(conn: &mut rusqlite::Connection) -> std::result::Result
 pub(super) struct Failure(pub(super) String);
 impl From<rusqlite::Error> for Failure {
     fn from(e: rusqlite::Error) -> Self {
-        // A lock held by another connection is transient; everything else is storage (#125).
-        let busy = matches!(
-            e.sqlite_error_code(),
-            Some(rusqlite::ErrorCode::DatabaseBusy)
-        );
+        // A lock held by another connection is transient (#125). An exhausted SQLite heap,
+        // shared by every wallet in a runtime, is a resource limit: closing wallets frees
+        // it, and reopening this one would not (#453). Everything else is storage.
         Self(
-            if busy {
-                "STORAGE_BUSY"
-            } else {
-                "STORAGE_ERROR"
+            match e.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::DatabaseBusy) => "STORAGE_BUSY",
+                Some(rusqlite::ErrorCode::OutOfMemory) => "RESOURCE_LIMIT",
+                _ => "STORAGE_ERROR",
             }
             .into(),
         )
@@ -93,6 +91,10 @@ pub(super) fn build_failure<CE, SE, FE, CHE, N>(
         }
         // A note the proposal spends changed since it was made: review a new proposal.
         E::NoteMismatch(_) => "STALE_PROPOSAL".into(),
+        // ZIP 219: from NU8 the builder refuses to move value into the Sapling pool.
+        E::Builder(zcash_primitives::transaction::builder::Error::SaplingDeposit) => {
+            "UNSUPPORTED_POOL".into()
+        }
         _ => "ROLE_PRECONDITION".into(),
     }
 }
@@ -129,6 +131,14 @@ pub(super) fn height(v: &Value, name: &str) -> Result<u32> {
 pub(super) fn fields(v: &Value, allowed: &[&str]) -> Result<()> {
     crate::birthday::fields(v, allowed).map_err(Failure)
 }
+// Direct Bonsai calls accept all UUID spellings understood by parse_str.
+// The ordinary account API below also requires canonical text.
+pub(super) fn bonsai_account(v: &Value) -> Result<AccountUuid> {
+    uuid::Uuid::parse_str(string(v, "accountId")?)
+        .map(AccountUuid::from_uuid)
+        .map_err(|_| Failure::from("INVALID_ARGUMENT"))
+}
+
 fn id(v: &Value) -> Result<AccountUuid> {
     let text = string(v, "accountId")?;
     let uuid = uuid::Uuid::parse_str(text).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
@@ -281,7 +291,22 @@ fn address_record(
     let expected = key
         .address(j, req)
         .map_err(|_| Failure::from("INVALID_STORED_ADDRESS"))?;
-    if &expected != ua || !ua.unknown().is_empty() {
+    // #453: upstream stores the Bonsai Revision 2 address (`addresses.bonsai`) as the
+    // derived Ironwood address at `j` plus a PQ transparent receiver. Its derived part is
+    // checked; the PQ receiver is upstream's own provisioned commitment.
+    let derived = if ua.has_pq_transparent() {
+        UnifiedAddress::from_receivers(
+            ua.orchard().copied(),
+            ua.sapling().copied(),
+            ua.transparent().copied(),
+            None,
+            None,
+        )
+        .ok_or(Failure::from("INVALID_STORED_ADDRESS"))?
+    } else {
+        ua.clone()
+    };
+    if expected != derived || !ua.unknown().is_empty() {
         return Err("INVALID_STORED_ADDRESS".into());
     }
     let mut receivers = Vec::new();
@@ -298,6 +323,9 @@ fn address_record(
         receivers.push("orchard");
         pools.push("ironwood");
     }
+    if ua.has_pq_transparent() {
+        receivers.push("bonsai");
+    }
     let mut bytes = [0u8; 16];
     bytes[..11].copy_from_slice(j.as_bytes());
     Ok(
@@ -311,7 +339,7 @@ fn transparent_record(
     j: NonHardenedChildIndex,
 ) -> Result<Value> {
     let expected = key
-        .transparent()
+        .p2pkh()
         .as_ref()
         .ok_or(Failure::from("MISSING_AUTHORITY"))?
         .derive_address(j)
@@ -511,9 +539,9 @@ fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
                 let encoded = string(v,"viewingKey")?;
                 if encoded.len()>16384 { return Err("INVALID_ARGUMENT".into()); }
                 if UnifiedIncomingViewingKey::decode(&p,encoded).is_ok() { return Err("INCOMING_ONLY_WALLET_UNSUPPORTED".into()); }
-                let (network,container) = Ufvk::decode(encoded).map_err(|_| Failure::from("INVALID_VIEWING_KEY"))?;
+                let (network,revision,container) = Ufvk::decode(encoded).map_err(|_| Failure::from("INVALID_VIEWING_KEY"))?;
                 if network != p.network_type() { return Err("NETWORK_MISMATCH".into()); }
-                if container.items_as_parsed().iter().any(|k| !matches!(k,Fvk::Orchard(_)|Fvk::Sapling(_)|Fvk::P2pkh(_))) { return Err("UNSUPPORTED_VIEWING_COMPONENT".into()); }
+                if container.items_as_parsed().iter().any(|k| !matches!(k,Uitem::Data(Fvk::Orchard(_)|Fvk::Sapling(_)|Fvk::P2pkh(_)))) { return Err("UNSUPPORTED_VIEWING_COMPONENT".into()); }
                 let mut key = UnifiedFullViewingKey::decode(&p,encoded).map_err(|_| Failure::from("INVALID_VIEWING_KEY"))?;
                 let mut pools = std::collections::BTreeSet::new();
                 let defaults = json!(["transparent","sapling","ironwood"]);
@@ -523,11 +551,11 @@ fn execute(generation: u32, operation: &str, v: &Value) -> Result<Value> {
                     let pool = pool.as_str().ok_or(Failure::from("INVALID_ARGUMENT"))?;
                     if !matches!(pool,"transparent"|"sapling"|"ironwood") || !pools.insert(pool) { return Err("INVALID_ARGUMENT".into()); }
                 }
-                for (pool,present,upgrade) in [("transparent",key.transparent().is_some(),None),("sapling",key.sapling().is_some(),Some(NetworkUpgrade::Sapling)),("ironwood",key.orchard().is_some(),Some(NetworkUpgrade::Nu6_3))] {
+                for (pool,present,upgrade) in [("transparent",key.p2pkh().is_some(),None),("sapling",key.sapling().is_some(),Some(NetworkUpgrade::Sapling)),("ironwood",key.orchard().is_some(),Some(NetworkUpgrade::Nu6_3))] {
                     if pools.contains(pool) && !present { return Err("MISSING_AUTHORITY".into()); }
                     if pools.contains(pool) && upgrade.is_some_and(|nu| p.activation_height(nu).is_none()) { return Err("POOL_UNAVAILABLE".into()); }
                 }
-                let projected=Ufvk::try_from_items(container.items_as_parsed().iter().filter(|k| match k { Fvk::P2pkh(_)=>pools.contains("transparent"),Fvk::Sapling(_)=>pools.contains("sapling"),Fvk::Orchard(_)=>pools.contains("ironwood"),_=>false }).cloned().collect()).map_err(|_|Failure::from("UNSUPPORTED_POOL_PROJECTION"))?;
+                let projected=Ufvk::try_from_items(revision,container.items_as_parsed().iter().filter(|k| match k { Uitem::Data(Fvk::P2pkh(_))=>pools.contains("transparent"),Uitem::Data(Fvk::Sapling(_))=>pools.contains("sapling"),Uitem::Data(Fvk::Orchard(_))=>pools.contains("ironwood"),_=>false }).cloned().collect()).map_err(|_|Failure::from("UNSUPPORTED_POOL_PROJECTION"))?;
                 key=UnifiedFullViewingKey::parse(&projected).map_err(|_|Failure::from("INVALID_VIEWING_KEY"))?;
                 let name = match v.get("name") { None=>"",Some(Value::String(s)) if s.len()<=256=>s, _=>return Err("INVALID_ARGUMENT".into()) };
                 let view_only = match v.get("viewOnly") { None=>false,Some(Value::Bool(b))=>*b,_=>return Err("INVALID_ARGUMENT".into()) };
@@ -570,7 +598,7 @@ pub fn views_seed_call(
         .map(|(v, _)| v.to_string())
         .map_err(|e| e.0)
 }
-fn normalized_secret(bytes: &SecretVec<u8>, limit: usize) -> Result<SecretString> {
+pub(super) fn normalized_secret(bytes: &SecretVec<u8>, limit: usize) -> Result<SecretString> {
     if bytes.expose_secret().len() > limit {
         return Err("INVALID_ARGUMENT".into());
     }
@@ -724,103 +752,167 @@ fn execute_seed(
         {
             return Err("POOL_UNAVAILABLE".into());
         }
-        active.wallet.transactionally_with_extension(
-            |db, ext| -> Result<(Value, UnifiedSpendingKey)> {
-                let genesis: Vec<u8> = ext.query_row(
-                    "SELECT genesis FROM ext_wallet_storage WHERE id=1",
-                    [],
-                    |r| r.get(0),
-                )?;
-                // Creation takes an explicit birthday like import (#356); without one it
-                // derives the birthday from the wallet's last completed sync.
-                let explicit = v.get("birthday").is_some();
-                let birthday_value = if account_index.is_some() || explicit {
-                    v.get("birthday")
-                        .ok_or(Failure::from("INVALID_BIRTHDAY"))?
-                        .clone()
-                } else {
-                    let value = super::creation::birthday_value(ext, &active.bytes, &genesis)?;
-                    let target = height(&value, "firstScanHeight")? - 1;
-                    if super::creation::tip_for_target(
-                        db.chain_height()?.map(u32::from),
-                        target,
-                        &p,
-                    )? != target
-                        || db
-                            .suggest_scan_ranges()?
-                            .iter()
-                            .any(|r| u32::from(r.block_range().start) <= target)
-                    {
-                        return Err("SYNC_REQUIRED".into());
-                    }
-                    value
-                };
-                let birthday = birthday(&birthday_value, &active.bytes, &genesis, &p)?;
-                if account_index.is_none() && !explicit {
-                    let hash: Vec<u8> = ext.query_row(
-                        "SELECT hash FROM ext_wallet_creation_snapshot WHERE id=1",
+        let prepared =
+            active
+                .wallet
+                .transactionally_with_extension(|db, ext| -> Result<Prepared> {
+                    let genesis: Vec<u8> = ext.query_row(
+                        "SELECT genesis FROM ext_wallet_storage WHERE id=1",
                         [],
                         |r| r.get(0),
                     )?;
-                    if birthday.prior_chain_state().block_hash().0.as_slice() != hash {
-                        return Err("SYNC_REQUIRED".into());
+                    // Creation takes an explicit birthday like import (#356); without one it
+                    // derives the birthday from the wallet's last completed sync.
+                    let explicit = v.get("birthday").is_some();
+                    let birthday_value = if account_index.is_some() || explicit {
+                        v.get("birthday")
+                            .ok_or(Failure::from("INVALID_BIRTHDAY"))?
+                            .clone()
+                    } else {
+                        let value = super::creation::birthday_value(ext, &active.bytes, &genesis)?;
+                        let target = height(&value, "firstScanHeight")? - 1;
+                        if super::creation::tip_for_target(
+                            db.chain_height()?.map(u32::from),
+                            target,
+                            &p,
+                        )? != target
+                            || db
+                                .suggest_scan_ranges()?
+                                .iter()
+                                .any(|r| u32::from(r.block_range().start) <= target)
+                        {
+                            return Err("SYNC_REQUIRED".into());
+                        }
+                        value
+                    };
+                    let birthday = birthday(&birthday_value, &active.bytes, &genesis, &p)?;
+                    if account_index.is_none() && !explicit {
+                        let hash: Vec<u8> = ext.query_row(
+                            "SELECT hash FROM ext_wallet_creation_snapshot WHERE id=1",
+                            [],
+                            |r| r.get(0),
+                        )?;
+                        if birthday.prior_chain_state().block_hash().0.as_slice() != hash {
+                            return Err("SYNC_REQUIRED".into());
+                        }
                     }
-                }
-                let existing = db.get_account_ids()?;
-                for account in &existing {
-                    let prior = birthday_from_metadata(
-                        &stored_metadata(ext, *account)?,
-                        &active.bytes,
-                        &genesis,
-                        &p,
-                    )?;
-                    if prior.prior_chain_state().block_height()
-                        == birthday.prior_chain_state().block_height()
-                        && prior.prior_chain_state() != birthday.prior_chain_state()
+                    let existing = db.get_account_ids()?;
+                    for account in &existing {
+                        let prior = birthday_from_metadata(
+                            &stored_metadata(ext, *account)?,
+                            &active.bytes,
+                            &genesis,
+                            &p,
+                        )?;
+                        if prior.prior_chain_state().block_height()
+                            == birthday.prior_chain_state().block_height()
+                            && prior.prior_chain_state() != birthday.prior_chain_state()
+                        {
+                            return Err("INCOHERENT_BIRTHDAY".into());
+                        }
+                    }
+                    if db
+                        .get_block_hash(birthday.prior_chain_state().block_height())?
+                        .is_some_and(|h| h != birthday.prior_chain_state().block_hash())
                     {
                         return Err("INCOHERENT_BIRTHDAY".into());
                     }
-                }
-                if db
-                    .get_block_hash(birthday.prior_chain_state().block_height())?
-                    .is_some_and(|h| h != birthday.prior_chain_state().block_hash())
-                {
-                    return Err("INCOHERENT_BIRTHDAY".into());
-                }
-                let (account, usk) = if let Some(index) = account_index {
-                    db.import_account_hd(name, seed, index, &birthday, None)?
-                } else {
-                    let (id, usk) = db.create_account(name, seed, &birthday, None)?;
-                    (
-                        db.get_account(id)?.ok_or(Failure::from("STORAGE_ERROR"))?,
-                        usk,
-                    )
-                };
-                // Native add_account can upgrade a partial UFVK and return its old UUID.
-                if existing.contains(&account.id()) {
-                    return Err("ACCOUNT_COLLISION".into());
-                }
-                let (ua, j) = account
-                    .uivk()
-                    .default_address(UnifiedAddressRequest::AllAvailableKeys)
-                    .map_err(|_| Failure::from("ADDRESS_UNAVAILABLE"))?;
-                // Native add_account stored the default address and pre-generated the
-                // transparent receivers 0..j, so discovery polls every index through the
-                // default even past the gap limit (#373), as every librustzcash wallet does.
-                if ua.has_transparent() && NonHardenedChildIndex::try_from(j).is_err() {
-                    return Err("ADDRESS_GAP_LIMIT".into());
-                }
-                let metadata =
-                    json!({"birthday":birthday_value,"name":v.get("name"),"enabledPools":defaults});
-                ext.execute(
-                    "INSERT INTO ext_viewing_accounts(account_uuid,metadata) VALUES(?1,?2)",
-                    rusqlite::params![account.id().expose_uuid(), metadata.to_string()],
-                )?;
-                super::revision::advance(ext)?;
-                Ok((stored_record(ext, &account)?, usk))
-            },
-        )
+                    if account_index.is_none() {
+                        // `create` is the "new phrase, no history" operation (it refuses
+                        // `fullScan`). When this wallet holds no account of the seed yet, it
+                        // creates account 0 through upstream's new-seed path, so Bonsai (ZIP
+                        // 333) receivers can be issued before any PQ discovery (#453). Every
+                        // other path (import, or a further account of a known seed) is a
+                        // restore and keeps upstream's initial-discovery requirement.
+                        let fingerprint =
+                            zip32::fingerprint::SeedFingerprint::from_seed(seed.expose_secret())
+                                .ok_or(Failure::from("INVALID_ARGUMENT"))?;
+                        let mut known = false;
+                        for account in &existing {
+                            known |= db.get_account(*account)?.is_some_and(|a| {
+                                a.source()
+                                    .key_derivation()
+                                    .is_some_and(|d| d.seed_fingerprint() == &fingerprint)
+                            });
+                        }
+                        if !known {
+                            return Ok(Prepared::NewSeed(Box::new(birthday), birthday_value));
+                        }
+                    }
+                    let (account, usk) = if let Some(index) = account_index {
+                        db.import_account_hd(name, seed, index, &birthday, None)?
+                    } else {
+                        let (id, usk) = db.create_account(name, seed, &birthday, None)?;
+                        (
+                            db.get_account(id)?.ok_or(Failure::from("STORAGE_ERROR"))?,
+                            usk,
+                        )
+                    };
+                    // Native add_account can upgrade a partial UFVK and return its old UUID.
+                    if existing.contains(&account.id()) {
+                        return Err("ACCOUNT_COLLISION".into());
+                    }
+                    Ok(Prepared::Done(
+                        finish(ext, &account, &birthday_value, &v, &defaults)?,
+                        Box::new(usk),
+                    ))
+                })?;
+        let (birthday, birthday_value) = match prepared {
+            Prepared::Done(record, usk) => return Ok((record, *usk)),
+            Prepared::NewSeed(birthday, birthday_value) => (*birthday, birthday_value),
+        };
+        // Upstream's new-seed creation commits in its own transaction (it needs the owned
+        // connection), so the SDK metadata follows in a second one. The DOMAIN borrow is
+        // held throughout, so no other call observes the gap; a failure in the second step
+        // removes the account again.
+        let (id, usk) = active
+            .wallet
+            .create_account_from_new_seed(name, seed, &birthday, None)?;
+        let finished = active
+            .wallet
+            .transactionally_with_extension(|db, ext| -> Result<Value> {
+                let account = db.get_account(id)?.ok_or(Failure::from("STORAGE_ERROR"))?;
+                finish(ext, &account, &birthday_value, &v, &defaults)
+            });
+        match finished {
+            Ok(record) => Ok((record, usk)),
+            Err(e) => {
+                // Undo the commit; if even that fails, report the storage failure
+                // rather than the metadata error.
+                active.wallet.delete_account(id)?;
+                Err(e)
+            }
+        }
     })
+}
+enum Prepared {
+    Done(Value, Box<UnifiedSpendingKey>),
+    NewSeed(Box<AccountBirthday>, Value),
+}
+fn finish(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    account: &impl Account<AccountId = AccountUuid>,
+    birthday_value: &Value,
+    v: &Value,
+    defaults: &Value,
+) -> Result<Value> {
+    let (ua, j) = account
+        .uivk()
+        .default_address(UnifiedAddressRequest::AllAvailableKeys)
+        .map_err(|_| Failure::from("ADDRESS_UNAVAILABLE"))?;
+    // Native add_account stored the default address and pre-generated the
+    // transparent receivers 0..j, so discovery polls every index through the
+    // default even past the gap limit (#373), as every librustzcash wallet does.
+    if ua.has_transparent() && NonHardenedChildIndex::try_from(j).is_err() {
+        return Err("ADDRESS_GAP_LIMIT".into());
+    }
+    let metadata = json!({"birthday":birthday_value,"name":v.get("name"),"enabledPools":defaults});
+    ext.execute(
+        "INSERT INTO ext_viewing_accounts(account_uuid,metadata) VALUES(?1,?2)",
+        rusqlite::params![account.id().expose_uuid(), metadata.to_string()],
+    )?;
+    super::revision::advance(ext)?;
+    stored_record(ext, account)
 }
 pub fn views_call(
     generation: u32,
@@ -878,6 +970,23 @@ mod failure_codes {
         assert_eq!(
             Failure::from(rusqlite::Error::QueryReturnedNoRows).0,
             "STORAGE_ERROR"
+        );
+    }
+
+    /// #453: an exhausted SQLite heap is RESOURCE_LIMIT (close wallets), not storage
+    /// damage, directly and through the backend's error.
+    #[test]
+    fn sqlite_out_of_memory_is_a_resource_limit() {
+        let nomem = || {
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOMEM),
+                None,
+            )
+        };
+        assert_eq!(Failure::from(nomem()).0, "RESOURCE_LIMIT");
+        assert_eq!(
+            Failure::from(super::SqliteClientError::DbError(nomem())).0,
+            "RESOURCE_LIMIT"
         );
     }
 }

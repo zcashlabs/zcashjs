@@ -138,7 +138,7 @@ fn projection(
                         });
                         Ok(Output {
                             pool: "sapling",
-                            address: Address::Sapling(address),
+                            address: Address::Sapling(Box::new(address)),
                             user: raw.user_address().clone(),
                             value: amount,
                             memo,
@@ -207,10 +207,16 @@ fn projection(
                             .is_some();
                         Ok(Output {
                             pool: "ironwood",
-                            address: Address::Unified(
-                                UnifiedAddress::from_receivers(Some(address), None, None)
-                                    .ok_or_else(bad)?,
-                            ),
+                            address: Address::Unified(Box::new(
+                                UnifiedAddress::from_receivers(
+                                    Some(address),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                )
+                                .ok_or_else(bad)?,
+                            )),
                             user: out.user_address().clone(),
                             value: amount,
                             memo,

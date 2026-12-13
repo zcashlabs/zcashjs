@@ -25,7 +25,7 @@
 // --check-metro: after `npm install`, checks the Metro setting --bare wrote (and the docs give)
 // is an option of the Metro the app installed, in the section it sits in (#433).
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +35,8 @@ const root = resolve(import.meta.dirname, '..');
 const SDK = '@zcashlabs/zcash.js';
 const NATIVE = '@zcashlabs/zcash.js-native';
 const VOTING = '@zcashlabs/zcash.js-voting';
+const VOTING_ENGINE = '@zcashlabs/zcash.js-voting-engine';
+const VOTING_NATIVES = ['', '-android', '-ios'].map(suffix => `${NATIVE}-voting${suffix}`);
 
 /** The tarball `npm pack` names for a package: @scope/name@version -> scope-name-version.tgz. */
 export const tarball = (name, version) => `${name.replace(/^@/, '').replace('/', '-')}-${version}.tgz`;
@@ -106,6 +108,15 @@ export function exampleFromPacks({ packs, expo, native = 'all', example = join(r
   delete dependencies[NATIVE];
   for (const name of [SDK, ...names]) dependencies[name] = packed(packs, name, version);
   if (expo !== undefined) dependencies.expo = `~${expo}.0.0`;
+  // The voting package's own dependency (its engine) and its optional peers the app does not
+  // install, resolved from their tarballs as npm resolves them from the registry once they are
+  // published: npm fetches an optional peer's manifest while placing @zcashlabs/zcash.js-voting
+  // beside the SDK (which peers the same packages), and fails (ERESOLVE, "Found: ...@undefined")
+  // on one the registry does not have yet (#453). Overrides install nothing themselves.
+  if (names.includes(VOTING)) {
+    manifest.overrides = Object.fromEntries([VOTING_ENGINE, ...VOTING_NATIVES.filter(name => !names.includes(name))]
+      .map(name => [name, packed(packs, name, version)]));
+  }
   manifest.dependencies = Object.fromEntries(Object.entries(dependencies).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
   // The config plugin of the native package installed: each native package ships it.
   plugins[plugin] = Array.isArray(plugins[plugin]) ? [names[0], ...plugins[plugin].slice(1)] : names[0];
@@ -178,7 +189,9 @@ export function bareAppFromPacks({ packs, app, version } = {}) {
   return manifest.dependencies;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// The path as run, resolved as Node resolves the module's own URL: through symlinks (macOS's /var
+// is /private/var), or the script would silently do nothing (#453).
+if (process.argv[1] && realpathSync(resolve(process.argv[1])) === fileURLToPath(import.meta.url)) {
   const { values, positionals: [packs, ...rest] } = parseArgs({
     allowPositionals: true,
     options: { expo: { type: 'string' }, native: { type: 'string' }, bare: { type: 'string' }, 'check-metro': { type: 'string' } },

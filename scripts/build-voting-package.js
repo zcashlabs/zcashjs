@@ -17,7 +17,7 @@
 // repository it checks nothing, as the native packages' prepack does.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -100,7 +100,9 @@ export function buildVotingPackage({ base = root, output: given, notices = check
   return checked;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// The path as run, resolved as Node resolves the module's own URL: through symlinks (macOS's /var
+// is /private/var), or the script would silently do nothing (#453).
+if (process.argv[1] && realpathSync(resolve(process.argv[1])) === fileURLToPath(import.meta.url)) {
   try {
     const args = process.argv.slice(2);
     assert.ok(args.length <= 1, 'usage: node scripts/build-voting-package.js [VOTING_WASI_BUILD_OUTPUT | --check]');

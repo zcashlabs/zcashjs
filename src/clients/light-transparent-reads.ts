@@ -15,7 +15,7 @@ interface Lightwire {
   decodeResponse(method: Method, bytes: Uint8Array): unknown;
 }
 const apply = Reflect.apply;
-const revision = 'lightwire:80575dbe59a9bf2e6b79e2391eb78679c453f1a0477292eb97ea3b58bb6c8b10:d8d0c8aaa5ceec7d5dcc188ef25b04011df2ec0254901620fce982fc13aeb32d';
+const revision = 'lightwire:5201109f4ea761fc0120af7976897f48fae320a6b25238f2cd5d4abe89d3b2db:d8d0c8aaa5ceec7d5dcc188ef25b04011df2ec0254901620fce982fc13aeb32d';
 const protocol = () => failure(
   'PROTOCOL_MISMATCH',
   'query',
@@ -47,7 +47,10 @@ interface UtxoDto {
   height: number;
 }
 function utxo(value: unknown): UtxoDto {
-  const item = responseFields(value, ['address', 'txid', 'index', 'script', 'value_zat', 'height']);
+  // The codec reports `pq` (GetAddressUtxosReply field 7) on every row, null for legacy
+  // outputs. These reads query legacy t-addresses only, so a PQ row is not one of theirs.
+  const item = responseFields(value, ['address', 'txid', 'index', 'script', 'value_zat', 'height', 'pq']);
+  if (item.pq !== undefined && item.pq !== null) throw protocol();
   if (typeof item.address !== 'string'
     || typeof item.txid !== 'string' || !/^[0-9a-f]{64}$/.test(item.txid)
     || typeof item.index !== 'number' || !Number.isInteger(item.index) || item.index < 0 || item.index > 0x7fffffff

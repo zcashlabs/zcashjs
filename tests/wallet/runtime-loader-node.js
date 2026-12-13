@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {threadedChecks} from './threaded-checks.js';
 import {publicWalletChecks,publicWalletResponses} from './public-wallet-checks.js';
 import {createWalletClient,createLightClient,defineNetwork,grpc} from '../../dist/src/index.js';
@@ -73,7 +75,7 @@ const server = createServer({ key: await readFile(process.env.WALLET_TLS_KEY), c
 });
 server.listen(0, '127.0.0.1'); await once(server, 'listening');
 const origin = `https://127.0.0.1:${server.address().port}`;
-const root = await mkdtemp('/tmp/verified-wallet-node-');
+const root = await mkdtemp(join(tmpdir(), 'verified-wallet-node-'));
 const before = new Set((await readdir('/tmp')).filter(name => name.startsWith('zcash-wallet-runtime-')));
 const network = { identity: 'fixture', genesisHash: '03'.repeat(32), parametersFormat: 'zcash-js-network/1',
   parameters: new TextEncoder().encode('{"encoding":"regtest","Overwinter":10,"Sapling":20,"Blossom":30,"Heartwood":40,"Canopy":50,"Nu5":60,"Nu6":70,"Nu6_1":80,"Nu6_2":90,"Nu6_3":100}') };

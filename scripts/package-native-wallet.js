@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { copyRuntimeNotices, runtimeNotices } from '../bindings/runtime/notices.mjs';
 import { rolldown, VERSION } from 'rolldown';
 import { walletProfile } from '../dist/src/runtime/wallet-profile.js';
 
@@ -19,15 +20,24 @@ const receipt = JSON.parse(nativeBytes);
 assert.equal(receipt.format, 'zcash-js-native-build/1');
 // The receipt names the git tree of the bindings/ workspace (see build-native-wallet.js).
 assert.equal(execFileSync('git', ['-C', source, 'rev-parse', 'HEAD:./'], { encoding: 'utf8' }).trim(), receipt.revision);
-assert.equal(execFileSync('git', ['-C', source, 'diff', 'HEAD', '--', '.'], { encoding: 'utf8' }), '');
+assert.equal(execFileSync('git', ['-C', source, 'diff', 'HEAD', '--', '.', ...runtimeNotices.map(name => '../licenses/' + name)], { encoding: 'utf8' }), '');
 assert.equal(receipt.inspection.pass, true);
 assert.equal(receipt.inspection.imports.some(item => item.kind === 'memory'), false);
 assert.ok(receipt.packages && Object.keys(receipt.packages).length, 'verified dependency inventory required');
-const notices = JSON.parse(readFileSync(join(source, 'licenses/native-sources.json'))).packages;
+const notices = JSON.parse(readFileSync(join(source, '../licenses/native-sources.json'))).packages;
 for (const [key, dependency] of Object.entries(receipt.packages)) {
   const notice = notices.find(item => `${item.name}@${item.version}` === key);
   assert.ok(notice && notice.notices.length, `missing dependency notices: ${key}`);
-  assert.equal(notice.archiveSha256 ?? receipt.nativePolicy[notice.name]?.upstream, dependency.checksum, `notice provenance: ${key}`);
+  if (dependency.git !== undefined) {
+    // A git dependency has no registry archive: its notices name the locked repository and
+    // full revision that the build verified the checkout against.
+    assert.ok(/^[0-9a-f]{40}$/.test(dependency.revision), `git revision: ${key}`);
+    assert.ok(notice.archiveSha256 === null && notice.source === dependency.git && notice.revision === dependency.revision,
+      `notice provenance: ${key} is ${dependency.git} at ${dependency.revision}`);
+  } else {
+    assert.ok(/^[0-9a-f]{64}$/.test(dependency.checksum), `registry checksum: ${key}`);
+    assert.equal(notice.archiveSha256 ?? receipt.nativePolicy[notice.name]?.upstream, dependency.checksum, `notice provenance: ${key}`);
+  }
 }
 for (const [name, hash] of Object.entries(receipt.artifacts)) {
   assert.equal(sha(readFileSync(join(native, 'bundle', name))), hash, name);
@@ -89,5 +99,5 @@ for (const [name, bytes] of Object.entries({ ...assets, 'manifest.json': manifes
   writeFileSync(join(output, name), bytes, { flag: 'wx' });
 }
 cpSync(join(source, 'LICENSE'), join(output, 'LICENSE'));
-cpSync(join(source, 'licenses'), join(output, 'licenses'), { recursive: true });
+copyRuntimeNotices(source, output);
 console.log(JSON.stringify({ output, manifestSha256: sha(manifestBytes) }));

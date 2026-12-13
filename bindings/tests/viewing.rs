@@ -13,6 +13,7 @@ fn key() -> String {
         .unwrap()
         .to_unified_full_viewing_key()
         .encode(&MAIN_NETWORK)
+        .unwrap()
 }
 fn owner() -> ViewingHandle {
     viewing_open(DOC, "ufvk", &key(), POOLS).unwrap()
@@ -97,13 +98,13 @@ fn address_receivers_context_unknown_items() {
     );
     assert!(viewing_select_receiver(DOC, encoded, "sapling", 100, 0).is_err());
     assert!(viewing_select_receiver(DOC, encoded, "legacyOrchard", 100, branch).is_err());
-    let (net, ua) = unified::Address::decode(encoded).unwrap();
+    let (net, rev, ua) = unified::Address::decode(encoded).unwrap();
     let mut items = ua.items_as_parsed().to_vec();
-    items.push(unified::Receiver::Unknown {
+    items.push(unified::Uitem::Data(unified::Receiver::Unknown {
         typecode: 100,
         data: vec![9; 8],
-    });
-    let unknown = unified::Address::try_from_items(items)
+    }));
+    let unknown = unified::Address::try_from_items(rev, items)
         .unwrap()
         .encode(&net);
     assert_eq!(
@@ -142,31 +143,68 @@ fn bounded_search_and_network_admission() {
 }
 #[test]
 fn same_format_unknown_key_items_survive_without_unknown_routing() {
-    let (net, key) = unified::Ufvk::decode(&key()).unwrap();
+    let (net, rev, key) = unified::Ufvk::decode(&key()).unwrap();
     let mut items = key.items_as_parsed().to_vec();
-    items.push(unified::Fvk::Unknown {
+    items.push(unified::Uitem::Data(unified::Fvk::Unknown {
         typecode: 100,
         data: vec![7; 8],
-    });
-    let encoded = unified::Ufvk::try_from_items(items).unwrap().encode(&net);
+    }));
+    let encoded = unified::Ufvk::try_from_items(rev, items)
+        .unwrap()
+        .encode(&net);
     let full = viewing_open(DOC, "ufvk", &encoded, POOLS).unwrap();
     assert_eq!(full.export("ufvk", ACK).unwrap(), encoded);
     // Upstream reduces only known authority; it cannot derive an unknown incoming component.
-    let (net, key) = unified::Uivk::decode(&full.export("uivk", ACK).unwrap()).unwrap();
+    let (net, rev, key) = unified::Uivk::decode(&full.export("uivk", ACK).unwrap()).unwrap();
     let mut items = key.items_as_parsed().to_vec();
-    items.push(unified::Ivk::Unknown {
+    items.push(unified::Uitem::Data(unified::Ivk::Unknown {
         typecode: 100,
         data: vec![8; 8],
-    });
-    let encoded = unified::Uivk::try_from_items(items).unwrap().encode(&net);
+    }));
+    let encoded = unified::Uivk::try_from_items(rev, items)
+        .unwrap()
+        .encode(&net);
     let incoming = viewing_open(DOC, "uivk", &encoded, POOLS).unwrap();
     assert_eq!(incoming.export("uivk", ACK).unwrap(), encoded);
     assert_eq!(incoming.to_incoming().export("uivk", ACK).unwrap(), encoded);
 }
 #[test]
 fn malformed_native_shielded_receiver_is_rejected() {
-    let invalid = unified::Address::try_from_items(vec![unified::Receiver::Sapling([0; 43])])
-        .unwrap()
-        .encode(&zcash_protocol::consensus::NetworkType::Main);
+    let invalid = unified::Address::try_from_items(
+        unified::Revision::R0,
+        vec![unified::Uitem::Data(unified::Receiver::Sapling([0; 43]))],
+    )
+    .unwrap()
+    .encode(&zcash_protocol::consensus::NetworkType::Main);
     assert!(viewing_decode_address(DOC, &invalid).is_err());
+}
+
+#[test]
+fn revision_2_bonsai_receiver_is_decoded_but_not_selected() {
+    // Synthetic commitment: a Revision 2 UA with a single Bonsai PQ transparent receiver (#453).
+    let pq = unified::Receiver::PqTransparent(unified::PqReceiver::new(
+        unified::PqScheme::Bonsai,
+        [3; 32],
+    ));
+    let encoded =
+        unified::Address::try_from_items(unified::Revision::R2, vec![unified::Uitem::Data(pq)])
+            .unwrap()
+            .encode(&zcash_protocol::consensus::NetworkType::Main);
+    let decoded = v(viewing_decode_address(DOC, &encoded).unwrap());
+    assert_eq!(decoded["knownReceivers"], json!(["bonsai"]));
+    assert_eq!(decoded["unknownTypecodes"], json!([]));
+    let unknown = unified::Receiver::PqTransparent(unified::PqReceiver::new(
+        unified::PqScheme::Unknown(9),
+        [3; 32],
+    ));
+    let encoded = unified::Address::try_from_items(
+        unified::Revision::R2,
+        vec![unified::Uitem::Data(unknown)],
+    )
+    .unwrap()
+    .encode(&zcash_protocol::consensus::NetworkType::Main);
+    assert_eq!(
+        v(viewing_decode_address(DOC, &encoded).unwrap())["unknownTypecodes"],
+        json!([unified::PQ_FORMAT_0_TYPECODE])
+    );
 }

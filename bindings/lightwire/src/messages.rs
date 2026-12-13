@@ -201,8 +201,12 @@ pub struct GetAddressUtxosReply {
     #[prost(bytes = "vec", tag = "1")]
     #[serde(with = "crate::hex_bytes") ]
     pub txid: ::prost::alloc::vec::Vec<u8>,
+    /// Output index in the shared transparent outpoint space: legacy outputs
+    /// occupy `0..n-1` and PQ outputs follow at `n + j`.
     #[prost(int32, tag = "2")]
     pub index: i32,
+    /// Populated with the legacy `scriptPubKey` for P2PKH/P2SH outputs; empty
+    /// for post-quantum transparent outputs (where `pq` is set instead).
     #[prost(bytes = "vec", tag = "3")]
     #[serde(with = "crate::hex_bytes") ]
     pub script: ::prost::alloc::vec::Vec<u8>,
@@ -212,6 +216,9 @@ pub struct GetAddressUtxosReply {
     #[prost(uint64, tag = "5")]
     #[serde(with = "crate::decimal_u64") ]
     pub height: u64,
+    /// Present iff this UTXO is a v7 post-quantum transparent output.
+    #[prost(message, optional, tag = "7")]
+    pub pq: ::core::option::Option<PqOutputData>,
 }
 #[derive(Clone, PartialEq, ::prost::Message, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -287,6 +294,26 @@ pub struct LightdInfo {
     /// version of <https://github.com/zcash/lightwallet-protocol> served by this server
     #[prost(string, tag = "18")]
     pub lightwallet_protocol_version: ::prost::alloc::string::String,
+    /// ztreamer / PQ transparent extension, not yet in upstream lightwallet-protocol.
+    /// True when this server's transparent address RPCs accept Revision 2 `tu`
+    /// Unified Addresses holding a single post-quantum transparent receiver and
+    /// populate `GetAddressUtxosReply.pq`.
+    #[prost(bool, tag = "19")]
+    pub pq_transparent_support: bool,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PqOutputData {
+    /// One-byte output format (`0` for format 0: BLAKE2b-256 commitment).
+    #[prost(uint32, tag = "1")]
+    pub format: u32,
+    /// One-byte signature scheme within `format` (`1` for Bonsai / ZPQ-B2SB-160).
+    #[prost(uint32, tag = "2")]
+    pub scheme: u32,
+    /// Commitment to the spending script body (32-byte BLAKE2b-256 hash for format 0).
+    #[prost(bytes = "vec", tag = "3")]
+    #[serde(with = "crate::hex_bytes") ]
+    pub commitment: ::prost::alloc::vec::Vec<u8>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]

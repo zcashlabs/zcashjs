@@ -26,7 +26,7 @@ fn schema_document_committed_prefixes_resume() {
         .unwrap()
         .as_nanos();
     let params = document();
-    for committed in 0..=91 {
+    for committed in 0..=96 {
         let path = format!(
             "{root}/document-prefix-{}-{stamp}-{committed}.db",
             std::process::id()
@@ -62,7 +62,7 @@ fn schema_document_committed_prefixes_resume() {
         }
         assert_eq!(
             migrated.is_ok(),
-            committed == 91,
+            committed == 96,
             "commit boundary {committed}: {migrated:?}"
         );
         let ids: Vec<String> = db
@@ -122,7 +122,7 @@ fn schema_source_effects_compose() {
     use std::collections::{BTreeMap, BTreeSet};
     let source: Vec<serde_json::Value> =
         serde_json::from_str(include_str!("../wallet-schema-source.json")).unwrap();
-    assert_eq!(source.len(), 91);
+    assert_eq!(source.len(), 96);
     let ids: Vec<_> = source.iter().map(|m| m["id"].as_str().unwrap()).collect();
     let mut closures: Vec<BTreeSet<usize>> = Vec::new();
     for (i, migration) in source.iter().enumerate() {

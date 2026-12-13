@@ -20,7 +20,7 @@ pub(super) fn scan_fixture(with_signer: bool, internal: bool) -> Value {
     } else {
         UnifiedFullViewingKey::decode(&p, import["viewingKey"].as_str().unwrap()).unwrap()
     };
-    import["viewingKey"] = json!(key.encode(&p));
+    import["viewingKey"] = json!(key.encode(&p).unwrap());
     let state = TreeState {
         network: "regtest".into(),
         height: 39998,
@@ -256,7 +256,7 @@ fn pczt_build_atomic_exact_outputs_and_retained_reopen() {
         key.sapling()
             .unwrap()
             .diversified_change_address(*change.diversifier()),
-        Some(change)
+        Some(*change)
     );
     assert_eq!(artifact["proofsComplete"], false);
     assert_eq!(artifact["authorizationComplete"], false);
@@ -1256,7 +1256,7 @@ fn fused_signer_lookup_accepts_ironwood_only_account() {
         .unwrap()
         .to_unified_full_viewing_key();
     let mut input = fixture(10);
-    input["viewingKey"] = json!(ufvk.encode(&p));
+    input["viewingKey"] = json!(ufvk.encode(&p).unwrap());
     input["enabledPools"] = json!(["ironwood"]);
     let account = call(g, "account_import", input).unwrap();
     crate::wallet::DOMAIN.with(|domain| {
@@ -1401,7 +1401,7 @@ fn generate_public_wallet_funding() {
         .unwrap()
         .0;
     let t = json!({"address":zcash_keys::address::Address::Transparent(*ua.transparent().unwrap()).encode(&p)});
-    let s = json!({"address":zcash_keys::address::Address::Sapling(receiver.sapling().unwrap().default_address().1).encode(&p)});
+    let s = json!({"address":zcash_keys::address::Address::Sapling(Box::new(receiver.sapling().unwrap().default_address().1)).encode(&p)});
     let parent = input
         .as_object_mut()
         .unwrap()
@@ -1517,6 +1517,7 @@ pub(super) fn public_wallet_funds(funding: &Value) -> Value {
         .unwrap()
         .to_unified_full_viewing_key()
         .encode(&p)
+        .unwrap()
     );
     import["birthday"]["firstScanHeight"] = json!(40001);
     import["birthday"]["priorTreeState"] = json!(hex::encode(prior.encode_to_vec()));

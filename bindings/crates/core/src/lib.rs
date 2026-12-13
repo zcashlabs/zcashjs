@@ -31,7 +31,7 @@ pub fn transaction_id(raw: &[u8], branch: u32) -> Result<Vec<u8>, String> {
     Ok(tx.txid().as_ref().to_vec())
 }
 
-const UPGRADES: [NetworkUpgrade; 11] = [
+const UPGRADES: [NetworkUpgrade; 12] = [
     NetworkUpgrade::Overwinter,
     NetworkUpgrade::Sapling,
     NetworkUpgrade::Blossom,
@@ -43,8 +43,9 @@ const UPGRADES: [NetworkUpgrade; 11] = [
     NetworkUpgrade::Nu6_2,
     NetworkUpgrade::Nu6_3,
     NetworkUpgrade::Nu7,
+    NetworkUpgrade::Nu8,
 ];
-const KEYS: [&str; 11] = [
+const KEYS: [&str; 12] = [
     "Overwinter",
     "Sapling",
     "Blossom",
@@ -56,6 +57,7 @@ const KEYS: [&str; 11] = [
     "Nu6_2",
     "Nu6_3",
     "Nu7",
+    "Nu8",
 ];
 
 /// Network parameters document (public only so the voting front-end can name the open wallet).
@@ -64,7 +66,7 @@ const KEYS: [&str; 11] = [
 pub struct Document {
     format: &'static str,
     encoding: NetworkType,
-    heights: [Option<BlockHeight>; 11],
+    heights: [Option<BlockHeight>; 12],
 }
 impl Parameters for Document {
     fn network_type(&self) -> NetworkType {
@@ -100,13 +102,18 @@ impl Document {
             "regtest" => NetworkType::Regtest,
             _ => return Err(invalid),
         };
-        let mut heights = [None; 11];
-        let mut format = "zcash-js-network/2";
+        let mut heights = [None; 12];
+        let mut format = "zcash-js-network/3";
         let mut previous = Some(0);
         for (i, key) in KEYS.iter().enumerate() {
-            // Legacy bytes remain a distinct wallet identity with NU7 inactive.
-            if i == 10 && rest == "}" {
-                format = "zcash-js-network/1";
+            // Legacy bytes remain distinct wallet identities: /1 has NU7 and NU8
+            // inactive, /2 has NU8 inactive. Each format is a strict prefix of the next.
+            if i >= 10 && rest == "}" {
+                format = if i == 10 {
+                    "zcash-js-network/1"
+                } else {
+                    "zcash-js-network/2"
+                };
                 break;
             }
             rest = rest.strip_prefix(&format!(",\"{key}\":")).ok_or(invalid)?;

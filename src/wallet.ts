@@ -16,12 +16,20 @@ import type {
   Op,
   SyncStatus,
   PrivateStatus,
+  WalletAddressesApi,
+  BonsaiSyncArgs,
+  BonsaiReadArgs,
+  BonsaiSyncResult,
+  BonsaiReceiveState,
 } from './types.js';
 import { clearStorageKey, openWalletRuntime, runtimeOptions, walletStorage } from './runtime/wallet.js';
 import type { WalletStorage } from './types.js';
 import { nativeTransport, reactNative } from './runtime/platform.js';
 import { networkBinding } from './network.js';
-import { createLightClient, lightClientBinding } from './light.js';
+import { createLightClient, lightClientBinding, lightPqAddressReads } from './light.js';
+import { lightBonsaiSource, readBonsaiReceive, syncBonsaiReceive } from './wallet/bonsai-receive.js';
+import type { PqHistoryCall } from './wallet/bonsai-receive.js';
+import { bonsaiSend } from './wallet/bonsai-send.js';
 import { publicClientBinding } from './public.js';
 import { composedOperation, operation } from './clients/light-chain-reads.js';
 import { snapshot, dataField } from './clients/owned-plumbing.js';
@@ -343,6 +351,20 @@ export async function createWalletClient(
         throw noPolicy();
       };
     const execute = walletExecute(runtimeOwner, accountOwner, proposals, paymentOwner, propose);
+    // Submission goes over the configured broadcaster, else the light client, as payments do.
+    // Bonsai spends use the wallet's configured confirmations, as getBalance and propose do (#453).
+    const bonsaiSession = {
+      ...runtimeOwner.session.bonsai,
+      propose: (args: { accountId: string; to: string; amount: string } & Op) =>
+        runtimeOwner.session.bonsai.propose({ ...args, confirmations }),
+    };
+    const sends = bonsaiSend(bonsaiSession, light, broadcaster ?? light);
+    function sendCall<A extends Op, R>(method: (args: A, signal?: AbortSignal) => Promise<R>, keys: readonly string[]) {
+      return call(async (args: A) => {
+        const input = snapshot(args, keys);
+        return method(input, input.signal);
+      });
+    }
     const api: WalletClient = {
       network: input.network,
       recovery: report,
@@ -362,6 +384,46 @@ export async function createWalletClient(
         next: call(runtimeOwner.session.addresses.next),
         list: call(runtimeOwner.session.addresses.list),
         at: call(runtimeOwner.session.addresses.at),
+        // ZIP 333 Bonsai address (#453): `reused` warns that payers can link payments.
+        bonsai: call(async (args: Parameters<WalletAddressesApi['bonsai']>[0]) => {
+          const issued = await runtimeOwner.session.addresses.bonsai(
+            snapshot(args, ['accountId', 'mnemonic', 'passphrase', 'pqOnly', 'signal']),
+          );
+          return Object.freeze({ address: issued.address, reused: !issued.fresh });
+        }),
+      }),
+      // ZIP 333 Bonsai receive discovery (#453): upstream decides every read; the light
+      // client only fetches them. Unsupported servers fail METHOD_NOT_SUPPORTED first.
+      bonsai: Object.freeze({
+        sync: call(async (args: BonsaiSyncArgs) => {
+          const { accountId, signal } = snapshot(args, ['accountId', 'signal']);
+          if (typeof accountId !== 'string') throw invalidArgument();
+          if (!light) {
+            throw failure('OBSERVATION_UNAVAILABLE', 'sync', 'configure', 'No light client is configured.');
+          }
+          const op: Op = signal ? { signal } : {};
+          const native: PqHistoryCall = async (_op, input) => {
+            const replies = JSON.stringify((JSON.parse(input) as { replies: object }).replies);
+            return JSON.stringify(await runtimeOwner.session.bonsai.sync({ accountId, replies, confirmations, ...op }));
+          };
+          const source = lightBonsaiSource(light, lightPqAddressReads(light), op);
+          return Object.freeze(await syncBonsaiReceive(source, native, accountId)) as BonsaiSyncResult;
+        }),
+        read: call(async (args: BonsaiReadArgs) => {
+          const { accountId, signal } = snapshot(args, ['accountId', 'signal']);
+          if (typeof accountId !== 'string') throw invalidArgument();
+          const op: Op = signal ? { signal } : {};
+          const native = async () => JSON.stringify(
+            await runtimeOwner.session.bonsai.read({ accountId, confirmations, ...op }),
+          );
+          return Object.freeze(await readBonsaiReceive(native, accountId)) as BonsaiReceiveState;
+        }),
+        propose: sendCall(sends.propose, ['accountId', 'to', 'amount', 'signal']),
+        sign: sendCall(sends.sign, ['paymentId', 'funding', 'mnemonic', 'passphrase', 'signal']),
+        exportPczt: sendCall(sends.exportPczt, ['paymentId', 'signal']),
+        importPczt: sendCall(sends.importPczt, ['paymentId', 'pczt', 'funding', 'signal']),
+        cancel: sendCall(sends.cancel, ['paymentId', 'signal']),
+        broadcast: sendCall(sends.broadcast, ['paymentId', 'signal']),
       }),
       pczt: Object.freeze({
         export: call(proposals.export.bind(proposals)),

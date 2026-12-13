@@ -3,7 +3,7 @@ import { errorMessage, failure, isZcashError, errorTag } from '../errors.js';
 import { WalletSession } from './session.js';
 import type { Completion, InitializedViews, InitializedSigners } from './session.js';
 
-import { commands, walletCommands, signerCommands, mnemonicCommand } from './commands.js';
+import { commands, walletCommands, signerCommands, mnemonicCommand, bonsaiSendCommand } from './commands.js';
 import type { WalletCommand } from './commands.js';
 export type { WalletCommand } from './commands.js';
 export { mnemonicCommand } from './commands.js';
@@ -22,6 +22,15 @@ export function clearMnemonic(value: unknown): void {
 
 const nativeCodes: Record<string, ErrorCode> = {
   NOT_FINALIZED: 'NOT_FINALIZED',
+  // Bonsai (ZIP 333) sends (#453): proposal_create refuses a PQ-only recipient, and the
+  // saved-payment steps answer these for their own causes.
+  BONSAI_SEND_REQUIRED: 'BONSAI_SEND_REQUIRED',
+  NOT_FOUND: 'NOT_FOUND',
+  ALREADY_SIGNED: 'ALREADY_SIGNED',
+  INPUT_UNAVAILABLE: 'INPUT_UNAVAILABLE',
+  SIGNATURE_INVALID: 'SIGNATURE_INVALID',
+  CHANGE_UNAVAILABLE: 'CHANGE_UNAVAILABLE',
+  INVALID_ADDRESS: 'INVALID_ARGUMENT',
   PAYMENT_BLOCKED: 'PAYMENT_BLOCKED',
   TRANSACTION_EXPIRED: 'TRANSACTION_EXPIRED',
   SUBMISSION_REJECTED: 'SUBMISSION_REJECTED',
@@ -103,7 +112,9 @@ const nativeCodes: Record<string, ErrorCode> = {
   ABORTED: 'ABORTED',
   CLOSED: 'CLOSED',
 };
-export const walletErrorCodes: ReadonlySet<string> = new Set([...Object.values(nativeCodes), 'RUNTIME_UNAVAILABLE']);
+export const walletErrorCodes: ReadonlySet<string> = new Set(
+  [...Object.values(nativeCodes), 'RUNTIME_UNAVAILABLE', 'SIGNER_MISMATCH'],
+);
 
 /** @internal Exported for tests. */
 export function errorInfo(error: unknown, command: WalletCommand): { error: ErrorInfo; invalid: boolean } {
@@ -113,6 +124,8 @@ export function errorInfo(error: unknown, command: WalletCommand): { error: Erro
   else if (tag !== undefined && Object.hasOwn(nativeCodes, tag)) code = nativeCodes[tag];
   const definition = commands[command];
   if (definition.proposal && code === 'CURSOR_STALE') code = 'STALE_PROPOSAL';
+  // A Bonsai payment's phrase or signer owns none of its inputs: not a damaged account.
+  if (tag === 'SIGNER_MISMATCH' && bonsaiSendCommand(command)) code = 'SIGNER_MISMATCH';
   // Preserve conservative invalidation for native invariant/persisted-data failures.
   // Missing authority during import is a rejected pool request, not damaged storage.
   const invariant = ['ACCOUNT_KEY_MISMATCH', 'PROTOCOL_MISMATCH', 'ACCOUNT_NOT_SPENDABLE',
@@ -138,7 +151,8 @@ export function errorInfo(error: unknown, command: WalletCommand): { error: Erro
       ? 'none'
       : invalid || storage
         ? 'reopen'
-        : code === 'SYNC_REQUIRED' || sync && ['CURSOR_STALE', 'PROTOCOL_MISMATCH'].includes(code)
+        : code === 'SYNC_REQUIRED' || code === 'INPUT_UNAVAILABLE'
+          || sync && ['CURSOR_STALE', 'PROTOCOL_MISMATCH'].includes(code)
           ? 'sync'
 
           : code === 'STALE_PROPOSAL'

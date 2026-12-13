@@ -1,5 +1,5 @@
 //! Read-only admission for the host's pinned producer and compatible legacy prefixes; see schema.md.
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet};
 use zcash_protocol::consensus::{NetworkUpgrade, Parameters};
 
@@ -27,6 +27,103 @@ const MARKER: &str = "CREATE TABLE ext_wallet_storage(id INTEGER PRIMARY KEY CHE
 const METADATA: &str = "CREATE TABLE schemer_migrations(id blob PRIMARY KEY)";
 type Shape = (String, String, Option<String>);
 const MISMATCH: &str = "SCHEMA_MISMATCH";
+
+// Built-in preset schedules that an open may explicitly rebind, one step at a time:
+// (genesis in internal byte order, exact stored bytes, exact replacement bytes). Each
+// replacement only appends upgrades the stored schedule did not name, so every height the
+// wallet has already scanned keeps its consensus branch. Entries never chain implicitly.
+const MAIN_GENESIS: &str = "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08";
+const TEST_GENESIS: &str = "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38";
+const MAIN_V2: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405}"#;
+const TEST_V2: &str = r#"{"encoding":"test","Overwinter":207500,"Sapling":280000,"Blossom":584000,"Heartwood":903800,"Canopy":1028500,"Nu5":1842420,"Nu6":2976000,"Nu6_1":3536500,"Nu6_2":4052000,"Nu6_3":4134000,"Nu7":4465026}"#;
+const MAIN_V3: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405,"Nu8":null}"#;
+const TEST_V3: &str = r#"{"encoding":"test","Overwinter":207500,"Sapling":280000,"Blossom":584000,"Heartwood":903800,"Canopy":1028500,"Nu5":1842420,"Nu6":2976000,"Nu6_1":3536500,"Nu6_2":4052000,"Nu6_3":4134000,"Nu7":4465026,"Nu8":4726000}"#;
+const PRESET_REBINDS: [(&str, &str, &str); 2] = [
+    (MAIN_GENESIS, MAIN_V2, MAIN_V3),
+    (TEST_GENESIS, TEST_V2, TEST_V3),
+];
+
+fn internal_genesis(display: &str) -> Vec<u8> {
+    let mut bytes = hex::decode(display).expect("static genesis");
+    bytes.reverse();
+    bytes
+}
+
+/// Explicit preset rebind on open: when the stored marker holds exactly an older built-in
+/// preset for this exact genesis, and the caller opens with exactly its successor, rewrite
+/// the marker inside the caller's open transaction (validation then runs on the new bytes,
+/// and any failure rolls the rewrite back). Anything else is left untouched, so unrelated
+/// schedules still fail NETWORK_MISMATCH in `validate`. Refused when the wallet already
+/// holds blocks at or above an appended activation: those were scanned under the old rules.
+/// Operations bound to the old bytes (stored proposals, PCZTs, signer handles, submission
+/// consent) are not rewritten or re-signed; their byte-exact checks fail closed.
+pub(super) fn rebind_preset(
+    conn: &Connection,
+    bytes: &[u8],
+    genesis: &[u8],
+) -> Result<bool, String> {
+    let Some((_, from, to)) = PRESET_REBINDS
+        .iter()
+        .find(|(g, _, to)| to.as_bytes() == bytes && internal_genesis(g) == genesis)
+    else {
+        return Ok(false);
+    };
+    let marker: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name='ext_wallet_storage'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| MISMATCH)?;
+    if marker.as_deref() != Some(MARKER) {
+        return Ok(false);
+    }
+    let stored: Option<(i64, Vec<u8>, Vec<u8>)> = conn
+        .query_row(
+            "SELECT version,parameters,genesis FROM ext_wallet_storage WHERE id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|_| MISMATCH)?;
+    let Some((1, parameters, stored_genesis)) = stored else {
+        return Ok(false);
+    };
+    if parameters != from.as_bytes() || stored_genesis != genesis {
+        return Ok(false);
+    }
+    let old = super::super::Document::parse(from.as_bytes()).map_err(|_| MISMATCH)?;
+    let new = super::super::Document::parse(to.as_bytes()).map_err(|_| MISMATCH)?;
+    let blocks: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='blocks')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| MISMATCH)?;
+    let scanned: Option<u32> = if blocks {
+        conn.query_row("SELECT MAX(height) FROM blocks", [], |r| r.get(0))
+            .map_err(|_| MISMATCH)?
+    } else {
+        None
+    };
+    // NU8 is the only upgrade a rebind may add.
+    if old.activation_height(NetworkUpgrade::Nu8).is_some() {
+        return Err("NETWORK_MISMATCH".into());
+    }
+    if let (Some(at), Some(tip)) = (new.activation_height(NetworkUpgrade::Nu8), scanned)
+        && tip >= u32::from(at)
+    {
+        return Err("NETWORK_MISMATCH".into());
+    }
+    conn.execute(
+        "UPDATE ext_wallet_storage SET parameters=?1 WHERE id=1",
+        [bytes],
+    )
+    .map_err(|_| "STORAGE_INIT_FAILED")?;
+    Ok(true)
+}
 
 pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Result<bool, String> {
     let version: i64 = conn

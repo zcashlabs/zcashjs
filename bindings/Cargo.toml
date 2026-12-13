@@ -21,6 +21,19 @@ codegen-units = 1
 debug = "line-tables-only"
 strip = "none"
 
-# zakura-wallet-lib's zakura-core feature (zakura-core/wallet-libraries#410), from our fork until released.
+# NU8 voting/wallet pins (#453), on jp4g fork branches zcashjs/nu8-453:
+#   wallet-libraries: zakura-core/wallet-libraries d654dc9 + zakura-core feature (#410) + PqIndex broadcast
+#                     + zakura-client-sqlite lightwalletd-tonic-transport feature (wasm leaves it off), branch zcashjs/nu8-453-wasm
+#   voting-circuits:  valargroup/voting-circuits 01f9fe4 + voting-crypto-deps on Common c5019da
+#   zcash_voting (crates/voting, crates/native): Common 7 port on Common c5019da
 [patch.crates-io]
-zakura-wallet-lib = { git = "https://github.com/jp4g/wallet-libraries", branch = "zcashjs/registry-deps" }
+voting-circuits = { git = "https://github.com/jp4g/voting-circuits", rev = "bd9ec2588555749a325aec8e11a6d236a6f1da4a" }
+voting-crypto-deps = { git = "https://github.com/jp4g/voting-circuits", rev = "bd9ec2588555749a325aec8e11a6d236a6f1da4a" }
+
+[patch."https://github.com/zakura-core/wallet-libraries"]
+zakura-wallet-lib = { git = "https://github.com/jp4g/wallet-libraries", rev = "10593c914798d889ad7bcc63edcc5e0cee380284" }
+zakura-client-backend = { git = "https://github.com/jp4g/wallet-libraries", rev = "10593c914798d889ad7bcc63edcc5e0cee380284" }
+zakura-client-sqlite = { git = "https://github.com/jp4g/wallet-libraries", rev = "10593c914798d889ad7bcc63edcc5e0cee380284" }
+zakura-pczt = { git = "https://github.com/jp4g/wallet-libraries", rev = "10593c914798d889ad7bcc63edcc5e0cee380284" }
+zakura-pq-keys = { git = "https://github.com/jp4g/wallet-libraries", rev = "10593c914798d889ad7bcc63edcc5e0cee380284" }
+zakura-pir-client = { git = "https://github.com/jp4g/wallet-libraries", rev = "10593c914798d889ad7bcc63edcc5e0cee380284" }

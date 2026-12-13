@@ -43,6 +43,56 @@ export async function saplingAddress(wallet: WalletClient, account: AccountRecor
 
 At least one of `sapling` and `ironwood` must be `'require'`; `transparent` also accepts `'allow'`. Standalone `addresses.derive` and `addresses.find` apply the same rule.
 
+## Bonsai (post-quantum transparent) addresses
+
+From NU8, an account derived from a mnemonic can also hand out a Bonsai address: a Revision 2 unified address with a ZIP 333 post-quantum transparent receiver and an Ironwood receiver (`pqOnly: true` gives the Bonsai receiver alone). The Revision 2 address also appears in `addresses.list` with `receiverTypes` `['orchard', 'bonsai']`; ordinary `addresses.next` keeps working after it. Pass the account's phrase: the SDK derives the public post-quantum keys for this call only and stores only those keys and their commitments, never the phrase or the seed.
+
+```ts
+import type { AccountRecord, WalletClient } from '@zcashlabs/zcash.js';
+
+export async function bonsaiAddress(wallet: WalletClient, account: AccountRecord, mnemonic: Uint8Array) {
+  const { address, reused } = await wallet.addresses.bonsai({ accountId: account.id, mnemonic });
+  if (reused) {
+    // Every provisioned key is already exposed: this repeats an earlier address,
+    // so payers who compare addresses can link payments to it.
+    console.warn('Bonsai address reused: payments to it are linkable');
+  }
+  return address;
+}
+```
+
+- `reused: true` is the ZIP 333 linkability warning: the account has no fresh post-quantum key left in its provisioned window, and the address shown is one already handed out. Show it only when linkable payments are acceptable.
+- `UNSUPPORTED_POOL`: NU8 is not active at the wallet's next block (sync first, or the network has no NU8 activation).
+- `SYNC_REQUIRED` on a restored or imported account. Only an account created for a new phrase with `accounts.create`, as that phrase's first account in the wallet, may issue before any scan: a new phrase cannot have received post-quantum payments. An imported phrase (`accounts.import` with a mnemonic), or a further `create` for a phrase the wallet already holds, may already have used post-quantum addresses, and issuing before discovering them could hand out a used one. Those accounts answer `SYNC_REQUIRED` until post-quantum discovery has run; that discovery is not yet available in this SDK, so for now they cannot issue Bonsai addresses. Use `accounts.create` only for a phrase you have just generated.
+- `SIGNER_MISMATCH`: the phrase is not this account's. `SIGNER_CAPABILITY_MISMATCH`: the account is a viewing-key import and has no seed.
+
+### Discover Bonsai receipts
+
+Bonsai receipts are not part of `getBalance` or `sync`: post-quantum outputs are found by asking the light server's address index about each provisioned Bonsai receiver. `wallet.bonsai.sync` runs that discovery over the wallet's light client and stores what it finds; `wallet.bonsai.read` answers the stored result without a server request. `spendable` follows the wallet's `confirmations` policy (`createWalletClient({ confirmations })`), as `getBalance` does.
+
+```ts
+import type { WalletClient, AccountRecord } from '@zcashlabs/zcash.js';
+
+export async function bonsaiBalance(wallet: WalletClient, account: AccountRecord, mnemonic: Uint8Array) {
+  let result = await wallet.bonsai.sync({ accountId: account.id });
+  if (result.status === 'provision') {
+    // More keys are needed: issuing an address from the phrase provisions them.
+    await wallet.addresses.bonsai({ accountId: account.id, mnemonic });
+    result = await wallet.bonsai.sync({ accountId: account.id });
+  }
+  if (result.status === 'complete') return result.balance.spendable; // zatoshis, bigint
+  return null;
+}
+```
+
+- `complete`: `balance` (`spendable`, `locked`, `pending`, `total`, at `tipHeight`) and `history`, one entry per received output (`txid`, `outputIndex`, `keyIndex`, `value`, `minedHeight`, `spentBy`). Discovery commits as it goes, so a repeated or interrupted `sync` resumes and does not count a receipt twice.
+- `provision` (`start`, `end`): keys in that index range must be derived from the phrase before discovery can continue.
+- `METHOD_NOT_SUPPORTED`: the light server does not report `pqTransparentSupport`. The SDK checks this before sending any receiver to the server, since such a server would answer an empty history rather than an error.
+- `SYNC_REQUIRED`: the server's index is behind the wallet or the chain changed during the read; sync again.
+- `OBSERVATION_UNAVAILABLE`: the wallet has no light client.
+
+The server learns each receiver it is asked about, as with transparent address reads.
+
 ## Derive without a wallet database
 
 ```ts

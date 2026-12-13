@@ -228,7 +228,8 @@ test('wait checks coherent confirmations; one subscriber cancellation does not s
 
 test('event overflow is explicit and return releases owned buffers',async t=>{
   const {payments,budget}=setup(t,{buffer:1});await payments.recover();const handle=await payments.operations.resume({operationId:operationId(1)}),events=handle.events();
-  assert.equal((await events.next()).done,false);await wait(30);await assert.rejects(events.next(),{code:'RESOURCE_LIMIT'});await events.return();assert.equal(budget.proving.bytes,0);
+  // Polls run every 5 ms; leave a loaded CI runner ample time to queue past the 1-update buffer.
+  assert.equal((await events.next()).done,false);await wait(300);await assert.rejects(events.next(),{code:'RESOURCE_LIMIT'});await events.return();assert.equal(budget.proving.bytes,0);
 });
 
 test('online timeout leaves complete local recovery and a rotating deferred inventory',async t=>{

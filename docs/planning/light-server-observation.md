@@ -12,7 +12,7 @@ asset acquisition, registration, genesis check, public factory, or full
 The source is wallet commit `a9142ee100b3a563b7d9ba7a8e94201d00ad8154`,
 `librustzcash/zcash_client_backend/lightwallet-protocol/walletrpc/service.proto`
 lines 95–119, retained in accepted private lightwire `vendor/service.proto`
-(SHA256 `80575dbe59a9bf2e6b79e2391eb78679c453f1a0477292eb97ea3b58bb6c8b10`).
+(SHA256 `5201109f4ea761fc0120af7976897f48fae320a6b25238f2cd5d4abe89d3b2db`).
 The codec is reviewed `84585f25f7fed6a897891f5fb5bc509c76dddd05`, merged as
 `eae920f968aa5ee59a4ce6bd1c468d4d0fe0eb97`. Its Rust `src/lib.rs:6–18` emits
 uint64 values as canonical decimal strings. The accepted facade owns byte copies
@@ -23,7 +23,7 @@ framing, response cardinality, deadline, and status behavior.
 [Reference lightwalletd common.go](https://github.com/zcash/lightwalletd/blob/09593edbee4ee68d47e5a53f8ce1c83514c4e8e6/common/common.go)
 lines 288–347 supplies the mapping. Version and vendor are lightwalletd labels,
 not backend build labels. `lightwallet_protocol_version` must advertise one of
-the revisions this client speaks, `v0.5.0` or `v0.6.0`; this is distinct from the custom transport's schema digest.
+the revisions this client speaks, `v0.5.0`, `v0.6.0` or `v0.7.0-pq.1`; this is distinct from the custom transport's schema digest.
 `v0.6.0` added only `GetStandardFee`, so every message this client exchanges is
 unchanged; a server advertising a different revision is rejected, not guessed at.
 `chain_name` must be nonempty. `consensus_branch_id` must have exactly eight

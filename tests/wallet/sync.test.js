@@ -899,3 +899,38 @@ test('a tree-state read that fails while its blocks stream is reported once, nev
   assert.deepEqual(unhandled, []);
   assert.deepEqual(f.control.batches, [[1, 16]]);
 });
+
+test('a standing poll answered at the current target is not actionable; a new target block makes it actionable again', async () => {
+  const hash = '03'.repeat(32), request = { kind: 'address', address: 'standing', start: 1,
+    endExclusive: null, requestAt: null, txStatus: 'all', outputStatus: 'unspent' };
+  const delayedRequest = { ...request, address: 'later', requestAt: Date.now() + 3600000 };
+  let revision = 0, applied = 0, inventories = 0;
+  const session = { scan: {
+    async state() { return { revision: String(revision), tipHeight: 20, fullyScannedHeight: 20, maxScannedHeight: 20, scanComplete: true }; },
+    async block({ height }) { return { revision: String(revision), point: { height, hash } }; },
+    async plan() { return { revision: String(revision), ranges: [] }; },
+    async complete() {},
+  }, enhancement: {
+    // Native reissues the standing poll after every answer.
+    async requests() { return { revision: String(revision), requests: [request, delayedRequest] }; },
+    async apply() { applied++; return { revision: String(++revision) }; },
+  } };
+  const light = {
+    async getTip() { return { height: 20, hash, sourceId: 'source', observedAt: 'fixture' }; },
+    async getTreeState({ height }) { return { point: { height, hash }, encoded: new Uint8Array() }; },
+    async getAddressUtxos() { inventories++; return { items: [], tip: null, sourceId: 'source', observedAt: 'fixture' }; },
+  };
+  const owner = new WalletSync(session, light, { pollIntervalMs: 5, maxBufferedUpdates: 8 });
+  const before = await owner.getSyncStatus();
+  assert.deepEqual(before.enhancement, { actionable: 1, delayed: 1 }, 'not yet answered');
+  const synced = await owner.sync();
+  assert.equal(inventories, 1);
+  assert.deepEqual(synced.enhancement, { actionable: 0, delayed: 1 }, 'answered at this target');
+  assert.deepEqual((await owner.getSyncStatus()).enhancement, { actionable: 0, delayed: 1 });
+  // The same height with a different hash (a reorg) or a new height is a new target block.
+  for (const target of [{ height: 20, hash: 'ff'.repeat(32) }, { height: 21, hash }]) {
+    owner.target = Object.freeze(target);
+    assert.deepEqual((await owner.getSyncStatus()).enhancement, { actionable: 1, delayed: 1 }, JSON.stringify(target));
+  }
+  await owner.stop?.();
+});

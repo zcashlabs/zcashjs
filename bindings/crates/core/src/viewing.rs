@@ -69,7 +69,7 @@ pub struct ViewingHandle {
 impl ViewingHandle {
     pub fn describe(&self) -> String {
         let mut components = vec![];
-        if self.incoming.transparent().is_some() {
+        if self.incoming.p2pkh().is_some() {
             components.push("p2pkh");
         }
         if self.incoming.sapling().is_some() {
@@ -93,9 +93,13 @@ impl ViewingHandle {
             "ufvk" => self
                 .full
                 .as_ref()
-                .map(|k| k.encode(&self.parameters))
-                .ok_or("FULL_VIEWING_KEY_REQUIRED".into()),
-            "uivk" => Ok(self.incoming.encode(&self.parameters)),
+                .ok_or("FULL_VIEWING_KEY_REQUIRED")?
+                .encode(&self.parameters)
+                .map_err(|_| "UNSUPPORTED_VERSION".into()),
+            "uivk" => self
+                .incoming
+                .encode(&self.parameters)
+                .map_err(|_| "UNSUPPORTED_VERSION".into()),
             _ => invalid(),
         }
     }
@@ -135,7 +139,7 @@ impl ViewingHandle {
             let i = NonHardenedChildIndex::try_from(j).map_err(|_| "DISCOVERY_RANGE_UNSAFE")?;
             let address = self
                 .incoming
-                .transparent()
+                .p2pkh()
                 .as_ref()
                 .ok_or("MISSING_AUTHORITY")?
                 .derive_address(i)
@@ -226,7 +230,7 @@ pub fn viewing_open(
     token(encoded)?;
     let full = match format {
         "ufvk" => {
-            let (net, _) = unified::Ufvk::decode(encoded).map_err(|_| "INVALID_ARGUMENT")?;
+            let (net, _, _) = unified::Ufvk::decode(encoded).map_err(|_| "INVALID_ARGUMENT")?;
             if net != p.network_type() {
                 return Err("NETWORK_MISMATCH".into());
             }
@@ -238,7 +242,7 @@ pub fn viewing_open(
     let incoming = if let Some(k) = &full {
         k.to_unified_incoming_viewing_key()
     } else {
-        let (net, _) = unified::Uivk::decode(encoded).map_err(|_| "INVALID_ARGUMENT")?;
+        let (net, _, _) = unified::Uivk::decode(encoded).map_err(|_| "INVALID_ARGUMENT")?;
         if net != p.network_type() {
             return Err("NETWORK_MISMATCH".into());
         }
@@ -262,7 +266,7 @@ pub fn viewing_open(
         }
         enabled[i] = true;
         if ![
-            incoming.transparent().is_some(),
+            incoming.p2pkh().is_some(),
             incoming.sapling().is_some(),
             incoming.orchard().is_some(),
         ][i]
@@ -313,7 +317,16 @@ impl TryFromAddress for Receivers {
         _: NetworkType,
         data: unified::Address,
     ) -> std::result::Result<Self, ConversionError<Self::Error>> {
-        Ok(Self(data.items_as_parsed().to_vec()))
+        // Metadata items (Revision 2) are not receivers.
+        Ok(Self(
+            data.items_as_parsed()
+                .iter()
+                .filter_map(|item| match item {
+                    unified::Uitem::Data(r) => Some(r.clone()),
+                    unified::Uitem::Metadata(_) => None,
+                })
+                .collect(),
+        ))
     }
 }
 fn decode(p: &Document, encoded: &str) -> Result<(String, Receivers)> {
@@ -339,6 +352,12 @@ pub fn viewing_decode_address(parameters: &[u8], encoded: &str) -> Result<String
             unified::Receiver::P2sh(_) => known.push("p2sh"),
             unified::Receiver::Sapling(_) => known.push("sapling"),
             unified::Receiver::Orchard(_) => known.push("orchard"),
+            // Revision 2 post-quantum transparent receiver (#453). Only Bonsai is defined;
+            // another scheme byte stays visible as the PQ format-0 typecode.
+            unified::Receiver::PqTransparent(pq) => match pq.scheme() {
+                unified::PqScheme::Bonsai => known.push("bonsai"),
+                unified::PqScheme::Unknown(_) => unknown.push(unified::PQ_FORMAT_0_TYPECODE),
+            },
             unified::Receiver::Unknown { typecode, .. } => unknown.push(typecode),
         }
     }

@@ -33,7 +33,12 @@ test('the React Native build runs the shared checks and native wallets without W
   assert.deepEqual(results.unsafeDirectory, { code: 'STORAGE_ERROR', detail: 'STORAGE_DIRECTORY_UNSAFE' });
   assert.deepEqual(results.missingParent, ['INVALID_ARGUMENT', 'INVALID_ARGUMENT'], 'a missing parent is the caller\'s path (#432)');
   assert.equal(results.restoreSigner, true, 'mnemonic signer restoration on the native engine (#110)');
-  assert.equal(results.example, 4);
+  // Every example check ran and passed, with Node's timers measuring the JS thread (#453).
+  assert.deepEqual(results.example, [
+    'Viewing keys and addresses: ok', 'Proving parameter options: ok', 'Memory wallet: ok',
+    'Encrypted durable wallet and reopen: ok', 'NU8 network document (version 3): ok',
+    'Testnet preset NU8 at 4726000: ok', 'NU8 wallet create/open and network binding: ok',
+    'Bonsai without a server: ok', 'Proving files verified off the JS thread: ok']);
   assert.deepEqual(results.queue, { admitted: 64, overflow: 'RESOURCE_LIMIT' }, 'default maxQueuedJobs (#343)');
 });
 

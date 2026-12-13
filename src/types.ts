@@ -12,7 +12,7 @@ export type BlockHash = Brand<string, 'display-block-hash'>;
 export type Pool = 'transparent' | 'sapling' | 'ironwood';
 export type ShieldedPool = Exclude<Pool, 'transparent'>;
 /** Orchard is a receiver encoding reused by Ironwood, never a v1 Pool. */
-export type ReceiverType = 'p2pkh' | 'p2sh' | 'sapling' | 'orchard';
+export type ReceiverType = 'p2pkh' | 'p2sh' | 'sapling' | 'orchard' | 'bonsai';
 export type SecretInput = Uint8Array;
 export type NonEmpty<T> = readonly [T, ...T[]];
 export interface Op { readonly signal?: AbortSignal }
@@ -40,6 +40,8 @@ export interface NetworkParameters {
   readonly Nu6_3: number | null;
   /** Omit for a legacy version-1 schedule; null explicitly disables NU7 in version 2. */
   readonly Nu7?: number | null;
+  /** Omit for a version-1 or version-2 schedule; null explicitly disables NU8 in version 3 (requires Nu7). */
+  readonly Nu8?: number | null;
 }
 export interface NetworkDefinition {
   readonly identity: string;
@@ -259,6 +261,10 @@ export interface LightServerInfo extends SourceObservation {
   readonly vendor: string;
   readonly version: string;
   readonly protocolRevision: string;
+  /** GetLightdInfo chain name; absent from custom clients that predate it. */
+  readonly chainName?: string;
+  /** Whether the server indexes Bonsai (ZIP 333) PQ receivers; absent means no (#453). */
+  readonly pqTransparentSupport?: boolean;
 }
 export interface CompactBlock extends SourceObservation {
   readonly point: ChainPoint;
@@ -611,7 +617,119 @@ export interface AccountAddressArgs extends Op {
    */
   readonly request?: AddressRequest;
 }
+/** Bonsai (ZIP 333 post-quantum transparent) receive address request (#453). */
+export interface BonsaiAddressArgs extends Op {
+  readonly accountId: AccountId;
+  /** The account's phrase: derives the public PQ keys for this call only; never stored. */
+  readonly mnemonic: SecretInput;
+  readonly passphrase?: SecretInput; // omitted = empty BIP39 passphrase
+  /** true = a Revision 2 UA with the Bonsai receiver only; default adds Ironwood. */
+  readonly pqOnly?: boolean;
+}
+export interface BonsaiAddress {
+  readonly address: string; // Revision 2 unified address
+  /** true when every provisioned PQ key is already exposed and this address repeats an
+   * earlier one: payers can link payments to it (ZIP 333). Hand it out knowingly. */
+  readonly reused: boolean;
+}
+/** Bonsai (ZIP 333) PQ transparent balance at the indexed tip (#453); zatoshis. */
+export interface BonsaiBalance {
+  readonly tipHeight: number;
+  readonly tipHash: string; // protocol byte order hex
+  readonly spendable: bigint;
+  readonly locked: bigint;
+  readonly pending: bigint;
+  readonly total: bigint;
+}
+/** One received Bonsai output. */
+export interface BonsaiReceipt {
+  readonly txid: string;
+  readonly outputIndex: number;
+  readonly keyIndex: number;
+  readonly value: bigint;
+  readonly minedHeight: number;
+  readonly spentBy: string | null;
+}
+export interface BonsaiSyncArgs extends Op { readonly accountId: AccountId }
+export interface BonsaiReadArgs extends Op { readonly accountId: AccountId }
+export type BonsaiSyncResult
+  = | { readonly status: 'complete'; readonly balance: BonsaiBalance; readonly history: readonly BonsaiReceipt[] }
+  /** Keys `start..end` must be provisioned first: call `addresses.bonsai` with the phrase. */
+    | { readonly status: 'provision'; readonly start: number; readonly end: number };
+export interface BonsaiReceiveState {
+  readonly balance: BonsaiBalance | null; // null until a sync completes
+  readonly history: readonly BonsaiReceipt[];
+}
+/** Bonsai receive discovery; separate from `getBalance`, which covers shielded/transparent pools. */
+export interface WalletBonsaiApi {
+  /** Discovers receipts over the light client; METHOD_NOT_SUPPORTED without pqTransparentSupport. */
+  sync(args: BonsaiSyncArgs): Promise<BonsaiSyncResult>;
+  /** Stored balance and receipts; no server request. */
+  read(args: BonsaiReadArgs): Promise<BonsaiReceiveState>;
+  /** Selects discovered Bonsai coins, reserves them and saves a PCZT v3 signing request. */
+  propose(args: BonsaiProposeArgs): Promise<BonsaiPayment>;
+  /** Signs the SAVED request with the phrase (this call only), verifies and stores it. */
+  sign(args: BonsaiSignArgs): Promise<BonsaiSigned>;
+  /** The saved signing request, for an external signer. */
+  exportPczt(args: BonsaiPaymentArgs): Promise<BonsaiPcztExport>;
+  /** Stores an external signer's reply; it must combine with the saved request. */
+  importPczt(args: BonsaiImportArgs): Promise<BonsaiSigned>;
+  /** Releases an unsigned payment's reserved coins; false when nothing was cancelled. */
+  cancel(args: BonsaiPaymentArgs): Promise<{ readonly cancelled: boolean }>;
+  /**
+   * Submits a signed payment. Upstream first checks discovery and funding against the
+   * light server's current block, then the exact stored signed bytes go to
+   * `broadcastTransaction`. Nothing is re-submitted automatically; calling again after a
+   * transport failure or an `unknown` outcome is safe and submits the same bytes.
+   */
+  broadcast(args: BonsaiPaymentArgs): Promise<BonsaiBroadcast>;
+}
+/** Outcome of submitting a signed Bonsai payment (`rejected` fails SUBMISSION_REJECTED). */
+export interface BonsaiBroadcast {
+  readonly paymentId: string;
+  readonly txid: TxId;
+  readonly outcome: 'acknowledged' | 'unknown';
+  readonly sourceId: string;
+  readonly observedAt: string;
+}
+/** A Bonsai (ZIP 333) payment from an account's discovered PQ transparent coins (#453). */
+export interface BonsaiProposeArgs extends Op {
+  readonly accountId: AccountId;
+  readonly to: string; // a Bonsai (Revision 2) or other address this pool can pay
+  readonly amount: bigint | 'max'; // zatoshis; 'max' sends everything spendable less the fee
+}
+export interface BonsaiPaymentArgs extends Op { readonly paymentId: string }
+export interface BonsaiPayment {
+  readonly paymentId: string;
+  readonly pczt: Uint8Array; // PCZT v3 signing request
+  readonly recipientValue: bigint;
+  readonly changeValue: bigint;
+  readonly fee: bigint;
+  /** Txids whose outputs the payment spends; pass them back to `sign` / `importPczt`. */
+  readonly funding: readonly TxId[];
+  readonly txVersion: number;
+  readonly pcztVersion: number;
+}
+export interface BonsaiPcztExport {
+  readonly paymentId: string;
+  readonly pczt: Uint8Array;
+  readonly funding: readonly TxId[];
+}
+export interface BonsaiSignArgs extends BonsaiPaymentArgs {
+  /** The `funding` txids from `propose`; the SDK fetches them over the light client. */
+  readonly funding: readonly TxId[];
+  readonly mnemonic: SecretInput; // for this call only; never stored
+  readonly passphrase?: SecretInput; // omitted = empty BIP39 passphrase
+}
+export interface BonsaiImportArgs extends BonsaiPaymentArgs {
+  readonly pczt: Uint8Array; // the signer's PCZT v3 reply
+  readonly funding: readonly TxId[];
+}
+/** A signed, verified payment. Broadcast is not yet available (see send-shield.md). */
+export interface BonsaiSigned { readonly paymentId: string; readonly status: 'signed' }
 export interface WalletAddressesApi {
+  /** Issues a Bonsai address; SYNC_REQUIRED for restored/imported accounts (see docs). */
+  bonsai(args: BonsaiAddressArgs): Promise<BonsaiAddress>;
   current(args: AccountAddressArgs): Promise<string | null>; // local read; never allocates
   next(args: AccountAddressArgs): Promise<AddressRecord>; // commits exposure before return
   list(args: { accountId: AccountId } & Op): Promise<readonly AddressRecord[]>;
@@ -1017,6 +1135,8 @@ export interface WalletClient {
 
   readonly addresses: WalletAddressesApi;
 
+  readonly bonsai: WalletBonsaiApi;
+
   readonly pczt: WalletPcztApi;
 
   readonly operations: OperationsApi;
@@ -1123,6 +1243,8 @@ export type ErrorCode = 'INVALID_ARGUMENT' | 'INVALID_MNEMONIC' | 'ENTROPY_UNAVA
   | 'STALE_PROPOSAL' | 'INPUT_LOCKED' | 'IDEMPOTENCY_CONFLICT' | 'PCZT_MULTI_STEP_UNSUPPORTED'
   | 'INVALID_PCZT' | 'PCZT_ASSOCIATION_MISMATCH' | 'REVIEW_MISMATCH' | 'ROLE_PRECONDITION'
   | 'PROVING_MATERIAL_REQUIRED' | 'ASSET_UNAVAILABLE' | 'ASSET_INTEGRITY' | 'PROOF_FAILED'
+  | 'BONSAI_SEND_REQUIRED' | 'NOT_FOUND' | 'ALREADY_SIGNED' | 'INPUT_UNAVAILABLE' | 'SIGNATURE_INVALID'
+  | 'CHANGE_UNAVAILABLE' | 'SIGNER_MISMATCH'
   | 'NOT_FINALIZED' | 'OPERATION_NOT_FOUND' | 'PAYMENT_BLOCKED' | 'TRANSACTION_EXPIRED'
   | 'SUBMISSION_REJECTED' | 'SUBMISSION_UNKNOWN' | 'CURSOR_STALE' | 'STORAGE_ERROR'
   | 'STORAGE_BUSY' | 'STORAGE_QUOTA' | 'STORAGE_KEY_MISMATCH' | 'MIGRATION_REQUIRED' | 'RUNTIME_UNAVAILABLE'

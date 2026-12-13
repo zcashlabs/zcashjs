@@ -1,7 +1,7 @@
 // Offline checks for @zcashlabs/zcash.js on React Native: the same API as Node and
 // browsers, with the Zakura core running natively (no WebAssembly).
 import { useEffect, useState } from 'react';
-import { ScrollView, Text } from 'react-native';
+import { AppState, ScrollView, Text } from 'react-native';
 // The wallet database and proving parameters go in a directory the OS keeps out of
 // iCloud, device and Android Auto Backup (Library/Application Support/zcash.js, excluded
 // from backup, on iOS; noBackupFilesDir/zcash.js on Android), not in Documents. An app
@@ -21,7 +21,9 @@ export default function App() {
       setLines(previous => [...previous, line]);
     };
     // In the chain, so that a failure to prepare the directory is reported like the others.
-    Promise.resolve().then(() => checks(zcash, noBackupDirectory(), add))
+    Promise.resolve().then(() => checks(zcash, noBackupDirectory(), add,
+      // React Native pauses timers while the app is not in the foreground (a locked device).
+      { timers: AppState.currentState === 'active' }))
       .then(() => setResult('All checks passed'))
       .catch(error => {
         const text = `FAILED: ${error?.code ?? ''} ${error?.message ?? error}`;

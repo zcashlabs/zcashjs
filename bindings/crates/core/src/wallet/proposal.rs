@@ -17,7 +17,11 @@ use zcash_client_backend::{
     fees::{DustOutputPolicy, StandardFeeRule, standard::SingleOutputChangeStrategy},
     proto::proposal as wire,
 };
-use zcash_protocol::{ShieldedPool, consensus::BranchId, value::Zatoshis};
+use zcash_protocol::{
+    ShieldedPool,
+    consensus::{BranchId, NetworkUpgrade, Parameters},
+    value::Zatoshis,
+};
 
 pub(super) const TABLE: &str = "ext_wallet_proposals";
 pub(super) const SQL: &str = "CREATE TABLE ext_wallet_proposals(sequence INTEGER PRIMARY KEY CHECK(sequence>0),operation BLOB NOT NULL UNIQUE CHECK(typeof(operation)='blob' AND length(operation)=32),account BLOB NOT NULL CHECK(typeof(account)='blob' AND length(account)=16),plan BLOB NOT NULL CHECK(typeof(plan)='blob' AND length(plan)>0 AND length(plan)<=2097152),policy TEXT NOT NULL CHECK(typeof(policy)='text' AND length(policy)<=16384),revision TEXT NOT NULL CHECK(typeof(revision)='text' AND length(revision)<=64))";
@@ -180,7 +184,7 @@ fn pool(value: &str) -> Result<ShieldedPool> {
         _ => Err("INVALID_ARGUMENT".into()),
     }
 }
-fn money(value: &Value, name: &str) -> Result<Zatoshis> {
+pub(super) fn money(value: &Value, name: &str) -> Result<Zatoshis> {
     let text = string(value, name)?;
     let n = text
         .parse::<u64>()
@@ -231,6 +235,33 @@ pub(super) fn review(
     Ok(
         json!({"operationId":id,"accountId":account,"revision":revision,"targetHeight":target,"branchId":u32::from(BranchId::for_height(p,target.into())),"expiryHeight":expiry_height,"lockExpiryHeight":lock_expiry,"totalFee":total.to_string(),"steps":project(plan,account,expiry_height)?}),
     )
+}
+/// ZIP 219 (NU8 onward): each step's Sapling value balance must be nonnegative, so Sapling
+/// outputs (payments and change) may not exceed Sapling inputs. Sapling->Sapling transfers
+/// and withdrawals out of Sapling stay allowed. Takes projected steps from `project`.
+fn refuse_sapling_deposit(steps: &[Value]) -> Result<()> {
+    let sum = |items: &Value| -> Result<u128> {
+        items
+            .as_array()
+            .ok_or(Failure::from("BACKEND_ERROR"))?
+            .iter()
+            .filter(|item| item["pool"] == "sapling")
+            .try_fold(0u128, |total, item| {
+                let value = item
+                    .get("value")
+                    .or_else(|| item.get("amount"))
+                    .and_then(Value::as_str)
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .ok_or(Failure::from("BACKEND_ERROR"))?;
+                Ok(total + u128::from(value))
+            })
+    };
+    for step in steps {
+        if sum(&step["outputs"])? > sum(&step["inputs"])? {
+            return Err("UNSUPPORTED_POOL".into());
+        }
+    }
+    Ok(())
 }
 #[allow(deprecated)]
 fn project(plan: &wire::Proposal, account: &str, expiry: u32) -> Result<Vec<Value>> {
@@ -643,15 +674,20 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                 super::view_only::refuse_spend(db,account,true)?;
                 let plan=propose_shielding::<_,_,_,_,rusqlite::Error>(db,&p,&selector,&strategy,threshold,&addresses,account,confirmations,
                     zcash_client_backend::data_api::CoinbaseFilter::AllTransparentOutputs,Some(LockRequest::new(LockOwner::new(id),lock_blocks)))
-                    .map_err(|e|Failure::from(match e {zcash_client_backend::data_api::error::Error::InsufficientFunds{..}|zcash_client_backend::data_api::error::Error::Change(zcash_client_backend::fees::ChangeError::InsufficientFunds{..})=>"NOTHING_TO_SHIELD",zcash_client_backend::data_api::error::Error::ScanRequired=>"SYNC_REQUIRED",_=>"BACKEND_ERROR"}))?;
+                    .map_err(|e|Failure::from(match e {zcash_client_backend::data_api::error::Error::InsufficientFunds{..}|zcash_client_backend::data_api::error::Error::Change(zcash_client_backend::fees::ChangeError::InsufficientFunds{..})=>"NOTHING_TO_SHIELD",zcash_client_backend::data_api::error::Error::Proposal(zcash_client_backend::proposal::ProposalError::SaplingOutputWithExternalInput)=>"UNSUPPORTED_POOL",zcash_client_backend::data_api::error::Error::ScanRequired=>"SYNC_REQUIRED",_=>"BACKEND_ERROR"}))?;
                 wire::Proposal::from_standard_proposal(&plan.with_proposed_version(Some(version)))
             }else{
                 super::view_only::refuse_spend(db,account,false)?;
                 let plan=propose_transfer::<_,_,_,_,rusqlite::Error>(db,&p,account,&selector,&strategy,request.unwrap(),confirmations,&spend,Some(LockRequest::new(LockOwner::new(id),lock_blocks)),Some(version))
-                    .map_err(|e|Failure::from(match e {zcash_client_backend::data_api::error::Error::InsufficientFunds{..}=>"INSUFFICIENT_FUNDS",zcash_client_backend::data_api::error::Error::ScanRequired=>"SYNC_REQUIRED",_=>"BACKEND_ERROR"}))?;
+                    .map_err(|e|Failure::from(match e {zcash_client_backend::data_api::error::Error::InsufficientFunds{..}=>"INSUFFICIENT_FUNDS",
+                        // A PQ-only (Bonsai) recipient: the app must use the Bonsai send API (#453).
+                        zcash_client_backend::data_api::error::Error::NoteSelection(zcash_client_backend::data_api::wallet::input_selection::GreedyInputSelectorError::PqTransparentPaymentRequired)=>"BONSAI_SEND_REQUIRED",zcash_client_backend::data_api::error::Error::Proposal(zcash_client_backend::proposal::ProposalError::SaplingOutputWithExternalInput)=>"UNSUPPORTED_POOL",zcash_client_backend::data_api::error::Error::ScanRequired=>"SYNC_REQUIRED",_=>"BACKEND_ERROR"}))?;
                 wire::Proposal::from_standard_proposal(&plan)
             };
             if wire.steps.len()>16{return Err("RESOURCE_LIMIT".into());}
+            // ZIP 219: from NU8 no step may net-deposit into Sapling. Refuse with a stable code
+            // here rather than surfacing the builder's SaplingDeposit at construction time.
+            if p.is_nu_active(NetworkUpgrade::Nu8,target.into()){refuse_sapling_deposit(&project(&wire,account_text,0)?)?;}
             let mut total=0u64;
             for step in &wire.steps {
                 let balance=step.balance.as_ref().ok_or(Failure::from("BACKEND_ERROR"))?;
@@ -684,4 +720,69 @@ pub fn proposal_call(
     execute(generation, operation, &value)
         .map(|v| v.to_string())
         .map_err(|e| e.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn step(inputs: &[(&str, u64)], outputs: &[(&str, u64)]) -> Value {
+        json!({
+            "inputs": inputs.iter().map(|(p, v)| json!({"pool": p, "value": v.to_string()})).collect::<Vec<_>>(),
+            "outputs": outputs.iter().map(|(p, v)| json!({"pool": p, "amount": v.to_string()})).collect::<Vec<_>>(),
+        })
+    }
+    #[test]
+    fn zip219_refuses_net_sapling_deposits() {
+        // Sapling change funded by Ironwood.
+        assert_eq!(
+            refuse_sapling_deposit(&[step(
+                &[("ironwood", 100_000)],
+                &[("ironwood", 40_000), ("sapling", 50_000)]
+            )])
+            .unwrap_err()
+            .0,
+            "UNSUPPORTED_POOL"
+        );
+        // Shielding transparent funds to Sapling.
+        assert!(
+            refuse_sapling_deposit(&[step(&[("transparent", 200_000)], &[("sapling", 190_000)])])
+                .is_err()
+        );
+        // Payment to a Sapling receiver funded partly by Ironwood.
+        assert!(
+            refuse_sapling_deposit(&[step(
+                &[("sapling", 10_000), ("ironwood", 90_000)],
+                &[("sapling", 80_000)]
+            )])
+            .is_err()
+        );
+        // Any later step depositing is enough.
+        assert!(
+            refuse_sapling_deposit(&[
+                step(&[("sapling", 10)], &[("sapling", 5)]),
+                step(&[("transparent", 10)], &[("sapling", 1)])
+            ])
+            .is_err()
+        );
+    }
+    #[test]
+    fn zip219_allows_sapling_transfers_and_withdrawals() {
+        // Sapling -> Sapling with Sapling change; fee comes out of Sapling.
+        refuse_sapling_deposit(&[step(
+            &[("sapling", 100_000)],
+            &[("sapling", 60_000), ("sapling", 30_000)],
+        )])
+        .unwrap();
+        // Withdrawal to Ironwood and transparent.
+        refuse_sapling_deposit(&[step(
+            &[("sapling", 100_000)],
+            &[("ironwood", 50_000), ("transparent", 40_000)],
+        )])
+        .unwrap();
+        // Ironwood-only default policy is unaffected.
+        refuse_sapling_deposit(&[step(&[("ironwood", 100_000)], &[("ironwood", 90_000)])]).unwrap();
+        // Exactly balanced Sapling.
+        refuse_sapling_deposit(&[step(&[("sapling", 5), ("ironwood", 5)], &[("sapling", 5)])])
+            .unwrap();
+    }
 }

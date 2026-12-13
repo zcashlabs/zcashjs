@@ -1,7 +1,9 @@
 import { addressInput, broadcastInput } from './clients/request-inputs.js';
 import type {
-  CustomLightTransport, GrpcTransport, LightClient, LightClientOptions, Network, NetworkDefinition, Op,
+  CustomLightTransport, GrpcTransport, HeightRange, LightClient, LightClientOptions, Network, NetworkDefinition, Op,
+  PublicTransaction,
 } from './types.js';
+import { validatePqAddress } from './clients/pq-address.js';
 import { defineNetwork, networkBinding } from './network.js';
 import { grpc, grpcAdapter, grpcBinding } from './grpc.js';
 import { failure, invalidArgument, passNativeFault } from './errors.js';
@@ -20,6 +22,10 @@ function stopIfAborted(signal: AbortSignal) {
 const clients = new WeakMap<LightClient, Readonly<{ network: Network; endpoint: string | null }>>();
 /** Unknown custom transports have no qualified durable route identity. */
 export const lightClientBinding = (client: LightClient) => clients.get(client);
+type PqAddressRead = (args: { address: string } & HeightRange & Op) => AsyncIterable<PublicTransaction>;
+const pqAddressReads = new WeakMap<LightClient, PqAddressRead>();
+/** SDK-created clients only: address-transaction reads for Revision 2 Bonsai receivers. */
+export const lightPqAddressReads = (client: LightClient) => pqAddressReads.get(client);
 
 /** Endpoint shorthand initializes network codecs; connection/handshake remain lazy. */
 export function createLightClient(endpoint: string, options?: LightClientOptions): Promise<LightClient>;
@@ -220,6 +226,8 @@ export function createLightClient(
         vendor: info.vendor,
         version: info.version,
         protocolRevision: info.protocolRevision,
+        chainName: info.chainName,
+        pqTransparentSupport: info.pqTransparentSupport,
         sourceId: info.sourceId,
         observedAt: info.observedAt,
       };
@@ -264,6 +272,14 @@ export function createLightClient(
     ),
   } satisfies LightClient);
   clients.set(client, Object.freeze({ network, endpoint }));
+  // The wallet's Bonsai discovery reads Revision 2 PQ receivers that the public
+  // `streamAddressTransactions` codec refuses; only native-issued addresses come here (#453).
+  pqAddressReads.set(client, args => stream(
+    args,
+    ['address', 'fromHeight', 'toHeight'],
+    (v, a) => transactions.streamAddressTransactions(
+      { ...source(v), validateAddress: address => validatePqAddress(address, family) }, a),
+  ));
   return client;
 }
 

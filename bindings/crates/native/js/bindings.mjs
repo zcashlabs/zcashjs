@@ -173,7 +173,8 @@ const asynchronous = new Set(['views_call', 'payment_call', 'scan_call', 'sync_c
   'proposal_call', 'pczt_build_call', 'account_lifecycle_call', 'views_seed_call', 'views_mnemonic_call',
   'pczt_import_call', 'pczt_prove_call', 'pczt_finalize_call', 'finalized_get', 'fused_send_call', 'signer_create_account',
   'pir_call', 'storage_initialize_native', 'storage_initialize_memory', 'storage_binding', 'storage_close',
-  'signer_describe', 'signer_capabilities', 'signer_release', 'signer_bind', 'signer_unbind', 'signer_authorize']);
+  'signer_describe', 'signer_capabilities', 'signer_release', 'signer_bind', 'signer_unbind', 'signer_authorize', 'pq_address_call',
+  'pq_history_call', 'pq_send_call', 'pq_send_sign']);
 
 /** Wallet exports bound to one runtime (owner thread, own wallet domain). */
 export function createRuntimeBindings(transport, runtime) {

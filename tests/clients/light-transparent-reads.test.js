@@ -169,3 +169,16 @@ test('decoded UTXO fields reject malformed records, sparse arrays and accessors'
   await assert.rejects(call(rows), code('PROTOCOL_MISMATCH'));
   assert.equal(reads, 0);
 });
+test('UTXO rows decoded by the shipped codec, which reports pq, are read; a PQ row is refused (#453)',async()=>{
+ // The accepted fixture codec above predates GetAddressUtxosReply.pq; the SDK's own codec
+ // reports it (null for legacy outputs) on every row, and an output index of 0 is omitted
+ // on the wire.
+ const { initialize } = await import(`${build}/src/runtime/lightwire-capsule.mjs`);
+ const shipped = initialize();
+ const legacy=list(concat(bytesField(1,hash),bytesField(3,new Uint8Array([81])),scalar(4,5n),scalar(5,7),bytesField(6,new TextEncoder().encode(token))));
+ const result=await internal.getAddressUtxos(address,shipped,transport(legacy),'main',{addresses:[token]});
+ assert.equal(result.items.length,1); assert.equal(result.items[0].outputIndex,0); assert.equal(result.items[0].value,5n);
+ const pq=concat(scalar(1,0),scalar(2,1),bytesField(3,new Uint8Array(32).fill(9)));
+ const withPq=list(concat(bytesField(1,hash),scalar(2,1),scalar(4,5n),scalar(5,7),bytesField(6,new TextEncoder().encode(token)),bytesField(7,pq)));
+ await assert.rejects(internal.getAddressUtxos(address,shipped,transport(withPq),'main',{addresses:[token]}),code('PROTOCOL_MISMATCH'));
+});

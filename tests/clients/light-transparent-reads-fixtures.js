@@ -1,6 +1,6 @@
 import { concat, frame, trailer, base64, media, service } from './grpc-web-fixtures.js';
 export { concat, frame, trailer, base64, media, service };
-export const revision = 'lightwire:80575dbe59a9bf2e6b79e2391eb78679c453f1a0477292eb97ea3b58bb6c8b10:d8d0c8aaa5ceec7d5dcc188ef25b04011df2ec0254901620fce982fc13aeb32d';
+export const revision = 'lightwire:5201109f4ea761fc0120af7976897f48fae320a6b25238f2cd5d4abe89d3b2db:d8d0c8aaa5ceec7d5dcc188ef25b04011df2ec0254901620fce982fc13aeb32d';
 export const hash = Uint8Array.from({ length: 32 }, (_, i) => i);
 // Test-only protobuf fields, from the pinned service.proto BlockID and compact_formats.proto.
 export function varint(n) {

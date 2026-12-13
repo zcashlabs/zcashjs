@@ -36,6 +36,7 @@ import type { HistoryPage, NotePage, UtxoPage, WalletClient, WalletTransaction }
 import type { ErrorInfo } from '../types.js';
 
 import type { InitializedSigners, NativeSignerAuthorization, MnemonicAccountInput, NativeCreatedAccount,
+  BonsaiAddressInput, NativeBonsaiAddress, BonsaiSignInput, NativeBonsaiPayment,
   ScanTarget, ScanPlan, ScanBatch, ScanReceipt, ScanBlock, ScanRewind, ScanCompletion,
   EnhancementRequests, EnhancementApply } from './session.js';
 import { copyRecord } from '../clients/owned-plumbing.js';
@@ -99,6 +100,20 @@ export interface NativeWalletCalls {
   account_import_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
   account_restore_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
   account_create_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
+  address_bonsai(args: BonsaiAddressInput): NativeBonsaiAddress;
+  /** One Bonsai discovery round over host-fetched answers (`replies` is JSON object text). */
+  bonsai_sync(args: { accountId: string; replies: string; confirmations: ConfirmationsPolicy }):
+  Record<string, unknown>;
+  bonsai_read(args: { accountId: string; confirmations: ConfirmationsPolicy }): Record<string, unknown>;
+  /** Bonsai sends over pq_send_call / pq_send_sign; byte fields travel as hex (#453). */
+  bonsai_propose(args: { accountId: string; to: string; amount: string; confirmations: ConfirmationsPolicy }):
+  NativeBonsaiPayment;
+  bonsai_sign(args: BonsaiSignInput): { paymentId: string; status: 'signed' };
+  bonsai_export(args: { paymentId: string }): { paymentId: string; pczt: string; funding: string[] };
+  bonsai_import(args: { paymentId: string; pczt: string; funding: string[] }): { paymentId: string; status: 'signed' };
+  bonsai_cancel(args: { paymentId: string }): { cancelled: boolean };
+  /** One checked-broadcast round over host-fetched answers (`replies` is JSON object text). */
+  bonsai_broadcast(args: { paymentId: string; replies: string }): Record<string, unknown>;
   pczt_prove(
     args: { operationId: string; artifactId: string; spend: Uint8Array; output: Uint8Array; maximum: number },
   ): NativePcztArtifact;
@@ -226,6 +241,17 @@ export const walletCommands: Record<keyof NativeWalletCalls, CommandPolicy> = {
   account_import_mnemonic_signer: { stage: 'account', write: true, secret: true },
   account_restore_mnemonic_signer: { stage: 'account', secret: true },
   account_create_mnemonic_signer: { stage: 'account', write: true, secret: true },
+  // Takes the phrase like account import, but answers an address and issues no signer.
+  address_bonsai: { stage: 'address', write: true, secret: true },
+  bonsai_sync: { stage: 'sync', write: true },
+  bonsai_read: { stage: 'query' },
+  bonsai_propose: { stage: 'proposal', write: true },
+  // Takes the phrase for one signature; issues no signer token.
+  bonsai_sign: { stage: 'authorization', write: true, secret: true },
+  bonsai_export: { stage: 'authorization' },
+  bonsai_import: { stage: 'authorization', write: true },
+  bonsai_cancel: { stage: 'proposal', write: true },
+  bonsai_broadcast: { stage: 'submission', write: true },
   pczt_prove: { stage: 'proving', write: true },
   pczt_import: { stage: 'proposal', write: true },
   pczt_build: { stage: 'proposal', write: true },
@@ -309,3 +335,10 @@ export type WalletInput<C extends WalletCommand> = C extends 'account_import' ? 
 export type WalletResult<C extends WalletCommand> = Awaited<ReturnType<Method<C>>>;
 export const mnemonicCommand = (value: unknown): boolean => typeof value === 'string'
   && Object.hasOwn(commands, value) && commands[value as WalletCommand].secret === true;
+/** Secret commands that answer a signer token (every one but the Bonsai address and sign). */
+export const signerCommand = (value: unknown): boolean => mnemonicCommand(value)
+  && value !== 'address_bonsai' && value !== 'bonsai_sign';
+/** Commands over a saved Bonsai payment, whose SIGNER_MISMATCH is the payment's own. */
+export const bonsaiSendCommand = (value: unknown): boolean => typeof value === 'string'
+  && ['bonsai_propose', 'bonsai_sign', 'bonsai_export', 'bonsai_import', 'bonsai_cancel', 'bonsai_broadcast']
+    .includes(value);
