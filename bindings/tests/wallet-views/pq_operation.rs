@@ -893,6 +893,21 @@ fn pq_operation_legacy_payment_joins_the_journal() {
 /// Admits a signed operation through engine broadcast admission over synthetic index
 /// answers at tip 40000 (bounded rounds), returning the ready reply.
 fn admit(g: u32, operation: &str, path: &str, funding: &[(String, String)], at: u64) -> Value {
+    let out = admit_with(g, operation, path, funding, at, &|_| {});
+    assert_eq!(out["status"], "ready", "{out}");
+    out
+}
+
+/// [`admit`] with the begin request adjusted by `adjust`; returns the native answer
+/// (`null` when the payment is not eligible, as automatic recovery may be).
+fn admit_with(
+    g: u32,
+    operation: &str,
+    path: &str,
+    funding: &[(String, String)],
+    at: u64,
+    adjust: &dyn Fn(&mut Value),
+) -> Value {
     let started = format!("SELECT count(*) FROM ext_wallet_attempts WHERE operation=X'{operation}'");
     let before = count(path, &started);
     let observed = pay(g, "payment_observe", json!({"operationId":operation,"stepIndex":0,"wallTimeMs":at,
@@ -901,13 +916,15 @@ fn admit(g: u32, operation: &str, path: &str, funding: &[(String, String)], at: 
         "state":"notSeen","inclusion":null,"tip":{"height":40000,"hash":"08".repeat(32)},"priorInclusion":null}})).unwrap();
     let begin = json!({"operationId":operation,"stepIndex":0,"sourceId":"fixture","routeBinding":null,"mode":"explicit",
         "origin":"broadcast","wallTimeMs":at,"monotonicElapsedMs":0,"observationSequence":observed["observationSequence"],"maximum":2097152});
+    let mut begin = begin;
+    adjust(&mut begin);
     let block = |h: u64| json!({"height":h,"hash":index_hash(h),"prevHash":index_hash(h-1)});
     let mut replies = serde_json::Map::new();
     for _ in 0..16 {
         let mut input = begin.clone();
         input["replies"] = Value::Object(replies.clone());
         let out = pq(g, "pq_broadcast", input).unwrap();
-        if out["status"] == "ready" {
+        if out.is_null() || out["status"] == "ready" {
             return out;
         }
         assert_eq!(out["status"], "needs", "{out}");
@@ -1293,6 +1310,86 @@ fn pq_discovery_refuses_a_branch_change_during_the_history_read() {
     .unwrap();
     assert!(read["balance"].is_null(), "no complete coverage: {read}");
     discover_with(g, &account, &ours, &[], false).unwrap();
+    crate::wallet::storage_close(g).unwrap();
+    std::fs::remove_file(&path).ok();
+}
+
+/// A locally signed Ironwood-to-Bonsai payment: (generation, account, operation id, txid).
+fn signed(path: &str) -> (u32, String, Value, Value) {
+    let (g, account, token) = funded(path);
+    let op = propose(g, &account, "200000", json!({})).unwrap()["operationId"].clone();
+    let signed: Value = serde_json::from_str(
+        &crate::wallet::pq_operation_sign(g, &json!({"operationId":op}).to_string(), token)
+            .unwrap(),
+    )
+    .unwrap();
+    (g, account, op, signed["txid"].clone())
+}
+
+/// B2 for a PQ payment: mined before expiry, it keeps waiting for confirmations past
+/// expiry (the journal is shared with ordinary payments).
+#[test]
+fn pq_operation_mined_payment_waits_past_expiry() {
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let path = format!("{root}/pq-op-mined-expiry-{}.db", uuid::Uuid::new_v4());
+    let (g, _, op, _) = signed(&path);
+    crate::wallet::storage_close(g).unwrap();
+    super::pczt_build::mined_payment_waits_past_expiry(
+        &path,
+        op.as_str().unwrap(),
+        "zcash-js-network/3",
+        &nu8_params(),
+    );
+    std::fs::remove_file(&path).ok();
+}
+
+/// B3 for a PQ payment: an interrupted start (reconciled to unknown on reopen) is no
+/// evidence of dispatch, so automatic recovery refuses it and only an explicit submission
+/// follows; once a dispatch is recorded, automatic recovery retries the identical bytes
+/// through engine admission.
+#[test]
+fn pq_operation_interrupted_start_needs_explicit_submission() {
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let path = format!("{root}/pq-op-interrupted-{}.db", uuid::Uuid::new_v4());
+    let (g, _, op, txid) = signed(&path);
+    let op = op.as_str().unwrap().to_owned();
+    let route = |b: &mut Value| {
+        b["routeBinding"] = json!("01".repeat(32));
+        b["policy"] = json!({"maxAttempts":2,"minIntervalMs":100});
+    };
+    let automatic = |b: &mut Value| {
+        route(b);
+        b["mode"] = json!("automatic");
+        b.as_object_mut().unwrap().remove("origin");
+        b["monotonicElapsedMs"] = json!(100);
+    };
+    let first = admit_with(g, &op, &path, &[], 1000, &route);
+    assert_eq!(first["status"], "ready", "{first}");
+    crate::wallet::storage_close(g).unwrap();
+    let g = crate::wallet::initialize_path(&path, "zcash-js-network/3", &nu8_params(), &[3; 32])
+        .unwrap();
+    let reconciled = pay(g, "payment_reconcile", json!({"operationId":op,"wallTimeMs":1100})).unwrap();
+    assert_eq!(reconciled["state"]["steps"][0]["attempts"][0]["outcome"], "unknown");
+    let attempts = format!("SELECT count(*) FROM ext_wallet_attempts WHERE operation=X'{op}'");
+    assert!(
+        admit_with(g, &op, &path, &[], 1000000, &automatic).is_null(),
+        "an interrupted start is not a dispatch"
+    );
+    assert_eq!(count(&path, &attempts), 1);
+    // Explicit submission may follow; the host dispatches it and cannot learn the outcome.
+    let explicit = admit_with(g, &op, &path, &[], 1200, &route);
+    assert_eq!(explicit["bytes"], first["bytes"]);
+    pay(g, "payment_attempt_finish", json!({"operationId":op,"attemptId":explicit["attemptId"],
+        "outcome":"unknown","wallTimeMs":1300})).unwrap();
+    // A genuine dispatch: automatic recovery retries the identical bytes through admission.
+    let retry = admit_with(g, &op, &path, &[], 1000000, &automatic);
+    assert_eq!(retry["status"], "ready", "{retry}");
+    assert_eq!(retry["bytes"], first["bytes"]);
+    assert_eq!(retry["txid"], txid);
+    assert_eq!(
+        count(&path, &format!("{attempts} AND automatic=1")),
+        1
+    );
     crate::wallet::storage_close(g).unwrap();
     std::fs::remove_file(&path).ok();
 }
