@@ -31,11 +31,11 @@ voting-circuits = { git = "https://github.com/jp4g/voting-circuits", rev = "bd9e
 voting-crypto-deps = { git = "https://github.com/jp4g/voting-circuits", rev = "bd9ec2588555749a325aec8e11a6d236a6f1da4a" }
 
 [patch."https://github.com/zakura-core/wallet-libraries"]
-# DEV PIN (#459): local fork /home/jack/nu8-wl (zcashjs/459-tx-scoped-pq). Swap these
+# DEV PIN (#459): frozen fork worktree /home/jack/nu8-wl-pin-137e1b1 (137e1b1). Swap these
 # path overrides for a git rev before merging; this commit holds nothing else.
-zakura-wallet-lib = { path = "/home/jack/nu8-wl/wallet-lib" }
-zakura-client-backend = { path = "/home/jack/nu8-wl/librustzcash/zcash_client_backend" }
-zakura-client-sqlite = { path = "/home/jack/nu8-wl/librustzcash/zcash_client_sqlite" }
-zakura-pczt = { path = "/home/jack/nu8-wl/librustzcash/pczt" }
-zakura-pq-keys = { path = "/home/jack/nu8-wl/zakura/pq-keys" }
-zakura-pir-client = { path = "/home/jack/nu8-wl/zakura/pir-client" }
+zakura-wallet-lib = { path = "/home/jack/nu8-wl-pin-137e1b1/wallet-lib" }
+zakura-client-backend = { path = "/home/jack/nu8-wl-pin-137e1b1/librustzcash/zcash_client_backend" }
+zakura-client-sqlite = { path = "/home/jack/nu8-wl-pin-137e1b1/librustzcash/zcash_client_sqlite" }
+zakura-pczt = { path = "/home/jack/nu8-wl-pin-137e1b1/librustzcash/pczt" }
+zakura-pq-keys = { path = "/home/jack/nu8-wl-pin-137e1b1/zakura/pq-keys" }
+zakura-pir-client = { path = "/home/jack/nu8-wl-pin-137e1b1/zakura/pir-client" }
