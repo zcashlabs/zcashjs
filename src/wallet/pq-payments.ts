@@ -392,8 +392,12 @@ export async function pqSent(
     truncated = false;
   for (;;) {
     const page = await session.payments.list({
-      afterSequence: '0', limit: 200, accountId, newestFirst: true,
-      ...(highWater ? { highWater } : {}), ...op,
+      afterSequence: '0',
+      limit: 200,
+      accountId,
+      newestFirst: true,
+      ...(highWater ? { highWater } : {}),
+      ...op,
     });
     if (highWater !== undefined && page.highWater !== highWater) throw protocol();
     // Each page sits strictly below the last: newest first, nothing read twice.
