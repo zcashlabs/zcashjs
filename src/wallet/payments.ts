@@ -546,7 +546,9 @@ export class WalletPayments {
     );
   }
 
-  dispatch(args: { operationId: string; origin: 'send' | 'shield'; sender?: string | undefined } & Op): Promise<PendingPayment> {
+  dispatch(
+    args: { operationId: string; origin: 'send' | 'shield'; sender?: string | undefined } & Op,
+  ): Promise<PendingPayment> {
     const input = snapshot(args, ['operationId', 'origin', 'signal', 'sender']),
       operationId = id(input.operationId);
     if (!['send', 'shield'].includes(input.origin)) throw invalidArgument();

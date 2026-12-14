@@ -140,7 +140,9 @@ export function walletExecute(
         }
         await ensurePqSigned(proposal, signer, bonsaiSigner, pending.signal);
         pending.check();
-        return await payments.dispatch({ operationId: proposal.operationId, origin: 'send', sender, signal: pending.signal });
+        return await payments.dispatch({
+          operationId: proposal.operationId, origin: 'send', sender, signal: pending.signal,
+        });
       }
       if (bonsaiSigner !== undefined || sender !== undefined) throw invalidArgument();
       if ('proposal' in intent) {
