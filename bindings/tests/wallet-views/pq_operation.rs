@@ -1616,3 +1616,124 @@ fn pq_operation_bonsai_funding_refuses_an_account_without_pq_keys() {
     crate::wallet::storage_close(g).unwrap();
     std::fs::remove_file(&path).ok();
 }
+
+/// #482: each post-quantum route's quoted fee is exactly the fee its finalized v7
+/// transaction states (ZIP 2002), as the pinned Common's `zip317::FeeRule::standard()`
+/// computes it, with and without change, and `maxFee` bounds that quote exactly: no flat
+/// override. With `ZAKURA_FEE_FIXTURE` set, the finalized transactions are written there
+/// as JSON for the Zakura relay policy check (bindings/tests/zakura-fee).
+#[test]
+fn pq_fee_quotes_are_the_finalized_fees() {
+    use zcash_keys::keys::{ReceiverRequirement, UnifiedAddressRequest};
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let confirmations = json!({"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false});
+    let p = crate::Document::parse(&nu8_params()).unwrap();
+    let ironwood = UnifiedSpendingKey::from_seed(
+        &p,
+        &bip39::Mnemonic::parse(WORDS).unwrap().to_seed(""),
+        zip32::AccountId::ZERO,
+    )
+    .unwrap()
+    .to_unified_full_viewing_key()
+    .default_address(
+        UnifiedAddressRequest::custom(
+            ReceiverRequirement::Require,
+            ReceiverRequirement::Omit,
+            ReceiverRequirement::Omit,
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .0
+    .encode(&p);
+    let mut fixtures = vec![];
+    for (name, bonsai, to, amount) in [
+        ("ironwood-bonsai-change", false, bonsai_address(), "2000000"),
+        ("ironwood-bonsai-max", false, bonsai_address(), "max"),
+        ("bonsai-bonsai-change", true, bonsai_address(), "1000000"),
+        ("bonsai-bonsai-max", true, bonsai_address(), "max"),
+        ("bonsai-ironwood-change", true, ironwood.clone(), "1000000"),
+    ] {
+        let path = format!("{root}/pq-fee-{name}-{}.db", uuid::Uuid::new_v4());
+        let (g, account, token) = if bonsai {
+            let (g, account) = bonsai_funded(&path);
+            (g, account, None)
+        } else {
+            let (g, account, token) = funded(&path);
+            (g, account, Some(token))
+        };
+        let propose = |max_fee: Option<u64>| {
+            let mut input = json!({"revision":revision(g),"accountId":account,"to":to,"amount":amount,
+                "funding":if bonsai {"bonsai"} else {"ironwood"},"confirmations":confirmations});
+            if to != ironwood {
+                input["allowBonsaiRecipient"] = json!(true);
+            }
+            if let Some(max) = max_fee {
+                input["maxFee"] = json!(max.to_string());
+            }
+            pq(g, "pq_propose", input)
+        };
+        let first = propose(None).unwrap();
+        let fee: u64 = first["fee"].as_str().unwrap().parse().unwrap();
+        let change: u64 = first["change"]["amount"].as_str().unwrap().parse().unwrap();
+        assert_eq!(change == 0, amount == "max", "{name}: {first}");
+        pq(g, "pq_cancel", json!({"operationId":first["operationId"]})).unwrap();
+        assert_eq!(
+            propose(Some(fee - 1)).unwrap_err(),
+            "FEE_LIMIT_EXCEEDED",
+            "{name}"
+        );
+        let plan = propose(Some(fee)).unwrap();
+        assert_eq!(plan["fee"], first["fee"], "{name}: the cap never reprices");
+        let op = plan["operationId"].as_str().unwrap().to_owned();
+        let signed: Value = serde_json::from_str(
+            &match token {
+                Some(token) => crate::wallet::pq_operation_sign(
+                    g,
+                    &json!({"operationId":op}).to_string(),
+                    token,
+                ),
+                None => crate::wallet::pq_operation_sign_bonsai(
+                    g,
+                    &json!({"operationId":op}).to_string(),
+                    WORDS.as_bytes().to_vec(),
+                    vec![],
+                ),
+            }
+            .unwrap(),
+        )
+        .unwrap();
+        let funding = if bonsai {
+            bonsai_funding(&path)
+        } else {
+            vec![]
+        };
+        let ready = admit(g, &op, &path, &funding, 1000);
+        assert_eq!(ready["txid"], signed["txid"]);
+        let bytes = hex::decode(ready["bytes"].as_str().unwrap()).unwrap();
+        let tx = zcash_primitives::transaction::Transaction::read(
+            &bytes[..],
+            zcash_protocol::consensus::BranchId::Nu8,
+        )
+        .unwrap();
+        let paid = tx
+            .fee_paid(
+                |_| -> std::result::Result<_, zcash_protocol::value::BalanceError> { Ok(None) },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(u64::from(paid), fee, "{name}: finalized fee is the quote");
+        fixtures.push(
+            json!({"name":name,"route":plan["route"],"quotedFee":fee.to_string(),
+            "change":change.to_string(),"txid":ready["txid"],"bytes":ready["bytes"]}),
+        );
+        crate::wallet::storage_close(g).unwrap();
+        if let Some(token) = token {
+            crate::wallet::signer::signer_release(token).unwrap();
+        }
+        std::fs::remove_file(&path).ok();
+    }
+    if let Ok(out) = std::env::var("ZAKURA_FEE_FIXTURE") {
+        std::fs::write(out, serde_json::to_string_pretty(&fixtures).unwrap()).unwrap();
+    }
+}
