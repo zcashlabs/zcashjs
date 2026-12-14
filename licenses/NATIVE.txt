@@ -18599,24 +18599,6 @@ NOTICE COPYRIGHT SHA256 ec0c9211057a8b5494218d10913a42c257f73420c4b53c1197490982
 NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
 NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
 
-PACKAGE zakura-client-backend 0.2.0-alpha.1
-SOURCE https://github.com/jp4g/wallet-libraries
-ARCHIVE SHA256 none: git dependency at revision 10593c914798d889ad7bcc63edcc5e0cee380284, a fork of https://github.com/zakura-core/wallet-libraries
-DECLARED MIT OR Apache-2.0
-SELECTED MIT
-AUTHORS Jack Grigg <jack@z.cash>, Kris Nuttycombe <kris@electriccoin.co>
-NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
-NOTICE LICENSE-MIT SHA256 5746c0bdf1827f3ae16352345242bd67da23fda8e2d7e504264bc1aaea21c678
-
-PACKAGE zakura-client-sqlite 0.2.0-alpha.1
-SOURCE https://github.com/jp4g/wallet-libraries
-ARCHIVE SHA256 none: git dependency at revision 10593c914798d889ad7bcc63edcc5e0cee380284, a fork of https://github.com/zakura-core/wallet-libraries
-DECLARED MIT OR Apache-2.0
-SELECTED MIT
-AUTHORS Jack Grigg <jack@z.cash>, Kris Nuttycombe <kris@electriccoin.co>
-NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
-NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
-
 PACKAGE zakura-equihash 7.0.0-alpha.8
 SOURCE https://github.com/zakura-core/common.git
 ARCHIVE SHA256 none: git dependency at revision c5019da0691e9da47372cb8f94c1bde15d5b10f1
@@ -18626,15 +18608,6 @@ AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@
 NOTICE COPYRIGHT SHA256 a702b904725c6ca456fec4df542c719636750051460893e6c09be7f311f9d56c
 NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
 NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
-
-PACKAGE zakura-filters 0.0.1-rc1
-SOURCE https://github.com/jp4g/wallet-libraries
-ARCHIVE SHA256 none: git dependency at revision 10593c914798d889ad7bcc63edcc5e0cee380284, a fork of https://github.com/zakura-core/wallet-libraries
-DECLARED CC0-1.0
-SELECTED CC0-1.0
-AUTHORS 
-NOTICE README.md SHA256 d28958ec241a483a1566751973b2ee07d127ee26bb688721d0f57651ec424892
-NOTICE hex-conservative 1.3.0/LICENSE (CC0-1.0 text) SHA256 7179683e8000e6bdc9bbc60d85edf0a4ac8e76f951857f54fcb775d5886f1309
 
 PACKAGE zakura-halo2-gadgets 7.0.0-alpha.8
 SOURCE https://github.com/zakura-core/common.git
@@ -18695,15 +18668,6 @@ AUTHORS Jack Grigg <jack@electriccoin.co>, Kris Nuttycombe <kris@electriccoin.co
 NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
 NOTICE LICENSE-MIT SHA256 e205942aefc85685b201f7ef18a65e40926ad2f8df962b772cf1097a165a4cbe
 
-PACKAGE zakura-one-time-ivk 0.2.0-alpha.1
-SOURCE https://github.com/jp4g/wallet-libraries
-ARCHIVE SHA256 none: git dependency at revision 10593c914798d889ad7bcc63edcc5e0cee380284, a fork of https://github.com/zakura-core/wallet-libraries
-DECLARED MIT OR Apache-2.0
-SELECTED MIT
-AUTHORS 
-NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
-NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
-
 PACKAGE zakura-orchard-legacy 7.0.0-alpha.8
 SOURCE https://github.com/zakura-core/common.git
 ARCHIVE SHA256 none: git dependency at revision c5019da0691e9da47372cb8f94c1bde15d5b10f1
@@ -18742,68 +18706,6 @@ AUTHORS Dev Ojha <ValarDragon@users.noreply.github.com>, Sean Bowe <ewillbefull@
 NOTICE COPYRIGHT SHA256 a814a0f41b6e64d83868c7d2d4535e9e2888db06d1c3242e0cb2b1b30e05fd16
 NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
 NOTICE LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
-
-PACKAGE zakura-pczt 0.2.0-alpha.1
-SOURCE https://github.com/jp4g/wallet-libraries
-ARCHIVE SHA256 none: git dependency at revision 10593c914798d889ad7bcc63edcc5e0cee380284, a fork of https://github.com/zakura-core/wallet-libraries
-DECLARED MIT OR Apache-2.0
-SELECTED MIT
-AUTHORS Jack Grigg <jack@electriccoin.co>
-NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
-NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
-
-PACKAGE zakura-pir-client 0.2.0-alpha.1
-SOURCE https://github.com/jp4g/wallet-libraries
-ARCHIVE SHA256 none: git dependency at revision 10593c914798d889ad7bcc63edcc5e0cee380284, a fork of https://github.com/zakura-core/wallet-libraries
-DECLARED MIT OR Apache-2.0
-SELECTED MIT
-AUTHORS 
-NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
-NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
-
-PACKAGE zakura-pir-protocol 0.2.0-alpha.1
-SOURCE https://github.com/jp4g/wallet-libraries
-ARCHIVE SHA256 none: git dependency at revision 10593c914798d889ad7bcc63edcc5e0cee380284, a fork of https://github.com/zakura-core/wallet-libraries
-DECLARED MIT OR Apache-2.0
-SELECTED MIT
-AUTHORS 
-NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
-NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
-
-PACKAGE zakura-pir-publisher 0.2.0-alpha.1
-SOURCE https://github.com/jp4g/wallet-libraries
-ARCHIVE SHA256 none: git dependency at revision 10593c914798d889ad7bcc63edcc5e0cee380284, a fork of https://github.com/zakura-core/wallet-libraries
-DECLARED MIT OR Apache-2.0
-SELECTED MIT
-AUTHORS 
-NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
-NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
-
-PACKAGE zakura-pir-query-server 0.2.0-alpha.1
-SOURCE https://github.com/jp4g/wallet-libraries
-ARCHIVE SHA256 none: git dependency at revision 10593c914798d889ad7bcc63edcc5e0cee380284, a fork of https://github.com/zakura-core/wallet-libraries
-DECLARED MIT OR Apache-2.0
-SELECTED MIT
-AUTHORS 
-NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
-NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
-
-PACKAGE zakura-pir-server-core 0.2.0-alpha.1
-SOURCE https://github.com/jp4g/wallet-libraries
-ARCHIVE SHA256 none: git dependency at revision 10593c914798d889ad7bcc63edcc5e0cee380284, a fork of https://github.com/zakura-core/wallet-libraries
-DECLARED MIT OR Apache-2.0
-SELECTED MIT
-AUTHORS 
-NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
-NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
-
-PACKAGE zakura-pq-keys 0.0.1
-SOURCE https://github.com/jp4g/wallet-libraries
-ARCHIVE SHA256 none: git dependency at revision 10593c914798d889ad7bcc63edcc5e0cee380284, a fork of https://github.com/zakura-core/wallet-libraries
-DECLARED MIT OR Apache-2.0
-SELECTED MIT
-AUTHORS 
-NOTICE standard MIT text (no license file published by the package or its source) SHA256 002c2696d92b5c8cf956c11072baa58eaf9f6ade995c031ea635c6a1ee342ad1
 
 PACKAGE zakura-primitives 7.0.0-alpha.8
 SOURCE https://github.com/zakura-core/common.git
@@ -18927,15 +18829,6 @@ SELECTED MIT
 AUTHORS Sean Bowe <ewillbefull@gmail.com>
 NOTICE https://raw.githubusercontent.com/zakura-core/common/c5019da0691e9da47372cb8f94c1bde15d5b10f1/LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
 NOTICE https://raw.githubusercontent.com/zakura-core/common/c5019da0691e9da47372cb8f94c1bde15d5b10f1/LICENSE-MIT SHA256 faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7
-
-PACKAGE zakura-wallet-lib 0.2.0-alpha.1
-SOURCE https://github.com/jp4g/wallet-libraries
-ARCHIVE SHA256 none: git dependency at revision 10593c914798d889ad7bcc63edcc5e0cee380284, a fork of https://github.com/zakura-core/wallet-libraries
-DECLARED MIT OR Apache-2.0
-SELECTED MIT
-AUTHORS Zakura developers
-NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
-NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
 
 PACKAGE zakura-zcash-script 0.0.4-alpha.8
 SOURCE https://github.com/zakura-core/common.git
@@ -19881,4 +19774,114 @@ SELECTED MIT
 AUTHORS 
 NOTICE LICENSE-APACHE SHA256 62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a
 NOTICE LICENSE-MIT SHA256 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3
+
+#459 wallet-libraries fork dependency additions
+
+
+PACKAGE zakura-client-backend 0.2.0-alpha.1
+SOURCE https://github.com/jp4g/wallet-libraries
+ARCHIVE SHA256 none: git dependency at revision 4ccc4a0f4742d706db41711e88d0a89885f304a8, a fork of https://github.com/zakura-core/wallet-libraries
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Jack Grigg <jack@z.cash>, Kris Nuttycombe <kris@electriccoin.co>
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 5746c0bdf1827f3ae16352345242bd67da23fda8e2d7e504264bc1aaea21c678
+
+PACKAGE zakura-client-sqlite 0.2.0-alpha.1
+SOURCE https://github.com/jp4g/wallet-libraries
+ARCHIVE SHA256 none: git dependency at revision 4ccc4a0f4742d706db41711e88d0a89885f304a8, a fork of https://github.com/zakura-core/wallet-libraries
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Jack Grigg <jack@z.cash>, Kris Nuttycombe <kris@electriccoin.co>
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
+
+PACKAGE zakura-filters 0.0.1-rc1
+SOURCE https://github.com/jp4g/wallet-libraries
+ARCHIVE SHA256 none: git dependency at revision 4ccc4a0f4742d706db41711e88d0a89885f304a8, a fork of https://github.com/zakura-core/wallet-libraries
+DECLARED CC0-1.0
+SELECTED CC0-1.0
+AUTHORS 
+NOTICE README.md SHA256 d28958ec241a483a1566751973b2ee07d127ee26bb688721d0f57651ec424892
+NOTICE hex-conservative 1.3.0/LICENSE (CC0-1.0 text) SHA256 7179683e8000e6bdc9bbc60d85edf0a4ac8e76f951857f54fcb775d5886f1309
+
+PACKAGE zakura-one-time-ivk 0.2.0-alpha.1
+SOURCE https://github.com/jp4g/wallet-libraries
+ARCHIVE SHA256 none: git dependency at revision 4ccc4a0f4742d706db41711e88d0a89885f304a8, a fork of https://github.com/zakura-core/wallet-libraries
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS 
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
+
+PACKAGE zakura-pczt 0.2.0-alpha.1
+SOURCE https://github.com/jp4g/wallet-libraries
+ARCHIVE SHA256 none: git dependency at revision 4ccc4a0f4742d706db41711e88d0a89885f304a8, a fork of https://github.com/zakura-core/wallet-libraries
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Jack Grigg <jack@electriccoin.co>
+NOTICE LICENSE-APACHE SHA256 3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
+
+PACKAGE zakura-pir-client 0.2.0-alpha.1
+SOURCE https://github.com/jp4g/wallet-libraries
+ARCHIVE SHA256 none: git dependency at revision 4ccc4a0f4742d706db41711e88d0a89885f304a8, a fork of https://github.com/zakura-core/wallet-libraries
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS 
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
+
+PACKAGE zakura-pir-protocol 0.2.0-alpha.1
+SOURCE https://github.com/jp4g/wallet-libraries
+ARCHIVE SHA256 none: git dependency at revision 4ccc4a0f4742d706db41711e88d0a89885f304a8, a fork of https://github.com/zakura-core/wallet-libraries
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS 
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
+
+PACKAGE zakura-pir-publisher 0.2.0-alpha.1
+SOURCE https://github.com/jp4g/wallet-libraries
+ARCHIVE SHA256 none: git dependency at revision 4ccc4a0f4742d706db41711e88d0a89885f304a8, a fork of https://github.com/zakura-core/wallet-libraries
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS 
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
+
+PACKAGE zakura-pir-query-server 0.2.0-alpha.1
+SOURCE https://github.com/jp4g/wallet-libraries
+ARCHIVE SHA256 none: git dependency at revision 4ccc4a0f4742d706db41711e88d0a89885f304a8, a fork of https://github.com/zakura-core/wallet-libraries
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS 
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
+
+PACKAGE zakura-pir-server-core 0.2.0-alpha.1
+SOURCE https://github.com/jp4g/wallet-libraries
+ARCHIVE SHA256 none: git dependency at revision 4ccc4a0f4742d706db41711e88d0a89885f304a8, a fork of https://github.com/zakura-core/wallet-libraries
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS 
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
+
+PACKAGE zakura-pq-keys 0.0.1
+SOURCE https://github.com/jp4g/wallet-libraries
+ARCHIVE SHA256 none: git dependency at revision 4ccc4a0f4742d706db41711e88d0a89885f304a8, a fork of https://github.com/zakura-core/wallet-libraries
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS 
+NOTICE standard MIT text (no license file published by the package or its source) SHA256 002c2696d92b5c8cf956c11072baa58eaf9f6ade995c031ea635c6a1ee342ad1
+
+PACKAGE zakura-wallet-lib 0.2.0-alpha.1
+SOURCE https://github.com/jp4g/wallet-libraries
+ARCHIVE SHA256 none: git dependency at revision 4ccc4a0f4742d706db41711e88d0a89885f304a8, a fork of https://github.com/zakura-core/wallet-libraries
+DECLARED MIT OR Apache-2.0
+SELECTED MIT
+AUTHORS Zakura developers
+NOTICE LICENSE-APACHE SHA256 a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
+NOTICE LICENSE-MIT SHA256 bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291
 

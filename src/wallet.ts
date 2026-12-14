@@ -21,6 +21,10 @@ import type {
   BonsaiReadArgs,
   BonsaiSyncResult,
   BonsaiReceiveState,
+  BonsaiCoverage,
+  BonsaiSyncOptions,
+  AccountId,
+  PqProposal,
 } from './types.js';
 import { clearStorageKey, openWalletRuntime, runtimeOptions, walletStorage } from './runtime/wallet.js';
 import type { WalletStorage } from './types.js';
@@ -29,7 +33,10 @@ import { networkBinding } from './network.js';
 import { createLightClient, lightClientBinding, lightPqAddressReads } from './light.js';
 import { lightBonsaiSource, readBonsaiReceive, syncBonsaiReceive } from './wallet/bonsai-receive.js';
 import type { PqHistoryCall } from './wallet/bonsai-receive.js';
-import { bonsaiSend } from './wallet/bonsai-send.js';
+import { bonsaiIndexFetcher, bonsaiSend } from './wallet/bonsai-send.js';
+import { bonsaiCompat } from './wallet/bonsai-compat.js';
+import { bonsaiBalance, bonsaiHistory } from './wallet/bonsai-receive.js';
+import { pqExport, pqImport, pqPropose, pqSent, routePropose, isPqProposal } from './wallet/pq-payments.js';
 import { publicClientBinding } from './public.js';
 import { composedOperation, operation } from './clients/light-chain-reads.js';
 import { snapshot, dataField } from './clients/owned-plumbing.js';
@@ -296,7 +303,9 @@ export async function createWalletClient(
     const proposals = new WalletProposals(wallet.session, input.network, proving, input.proving === undefined);
     const submissionSync = sync;
     payments = new WalletPayments(wallet, proposals, options,
-      light ? signal => submissionSync.refreshForSubmission(signal) : undefined);
+      light ? signal => submissionSync.refreshForSubmission(signal) : undefined,
+      // PQ broadcast admission reads the light server's index (#459).
+      light ? bonsaiIndexFetcher(light) : undefined);
     const report = await payments.recover({ signal: pending.signal });
     pending.check();
     const runtimeOwner = wallet,
@@ -345,12 +354,23 @@ export async function createWalletClient(
         return result;
       };
     }
-    const propose: WalletClient['propose'] = policy
-      ? walletPropose(proposals, syncOwner, policy)
+    const journal = wallet.session.payments;
+    const ordinaryPropose = policy
+      ? walletPropose(proposals, syncOwner, policy, async (operationId, revision, signal) => {
+        // The journal reports the current revision; nothing built means nothing authorized.
+        const value = await journal.get({ operationId, signal });
+        return value !== null && value.state.revision !== revision && value.state.missing.includes('artifact');
+      })
       : async () => {
         throw noPolicy();
       };
-    const execute = walletExecute(runtimeOwner, accountOwner, proposals, paymentOwner, propose);
+    // Explicit funding routes a payment to the PQ operations (#459); a wallet without a
+    // transaction policy still requires a fully synced wallet for them.
+    const pqFreshness = policy?.freshness ?? { mode: 'require-synced' as const, maxLagBlocks: 0 };
+    const proposePq = pqPropose(runtimeOwner.session, syncOwner, confirmations, pqFreshness);
+    const propose = routePropose(ordinaryPropose, proposePq);
+    const execute = walletExecute(runtimeOwner, accountOwner, proposals, paymentOwner,
+      propose as (args: object) => Promise<unknown>);
     // Submission goes over the configured broadcaster, else the light client, as payments do.
     // Bonsai spends use the wallet's configured confirmations, as getBalance and propose do (#453).
     const bonsaiSession = {
@@ -359,6 +379,34 @@ export async function createWalletClient(
         runtimeOwner.session.bonsai.propose({ ...args, confirmations }),
     };
     const sends = bonsaiSend(bonsaiSession, light, broadcaster ?? light);
+    // Deprecated wallet.bonsai.* sends (#459): operation ids go to the one journal; legacy
+    // payment UUIDs keep the old native commands, which Rust maps onto the journal.
+    const compat = bonsaiCompat({
+      legacy: sends,
+      session: runtimeOwner.session,
+      propose: pqPropose(runtimeOwner.session, undefined, confirmations, pqFreshness),
+      broadcast: args => paymentOwner.broadcast(args),
+    });
+    /** One account's Bonsai discovery over the light client (explicitly requested only). */
+    const discoverBonsai = async (accountId: string, op: Op): Promise<BonsaiSyncResult> => {
+      if (!light) {
+        throw failure('OBSERVATION_UNAVAILABLE', 'sync', 'configure', 'No light client is configured.');
+      }
+      const native: PqHistoryCall = async (_op, input) => {
+        const replies = JSON.stringify((JSON.parse(input) as { replies: object }).replies);
+        return JSON.stringify(await runtimeOwner.session.bonsai.sync({ accountId, replies, confirmations, ...op }));
+      };
+      const source = lightBonsaiSource(light, lightPqAddressReads(light), op);
+      return Object.freeze(await syncBonsaiReceive(source, native, accountId)) as BonsaiSyncResult;
+    };
+    const bonsaiOptions = (value: unknown): readonly string[] => {
+      const input = snapshot(value as BonsaiSyncOptions, ['accounts', 'discovery']);
+      if (input.discovery !== 'public' || !Array.isArray(input.accounts)) throw invalidArgument();
+      const accounts = [...input.accounts as readonly unknown[]];
+      if (!accounts.length || accounts.length > 16 || accounts.some(id => typeof id !== 'string' || !id.length
+        || id.length > 128) || new Set(accounts).size !== accounts.length) throw invalidArgument();
+      return accounts as string[];
+    };
     function sendCall<A extends Op, R>(method: (args: A, signal?: AbortSignal) => Promise<R>, keys: readonly string[]) {
       return call(async (args: A) => {
         const input = snapshot(args, keys);
@@ -398,16 +446,7 @@ export async function createWalletClient(
         sync: call(async (args: BonsaiSyncArgs) => {
           const { accountId, signal } = snapshot(args, ['accountId', 'signal']);
           if (typeof accountId !== 'string') throw invalidArgument();
-          if (!light) {
-            throw failure('OBSERVATION_UNAVAILABLE', 'sync', 'configure', 'No light client is configured.');
-          }
-          const op: Op = signal ? { signal } : {};
-          const native: PqHistoryCall = async (_op, input) => {
-            const replies = JSON.stringify((JSON.parse(input) as { replies: object }).replies);
-            return JSON.stringify(await runtimeOwner.session.bonsai.sync({ accountId, replies, confirmations, ...op }));
-          };
-          const source = lightBonsaiSource(light, lightPqAddressReads(light), op);
-          return Object.freeze(await syncBonsaiReceive(source, native, accountId)) as BonsaiSyncResult;
+          return discoverBonsai(accountId, signal ? { signal } : {});
         }),
         read: call(async (args: BonsaiReadArgs) => {
           const { accountId, signal } = snapshot(args, ['accountId', 'signal']);
@@ -418,39 +457,115 @@ export async function createWalletClient(
           );
           return Object.freeze(await readBonsaiReceive(native, accountId)) as BonsaiReceiveState;
         }),
-        propose: sendCall(sends.propose, ['accountId', 'to', 'amount', 'signal']),
-        sign: sendCall(sends.sign, ['paymentId', 'funding', 'mnemonic', 'passphrase', 'signal']),
-        exportPczt: sendCall(sends.exportPczt, ['paymentId', 'signal']),
-        importPczt: sendCall(sends.importPczt, ['paymentId', 'pczt', 'funding', 'signal']),
-        cancel: sendCall(sends.cancel, ['paymentId', 'signal']),
-        broadcast: sendCall(sends.broadcast, ['paymentId', 'signal']),
+        propose: sendCall(compat.propose, ['accountId', 'to', 'amount', 'signal']),
+        sign: sendCall(compat.sign, ['paymentId', 'funding', 'mnemonic', 'passphrase', 'signal']),
+        exportPczt: sendCall(compat.exportPczt, ['paymentId', 'signal']),
+        importPczt: sendCall(compat.importPczt, ['paymentId', 'pczt', 'funding', 'signal']),
+        cancel: sendCall(compat.cancel, ['paymentId', 'signal']),
+        broadcast: sendCall(compat.broadcast, ['paymentId', 'signal']),
       }),
       pczt: Object.freeze({
-        export: call(proposals.export.bind(proposals)),
-        import: call(proposals.import.bind(proposals)),
-      }),
+        // A PQ proposal exports its saved Bonsai-funded request; `kind: 'pq'` imports a reply (#459).
+        export: call(async (args: Record<string, unknown> & Op) => {
+          const proposal = Object.getOwnPropertyDescriptor(args, 'proposal')?.value;
+          return isPqProposal(proposal)
+            ? pqExport(runtimeOwner.session, args as unknown as { proposal: PqProposal } & Op)
+            : proposals.export(args as unknown as Parameters<WalletProposals['export']>[0]);
+        }),
+        import: call(async (args: Record<string, unknown> & Op) => Object.hasOwn(args, 'kind')
+          ? pqImport(runtimeOwner.session, args as unknown as Parameters<typeof pqImport>[1])
+          : proposals.import(args as unknown as Parameters<WalletProposals['import']>[0])),
+      }) as unknown as WalletClient['pczt'],
       operations: Object.freeze({
         abandon: call(paymentOwner.operations.abandon),
         get: call(paymentOwner.operations.get),
         list: call(paymentOwner.operations.list, true),
         resume: call(paymentOwner.operations.resume),
+        proposal: call(paymentOwner.operations.proposal),
+        recover: call(paymentOwner.operations.recover, true),
+        artifact: call(paymentOwner.operations.artifact),
       }),
-      propose: call(propose),
-      send: call(execute.send),
+      propose: call(propose as (args: Op) => Promise<unknown>) as WalletClient['propose'],
+      send: call(execute.send as (args: Op) => Promise<import('./types.js').PendingPayment>) as WalletClient['send'],
       shield: call(execute.shield),
       build: call(args => proposals.build(args)),
       prove: call(args => proposals.prove(args)),
       sign: call(walletSign(proposals, runtimeOwner.session, accountOwner)),
       finalize: call(args => paymentOwner.finalize(args)),
       broadcast: call(args => paymentOwner.broadcast(args)),
-      getBalance: call(
-        args => runtimeOwner.session.getBalance({ ...snapshot(args, ['accountId', 'signal']), confirmations }),
-      ),
-      getHistory: call(runtimeOwner.session.getHistory),
+      getBalance: call(async (args) => {
+        // `bonsai: true` adds the stored Bonsai balance (#459): a local read, never a query.
+        if (!Object.hasOwn(args, 'bonsai')) {
+          return runtimeOwner.session.getBalance({ ...snapshot(args, ['accountId', 'signal']), confirmations });
+        }
+        const { bonsai, ...input } = snapshot(args, ['accountId', 'bonsai', 'signal']);
+        if (typeof bonsai !== 'boolean') throw invalidArgument();
+        const balance = await runtimeOwner.session.getBalance({ ...input, confirmations });
+        if (!bonsai) return balance;
+        const stored = await runtimeOwner.session.bonsai.read({
+          accountId: input.accountId, confirmations, ...(input.signal ? { signal: input.signal } : {}),
+        });
+        const row = (stored as { balance?: Record<string, unknown> | null }).balance;
+        return Object.freeze({
+          ...balance,
+          bonsai: Object.freeze(row
+            ? { coverage: 'complete' as const, ...bonsaiBalance(row) }
+            : { coverage: 'incomplete' as const }),
+        });
+      }),
+      getHistory: call(async (args) => {
+        // `bonsai: true` adds stored Bonsai movements on the first page (#459).
+        if (!Object.hasOwn(args, 'bonsai')) return runtimeOwner.session.getHistory(args);
+        const { bonsai, ...input } = snapshot(args, ['accountId', 'bonsai', 'cursor', 'limit', 'signal']);
+        if (typeof bonsai !== 'boolean') throw invalidArgument();
+        type HistoryArgs = Parameters<typeof runtimeOwner.session.getHistory>[0];
+        const page = await runtimeOwner.session.getHistory(input as HistoryArgs);
+        if (!bonsai || input.cursor !== undefined) return page;
+        const stored = await readBonsaiReceive(async () => JSON.stringify(await runtimeOwner.session.bonsai.read({
+          accountId: input.accountId, confirmations, ...(input.signal ? { signal: input.signal } : {}),
+        })), String(input.accountId));
+        const ordinary = new Set(page.items.map(item => item.txid as string));
+        const { sent, sentTruncated } = await pqSent(runtimeOwner.session, String(input.accountId), ordinary,
+          input.signal as AbortSignal | undefined);
+        const journal = { sent: Object.freeze(sent), sentTruncated };
+        return Object.freeze({
+          ...page,
+          bonsai: Object.freeze(stored.balance === null
+            ? { coverage: 'incomplete' as const, ...journal }
+            : {
+                coverage: 'complete' as const,
+                items: Object.freeze(bonsaiHistory(stored.history, ordinary)),
+                ...journal,
+              }),
+        });
+      }),
       getTransaction: call(runtimeOwner.session.getTransaction),
       listNotes: call(runtimeOwner.session.listNotes),
       listUtxos: call(runtimeOwner.session.listUtxos),
-      sync: call(args => syncOwner.sync(args), true),
+      sync: call(async (args) => {
+        // Bonsai discovery only when asked, for the named accounts, after ordinary sync (#459).
+        if (!Object.hasOwn(args, 'bonsai')) return syncOwner.sync(args);
+        const { bonsai, ...ordinary } = snapshot(args, ['target', 'bonsai', 'signal']);
+        const accounts = bonsaiOptions(bonsai);
+        if (!light) {
+          throw failure('OBSERVATION_UNAVAILABLE', 'sync', 'configure', 'No light client is configured.');
+        }
+        const status = await syncOwner.sync(ordinary);
+        const op: Op = ordinary.signal ? { signal: ordinary.signal } : {};
+        const coverage: BonsaiCoverage[] = [];
+        for (const accountId of accounts) {
+          const result = await discoverBonsai(accountId, op);
+          coverage.push(Object.freeze(result.status === 'complete'
+            ? { accountId: accountId as AccountId, status: 'complete' as const, balance: result.balance }
+            : {
+                accountId: accountId as AccountId,
+                status: 'provision-required' as const,
+                start: result.start,
+                end: result.end,
+              }));
+        }
+        return Object.freeze({ ...status, bonsai: Object.freeze(coverage) });
+      }, true),
       getSyncStatus: call(args => syncOwner.getSyncStatus(args), true),
       rewind: call(args => syncOwner.rewind(args), true),
       recoverReceivers: call(async (args) => {

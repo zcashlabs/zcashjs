@@ -31,6 +31,8 @@ test('wallet.bonsai.broadcast checks over the light client, submits the exact by
   const native=(command,args)=>{
     if(command==='payment_list')return {revision:'1',highWater:'0',observationPosition:'0',items:[]};
     if(command==='account_list')return [];
+    // Never backfilled into a PQ operation (#459): the legacy checked broadcast stays.
+    if(command==='pq_payment_operation')return null;
     if(command!=='bonsai_broadcast')throw Error(command);
     if(args.paymentId===unknownPayment)throw Error('NOT_FOUND');
     const replies=JSON.parse(args.replies); // views.mjs parses this text before Rust

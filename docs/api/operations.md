@@ -52,6 +52,17 @@ export const recovery: RecoveryPolicy = {
 };
 ```
 
+Retry eligibility is persisted per step and shown in `steps[].retry`: `automaticAttempts`, the adopted `maxAttempts`, and `nextEligibleAt` (ISO time, `null` before any start). A step whose `nextEligibleAt` is in the future, or whose attempts are used up, is deferred, not failed. The interval is measured from the persisted last start by the wall clock, so a step that became eligible while the wallet was closed is retried at open; within one session the monotonic clock must also have advanced by `minIntervalMs` since the step's last start. To reconsider deferred work later, after reconnecting from an offline open or once `nextEligibleAt` passes, call `wallet.operations.recover()`: the same bounded pass as at open (local reconciliation, one observation pass within `timeoutMs`, then policy-limited retry). Concurrent calls share one pass; the returned report replaces nothing in `wallet.recovery`, which stays the startup summary.
+
+```ts
+import type { WalletClient } from '@zcashlabs/zcash.js';
+
+export async function reconsiderRecovery(wallet: WalletClient) {
+  const report = await wallet.operations.recover();
+  return report.deferredOperations === 0 && report.lastError === null;
+}
+```
+
 Automatic recovery does not grant first-dispatch consent, resume unfinished signing/proving, or turn an unbuilt proposal into a payment. Local recovery failure rejects opening. A failed or incomplete network pass can leave a usable local wallet; inspect `wallet.recovery.lastError` and its deferred-operation count.
 
 ## Unknown submission and cancellation

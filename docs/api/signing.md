@@ -28,6 +28,17 @@ export async function externalSign(
 }
 ```
 
+After a restart, resume the same handoff from the operation id: `operations.artifact` returns the latest stored artifact, including every reply imported so far. It never builds, proves or signs; it rejects with `ROLE_PRECONDITION` when nothing was built. A PQ operation resumes with `operations.proposal` instead.
+
+```ts
+import type { WalletClient } from '@zcashlabs/zcash.js';
+
+export async function resumeExternalSign(wallet: WalletClient, operationId: string) {
+  const prepared = await wallet.operations.artifact({ operationId });
+  return wallet.pczt.export({ pczt: prepared });
+}
+```
+
 `finalize` verifies and stores final bytes locally; it does **not** submit them. Call `pending.broadcast()` explicitly afterward, then use the [send guide’s confirmation helper](send-shield.md#send-a-payment) to scan and observe confirmations with a bounded wait. `pending.wait()` alone does not scan the wallet. Treat exported PCZTs as sensitive data.
 
 ## Local stages and standalone tools
