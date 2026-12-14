@@ -752,142 +752,118 @@ fn execute_seed(
         {
             return Err("POOL_UNAVAILABLE".into());
         }
-        let prepared =
-            active
-                .wallet
-                .transactionally_with_extension(|db, ext| -> Result<Prepared> {
-                    let genesis: Vec<u8> = ext.query_row(
-                        "SELECT genesis FROM ext_wallet_storage WHERE id=1",
+        active.wallet.transactionally_with_extension(
+            |db, ext| -> Result<(Value, UnifiedSpendingKey)> {
+                let genesis: Vec<u8> = ext.query_row(
+                    "SELECT genesis FROM ext_wallet_storage WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )?;
+                // Creation takes an explicit birthday like import (#356); without one it
+                // derives the birthday from the wallet's last completed sync.
+                let explicit = v.get("birthday").is_some();
+                let birthday_value = if account_index.is_some() || explicit {
+                    v.get("birthday")
+                        .ok_or(Failure::from("INVALID_BIRTHDAY"))?
+                        .clone()
+                } else {
+                    let value = super::creation::birthday_value(ext, &active.bytes, &genesis)?;
+                    let target = height(&value, "firstScanHeight")? - 1;
+                    if super::creation::tip_for_target(
+                        db.chain_height()?.map(u32::from),
+                        target,
+                        &p,
+                    )? != target
+                        || db
+                            .suggest_scan_ranges()?
+                            .iter()
+                            .any(|r| u32::from(r.block_range().start) <= target)
+                    {
+                        return Err("SYNC_REQUIRED".into());
+                    }
+                    value
+                };
+                let birthday = birthday(&birthday_value, &active.bytes, &genesis, &p)?;
+                if account_index.is_none() && !explicit {
+                    let hash: Vec<u8> = ext.query_row(
+                        "SELECT hash FROM ext_wallet_creation_snapshot WHERE id=1",
                         [],
                         |r| r.get(0),
                     )?;
-                    // Creation takes an explicit birthday like import (#356); without one it
-                    // derives the birthday from the wallet's last completed sync.
-                    let explicit = v.get("birthday").is_some();
-                    let birthday_value = if account_index.is_some() || explicit {
-                        v.get("birthday")
-                            .ok_or(Failure::from("INVALID_BIRTHDAY"))?
-                            .clone()
-                    } else {
-                        let value = super::creation::birthday_value(ext, &active.bytes, &genesis)?;
-                        let target = height(&value, "firstScanHeight")? - 1;
-                        if super::creation::tip_for_target(
-                            db.chain_height()?.map(u32::from),
-                            target,
-                            &p,
-                        )? != target
-                            || db
-                                .suggest_scan_ranges()?
-                                .iter()
-                                .any(|r| u32::from(r.block_range().start) <= target)
-                        {
-                            return Err("SYNC_REQUIRED".into());
-                        }
-                        value
-                    };
-                    let birthday = birthday(&birthday_value, &active.bytes, &genesis, &p)?;
-                    if account_index.is_none() && !explicit {
-                        let hash: Vec<u8> = ext.query_row(
-                            "SELECT hash FROM ext_wallet_creation_snapshot WHERE id=1",
-                            [],
-                            |r| r.get(0),
-                        )?;
-                        if birthday.prior_chain_state().block_hash().0.as_slice() != hash {
-                            return Err("SYNC_REQUIRED".into());
-                        }
+                    if birthday.prior_chain_state().block_hash().0.as_slice() != hash {
+                        return Err("SYNC_REQUIRED".into());
                     }
-                    let existing = db.get_account_ids()?;
-                    for account in &existing {
-                        let prior = birthday_from_metadata(
-                            &stored_metadata(ext, *account)?,
-                            &active.bytes,
-                            &genesis,
-                            &p,
-                        )?;
-                        if prior.prior_chain_state().block_height()
-                            == birthday.prior_chain_state().block_height()
-                            && prior.prior_chain_state() != birthday.prior_chain_state()
-                        {
-                            return Err("INCOHERENT_BIRTHDAY".into());
-                        }
-                    }
-                    if db
-                        .get_block_hash(birthday.prior_chain_state().block_height())?
-                        .is_some_and(|h| h != birthday.prior_chain_state().block_hash())
+                }
+                let existing = db.get_account_ids()?;
+                for account in &existing {
+                    let prior = birthday_from_metadata(
+                        &stored_metadata(ext, *account)?,
+                        &active.bytes,
+                        &genesis,
+                        &p,
+                    )?;
+                    if prior.prior_chain_state().block_height()
+                        == birthday.prior_chain_state().block_height()
+                        && prior.prior_chain_state() != birthday.prior_chain_state()
                     {
                         return Err("INCOHERENT_BIRTHDAY".into());
                     }
-                    if account_index.is_none() {
-                        // `create` is the "new phrase, no history" operation (it refuses
-                        // `fullScan`). When this wallet holds no account of the seed yet, it
-                        // creates account 0 through upstream's new-seed path, so Bonsai (ZIP
-                        // 333) receivers can be issued before any PQ discovery (#453). Every
-                        // other path (import, or a further account of a known seed) is a
-                        // restore and keeps upstream's initial-discovery requirement.
-                        let fingerprint =
-                            zip32::fingerprint::SeedFingerprint::from_seed(seed.expose_secret())
-                                .ok_or(Failure::from("INVALID_ARGUMENT"))?;
-                        let mut known = false;
-                        for account in &existing {
-                            known |= db.get_account(*account)?.is_some_and(|a| {
-                                a.source()
-                                    .key_derivation()
-                                    .is_some_and(|d| d.seed_fingerprint() == &fingerprint)
-                            });
-                        }
-                        if !known {
-                            return Ok(Prepared::NewSeed(Box::new(birthday), birthday_value));
-                        }
+                }
+                if db
+                    .get_block_hash(birthday.prior_chain_state().block_height())?
+                    .is_some_and(|h| h != birthday.prior_chain_state().block_hash())
+                {
+                    return Err("INCOHERENT_BIRTHDAY".into());
+                }
+                let mut new_seed = false;
+                if account_index.is_none() {
+                    // `create` is the "new phrase, no history" operation (it refuses
+                    // `fullScan`). When this wallet holds no account of the seed yet, it
+                    // creates account 0 through upstream's new-seed path, so Bonsai (ZIP
+                    // 333) receivers can be issued before any PQ discovery (#453). Every
+                    // other path (import, or a further account of a known seed) is a
+                    // restore and keeps upstream's initial-discovery requirement.
+                    let fingerprint =
+                        zip32::fingerprint::SeedFingerprint::from_seed(seed.expose_secret())
+                            .ok_or(Failure::from("INVALID_ARGUMENT"))?;
+                    let mut known = false;
+                    for account in &existing {
+                        known |= db.get_account(*account)?.is_some_and(|a| {
+                            a.source()
+                                .key_derivation()
+                                .is_some_and(|d| d.seed_fingerprint() == &fingerprint)
+                        });
                     }
-                    let (account, usk) = if let Some(index) = account_index {
-                        db.import_account_hd(name, seed, index, &birthday, None)?
-                    } else {
-                        let (id, usk) = db.create_account(name, seed, &birthday, None)?;
-                        (
-                            db.get_account(id)?.ok_or(Failure::from("STORAGE_ERROR"))?,
-                            usk,
-                        )
-                    };
-                    // Native add_account can upgrade a partial UFVK and return its old UUID.
-                    if existing.contains(&account.id()) {
-                        return Err("ACCOUNT_COLLISION".into());
+                    if !known {
+                        // The fork's transaction-scoped initializer keeps the account,
+                        // its SDK metadata and the revision in one commit (#455 B7).
+                        new_seed = true;
                     }
-                    Ok(Prepared::Done(
-                        finish(ext, &account, &birthday_value, &v, &defaults)?,
-                        Box::new(usk),
-                    ))
-                })?;
-        let (birthday, birthday_value) = match prepared {
-            Prepared::Done(record, usk) => return Ok((record, *usk)),
-            Prepared::NewSeed(birthday, birthday_value) => (*birthday, birthday_value),
-        };
-        // Upstream's new-seed creation commits in its own transaction (it needs the owned
-        // connection), so the SDK metadata follows in a second one. The DOMAIN borrow is
-        // held throughout, so no other call observes the gap; a failure in the second step
-        // removes the account again.
-        let (id, usk) = active
-            .wallet
-            .create_account_from_new_seed(name, seed, &birthday, None)?;
-        let finished = active
-            .wallet
-            .transactionally_with_extension(|db, ext| -> Result<Value> {
-                let account = db.get_account(id)?.ok_or(Failure::from("STORAGE_ERROR"))?;
-                finish(ext, &account, &birthday_value, &v, &defaults)
-            });
-        match finished {
-            Ok(record) => Ok((record, usk)),
-            Err(e) => {
-                // Undo the commit; if even that fails, report the storage failure
-                // rather than the metadata error.
-                active.wallet.delete_account(id)?;
-                Err(e)
-            }
-        }
+                }
+                let (account, usk) = if new_seed {
+                    let (id, usk) =
+                        db.create_account_from_new_seed_in_tx(name, seed, &birthday, None)?;
+                    (
+                        db.get_account(id)?.ok_or(Failure::from("STORAGE_ERROR"))?,
+                        usk,
+                    )
+                } else if let Some(index) = account_index {
+                    db.import_account_hd(name, seed, index, &birthday, None)?
+                } else {
+                    let (id, usk) = db.create_account(name, seed, &birthday, None)?;
+                    (
+                        db.get_account(id)?.ok_or(Failure::from("STORAGE_ERROR"))?,
+                        usk,
+                    )
+                };
+                // Native add_account can upgrade a partial UFVK and return its old UUID.
+                if existing.contains(&account.id()) {
+                    return Err("ACCOUNT_COLLISION".into());
+                }
+                Ok((finish(ext, &account, &birthday_value, &v, &defaults)?, usk))
+            },
+        )
     })
-}
-enum Prepared {
-    Done(Value, Box<UnifiedSpendingKey>),
-    NewSeed(Box<AccountBirthday>, Value),
 }
 fn finish(
     ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
