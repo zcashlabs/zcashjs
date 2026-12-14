@@ -1213,6 +1213,50 @@ fn payment_real_journal(g: u32, path: &str, plan: &Value, finalized: &Value) {
     let mut mined = json!({"operationId":operation,"stepIndex":0,"wallTimeMs":2000001,"observation":{"sourceId":"fixture","observedAt":"2026-09-13T00:00:00.000Z","txid":finalized["txid"],"state":"mined","inclusion":{"height":40000,"blockHash":"08".repeat(32),"confirmations":1},"tip":{"height":40000,"hash":"08".repeat(32)},"priorInclusion":null}});
     let included = payment(g, "payment_observe", mined.clone()).unwrap();
     assert_eq!(included["state"]["phase"], "complete");
+    // The wallet's chain moves past the observed tip with the inclusion block still on it
+    // (#455): the payment stays complete, its confirmations counted against the wallet tip.
+    {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let queue: Vec<(i64, i64, i64)> = conn
+            .prepare("SELECT block_range_start,block_range_end,priority FROM scan_queue")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        conn.execute("INSERT INTO blocks SELECT 40001,zeroblob(32),time,sapling_tree,sapling_commitment_tree_size,orchard_commitment_tree_size,sapling_output_count,orchard_action_count,ironwood_commitment_tree_size,ironwood_action_count FROM blocks WHERE height=40000",[]).unwrap();
+        conn.execute("DELETE FROM scan_queue", []).unwrap();
+        conn.execute(
+            "INSERT INTO scan_queue(block_range_start,block_range_end,priority) VALUES(20,40002,0)",
+            [],
+        )
+        .unwrap();
+        let later = payment(g, "payment_get", json!({"operationId":operation})).unwrap();
+        assert_eq!(later["state"]["phase"], "complete", "{later}");
+        assert_eq!(
+            later["state"]["steps"][0]["observation"]["inclusion"]["confirmations"],
+            2
+        );
+        // A displaced inclusion block is still never complete.
+        let hash: Vec<u8> = conn
+            .query_row("SELECT hash FROM blocks WHERE height=40000", [], |r| r.get(0))
+            .unwrap();
+        conn.execute("UPDATE blocks SET hash=zeroblob(32) WHERE height=40000", [])
+            .unwrap();
+        let displaced = payment(g, "payment_get", json!({"operationId":operation})).unwrap();
+        assert_eq!(displaced["state"]["phase"], "observing", "{displaced}");
+        conn.execute("UPDATE blocks SET hash=?1 WHERE height=40000", [hash])
+            .unwrap();
+        conn.execute("DELETE FROM blocks WHERE height=40001", []).unwrap();
+        conn.execute("DELETE FROM scan_queue", []).unwrap();
+        for (start, end, priority) in queue {
+            conn.execute(
+                "INSERT INTO scan_queue(block_range_start,block_range_end,priority) VALUES(?1,?2,?3)",
+                [start, end, priority],
+            )
+            .unwrap();
+        }
+    }
     mined["observation"]["inclusion"]["height"] = json!(40001);
     assert_eq!(
         payment(g, "payment_observe", mined).unwrap_err(),

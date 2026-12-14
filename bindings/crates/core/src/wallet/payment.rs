@@ -272,6 +272,16 @@ fn checked_observation<D: ChainView>(db: &D, observation: &Value) -> Result<(Val
                 value["inclusion"]["confirmations"] =
                     json!(tip["height"].as_u64().unwrap() - height + 1);
             }
+            // The wallet's chain moved past the observed tip and still holds the inclusion
+            // block: the transaction stays mined, confirmed to the wallet's tip (#455). The
+            // observation itself is not current (`known` stays false), so expiry and retry
+            // decisions still wait for a fresh one.
+            Some(true) if observation["state"] == "mined" => {
+                value["inclusion"]["confirmations"] = match db.tip()? {
+                    Some(t) if u64::from(t) >= height => json!(u64::from(t) - height + 1),
+                    _ => Value::Null,
+                };
+            }
             _ => {
                 value["inclusion"]["confirmations"] = Value::Null;
             }
