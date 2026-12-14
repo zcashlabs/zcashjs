@@ -379,6 +379,83 @@ mod tests {
         }
     }
 
+    /// #455 B7: a new seed's account, its SDK metadata and the revision commit together. A
+    /// creation stopped after the account row (here: the metadata write and the cleanup both
+    /// fail, as a killed process leaves it) must leave no account behind, and a retry after
+    /// reopening yields exactly one coherent account 0.
+    #[test]
+    fn interrupted_first_account_creation_leaves_nothing_and_retry_creates_account_zero() {
+        use prost::Message;
+        let bytes = br#"{"encoding":"regtest","Overwinter":1,"Sapling":1,"Blossom":1,"Heartwood":1,"Canopy":1,"Nu5":1,"Nu6":1,"Nu6_1":1,"Nu6_2":1,"Nu6_3":1,"Nu7":1,"Nu8":5}"#;
+        let genesis = [3u8; 32];
+        let path = std::env::temp_dir().join(format!("pq-crash-{}.sqlite", uuid::Uuid::new_v4()));
+        let open = || {
+            crate::wallet::storage_initialize_path(
+                path.to_str().unwrap(),
+                "zcash-js-network/3",
+                bytes,
+                &genesis,
+            )
+            .unwrap()
+        };
+        let tree = zcash_client_backend::proto::service::TreeState {
+            network: "regtest".into(),
+            height: 0,
+            hash: hex::encode(genesis),
+            ..Default::default()
+        };
+        let birthday = json!({"parameters":hex::encode(bytes),"genesis":hex::encode(genesis),
+            "firstScanHeight":1,"priorTreeState":hex::encode(tree.encode_to_vec()),"source":"checkpoint"});
+        let create = |generation| {
+            super::super::accounts::mnemonic_account(
+                generation,
+                "account_create_hd",
+                &json!({ "birthday": birthday }).to_string(),
+                SecretVec::new(PHRASE.into()),
+                SecretVec::new(vec![]),
+            )
+            .map(|(v, _)| v)
+            .map_err(|e| e.0)
+        };
+        let side = || rusqlite::Connection::open(&path).unwrap();
+        let count = || -> i64 {
+            side()
+                .query_row("SELECT count(*) FROM accounts", [], |r| r.get(0))
+                .unwrap()
+        };
+        let generation = open();
+        side()
+            .execute_batch(
+                "CREATE TRIGGER t_meta BEFORE INSERT ON ext_viewing_accounts BEGIN SELECT RAISE(ABORT,'interrupted'); END;
+                 CREATE TRIGGER t_keep BEFORE DELETE ON accounts BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+            )
+            .unwrap();
+        assert!(create(generation).is_err());
+        side()
+            .execute_batch("DROP TRIGGER t_meta; DROP TRIGGER t_keep;")
+            .unwrap();
+        assert_eq!(count(), 0, "no account outlives the interrupted creation");
+        crate::wallet::storage_close(generation).unwrap();
+
+        let generation = open();
+        let list = super::super::accounts::views_call(generation, "account_list", "{}").unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&list).unwrap(), json!([]));
+        let created = create(generation).unwrap();
+        let list: Value = serde_json::from_str(
+            &super::super::accounts::views_call(generation, "account_list", "{}").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0]["id"], created["id"]);
+        assert_eq!(count(), 1);
+        let index: i64 = side()
+            .query_row("SELECT hd_account_index FROM accounts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(index, 0);
+        crate::wallet::storage_close(generation).unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// #453 regression: upstream stores the Revision 2 address in the account's address
     /// table, so unified `addresses.next` / `list` / `current` verify it as the derived
     /// Ironwood address plus the Bonsai receiver instead of failing STORAGE_ERROR.
