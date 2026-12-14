@@ -30,8 +30,10 @@ test('mixed Ironwood/Sapling with Bonsai coverage missing: per-source figures, B
   const spendableBySource = await load();
   for (const bonsai of [undefined, { coverage: 'incomplete' }]) {
     assert.deepEqual(spendableBySource(balance(bonsai), policy),
-      { policy: 800n, policyToSaplingAfterNu8: 300n, ironwood: 500n, bonsai: null });
+      { policySapling: 300n, policyIronwoodTransparent: 500n, ironwood: 500n, bonsai: null });
   }
+  // From NU8 Sapling and Ironwood cannot fund one payment: no figure is their 800n sum.
+  assert.ok(!Object.values(spendableBySource(balance(), policy)).includes(800n));
   assert.equal(spendableBySource({ ...balance(), amounts: null }, policy), null);
 });
 
@@ -42,10 +44,13 @@ test('complete Bonsai coverage reports its own figure, including a real zero', a
   assert.equal(spendableBySource(balance({ coverage: 'complete', ...tip, spendable: 0n }), policy).bonsai, 0n);
 });
 
-test('the default Ironwood-only and transparent policies', async () => {
+test('the default Ironwood-only and transparent policies; coinbase never counts', async () => {
   const spendableBySource = await load();
   const ironwoodOnly = spendableBySource(balance(), { spendPools: ['ironwood'], transparent: 'disallow' });
-  assert.equal(ironwoodOnly.policy, 500n);
-  assert.equal(ironwoodOnly.policyToSaplingAfterNu8, 0n);
-  assert.equal(spendableBySource(balance(), { spendPools: ['ironwood', 'transparent'], transparent: 'allow-owned' }).policy, 1200n);
+  assert.equal(ironwoodOnly.policyIronwoodTransparent, 500n);
+  assert.equal(ironwoodOnly.policySapling, 0n);
+  const all = spendableBySource(balance(), { spendPools: ['sapling', 'ironwood', 'transparent'], transparent: 'allow-owned' });
+  assert.equal(all.policyIronwoodTransparent, 1200n);
+  assert.equal(all.policySapling, 300n);
+  assert.equal(spendableBySource(balance(), { spendPools: ['ironwood', 'transparent'], transparent: 'disallow' }).policyIronwoodTransparent, 500n);
 });
