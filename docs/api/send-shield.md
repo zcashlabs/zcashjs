@@ -107,7 +107,16 @@ zatoshis for a single Bonsai input on the current engine), so a receipt smaller 
 cannot be spent back at all. The example sends 1,000,000 zatoshis; check the fee in the
 review before approving.
 
+Blocks keep arriving while a payment is built, signed and confirmed, so a step can fail
+for a moment: a scan or submission that a new block overtook (`recovery: 'sync'`, such as
+`SYNC_REQUIRED` or `CURSOR_STALE`), a busy store or an unreachable server (`retryable`).
+`again` repeats only that step, after a sync, a few times; any other failure is thrown.
+Repeating it never makes a second payment: `propose` with the same `idempotencyKey`
+returns the same operation, and `send` with the same proposal signs it once and then
+only submits the stored bytes.
+
 ```ts
+import { isZcashError } from '@zcashlabs/zcash.js';
 import type { AccountRecord, MemorySigner, PendingPayment, PqProposal, WalletClient } from '@zcashlabs/zcash.js';
 
 // Bob, a new account (`accounts.create` for a phrase just generated), issues a Bonsai-only
@@ -124,13 +133,15 @@ export async function bonsaiAddress(wallet: WalletClient, bob: AccountRecord, mn
 export async function payBonsai(
   wallet: WalletClient, alice: AccountRecord, signer: MemorySigner, bobBonsai: string, invoiceId: string,
 ) {
-  const proposal = await wallet.propose({
+  const resync = async () => { await wallet.sync(); };
+  const proposal = await again(resync, () => wallet.propose({
     accountId: alice.id, to: bobBonsai, amount: 1_000_000n,
     funding: 'ironwood', allowBonsaiRecipient: true, idempotencyKey: invoiceId,
-  });
+  }));
   console.log(`${proposal.recipient.receiver} (${proposal.recipient.visibility}): `
     + `${proposal.recipientValue}, fee ${proposal.totalFee}`);
-  return confirmed(wallet, await wallet.send({ proposal, signer }));
+  const pending = await again(resync, () => wallet.send({ proposal, signer }));
+  return confirmed(wallet, pending);
 }
 
 // Bob discovers the receipt (an explicit, per-account public index query), reviews the
@@ -139,30 +150,21 @@ export async function spendBack(
   wallet: WalletClient, bob: AccountRecord, ironwood: string, mnemonic: Uint8Array, requestId: string,
   approve: (proposal: PqProposal) => Promise<boolean>,
 ) {
-  await discover(wallet, bob);
-  const proposal = await wallet.propose({
+  // Bonsai-funded submission re-checks discovery at the light server's tip.
+  const rediscover = async () => { await discover(wallet, bob); };
+  await again(rediscover, () => discover(wallet, bob));
+  const proposal = await again(rediscover, () => wallet.propose({
     accountId: bob.id, to: ironwood, amount: 'max', funding: 'bonsai', idempotencyKey: requestId,
-  });
+  }));
   // `recipientValue` is what arrives: the Bonsai balance minus `totalFee`.
   if (!await approve(proposal)) {
     await wallet.operations.abandon({ operationId: proposal.operationId });
     return null;
   }
-  // Submission re-checks discovery at the light server's tip. A block mined since the last
-  // discovery answers SYNC_REQUIRED: rediscover and send the same proposal again. `send` signs
-  // it once and then only submits the stored bytes.
-  let pending: PendingPayment | undefined;
-  for (let attempt = 1; !pending; attempt++) {
-    try {
-      pending = await wallet.send({ proposal, bonsaiSigner: { mnemonic } });
-    } catch (error) {
-      if ((error as { code?: string }).code !== 'SYNC_REQUIRED' || attempt === 3) throw error;
-      await discover(wallet, bob);
-    }
-  }
+  const pending = await again(rediscover, () => wallet.send({ proposal, bonsaiSigner: { mnemonic } }));
   const done = await confirmed(wallet, pending);
   // Rediscovery records the spend: Bob's Bonsai balance is now zero.
-  return { done, proposal, bonsai: await discover(wallet, bob) };
+  return { done, proposal, bonsai: await again(rediscover, () => discover(wallet, bob)) };
 }
 
 async function discover(wallet: WalletClient, bob: AccountRecord) {
@@ -172,14 +174,39 @@ async function discover(wallet: WalletClient, bob: AccountRecord) {
   return coverage.balance;
 }
 
-// The waitForConfirmation helper above, repeated so this block stands alone.
+function transient(error: unknown) {
+  return isZcashError(error) && (error.retryable || error.recovery === 'sync');
+}
+
+// Repeats one step after a transient failure, syncing first when the error asks for it.
+async function again<T>(resync: () => Promise<void>, step: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await step();
+    } catch (error) {
+      if (!transient(error) || attempt === 5) throw error;
+      await new Promise(resolve => setTimeout(resolve, 1_000 * attempt));
+      if (isZcashError(error) && error.recovery === 'sync') await resync().catch(() => {});
+    }
+  }
+}
+
+// The waitForConfirmation helper above, repeated so this block stands alone; a transient
+// scan failure restarts the watcher instead of ending the wait.
 async function confirmed(wallet: WalletClient, pending: PendingPayment) {
   const timeoutMs = 900_000;
   const stop = new AbortController();
   const signal = stop.signal;
   const watching = (async () => {
-    for await (const _status of wallet.watchSync({ signal })) { /* Drain every status. */ }
-    throw Error('Sync watcher ended before confirmation.');
+    for (;;) {
+      try {
+        for await (const _status of wallet.watchSync({ signal })) { /* Drain every status. */ }
+        throw Error('Sync watcher ended before confirmation.');
+      } catch (error) {
+        if (signal.aborted || !transient(error)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 1_000));
+      }
+    }
   })();
   const waiting = pending.wait({ confirmations: 3, timeoutMs, signal });
   try {
