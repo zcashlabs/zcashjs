@@ -76,13 +76,35 @@ or testnet preset reopens under the version-3 preset of the same genesis: on ope
 the stored document is rebound once, in the open transaction, only when it is
 byte-for-byte the previous built-in preset and the new document is byte-for-byte the
 current one. The rebind is one-way (the old document then rejects with
-`NETWORK_MISMATCH`) and does not touch accounts, notes, or balances. It is refused
-with `NETWORK_MISMATCH` if the wallet already stores blocks at or above the newly
-added activation height (testnet 4726000), since those were scanned under the old
-rules; restore such a wallet into a new database. Proposals, PCZTs, signers, and
-submission consent created under the old document stay bound to its exact bytes:
-they are never rewritten or re-signed, and fail closed after the rebind. Finish or
-abandon pending sends before upgrading, then propose again.
+`NETWORK_MISMATCH`) and does not touch notes or balances. Account birthdays record the
+document they were created under; in the same transaction, each one that is exactly the
+previous preset is rewritten to the new one, so adding or importing accounts keeps
+working afterwards. If any stored birthday is not exactly the previous preset, the
+rebind is refused with `NETWORK_MISMATCH` and nothing changes. It is also refused if
+the wallet already stores blocks at or above the newly added activation height
+(testnet 4726000), since those were scanned under the old rules; restore such a wallet
+into a new database. And it is refused, before anything changes, while the wallet
+retains any payment operation that is neither abandoned nor mined: its proposal,
+review and consent are bound to the old document's exact bytes. The one exception is
+a finalized payment whose settlement window reaches NU8 activation, described below;
+this holds for wallets whose operation storage predates version 2 as well. In every refused case
+the wallet stays bound to, and fully usable with, the version-2 document; finish
+(until mined) or abandon pending payments under it, then open with the new preset.
+`operations.abandon` also accepts retained work that can never mine: a signed or
+submitted transaction whose every unmined step expired more than the rewind window
+(1000 blocks) below the wallet's synced tip, and an unsigned, unsent PCZT built for a
+height the new preset makes NU8 (testnet 4726000 or later), which additionally needs
+`confirmNoExternalSignature: true` because a copy may have been signed elsewhere.
+Its PCZT, signed bytes and attempt history stay recorded; after the upgrade such an
+abandoned PCZT is reported without inspection, as it no longer parses under NU8.
+A finalized payment whose expiry plus the rewind window reaches the new preset's NU8
+activation could never lapse under the version-2 document, which cannot sync past
+activation. The upgrade therefore admits it unresolved, with its exact signed bytes and
+attempt history: open with the new preset, sync, and once the synced tip passes its
+expiry by the rewind window abandon it (or it completes if mined). Bytes signed for NU7
+at a height the new preset makes NU8 are read as signed and never submitted again.
+Because the rebind runs in the open transaction, an interrupted or refused upgrade
+leaves the wallet unchanged and can simply be retried.
 
 ## Bootstrap a local regtest endpoint
 

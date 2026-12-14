@@ -35,4 +35,6 @@ pub use crate::wallet::{
     views_mnemonic_call, views_seed_call,
 };
 #[cfg(feature = "wallet-storage")]
+pub use crate::wallet::{pq_operation_call, pq_operation_sign, pq_operation_sign_bonsai};
+#[cfg(feature = "wallet-storage")]
 pub use crate::wallet::{pq_send_call, pq_send_sign};
