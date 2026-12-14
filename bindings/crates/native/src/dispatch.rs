@@ -338,6 +338,21 @@ pub fn owned(name: &str, a: &mut Args) -> Option<Outcome> {
         "pq_send_call" => a
             .check(3)
             .and_then(|()| s(api::pq_send_call(a.u32(0)?, a.str(1)?, a.str(2)?))),
+        "pq_operation_call" => a
+            .check(3)
+            .and_then(|()| s(api::pq_operation_call(a.u32(0)?, a.str(1)?, a.str(2)?))),
+        "pq_operation_sign" => a
+            .check(3)
+            .and_then(|()| s(api::pq_operation_sign(a.u32(0)?, a.str(1)?, a.u32(2)?))),
+        "pq_operation_sign_bonsai" => a.check(4).and_then(|()| {
+            let (mnemonic, passphrase) = (a.take_bytes(2)?, a.take_bytes(3)?);
+            s(api::pq_operation_sign_bonsai(
+                a.u32(0)?,
+                a.str(1)?,
+                mnemonic,
+                passphrase,
+            ))
+        }),
         "pq_send_sign" => a.check(4).and_then(|()| {
             let (mnemonic, passphrase) = (a.take_bytes(2)?, a.take_bytes(3)?);
             s(api::pq_send_sign(

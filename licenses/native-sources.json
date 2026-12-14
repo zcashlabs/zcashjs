@@ -9295,54 +9295,6 @@
       ]
     },
     {
-      "name": "zakura-client-backend",
-      "version": "0.2.0-alpha.1",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "selectedLicense": "MIT",
-      "authors": [
-        "Jack Grigg <jack@z.cash>",
-        "Kris Nuttycombe <kris@electriccoin.co>"
-      ],
-      "source": "https://github.com/jp4g/wallet-libraries",
-      "revision": "10593c914798d889ad7bcc63edcc5e0cee380284",
-      "upstream": "https://github.com/zakura-core/wallet-libraries",
-      "archiveSha256": null,
-      "notices": [
-        {
-          "path": "LICENSE-APACHE",
-          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
-        },
-        {
-          "path": "LICENSE-MIT",
-          "sha256": "5746c0bdf1827f3ae16352345242bd67da23fda8e2d7e504264bc1aaea21c678"
-        }
-      ]
-    },
-    {
-      "name": "zakura-client-sqlite",
-      "version": "0.2.0-alpha.1",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "selectedLicense": "MIT",
-      "authors": [
-        "Jack Grigg <jack@z.cash>",
-        "Kris Nuttycombe <kris@electriccoin.co>"
-      ],
-      "source": "https://github.com/jp4g/wallet-libraries",
-      "revision": "10593c914798d889ad7bcc63edcc5e0cee380284",
-      "upstream": "https://github.com/zakura-core/wallet-libraries",
-      "archiveSha256": null,
-      "notices": [
-        {
-          "path": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "path": "LICENSE-MIT",
-          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
-        }
-      ]
-    },
-    {
       "name": "zakura-equihash",
       "version": "7.0.0-alpha.8",
       "declaredLicense": "MIT OR Apache-2.0",
@@ -9366,27 +9318,6 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
-        }
-      ]
-    },
-    {
-      "name": "zakura-filters",
-      "version": "0.0.1-rc1",
-      "declaredLicense": "CC0-1.0",
-      "selectedLicense": "CC0-1.0",
-      "authors": [],
-      "source": "https://github.com/jp4g/wallet-libraries",
-      "revision": "10593c914798d889ad7bcc63edcc5e0cee380284",
-      "upstream": "https://github.com/zakura-core/wallet-libraries",
-      "archiveSha256": null,
-      "notices": [
-        {
-          "path": "README.md",
-          "sha256": "d28958ec241a483a1566751973b2ee07d127ee26bb688721d0f57651ec424892"
-        },
-        {
-          "source": "hex-conservative 1.3.0/LICENSE (CC0-1.0 text)",
-          "sha256": "7179683e8000e6bdc9bbc60d85edf0a4ac8e76f951857f54fcb775d5886f1309"
         }
       ]
     },
@@ -9549,27 +9480,6 @@
       ]
     },
     {
-      "name": "zakura-one-time-ivk",
-      "version": "0.2.0-alpha.1",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "selectedLicense": "MIT",
-      "authors": [],
-      "source": "https://github.com/jp4g/wallet-libraries",
-      "revision": "10593c914798d889ad7bcc63edcc5e0cee380284",
-      "upstream": "https://github.com/zakura-core/wallet-libraries",
-      "archiveSha256": null,
-      "notices": [
-        {
-          "path": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "path": "LICENSE-MIT",
-          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
-        }
-      ]
-    },
-    {
       "name": "zakura-orchard-legacy",
       "version": "7.0.0-alpha.8",
       "declaredLicense": "MIT OR Apache-2.0",
@@ -9670,151 +9580,6 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "faaf24f6a66f3436cb333c284db042b52c1daa9f60dc3b7deadf5aa5cbc364a7"
-        }
-      ]
-    },
-    {
-      "name": "zakura-pczt",
-      "version": "0.2.0-alpha.1",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "selectedLicense": "MIT",
-      "authors": [
-        "Jack Grigg <jack@electriccoin.co>"
-      ],
-      "source": "https://github.com/jp4g/wallet-libraries",
-      "revision": "10593c914798d889ad7bcc63edcc5e0cee380284",
-      "upstream": "https://github.com/zakura-core/wallet-libraries",
-      "archiveSha256": null,
-      "notices": [
-        {
-          "path": "LICENSE-APACHE",
-          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
-        },
-        {
-          "path": "LICENSE-MIT",
-          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
-        }
-      ]
-    },
-    {
-      "name": "zakura-pir-client",
-      "version": "0.2.0-alpha.1",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "selectedLicense": "MIT",
-      "authors": [],
-      "source": "https://github.com/jp4g/wallet-libraries",
-      "revision": "10593c914798d889ad7bcc63edcc5e0cee380284",
-      "upstream": "https://github.com/zakura-core/wallet-libraries",
-      "archiveSha256": null,
-      "notices": [
-        {
-          "path": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "path": "LICENSE-MIT",
-          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
-        }
-      ]
-    },
-    {
-      "name": "zakura-pir-protocol",
-      "version": "0.2.0-alpha.1",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "selectedLicense": "MIT",
-      "authors": [],
-      "source": "https://github.com/jp4g/wallet-libraries",
-      "revision": "10593c914798d889ad7bcc63edcc5e0cee380284",
-      "upstream": "https://github.com/zakura-core/wallet-libraries",
-      "archiveSha256": null,
-      "notices": [
-        {
-          "path": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "path": "LICENSE-MIT",
-          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
-        }
-      ]
-    },
-    {
-      "name": "zakura-pir-publisher",
-      "version": "0.2.0-alpha.1",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "selectedLicense": "MIT",
-      "authors": [],
-      "source": "https://github.com/jp4g/wallet-libraries",
-      "revision": "10593c914798d889ad7bcc63edcc5e0cee380284",
-      "upstream": "https://github.com/zakura-core/wallet-libraries",
-      "archiveSha256": null,
-      "notices": [
-        {
-          "path": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "path": "LICENSE-MIT",
-          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
-        }
-      ]
-    },
-    {
-      "name": "zakura-pir-query-server",
-      "version": "0.2.0-alpha.1",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "selectedLicense": "MIT",
-      "authors": [],
-      "source": "https://github.com/jp4g/wallet-libraries",
-      "revision": "10593c914798d889ad7bcc63edcc5e0cee380284",
-      "upstream": "https://github.com/zakura-core/wallet-libraries",
-      "archiveSha256": null,
-      "notices": [
-        {
-          "path": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "path": "LICENSE-MIT",
-          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
-        }
-      ]
-    },
-    {
-      "name": "zakura-pir-server-core",
-      "version": "0.2.0-alpha.1",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "selectedLicense": "MIT",
-      "authors": [],
-      "source": "https://github.com/jp4g/wallet-libraries",
-      "revision": "10593c914798d889ad7bcc63edcc5e0cee380284",
-      "upstream": "https://github.com/zakura-core/wallet-libraries",
-      "archiveSha256": null,
-      "notices": [
-        {
-          "path": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "path": "LICENSE-MIT",
-          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
-        }
-      ]
-    },
-    {
-      "name": "zakura-pq-keys",
-      "version": "0.0.1",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "selectedLicense": "MIT",
-      "authors": [],
-      "source": "https://github.com/jp4g/wallet-libraries",
-      "revision": "10593c914798d889ad7bcc63edcc5e0cee380284",
-      "upstream": "https://github.com/zakura-core/wallet-libraries",
-      "archiveSha256": null,
-      "notices": [
-        {
-          "source": "standard MIT text (no license file published by the package or its source)",
-          "sha256": "002c2696d92b5c8cf956c11072baa58eaf9f6ade995c031ea635c6a1ee342ad1"
         }
       ]
     },
@@ -10137,29 +9902,6 @@
       ]
     },
     {
-      "name": "zakura-wallet-lib",
-      "version": "0.2.0-alpha.1",
-      "declaredLicense": "MIT OR Apache-2.0",
-      "selectedLicense": "MIT",
-      "authors": [
-        "Zakura developers"
-      ],
-      "source": "https://github.com/jp4g/wallet-libraries",
-      "revision": "10593c914798d889ad7bcc63edcc5e0cee380284",
-      "upstream": "https://github.com/zakura-core/wallet-libraries",
-      "archiveSha256": null,
-      "notices": [
-        {
-          "path": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
-        },
-        {
-          "path": "LICENSE-MIT",
-          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
-        }
-      ]
-    },
-    {
       "name": "zakura-zcash-script",
       "version": "0.0.4-alpha.8",
       "declaredLicense": "Apache-2.0",
@@ -10367,6 +10109,264 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "zakura-client-backend",
+      "version": "0.2.0-alpha.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Jack Grigg <jack@z.cash>",
+        "Kris Nuttycombe <kris@electriccoin.co>"
+      ],
+      "source": "https://github.com/jp4g/wallet-libraries",
+      "revision": "4ccc4a0f4742d706db41711e88d0a89885f304a8",
+      "upstream": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": null,
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "5746c0bdf1827f3ae16352345242bd67da23fda8e2d7e504264bc1aaea21c678"
+        }
+      ]
+    },
+    {
+      "name": "zakura-client-sqlite",
+      "version": "0.2.0-alpha.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Jack Grigg <jack@z.cash>",
+        "Kris Nuttycombe <kris@electriccoin.co>"
+      ],
+      "source": "https://github.com/jp4g/wallet-libraries",
+      "revision": "4ccc4a0f4742d706db41711e88d0a89885f304a8",
+      "upstream": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": null,
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
+        }
+      ]
+    },
+    {
+      "name": "zakura-filters",
+      "version": "0.0.1-rc1",
+      "declaredLicense": "CC0-1.0",
+      "selectedLicense": "CC0-1.0",
+      "authors": [],
+      "source": "https://github.com/jp4g/wallet-libraries",
+      "revision": "4ccc4a0f4742d706db41711e88d0a89885f304a8",
+      "upstream": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": null,
+      "notices": [
+        {
+          "path": "README.md",
+          "sha256": "d28958ec241a483a1566751973b2ee07d127ee26bb688721d0f57651ec424892"
+        },
+        {
+          "source": "hex-conservative 1.3.0/LICENSE (CC0-1.0 text)",
+          "sha256": "7179683e8000e6bdc9bbc60d85edf0a4ac8e76f951857f54fcb775d5886f1309"
+        }
+      ]
+    },
+    {
+      "name": "zakura-one-time-ivk",
+      "version": "0.2.0-alpha.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [],
+      "source": "https://github.com/jp4g/wallet-libraries",
+      "revision": "4ccc4a0f4742d706db41711e88d0a89885f304a8",
+      "upstream": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": null,
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pczt",
+      "version": "0.2.0-alpha.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Jack Grigg <jack@electriccoin.co>"
+      ],
+      "source": "https://github.com/jp4g/wallet-libraries",
+      "revision": "4ccc4a0f4742d706db41711e88d0a89885f304a8",
+      "upstream": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": null,
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "3708458dee7f359ac6c9c5558023ed481be87e5372c43ebd7f2ca7ad23c12026"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pir-client",
+      "version": "0.2.0-alpha.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [],
+      "source": "https://github.com/jp4g/wallet-libraries",
+      "revision": "4ccc4a0f4742d706db41711e88d0a89885f304a8",
+      "upstream": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": null,
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pir-protocol",
+      "version": "0.2.0-alpha.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [],
+      "source": "https://github.com/jp4g/wallet-libraries",
+      "revision": "4ccc4a0f4742d706db41711e88d0a89885f304a8",
+      "upstream": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": null,
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pir-publisher",
+      "version": "0.2.0-alpha.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [],
+      "source": "https://github.com/jp4g/wallet-libraries",
+      "revision": "4ccc4a0f4742d706db41711e88d0a89885f304a8",
+      "upstream": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": null,
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pir-query-server",
+      "version": "0.2.0-alpha.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [],
+      "source": "https://github.com/jp4g/wallet-libraries",
+      "revision": "4ccc4a0f4742d706db41711e88d0a89885f304a8",
+      "upstream": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": null,
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pir-server-core",
+      "version": "0.2.0-alpha.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [],
+      "source": "https://github.com/jp4g/wallet-libraries",
+      "revision": "4ccc4a0f4742d706db41711e88d0a89885f304a8",
+      "upstream": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": null,
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
+        }
+      ]
+    },
+    {
+      "name": "zakura-pq-keys",
+      "version": "0.0.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [],
+      "source": "https://github.com/jp4g/wallet-libraries",
+      "revision": "4ccc4a0f4742d706db41711e88d0a89885f304a8",
+      "upstream": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": null,
+      "notices": [
+        {
+          "source": "standard MIT text (no license file published by the package or its source)",
+          "sha256": "002c2696d92b5c8cf956c11072baa58eaf9f6ade995c031ea635c6a1ee342ad1"
+        }
+      ]
+    },
+    {
+      "name": "zakura-wallet-lib",
+      "version": "0.2.0-alpha.1",
+      "declaredLicense": "MIT OR Apache-2.0",
+      "selectedLicense": "MIT",
+      "authors": [
+        "Zakura developers"
+      ],
+      "source": "https://github.com/jp4g/wallet-libraries",
+      "revision": "4ccc4a0f4742d706db41711e88d0a89885f304a8",
+      "upstream": "https://github.com/zakura-core/wallet-libraries",
+      "archiveSha256": null,
+      "notices": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "bf145b7a25b6cc65f07176f8b8a6e789ca1d1c762bfbd3c53450bf8031ef5291"
         }
       ]
     }
