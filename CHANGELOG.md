@@ -1,6 +1,53 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 — 2026-12-14
+
+First stable release after 1.0.0-rc.2. All 12 packages are released together at 2.0.0:
+`@zcashlabs/zcash.js`, `-sapling-params` (new), `-voting`, `-voting-engine` (new),
+`-native`, `-native-android`, `-native-ios`, `-native-symbols`, `-native-voting` (new),
+`-native-voting-android`, `-native-voting-ios` and `-native-voting-symbols`. Install
+matching versions of every `@zcashlabs` package you use.
+
+### Upgrading from 1.0.0-rc.x
+- **NU8 is scheduled on testnet only.** Testnet activates NU8 at height 4726000; mainnet
+  presets carry `Nu8: null` until NU8 is scheduled there. Bonsai and Ironwood payments are
+  therefore testnet-only in this release.
+- **One-way storage upgrade.** The first open upgrades the wallet's operation storage and
+  rebinds wallets stored under the previous built-in preset to the version-3 preset.
+  Earlier versions then fail with `MIGRATION_REQUIRED`; back up a wallet directory first if
+  you may need to downgrade. Custom network schedules still reject with `NETWORK_MISMATCH`.
+  If a pending payment blocks the rebind, resolve it (mine, let it lapse, or
+  `operations.abandon` with `confirmNoExternalSignature: true` for exported work).
+- **Sapling parameters are no longer bundled.** They download on first use (Node caches
+  them), or install `@zcashlabs/zcash.js-sapling-params` and pass
+  `proving: packagedProving(saplingParams)`. Browsers must self-host them or use the package.
+- **Voting engine moved.** Import `@zcashlabs/zcash.js-voting-engine/engine.wasm` instead of
+  `@zcashlabs/zcash.js-voting/engine.wasm`; `createEngine` and `close()` return promises.
+- **React Native voting apps** install `@zcashlabs/zcash.js-native-voting` instead of
+  `-native` (never both); Metro needs `allowOptionalDependencies`.
+- **Breaking for the deprecated `wallet.bonsai` shim:** `cancel` of an exported request
+  needs `confirmNoExternalSignature: true`. Move to `propose`/`send` with `funding`.
+- `METHOD_NOT_SUPPORTED` from the runtime now has `recovery: 'configure'`; Bonsai discovery
+  on a viewing-key account fails `SIGNER_CAPABILITY_MISMATCH` (was `PROTOCOL_MISMATCH`).
+
+### Payment recovery and confirmation (#455)
+- `wait()` no longer fails a mined payment when the light server reports its inclusion
+  before serving that block's tree state (gRPC `OUT_OF_RANGE`, "outside indexed
+  coverage"): the observation stays pending and polling continues until its deadline.
+  The status is still a non-retryable `TRANSPORT_ERROR` elsewhere.
+- The NU8 preset rebind admits dormant pre-activation payment work: signed bytes for every
+  step (each with a nonzero expiry height) and unfinished retained work (unsigned PCZT or
+  partial signing) built for a height below activation. It resolves under the new preset
+  by mining or lapse; bytes, attempts and reservations are kept. Signed bytes with expiry
+  height 0 are not admitted, and an admitted unsigned PCZT with expiry 0 can only resolve
+  by being mined.
+- An identical keyed retry after a preset rebind finds its original operation instead of
+  failing with an idempotency conflict; different intents still conflict.
+- Creating a new seed's first account commits the account, its metadata and revision in
+  one transaction; an interrupted creation leaves nothing and a retry creates exactly one
+  account.
+- Docs: retrying React Native reads that meet the module's own sync writes, and repeating a
+  Bonsai walkthrough step after a transient failure.
 
 ### Ordinary payment restart parity (#455)
 - `accounts.remove` no longer stays blocked forever by an ordinary payment that kept a
@@ -164,8 +211,8 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
   `@zcashlabs/zcash.js-voting/engine.wasm`. The engine package's `license` field names every
   license its third-party code carries; `@zcashlabs/zcash.js-voting` is MIT only, and both
   declare the SDK's `engines`.
-- The bundled engine (`engine/engine.wasm`) is also exported as
-  `@zcashlabs/zcash.js-voting/engine.wasm`, and the package carries the third-party license
+- The bundled engine (`engine/engine.wasm`) was briefly exported as
+  `@zcashlabs/zcash.js-voting/engine.wasm` before moving (above), and the package carries the third-party license
   notices. `npm pack` checks the engine build's receipt (voting variant, committed
   `bindings/` revision, SHA-256) and stops if it does not match (#144).
 - `createEngine` returns a promise on Node and in browsers, and `close()` does too; one
