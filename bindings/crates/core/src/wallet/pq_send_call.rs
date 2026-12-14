@@ -120,7 +120,7 @@ fn funding(v: &Value) -> Result<Vec<Transaction>> {
 
 /// Txids (display order) of the transactions whose outputs the request spends. The host
 /// fetches them and passes them as `funding` to `sign` / `import`.
-fn prevouts(pczt: &pczt::v3::Pczt) -> Vec<String> {
+pub(super) fn prevouts(pczt: &pczt::v3::Pczt) -> Vec<String> {
     let mut ids: Vec<String> = pczt
         .pq_transparent()
         .inputs()
@@ -161,6 +161,13 @@ fn ironwood_destination<C: std::borrow::BorrowMut<Connection>>(
     use zcash_client_backend::data_api::{Account, WalletRead};
     use zcash_keys::address::Address;
     let receiver = match Address::decode(params, to) {
+        // Address-wide constraints still bind once a receiver is extracted; upstream refuses
+        // expiry for ordinary and PQ recipients, so this fallback does too (#455 B9).
+        Some(Address::Unified(ua))
+            if ua.expiry_height().is_some() || ua.expiry_time().is_some() =>
+        {
+            return Err("INVALID_ADDRESS".into());
+        }
         Some(Address::Unified(ua)) => ua.orchard().copied(),
         Some(_) => None,
         None => return Err("INVALID_ADDRESS".into()),
@@ -301,7 +308,7 @@ where
             }
         }
         "cancel" => {
-            fields(v, &["paymentId"])?;
+            fields(v, &["paymentId", "confirmNoExternalSignature"])?;
             let cancelled = db
                 .cancel_pq_transparent_payment(payment_id(v)?)
                 .map_err(wallet_failure)?;
@@ -316,6 +323,11 @@ fn call(generation: u32, op: &str, input: &str, seed: Option<&SecretVec<u8>>) ->
         return Err("INVALID_ARGUMENT".into());
     }
     let v: Value = serde_json::from_str(input).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
+    if op != "propose"
+        && let Some(done) = super::pq_operation::legacy(generation, op, &v, seed)?
+    {
+        return Ok(done);
+    }
     super::with_bonsai_wallet(generation, |db| execute(db, op, &v, seed))
 }
 
@@ -700,9 +712,35 @@ mod tests {
                 .0,
                 "UNSUPPORTED_POOL"
             );
+            // B9 (#453): an address-wide expiry still binds after a receiver is chosen, as
+            // upstream enforces for ordinary and PQ recipients; an expiring Ironwood address
+            // is refused before anything is reserved.
+            for (height, time) in [
+                (Some(1_000_000u32.into()), None),
+                (None, Some(4_000_000_000u64)),
+            ] {
+                let expiring =
+                    UnifiedAddress::from_receivers(Some(orchard), None, None, height, time)
+                        .unwrap()
+                        .encode_revision(&net, zcash_address::unified::Revision::R2)
+                        .unwrap();
+                assert_eq!(
+                    execute(
+                        &mut db,
+                        "propose",
+                        &json!({"accountId": account_id, "to": expiring, "amount": "1500000"}),
+                        None,
+                    )
+                    .unwrap_err()
+                    .0,
+                    "INVALID_ADDRESS"
+                );
+            }
         }
 
         // Propose: upstream selects and reserves the discovered coin; PCZT v3 for regtest.
+        // The wallet's only coin is still selectable, so neither expiring address above
+        // reserved it (#455 B9).
         let p = execute(&mut db, "propose", &propose, None).unwrap();
         let id = p["paymentId"].as_str().unwrap().to_owned();
         let request = hex::decode(p["pczt"].as_str().unwrap()).unwrap();
@@ -810,7 +848,8 @@ mod tests {
             }
         }
         // A Bonsai-coin payment has no legacy funding to look up.
-        assert_eq!(asked, ["info", "latest"]);
+        // Each tip read is its own request, fetched in turn.
+        assert_eq!(asked, ["info", "latest", "latest:2"]);
         // An index at another block than the wallet's discovery fails the checks.
         let mut forked = replies.clone();
         forked.insert("latest".into(), json!({"height": 29, "hash": hash(77)}));

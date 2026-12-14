@@ -76,12 +76,12 @@ text in `cause`. See [Coin-holder voting](voting.md#errors) for its codes.
 | `PCZT_MULTI_STEP_UNSUPPORTED` | Split the payment, or use the wallet's own send flow, which supports multi-step proposals |
 | `INVALID_PCZT` | Discard the PCZT; create it again from the wallet |
 | `PCZT_ASSOCIATION_MISMATCH` | Combine only PCZTs of the same transaction and wallet operation |
-| `BONSAI_SEND_REQUIRED` | The recipient takes only Bonsai payments: send with `wallet.bonsai.propose` |
+| `BONSAI_SEND_REQUIRED` | The recipient takes only Bonsai payments: propose with explicit `funding` and `allowBonsaiRecipient` ([Bonsai payments](send-shield.md#bonsai-payments)) |
 | `NOT_FOUND` | No saved Bonsai payment has this id: propose a new one |
 | `ALREADY_SIGNED` | The Bonsai payment is already signed: do not sign or cancel it again |
-| `INPUT_UNAVAILABLE` | A Bonsai input is spent, immature or held: `wallet.bonsai.sync`, then propose again |
+| `INPUT_UNAVAILABLE` | A Bonsai input is spent, immature or held: `sync({ bonsai })`, then propose again |
 | `SIGNATURE_INVALID` | The signed Bonsai PCZT does not verify: sign the exported request again |
-| `CHANGE_UNAVAILABLE` | No Bonsai change key: provision keys with `addresses.bonsai`, or send `'max'` |
+| `CHANGE_UNAVAILABLE` | No Bonsai change key: provision keys with `bonsai.provision`, or send `'max'` |
 | `SIGNER_MISMATCH` | The phrase or signer does not own the Bonsai inputs: use the account's own phrase |
 | `ROLE_PRECONDITION` | Complete the earlier PCZT or payment steps first |
 | `PROOF_FAILED` | Check the transaction and proving parameters; recover the retained operation |

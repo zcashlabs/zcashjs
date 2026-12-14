@@ -13,6 +13,7 @@ import {installWalletWorker,errorInfo} from '../../dist/src/wallet/worker.js';
 const accountId='00000000-0000-4000-8000-000000000001';
 const paymentId='00000000-0000-4000-8000-0000000000aa';
 const otherPayment='00000000-0000-4000-8000-0000000000bb';
+const operationId='aa'.repeat(32);
 const fundingTxid='ab'.repeat(32);
 const pcztHeader=version=>{const b=new Uint8Array(12);b.set([0x50,0x43,0x5a,0x54]);new DataView(b.buffer).setUint32(4,version,true);return b;};
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
@@ -44,12 +45,19 @@ test('wallet.bonsai propose, sign, export, import and cancel through the wallet 
     calls.push({command,args:structuredClone(args)});
     if(command==='payment_list')return {revision:'1',highWater:'0',observationPosition:'0',items:[]};
     if(command==='account_list')return [];
-    if(command==='bonsai_propose'){
-      // The wallet's configured confirmations travel with the proposal (#453).
-      assert.deepEqual({...args},{accountId,to:'utest1bonsai',amount:args.amount,
+    if(command==='scan_state')return {revision:'r1',tipHeight:10,fullyScannedHeight:10,maxScannedHeight:10,scanComplete:true,progress:null};
+    if(command==='pq_propose'){
+      // The deprecated propose is a Bonsai-funded PQ operation (#459) with the consent it
+      // always implied; the wallet's configured confirmations travel with it (#453).
+      assert.deepEqual({...args},{accountId,to:'utest1bonsai',amount:args.amount,funding:'bonsai',
+        allowBonsaiRecipient:true,allowTransparentRecipient:true,revision:'r1',
         confirmations:{trusted:1,untrusted:3,allowZeroConfirmationShielding:false}});
-      return {paymentId,pczt,recipientValue:'4000',changeValue:'500',fee:'500',funding:[fundingTxid],txVersion:7,pcztVersion:3,coinType:1};
+      return {version:1,kind:'pq',origin:'proposal',operationId,accountId,route:'bonsai-bonsai',funding:'bonsai',
+        recipient:{address:'utest1bonsai',receiver:'bonsai',visibility:'transparent'},recipientValue:'4000',fee:'500',
+        change:{pool:'bonsai',amount:'500'},txVersion:7,pcztVersion:3,branchId:0x42e13092,targetHeight:11,expiryHeight:51,
+        lockExpiryHeight:51,restricted:false,revision:'r2',reviewCommitment:'99'.repeat(32),proposalId:'88'.repeat(32)};
     }
+    if(command==='pq_export')return {operationId,pczt,funding:[fundingTxid],txVersion:7,pcztVersion:3,coinType:1};
     if(args.paymentId===otherPayment)throw Error('NOT_FOUND');
     if(command==='bonsai_export')return {paymentId,pczt,funding:[fundingTxid]};
     if(command==='bonsai_sign'){
@@ -84,15 +92,18 @@ test('wallet.bonsai propose, sign, export, import and cancel through the wallet 
   try {
     // propose
     const payment=await wallet.bonsai.propose({accountId,to:'utest1bonsai',amount:4000n});
-    assert.equal(calls.find(c=>c.command==='bonsai_propose').args.amount,'4000');
+    assert.equal(calls.find(c=>c.command==='pq_propose').args.amount,'4000');
+    // Its paymentId is the journal operation id, so operations and recovery see it.
+    assert.equal(payment.paymentId,operationId);
     assert.deepEqual(payment.pczt,pcztHeader(3));
     assert.equal(payment.recipientValue,4000n);assert.equal(payment.changeValue,500n);assert.equal(payment.fee,500n);
     assert.deepEqual(payment.funding,[fundingTxid]);assert.equal(payment.txVersion,7);assert.equal(payment.pcztVersion,3);
     assert.equal('coinType' in payment,false);
     await wallet.bonsai.propose({accountId,to:'utest1bonsai',amount:'max'});
-    assert.equal(calls.filter(c=>c.command==='bonsai_propose')[1].args.amount,'max');
+    assert.equal(calls.filter(c=>c.command==='pq_propose')[1].args.amount,'max');
     for(const amount of [0n,-1n,1n<<63n,4000,'4000'])await assert.rejects(wallet.bonsai.propose({accountId,to:'utest1bonsai',amount}),{code:'INVALID_ARGUMENT'});
-    assert.equal(count('bonsai_propose'),2);
+    assert.equal(count('pq_propose'),2);
+    assert.equal(count('bonsai_propose'),0);
 
     // sign: the host fetches funding over the light client; the phrase is zeroized after use.
     const mnemonic=new TextEncoder().encode('abandon words');
