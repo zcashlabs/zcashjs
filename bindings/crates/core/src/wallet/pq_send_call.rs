@@ -120,7 +120,7 @@ fn funding(v: &Value) -> Result<Vec<Transaction>> {
 
 /// Txids (display order) of the transactions whose outputs the request spends. The host
 /// fetches them and passes them as `funding` to `sign` / `import`.
-fn prevouts(pczt: &pczt::v3::Pczt) -> Vec<String> {
+pub(super) fn prevouts(pczt: &pczt::v3::Pczt) -> Vec<String> {
     let mut ids: Vec<String> = pczt
         .pq_transparent()
         .inputs()
@@ -316,6 +316,11 @@ fn call(generation: u32, op: &str, input: &str, seed: Option<&SecretVec<u8>>) ->
         return Err("INVALID_ARGUMENT".into());
     }
     let v: Value = serde_json::from_str(input).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
+    if op != "propose"
+        && let Some(done) = super::pq_operation::legacy(generation, op, &v, seed)?
+    {
+        return Ok(done);
+    }
     super::with_bonsai_wallet(generation, |db| execute(db, op, &v, seed))
 }
 
@@ -810,7 +815,8 @@ mod tests {
             }
         }
         // A Bonsai-coin payment has no legacy funding to look up.
-        assert_eq!(asked, ["info", "latest"]);
+        // Each tip read is its own request, fetched in turn.
+        assert_eq!(asked, ["info", "latest", "latest:2"]);
         // An index at another block than the wallet's discovery fails the checks.
         let mut forked = replies.clone();
         forked.insert("latest".into(), json!({"height": 29, "hash": hash(77)}));

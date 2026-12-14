@@ -348,8 +348,7 @@ fn execute(
         let active=domain.active.iter_mut().find(|a|a.generation==generation).ok_or(Failure::from("STALE_HANDLE"))?;
         let p=active.wallet.params().clone();let parameters=active.bytes.clone();
         active.wallet.transactionally_with_extension(|db,ext|->Result<Value>{
-            super::payment::require_active(ext,&operation_bytes)?;
-            let stored=super::proposal::load(ext,&operation_bytes)?.ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+            let stored=super::proposal::load_active(ext,&operation_bytes)?;
             let review=stored.bound_review(ext,&p,&parameters,id)?;
             let super::proposal::Stored{wire,account,revision,..}=stored;
             let genesis:Vec<u8>=ext.query_row("SELECT genesis FROM ext_wallet_storage WHERE id=1",[],|r|r.get(0))?;
