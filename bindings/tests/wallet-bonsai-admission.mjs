@@ -38,4 +38,19 @@ for(const [operation,args,route,op] of [
   assert.deepEqual(received.input.confirmations,confirmations);
   assert.throws(()=>views.call(1,owner,operation,{...args,confirmations:{...confirmations,extra:1}}),/INVALID_ARGUMENT/);
 }
+// #455 B6: provisioning alone reaches pq_address_call (Rust and the SDK check its type).
+for(const provisionOnly of [false,true]) {
+  received=undefined;
+  call({accountId,provisionOnly});
+  assert.deepEqual(received.input,{accountId,provisionOnly},'provisionOnly is passed through');
+}
+// #455 I12: a legacy cancel carries the caller's own confirmation, boolean only.
+for(const args of [{paymentId:accountId},{paymentId:accountId,confirmNoExternalSignature:false},
+  {paymentId:accountId,confirmNoExternalSignature:true}]) {
+  received=undefined;
+  views.call(1,owner,'bonsai_cancel',args);
+  assert.deepEqual([received.route,received.op,received.input],['send','cancel',args]);
+}
+assert.throws(()=>views.call(1,owner,'bonsai_cancel',{paymentId:accountId,confirmNoExternalSignature:'yes'}),/INVALID_ARGUMENT/);
+assert.throws(()=>views.call(1,owner,'bonsai_cancel',{paymentId:accountId,other:true}),/INVALID_ARGUMENT/);
 console.log('wallet-bonsai-admission: ok');
