@@ -15,6 +15,9 @@
   `SIGNER_CAPABILITY_MISMATCH`, where a viewing account used to fail `PROTOCOL_MISMATCH` and
   invalidate the runtime. Unreadable stored discovery state is `STORAGE_ERROR`; a server
   without the RPC is `METHOD_NOT_SUPPORTED`.
+- `wallet.bonsai.read` follows the same coverage as `getHistory({ bonsai: true })`: after a
+  rewind it answers `{ balance: null, history: [] }` until discovery covers the tip again,
+  instead of receipts whose mined height or spend came from replaced blocks.
 
 ### One payment lifecycle for Bonsai and Ironwood (#459)
 - `propose` and `send` take explicit `funding` (`'policy'`, `'ironwood'` or `'bonsai'`)
