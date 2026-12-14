@@ -322,10 +322,17 @@ pub(super) fn state<D: ChainView>(
                 .ok_or(Failure("STORAGE_ERROR".into()))? as u32,
             &bytes,
             4194304,
-        )
-        .map_err(Failure)?;
-        let inspection = parse(&pczt.inspect().map_err(Failure)?)?;
-        json!({"artifactId":artifact,"proofsComplete":inspection["proofsComplete"],"authorizationComplete":inspection["authorizationComplete"]})
+        );
+        match pczt {
+            Ok(pczt) => {
+                let inspection = parse(&pczt.inspect().map_err(Failure)?)?;
+                json!({"artifactId":artifact,"proofsComplete":inspection["proofsComplete"],"authorizationComplete":inspection["authorizationComplete"]})
+            }
+            // An abandoned PCZT built for the predecessor preset's branch no longer parses
+            // under its successor (#455 B2); its bytes stay retained, uninspected.
+            Err(_) if abandoned(ext, &raw)? => json!({"artifactId":artifact}),
+            Err(e) => return Err(Failure(e)),
+        }
     } else {
         Value::Null
     };
@@ -822,7 +829,8 @@ pub fn payment_call(
         if input.len()>16384{return Err("RESOURCE_LIMIT".into());}
         let input:Value=serde_json::from_str(input).map_err(|_|Failure("INVALID_ARGUMENT".into()))?;
         fields(&input,match command{
-            "payment_get"|"payment_abandon"=>&["operationId"][..],
+            "payment_get"=>&["operationId"][..],
+            "payment_abandon"=>&["operationId","confirmNoExternalSignature"],
             "payment_list"=>&["afterSequence","highWater","limit","accountId"],
             "payment_recovery_position"=>&["afterSequence"],
             "payment_reconcile"=>&["operationId","wallTimeMs","policy"],
@@ -835,6 +843,7 @@ pub fn payment_call(
             if domain.failed.is_some(){return Err("DOMAIN_INVALID".into());}
             let active=domain.active.iter_mut().find(|a|a.generation==generation).ok_or(Failure("STALE_HANDLE".into()))?;
             let p=active.wallet.params().clone();
+            let bound=active.bytes.clone();
             active.wallet.transactionally_with_extension(|db,ext|->Result<Value>{
                 if command=="payment_list"{return list(ext,&input);}
                 if command=="payment_recovery_position"{
@@ -855,8 +864,22 @@ pub fn payment_call(
                     let encoded:Vec<u8>=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END FROM ext_wallet_proposals WHERE operation=?1 AND kind=0",[&raw],|r|r.get(0)).optional()?.ok_or(Failure("OPERATION_NOT_FOUND".into()))?;
                     if abandoned(ext,&raw)?{return state(db,ext,&p,operation);}
                     let used:bool=ext.query_row("SELECT EXISTS(SELECT 1 FROM ext_wallet_pczt WHERE operation=?1 UNION ALL SELECT 1 FROM ext_wallet_pczt_artifacts WHERE operation=?1 UNION ALL SELECT 1 FROM ext_wallet_finalized WHERE operation=?1 UNION ALL SELECT 1 FROM ext_wallet_attempts WHERE operation=?1)",[&raw],|r|r.get(0))?;
-                    if used{return Err("ROLE_PRECONDITION".into());}
                     let plan=zcash_client_backend::proto::proposal::Proposal::decode(&encoded[..]).map_err(|_|Failure("STORAGE_ERROR".into()))?;
+                    if used{
+                        // Retained work is abandoned only once it can never mine (#455 B2): it
+                        // lapsed by the wallet's own tip, or it is an unsigned, unsent PCZT
+                        // built for a height the stored preset's successor makes NU8, which a
+                        // caller confirms was never signed elsewhere. Rows stay as evidence.
+                        let confirmed=match input.get("confirmNoExternalSignature"){None=>false,Some(Value::Bool(b))=>*b,_=>return Err("INVALID_ARGUMENT".into())};
+                        let next=db.chain_height()?.map(u32::from).and_then(|h|h.checked_add(1));
+                        if !lapsed(&state(db,ext,&p,operation)?,next){
+                            let sent:bool=ext.query_row("SELECT EXISTS(SELECT 1 FROM ext_wallet_finalized WHERE operation=?1 UNION ALL SELECT 1 FROM ext_wallet_attempts WHERE operation=?1)",[&raw],|r|r.get(0))?;
+                            let genesis:Vec<u8>=ext.query_row("SELECT genesis FROM ext_wallet_storage WHERE id=1",[],|r|r.get(0))?;
+                            let crossing=super::schema::successor_nu8(&bound,&genesis).is_some_and(|at|plan.min_target_height>=at);
+                            if sent||!crossing{return Err("ROLE_PRECONDITION".into());}
+                            if !confirmed{return Err("CONFIRMATION_REQUIRED".into());}
+                        }
+                    }
                     let lock_owner=LockOwner::new(raw.as_slice().try_into().map_err(|_|Failure("STORAGE_ERROR".into()))?);
                     for step in plan.steps {for input in step.inputs {
                         if let Some(zcash_client_backend::proto::proposal::proposed_input::Value::ReceivedOutput(output))=input.value {

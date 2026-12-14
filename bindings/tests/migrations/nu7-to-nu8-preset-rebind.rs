@@ -232,10 +232,14 @@ struct Funded {
 }
 
 fn funded_testnet() -> (Funded, u32) {
+    funded_testnet_at(4_725_999)
+}
+
+fn funded_testnet_at(tip: u64) -> (Funded, u32) {
     use prost::Message;
     use zcash_client_backend::proto::compact_formats::CompactBlock;
     use zcash_client_backend::proto::service::TreeState;
-    const SHIFT: u64 = 4_725_999 - 40_000;
+    let shift: u64 = tip - 40_000;
     let genesis = genesis(TEST_GENESIS);
     let root = std::env::var("WALLET_TEST_ROOT").unwrap();
     let path = format!("{root}/nu8-rebind-ops-{}.db", uuid::Uuid::new_v4());
@@ -249,21 +253,21 @@ fn funded_testnet() -> (Funded, u32) {
     .unwrap();
     let tree = TreeState {
         network: "test".into(),
-        height: tree.height + SHIFT,
+        height: tree.height + shift,
         ..tree
     };
     fixture["batches"][0]["priorTreeState"] = json!(hex::encode(tree.encode_to_vec()));
     for block in fixture["batches"][0]["blocks"].as_array_mut().unwrap() {
         let mut b =
             CompactBlock::decode(&hex::decode(block.as_str().unwrap()).unwrap()[..]).unwrap();
-        b.height += SHIFT;
+        b.height += shift;
         *block = json!(hex::encode(b.encode_to_vec()));
     }
-    fixture["target"]["height"] = json!(4_725_999);
+    fixture["target"]["height"] = json!(tip);
     let mut birthday = fixture["import"]["birthday"].clone();
     birthday["parameters"] = json!(hex::encode(TEST_V2));
     birthday["genesis"] = json!(hex::encode(&genesis));
-    birthday["firstScanHeight"] = json!(4_725_998);
+    birthday["firstScanHeight"] = json!(tip - 1);
     birthday["priorTreeState"] = fixture["batches"][0]["priorTreeState"].clone();
     let imported: Value = serde_json::from_str(
         &crate::wallet::signer::signer_create_account(
@@ -418,4 +422,286 @@ fn rebind_refusal_recovers_after_abandoning_the_operation() {
     );
     crate::wallet::storage_close(g).unwrap();
     assert_eq!(stored_birthday_parameters(&w.path), [v3]);
+}
+
+// After recovery the same database opens under /3, reconciles its payments and keeps
+// onboarding accounts (#455 B2).
+fn reopens_under_v3_and_onboards(w: &Funded, plans: &[&Value]) {
+    let v3 = v3(TEST_V2, "4726000");
+    let g = crate::wallet::initialize_path(
+        &w.path,
+        "zcash-js-network/3",
+        v3.as_bytes(),
+        &genesis(TEST_GENESIS),
+    )
+    .unwrap();
+    assert_eq!(crate::wallet::storage_binding(g).unwrap(), v3.as_bytes());
+    for plan in plans {
+        crate::wallet::payment::payment_call(
+            g,
+            "payment_reconcile",
+            &json!({"operationId":plan["operationId"],"wallTimeMs":9_000_000}).to_string(),
+        )
+        .expect("reconcile");
+        assert_eq!(
+            payment(g, plan).expect("get")["state"]["phase"],
+            "abandoned"
+        );
+    }
+    super::call(
+        g,
+        "account_import",
+        json!({"viewingKey":viewing_key(&v3, 12),"birthday":checkpoint(&v3, TEST_GENESIS, "test", 4_200_000)}),
+    )
+    .unwrap();
+    let accounts = super::call(g, "account_list", json!({})).unwrap();
+    assert_eq!(accounts.as_array().unwrap().len(), 2, "{accounts}");
+    assert!(
+        accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == w.account)
+    );
+    crate::wallet::storage_close(g).unwrap();
+}
+
+fn abandon(g: u32, plan: &Value, confirm: Option<bool>) -> Result<Value, String> {
+    let mut input = json!({"operationId":plan["operationId"]});
+    if let Some(confirm) = confirm {
+        input["confirmNoExternalSignature"] = json!(confirm);
+    }
+    crate::wallet::payment::payment_call(g, "payment_abandon", &input.to_string())
+        .map(|s| serde_json::from_str(&s).unwrap())
+}
+
+fn retained_rows(path: &str, operation: &Value) -> Vec<i64> {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let raw = hex::decode(operation.as_str().unwrap()).unwrap();
+    [
+        "ext_wallet_pczt",
+        "ext_wallet_finalized",
+        "ext_wallet_attempts",
+    ]
+    .iter()
+    .map(|t| {
+        conn.query_row(
+            &format!("SELECT count(*) FROM {t} WHERE operation=?1"),
+            [&raw],
+            |r| r.get(0),
+        )
+        .unwrap()
+    })
+    .collect()
+}
+
+// A PCZT built under /2 for a height /3 makes NU8 can never mine on the successor branch.
+// It is abandonable under /2 only with the caller's confirmation that it was never signed
+// elsewhere; the retained PCZT stays as evidence, and the upgrade then proceeds.
+#[test]
+fn rebind_recovers_from_built_pczt_crossing_nu8_after_confirmed_abandon() {
+    let (w, g) = funded_testnet();
+    let built = w.propose(g, "ironwood");
+    assert_eq!(built["targetHeight"], 4_726_000);
+    w.build(g, &built);
+    crate::wallet::storage_close(g).unwrap();
+    crate::wallet::signer::signer_release(w.token).unwrap();
+    let v3 = v3(TEST_V2, "4726000");
+    let genesis = genesis(TEST_GENESIS);
+    let open = |bytes: &str, format: &str| {
+        crate::wallet::initialize_path(&w.path, format, bytes.as_bytes(), &genesis)
+    };
+    assert_eq!(
+        open(&v3, "zcash-js-network/3").unwrap_err(),
+        "NETWORK_MISMATCH"
+    );
+    let g = open(TEST_V2, "zcash-js-network/2").unwrap();
+    assert_eq!(
+        abandon(g, &built, None).unwrap_err(),
+        "CONFIRMATION_REQUIRED"
+    );
+    assert_eq!(
+        abandon(g, &built, Some(false)).unwrap_err(),
+        "CONFIRMATION_REQUIRED"
+    );
+    let before = retained_rows(&w.path, &built["operationId"]);
+    assert_eq!(
+        abandon(g, &built, Some(true)).unwrap()["state"]["phase"],
+        "abandoned"
+    );
+    assert_eq!(retained_rows(&w.path, &built["operationId"]), before);
+    crate::wallet::storage_close(g).unwrap();
+    reopens_under_v3_and_onboards(&w, &[&built]);
+}
+
+// A built PCZT that targets a height still NU7 under /3 can still mine: it stays
+// unabandonable, confirmation or not.
+#[test]
+fn built_pczt_below_successor_nu8_stays_unabandonable() {
+    let (w, g) = funded_testnet_at(4_700_000);
+    let built = w.propose(g, "ironwood");
+    w.build(g, &built);
+    assert_eq!(
+        abandon(g, &built, Some(true)).unwrap_err(),
+        "ROLE_PRECONDITION"
+    );
+    crate::wallet::storage_close(g).unwrap();
+    crate::wallet::signer::signer_release(w.token).unwrap();
+}
+
+// A signed, submitted ordinary transaction that expired unmined: once the wallet's own tip
+// passes its expiry by the rewind window (payment::lapsed) it can never mine, is
+// abandonable without confirmation, and the upgrade proceeds. Signed bytes and the attempt
+// history are kept; before the window passes it stays unabandonable.
+#[test]
+fn rebind_recovers_from_expired_unmined_submission_after_abandon() {
+    let (w, g) = funded_testnet_at(4_700_000);
+    let plan = w.propose(g, "sapling");
+    let id = plan["operationId"].as_str().unwrap();
+    let root = std::env::var("PCZT_PROVING_PARAMETERS").unwrap();
+    let spend = std::fs::read(format!("{root}/sapling-spend.params")).unwrap();
+    let output = std::fs::read(format!("{root}/sapling-output.params")).unwrap();
+    let original: Value = serde_json::from_str(
+        &crate::wallet::pczt_build::pczt_build_call(
+            g,
+            "pczt_build",
+            &json!({"operationId":plan["operationId"],"proposalId":plan["proposalId"],
+                "reviewCommitment":plan["reviewCommitment"]})
+            .to_string(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let signed = crate::wallet::signer::signer_authorize(
+        w.token,
+        TEST_V2.as_bytes(),
+        &genesis(TEST_GENESIS),
+        plan["targetHeight"].as_u64().unwrap() as u32,
+        plan["branchId"].as_u64().unwrap() as u32,
+        &hex::decode(original["bytes"].as_str().unwrap()).unwrap(),
+        4194304,
+    )
+    .unwrap();
+    let retained: Value = serde_json::from_str(
+        &crate::wallet::pczt_build::pczt_import_call(g, id, &signed, 4194304).unwrap(),
+    )
+    .unwrap();
+    let proven: Value = serde_json::from_str(
+        &crate::wallet::pczt_prove::pczt_prove_call(
+            g,
+            id,
+            retained["artifactId"].as_str().unwrap(),
+            &spend,
+            &output,
+            4194304,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let finalized: Value = serde_json::from_str(
+        &crate::wallet::pczt_finalize::pczt_finalize_call(
+            g,
+            id,
+            proven["artifactId"].as_str().unwrap(),
+            &spend,
+            &output,
+            4194304,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let call = |command: &str, input: Value| -> Value {
+        serde_json::from_str(
+            &crate::wallet::payment::payment_call(g, command, &input.to_string()).unwrap(),
+        )
+        .unwrap()
+    };
+    let tip_hash = {
+        let conn = rusqlite::Connection::open(&w.path).unwrap();
+        let mut h: Vec<u8> = conn
+            .query_row("SELECT hash FROM blocks WHERE height=4700000", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        h.reverse();
+        hex::encode(h)
+    };
+    let observed = call(
+        "payment_observe",
+        json!({"operationId":id,"stepIndex":0,"wallTimeMs":1000,
+        "observation":{"sourceId":"fixture","observedAt":"2026-09-13T00:00:00.000Z","txid":finalized["txid"],
+        "state":"notSeen","inclusion":null,"tip":{"height":4_700_000,"hash":tip_hash},"priorInclusion":null}}),
+    );
+    call(
+        "payment_attempt_begin",
+        json!({"operationId":id,"stepIndex":0,"sourceId":"fixture",
+        "routeBinding":"01".repeat(32),"mode":"explicit","origin":"broadcast","wallTimeMs":1000,
+        "monotonicElapsedMs":1000,"observationSequence":observed["observationSequence"],"maximum":2097152}),
+    );
+    let expiry = payment(g, &plan).unwrap()["state"]["steps"][0]["expiry"]["height"]
+        .as_u64()
+        .unwrap() as u32;
+    assert!(u64::from(expiry) + 1000 < 4_726_000);
+    let raise_tip = |tip: u32| {
+        let conn = rusqlite::Connection::open(&w.path).unwrap();
+        conn.execute("DELETE FROM scan_queue", []).unwrap();
+        conn.execute(
+            "INSERT INTO scan_queue(block_range_start,block_range_end,priority) VALUES(?1,?2,10)",
+            [4_700_001, tip + 1],
+        )
+        .unwrap();
+    };
+    // Expired but inside the rewind window: still unabandonable, confirmation or not.
+    raise_tip(expiry + 999);
+    assert_eq!(
+        abandon(g, &plan, Some(true)).unwrap_err(),
+        "ROLE_PRECONDITION"
+    );
+    crate::wallet::storage_close(g).unwrap();
+    crate::wallet::signer::signer_release(w.token).unwrap();
+    let v3 = v3(TEST_V2, "4726000");
+    let genesis = genesis(TEST_GENESIS);
+    let open = |bytes: &str, format: &str| {
+        crate::wallet::initialize_path(&w.path, format, bytes.as_bytes(), &genesis)
+    };
+    assert_eq!(
+        open(&v3, "zcash-js-network/3").unwrap_err(),
+        "NETWORK_MISMATCH"
+    );
+    raise_tip(expiry + 1000);
+    let g = open(TEST_V2, "zcash-js-network/2").unwrap();
+    let before = retained_rows(&w.path, &plan["operationId"]);
+    assert_eq!(before[1..], [1, 1]);
+    let bytes = |g| {
+        serde_json::from_str::<Value>(&crate::wallet::pczt_finalize::finalized_get(g, id).unwrap())
+            .unwrap()["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["txid"].clone(),
+                    t["bytes"].clone(),
+                    t["exactBytesSha256"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let signed_bytes = bytes(g);
+    assert_eq!(
+        abandon(g, &plan, None).unwrap()["state"]["phase"],
+        "abandoned"
+    );
+    assert_eq!(retained_rows(&w.path, &plan["operationId"]), before);
+    crate::wallet::storage_close(g).unwrap();
+    reopens_under_v3_and_onboards(&w, &[&plan]);
+    let g = open(&v3, "zcash-js-network/3").unwrap();
+    assert_eq!(
+        bytes(g),
+        signed_bytes,
+        "signed bytes unchanged across the rebind"
+    );
+    let attempts = &payment(g, &plan).unwrap()["state"]["steps"][0]["attempts"];
+    assert_eq!(attempts.as_array().unwrap().len(), 1, "{attempts}");
+    crate::wallet::storage_close(g).unwrap();
 }

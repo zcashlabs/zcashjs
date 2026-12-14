@@ -49,6 +49,18 @@ fn internal_genesis(display: &str) -> Vec<u8> {
     bytes
 }
 
+/// The NU8 activation height of the built-in successor of `bytes` for this genesis, when
+/// `bytes` is exactly an older built-in preset whose successor schedules NU8.
+pub(super) fn successor_nu8(bytes: &[u8], genesis: &[u8]) -> Option<u32> {
+    let (_, _, to) = PRESET_REBINDS
+        .iter()
+        .find(|(g, from, _)| from.as_bytes() == bytes && internal_genesis(g) == genesis)?;
+    super::super::Document::parse(to.as_bytes())
+        .ok()?
+        .activation_height(NetworkUpgrade::Nu8)
+        .map(u32::from)
+}
+
 /// Explicit preset rebind on open: when the stored marker holds exactly an older built-in
 /// preset for this exact genesis, and the caller opens with exactly its successor, rewrite
 /// the marker inside the caller's open transaction (validation then runs on the new bytes,

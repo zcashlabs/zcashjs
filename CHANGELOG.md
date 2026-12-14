@@ -64,7 +64,10 @@
   `NETWORK_MISMATCH`; a birthday bound to any other document refuses the rebind. It is
   also refused, before any change and leaving the wallet usable under the previous preset,
   while any payment operation is neither abandoned nor mined; an interrupted upgrade can
-  be retried (#455).
+  be retried (#455). To recover, `operations.abandon` now also accepts work that can never
+  mine: an ordinary transaction that expired unmined beyond the rewind window, and an
+  unsent PCZT built for a height the new preset makes NU8 (with
+  `confirmNoExternalSignature: true`). Retained bytes and attempts are kept.
 
 Fixes from a fresh-eyes review of React Native and voting (#159).
 
