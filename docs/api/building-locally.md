@@ -112,7 +112,7 @@ licenses (about 9.4 MB packed, 32 MB unpacked), but not the Sapling parameters. 
 the resulting tarball from your application:
 
 ```sh
-npm install /tmp/zcash-package/zcashlabs-zcash.js-1.0.0-rc.2.tgz
+npm install /tmp/zcash-package/zcashlabs-zcash.js-2.0.0.tgz
 ```
 
 Use the filename printed by `npm pack` for the current version.

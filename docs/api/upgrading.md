@@ -43,8 +43,8 @@ module.exports = ({ config }) => ({
 ```
 
 Name the package your app installs (`@zcashlabs/zcash.js-native-voting/package.json`, for
-example). With app version `1.4.0` and SDK `1.0.0-rc.2`, the runtime version is
-`1.4.0-zcashjs-1.0.0-rc.2`. A build made after an SDK upgrade gets a new runtime version,
+example). With app version `1.4.0` and SDK `2.0.0`, the runtime version is
+`1.4.0-zcashjs-2.0.0`. A build made after an SDK upgrade gets a new runtime version,
 and bundles made for it never reach older binaries.
 
 Expo's fingerprint policy works too, without a config file:

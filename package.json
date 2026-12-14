@@ -49,7 +49,7 @@
     "vitepress": "2.0.0-alpha.20",
     "webpack": "5.110.3"
   },
-  "version": "1.0.0-rc.2",
+  "version": "2.0.0",
   "type": "module",
   "files": [
     "dist/src",
@@ -94,12 +94,12 @@
     "@grpc/grpc-js": "1.14.7"
   },
   "peerDependencies": {
-    "@zcashlabs/zcash.js-native": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-native-android": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-native-ios": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-native-voting": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-native-voting-android": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-native-voting-ios": "1.0.0-rc.2"
+    "@zcashlabs/zcash.js-native": "2.0.0",
+    "@zcashlabs/zcash.js-native-android": "2.0.0",
+    "@zcashlabs/zcash.js-native-ios": "2.0.0",
+    "@zcashlabs/zcash.js-native-voting": "2.0.0",
+    "@zcashlabs/zcash.js-native-voting-android": "2.0.0",
+    "@zcashlabs/zcash.js-native-voting-ios": "2.0.0"
   },
   "peerDependenciesMeta": {
     "@zcashlabs/zcash.js-native": {

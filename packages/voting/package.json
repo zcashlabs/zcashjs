@@ -1,6 +1,6 @@
 {
   "name": "@zcashlabs/zcash.js-voting",
-  "version": "1.0.0-rc.2",
+  "version": "2.0.0",
   "publishConfig": {
     "access": "public",
     "tag": "next",
@@ -40,13 +40,13 @@
     "engine/browser-thread.js"
   ],
   "dependencies": {
-    "@zcashlabs/zcash.js-voting-engine": "1.0.0-rc.2"
+    "@zcashlabs/zcash.js-voting-engine": "2.0.0"
   },
   "peerDependencies": {
-    "@zcashlabs/zcash.js": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-native-voting": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-native-voting-android": "1.0.0-rc.2",
-    "@zcashlabs/zcash.js-native-voting-ios": "1.0.0-rc.2"
+    "@zcashlabs/zcash.js": "2.0.0",
+    "@zcashlabs/zcash.js-native-voting": "2.0.0",
+    "@zcashlabs/zcash.js-native-voting-android": "2.0.0",
+    "@zcashlabs/zcash.js-native-voting-ios": "2.0.0"
   },
   "exports": {
     ".": {
