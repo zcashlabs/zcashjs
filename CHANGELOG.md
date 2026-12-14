@@ -25,6 +25,10 @@
 - `wallet.bonsai.read` follows the same coverage as `getHistory({ bonsai: true })`: after a
   rewind it answers `{ balance: null, history: [] }` until discovery covers the tip again,
   instead of receipts whose mined height or spend came from replaced blocks.
+- New `wallet.bonsai.provision({ accountId, mnemonic, passphrase? })` derives the PQ keys a
+  `provision` discovery result asks for without issuing an address. A restored phrase now
+  follows sync, provision, sync, then `addresses.bonsai`, with no step failing
+  `SYNC_REQUIRED` after its keys were stored.
 
 ### One payment lifecycle for Bonsai and Ironwood (#459)
 - `propose` and `send` take explicit `funding` (`'policy'`, `'ironwood'` or `'bonsai'`)

@@ -635,6 +635,91 @@ mod tests {
         );
     }
 
+    /// #455 B6: a restored phrase follows the documented sequence without a failing step:
+    /// discovery asks for keys, provisioning alone stores them (issuing nothing), discovery
+    /// completes, and only then is a Bonsai address issued.
+    #[test]
+    fn a_restored_account_provisions_then_discovers_then_issues() {
+        use secrecy::SecretVec;
+        use zcash_client_backend::data_api::{AccountBirthday, WalletWrite, chain::ChainState};
+        use zcash_client_sqlite::{WalletDb, wallet::init::WalletMigrator};
+        use zcash_primitives::block::BlockHash;
+
+        const PHRASE: &str = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+        let params = crate::Document::parse(
+            br#"{"encoding":"regtest","Overwinter":1,"Sapling":1,"Blossom":1,"Heartwood":1,"Canopy":1,"Nu5":1,"Nu6":1,"Nu6_1":1,"Nu6_2":1,"Nu6_3":1,"Nu7":1,"Nu8":5}"#,
+        )
+        .unwrap();
+        let path = std::env::temp_dir().join(format!("pq-restore-{}.sqlite", uuid::Uuid::new_v4()));
+        let mut db = WalletDb::for_path(
+            &path,
+            params,
+            super::super::HostClock,
+            rand_core::UnwrapErr(getrandom::SysRng),
+        )
+        .unwrap();
+        WalletMigrator::new().init_or_migrate(&mut db).unwrap();
+        db.set_transparent_ledger_mode(
+            zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+        );
+        let seed = super::super::pq_address::seed_from_mnemonic(
+            SecretVec::new(PHRASE.into()),
+            SecretVec::new(vec![]),
+        )
+        .unwrap();
+        let birthday =
+            AccountBirthday::from_parts(ChainState::empty(1.into(), BlockHash([0; 32])), None);
+        let (record, _) = db
+            .import_account_hd("restored", &seed, zip32::AccountId::ZERO, &birthday, None)
+            .unwrap();
+        let account = zcash_client_backend::data_api::Account::id(&record);
+        db.update_chain_tip(10.into()).unwrap();
+
+        // An empty 10-block chain: no receipts to find.
+        let block = |h: u64| {
+            json!({"height": h, "hash": hex::encode([h as u8; 32]),
+            "prevHash": hex::encode([h.saturating_sub(1) as u8; 32])})
+        };
+        let sync_all = |db: &mut WalletDb<Connection, _, _, _>| {
+            let mut replies: HashMap<String, Value> = HashMap::new();
+            for _ in 0..64 {
+                let out =
+                    sync(db, account, replies.clone(), ConfirmationsPolicy::default()).unwrap();
+                if out["status"] != "needs" {
+                    return out;
+                }
+                for r in out["requests"].as_array().unwrap() {
+                    let answer = match r["method"].as_str().unwrap() {
+                        "getLightdInfo" => {
+                            json!({"pqTransparentSupport": true, "chainName": "regtest"})
+                        }
+                        "getBlock" => block(r["height"].as_u64().unwrap()),
+                        "getBlockRange" => (r["start"].as_u64().unwrap()
+                            ..=r["end"].as_u64().unwrap())
+                            .map(block)
+                            .collect(),
+                        "getTaddressTransactions" => json!([]),
+                        m => panic!("unexpected request {m}"),
+                    };
+                    replies.insert(r["id"].as_str().unwrap().to_owned(), answer);
+                }
+            }
+            panic!("discovery did not converge");
+        };
+        let provision = |db: &mut WalletDb<Connection, _, _, _>| {
+            super::super::pq_address::provision(db, account, &seed).unwrap()
+        };
+        assert_eq!(sync_all(&mut db)["status"], "provision");
+        assert!(provision(&mut db), "the requested keys are stored");
+        assert!(!provision(&mut db), "nothing left to provision");
+        let done = sync_all(&mut db);
+        assert_eq!(done["status"], "complete", "{done}");
+        let issued = super::super::pq_address::issue(&mut db, account, &seed, false).unwrap();
+        assert_eq!(issued["fresh"], true, "{issued}");
+        drop(db);
+        std::fs::remove_file(&path).ok();
+    }
+
     /// #455 I10: an unsupported server, a transient index state, a bad server answer and
     /// damaged local data are reported apart.
     #[test]

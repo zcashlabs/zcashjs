@@ -43,7 +43,7 @@ import type { HistoryPage, NotePage, UtxoPage, WalletClient, WalletTransaction }
 import type { ErrorInfo } from '../types.js';
 
 import type { InitializedSigners, NativeSignerAuthorization, MnemonicAccountInput, NativeCreatedAccount,
-  BonsaiAddressInput, NativeBonsaiAddress, BonsaiSignInput, NativeBonsaiPayment,
+  BonsaiAddressInput, NativeBonsaiAddress, NativeBonsaiProvision, BonsaiSignInput, NativeBonsaiPayment,
   ScanTarget, ScanPlan, ScanBatch, ScanReceipt, ScanBlock, ScanRewind, ScanCompletion,
   EnhancementRequests, EnhancementApply } from './session.js';
 import { copyRecord } from '../clients/owned-plumbing.js';
@@ -107,7 +107,7 @@ export interface NativeWalletCalls {
   account_import_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
   account_restore_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
   account_create_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
-  address_bonsai(args: BonsaiAddressInput): NativeBonsaiAddress;
+  address_bonsai(args: BonsaiAddressInput): NativeBonsaiAddress | NativeBonsaiProvision;
   /** One Bonsai discovery round over host-fetched answers (`replies` is JSON object text). */
   bonsai_sync(args: { accountId: string; replies: string; confirmations: ConfirmationsPolicy }):
   Record<string, unknown>;

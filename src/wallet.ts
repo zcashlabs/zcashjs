@@ -19,6 +19,7 @@ import type {
   WalletAddressesApi,
   BonsaiSyncArgs,
   BonsaiReadArgs,
+  BonsaiProvisionArgs,
   BonsaiSyncResult,
   BonsaiReceiveState,
   BonsaiCoverage,
@@ -37,6 +38,7 @@ import { bonsaiIndexFetcher, bonsaiSend } from './wallet/bonsai-send.js';
 import { bonsaiCompat } from './wallet/bonsai-compat.js';
 import { bonsaiBalance, bonsaiHistory } from './wallet/bonsai-receive.js';
 import { pqExport, pqImport, pqPropose, pqSent, routePropose, isPqProposal } from './wallet/pq-payments.js';
+import type { NativeBonsaiAddress, NativeBonsaiProvision } from './wallet/session.js';
 import { publicClientBinding } from './public.js';
 import { composedOperation, operation } from './clients/light-chain-reads.js';
 import { snapshot, dataField } from './clients/owned-plumbing.js';
@@ -431,7 +433,7 @@ export async function createWalletClient(
         bonsai: call(async (args: Parameters<WalletAddressesApi['bonsai']>[0]) => {
           const issued = await runtimeOwner.session.addresses.bonsai(
             snapshot(args, ['accountId', 'mnemonic', 'passphrase', 'pqOnly', 'signal']),
-          );
+          ) as NativeBonsaiAddress;
           return Object.freeze({ address: issued.address, reused: !issued.fresh });
         }),
       }),
@@ -451,6 +453,14 @@ export async function createWalletClient(
             await runtimeOwner.session.bonsai.read({ accountId, confirmations, ...op }),
           );
           return Object.freeze(await readBonsaiReceive(native, accountId)) as BonsaiReceiveState;
+        }),
+        // Key provisioning alone, as a `provision` discovery result asks (#455 B6).
+        provision: call(async (args: BonsaiProvisionArgs) => {
+          const input = snapshot(args, ['accountId', 'mnemonic', 'passphrase', 'signal']);
+          const out = await runtimeOwner.session.addresses.bonsai(
+            { ...input, provisionOnly: true } as Parameters<typeof runtimeOwner.session.addresses.bonsai>[0],
+          ) as NativeBonsaiProvision;
+          return Object.freeze({ provisioned: out.provisioned === true });
         }),
         propose: sendCall(compat.propose, ['accountId', 'to', 'amount', 'signal']),
         sign: sendCall(compat.sign, ['paymentId', 'funding', 'mnemonic', 'passphrase', 'signal']),

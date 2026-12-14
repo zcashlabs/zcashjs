@@ -626,6 +626,17 @@ export interface BonsaiAddressArgs extends Op {
   /** true = a Revision 2 UA with the Bonsai receiver only; default adds Ironwood. */
   readonly pqOnly?: boolean;
 }
+/** Bonsai key provisioning for discovery (#455 B6). */
+export interface BonsaiProvisionArgs extends Op {
+  readonly accountId: AccountId;
+  /** The account's phrase: derives the public PQ keys for this call only; never stored. */
+  readonly mnemonic: SecretInput;
+  readonly passphrase?: SecretInput; // omitted = empty BIP39 passphrase
+}
+export interface BonsaiProvision {
+  /** false when every key discovery asked for was already provisioned. */
+  readonly provisioned: boolean;
+}
 export interface BonsaiAddress {
   readonly address: string; // Revision 2 unified address
   /** true when every provisioned PQ key is already exposed and this address repeats an
@@ -654,7 +665,7 @@ export interface BonsaiSyncArgs extends Op { readonly accountId: AccountId }
 export interface BonsaiReadArgs extends Op { readonly accountId: AccountId }
 export type BonsaiSyncResult
   = | { readonly status: 'complete'; readonly balance: BonsaiBalance; readonly history: readonly BonsaiReceipt[] }
-  /** Keys `start..end` must be provisioned first: call `addresses.bonsai` with the phrase. */
+  /** Keys `start..end` must be provisioned first: call `bonsai.provision` with the phrase. */
     | { readonly status: 'provision'; readonly start: number; readonly end: number };
 export interface BonsaiReceiveState {
   /** null while discovery does not cover the tip: before the first sync, or after a rewind. */
@@ -668,6 +679,12 @@ export interface WalletBonsaiApi {
   sync(args: BonsaiSyncArgs): Promise<BonsaiSyncResult>;
   /** Stored balance and receipts; no server request. */
   read(args: BonsaiReadArgs): Promise<BonsaiReceiveState>;
+  /**
+   * Derives and stores the account's missing PQ public keys from the phrase, issuing no
+   * address: the step a `provision` sync result asks for. A restored account issues its
+   * Bonsai address (`addresses.bonsai`) once discovery completes (#455 B6).
+   */
+  provision(args: BonsaiProvisionArgs): Promise<BonsaiProvision>;
   /** Selects discovered Bonsai coins, reserves them and saves a PCZT v3 signing request. */
   propose(args: BonsaiProposeArgs): Promise<BonsaiPayment>;
   /** Signs the SAVED request with the phrase (this call only), verifies and stores it. */
@@ -1308,7 +1325,7 @@ export interface BonsaiSyncOptions {
 /** One account's Bonsai discovery outcome. Missing coverage is never reported as zero. */
 export type BonsaiCoverage
   = | { readonly accountId: AccountId; readonly status: 'complete'; readonly balance: BonsaiBalance }
-  /** Keys `start..end` must be provisioned first: call `addresses.bonsai` with the phrase. */
+  /** Keys `start..end` must be provisioned first: call `bonsai.provision` with the phrase. */
     | { readonly accountId: AccountId;
       readonly status: 'provision-required';
       readonly start: number;
