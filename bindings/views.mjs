@@ -134,7 +134,7 @@ function lowerProposal(args, operation) {
   scanHeight(policy.lockExpiryBlocks);input.policy=policy;return input;
 }
 function lowerPayment(args, operation) {
-  const keys={payment_abandon:['operationId'],payment_get:['operationId'],payment_list:['afterSequence','highWater','limit','accountId'],payment_reconcile:['operationId','wallTimeMs','policy'],payment_observe:['operationId','stepIndex','observation','wallTimeMs'],payment_attempt_begin:['operationId','stepIndex','sourceId','routeBinding','mode','origin','wallTimeMs','monotonicElapsedMs','observationSequence','policy','maximum'],payment_attempt_finish:['operationId','attemptId','outcome','txid','wallTimeMs','diagnosticCode'],payment_recovery_position:['afterSequence']}[operation];
+  const keys={payment_abandon:['operationId','confirmNoExternalSignature'],payment_get:['operationId'],payment_list:['afterSequence','highWater','limit','accountId'],payment_reconcile:['operationId','wallTimeMs','policy'],payment_observe:['operationId','stepIndex','observation','wallTimeMs'],payment_attempt_begin:['operationId','stepIndex','sourceId','routeBinding','mode','origin','wallTimeMs','monotonicElapsedMs','observationSequence','policy','maximum'],payment_attempt_finish:['operationId','attemptId','outcome','txid','wallTimeMs','diagnosticCode'],payment_recovery_position:['afterSequence']}[operation];
   const input=scanFields(args,[...keys,'signal']);delete input.signal;
   const owned=(value,depth=0)=>{
     if(depth>3)throw TypeError('INVALID_ARGUMENT');
