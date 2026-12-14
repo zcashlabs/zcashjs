@@ -98,8 +98,27 @@ Bonsai and transparent receivers are publicly visible on chain.
 
 ### Ironwood → Bonsai → Ironwood
 
+Bob issues a Bonsai-only address, Alice pays it from her Ironwood notes, and Bob discovers
+the receipt and spends it back to an Ironwood address after reviewing the fee. Both
+payments wait as the ordinary payment above does: `watchSync()` keeps the wallet scanning
+while `wait()` counts confirmations from the wallet's own chain, under a deadline.
+
+A Bonsai-funded spend pays a much higher fee than an ordinary payment (at least 250,000
+zatoshis for a single Bonsai input on the current engine), so a receipt smaller than that
+cannot be spent back at all. The example sends 1,000,000 zatoshis; check the fee in the
+review before approving.
+
 ```ts
-import type { AccountRecord, MemorySigner, WalletClient } from '@zcashlabs/zcash.js';
+import type { AccountRecord, MemorySigner, PendingPayment, PqProposal, WalletClient } from '@zcashlabs/zcash.js';
+
+// Bob, a new account (`accounts.create` for a phrase just generated), issues a Bonsai-only
+// address: it carries no Ironwood receiver. A restored account discovers first (see
+// receive-addresses.md).
+export async function bonsaiAddress(wallet: WalletClient, bob: AccountRecord, mnemonic: Uint8Array) {
+  const issued = await wallet.addresses.bonsai({ accountId: bob.id, mnemonic, pqOnly: true });
+  if (issued.reused) throw Error('no fresh Bonsai key: this address is linkable to an earlier one');
+  return issued.address;
+}
 
 // Alice pays Bob's Bonsai-only address from her Ironwood notes. Her memory signer signs
 // in Rust; the request, which carries her full viewing key, never leaves the wallet.
@@ -107,27 +126,69 @@ export async function payBonsai(
   wallet: WalletClient, alice: AccountRecord, signer: MemorySigner, bobBonsai: string, invoiceId: string,
 ) {
   const proposal = await wallet.propose({
-    accountId: alice.id, to: bobBonsai, amount: 100_000n,
+    accountId: alice.id, to: bobBonsai, amount: 1_000_000n,
     funding: 'ironwood', allowBonsaiRecipient: true, idempotencyKey: invoiceId,
   });
   console.log(`${proposal.recipient.receiver} (${proposal.recipient.visibility}): `
     + `${proposal.recipientValue}, fee ${proposal.totalFee}`);
-  const payment = await wallet.send({ proposal, signer });
-  return payment.wait({ confirmations: 3 });
+  return confirmed(wallet, await wallet.send({ proposal, signer }));
 }
 
-// Bob discovers the receipt (an explicit, per-account public index query), then spends it
-// back to an Ironwood address with his phrase, used for this call only.
+// Bob discovers the receipt (an explicit, per-account public index query), reviews the
+// spend back to an Ironwood address, and signs it with his phrase, used for this call only.
 export async function spendBack(
-  wallet: WalletClient, bob: AccountRecord, ironwood: string, mnemonic: Uint8Array,
+  wallet: WalletClient, bob: AccountRecord, ironwood: string, mnemonic: Uint8Array, requestId: string,
+  approve: (proposal: PqProposal) => Promise<boolean>,
 ) {
+  await discover(wallet, bob);
+  const proposal = await wallet.propose({
+    accountId: bob.id, to: ironwood, amount: 'max', funding: 'bonsai', idempotencyKey: requestId,
+  });
+  // `recipientValue` is what arrives: the Bonsai balance minus `totalFee`.
+  if (!await approve(proposal)) {
+    await wallet.operations.abandon({ operationId: proposal.operationId });
+    return null;
+  }
+  // Submission re-checks discovery at the light server's tip. A block mined since the last
+  // discovery answers SYNC_REQUIRED: rediscover and send the same proposal again. `send` signs
+  // it once and then only submits the stored bytes.
+  let pending: PendingPayment | undefined;
+  for (let attempt = 1; !pending; attempt++) {
+    try {
+      pending = await wallet.send({ proposal, bonsaiSigner: { mnemonic } });
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'SYNC_REQUIRED' || attempt === 3) throw error;
+      await discover(wallet, bob);
+    }
+  }
+  const done = await confirmed(wallet, pending);
+  // Rediscovery records the spend: Bob's Bonsai balance is now zero.
+  return { done, proposal, bonsai: await discover(wallet, bob) };
+}
+
+async function discover(wallet: WalletClient, bob: AccountRecord) {
   const status = await wallet.sync({ bonsai: { accounts: [bob.id], discovery: 'public' } });
   const coverage = status.bonsai?.find(entry => entry.accountId === bob.id);
   if (coverage?.status !== 'complete') throw Error('provision Bonsai keys with bonsai.provision first');
-  const payment = await wallet.send({
-    accountId: bob.id, to: ironwood, amount: 'max', funding: 'bonsai', bonsaiSigner: { mnemonic },
-  });
-  return payment.wait({ confirmations: 3 });
+  return coverage.balance;
+}
+
+// The waitForConfirmation helper above, repeated so this block stands alone.
+async function confirmed(wallet: WalletClient, pending: PendingPayment) {
+  const timeoutMs = 900_000;
+  const stop = new AbortController();
+  const signal = stop.signal;
+  const watching = (async () => {
+    for await (const _status of wallet.watchSync({ signal })) { /* Drain every status. */ }
+    throw Error('Sync watcher ended before confirmation.');
+  })();
+  const waiting = pending.wait({ confirmations: 3, timeoutMs, signal });
+  try {
+    return await Promise.race([watching, waiting]);
+  } finally {
+    stop.abort();
+    await Promise.allSettled([watching, waiting]);
+  }
 }
 ```
 
