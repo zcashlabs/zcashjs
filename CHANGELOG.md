@@ -123,7 +123,10 @@
   be retried (#455). To recover, `operations.abandon` now also accepts work that can never
   mine: an ordinary transaction that expired unmined beyond the rewind window, and an
   unsent PCZT built for a height the new preset makes NU8 (with
-  `confirmNoExternalSignature: true`). Retained bytes and attempts are kept.
+  `confirmNoExternalSignature: true`). Retained bytes and attempts are kept. A finalized payment
+  whose settlement window reaches NU8 activation no longer blocks the upgrade: it stays
+  unresolved under the new preset until mined, lapsed or abandoned, and NU7 bytes at a
+  height the new preset makes NU8 are never resubmitted.
 
 Fixes from a fresh-eyes review of React Native and voting (#159).
 

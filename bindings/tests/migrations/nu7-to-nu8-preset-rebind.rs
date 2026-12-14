@@ -553,9 +553,10 @@ fn built_pczt_below_successor_nu8_stays_unabandonable() {
 // passes its expiry by the rewind window (payment::lapsed) it can never mine, is
 // abandonable without confirmation, and the upgrade proceeds. Signed bytes and the attempt
 // history are kept; before the window passes it stays unabandonable.
-#[test]
-fn rebind_recovers_from_expired_unmined_submission_after_abandon() {
-    let (w, g) = funded_testnet_at(4_700_000);
+// A funded /2 testnet wallet at `tip` holding one signed, finalized ordinary payment whose
+// broadcast attempt started (submission uncertain).
+fn finalized_submission(tip: u32) -> (Funded, u32, Value, Value) {
+    let (w, g) = funded_testnet_at(u64::from(tip));
     let plan = w.propose(g, "sapling");
     let id = plan["operationId"].as_str().unwrap();
     let root = std::env::var("PCZT_PROVING_PARAMETERS").unwrap();
@@ -619,7 +620,7 @@ fn rebind_recovers_from_expired_unmined_submission_after_abandon() {
     let tip_hash = {
         let conn = rusqlite::Connection::open(&w.path).unwrap();
         let mut h: Vec<u8> = conn
-            .query_row("SELECT hash FROM blocks WHERE height=4700000", [], |r| {
+            .query_row("SELECT hash FROM blocks WHERE height=?1", [tip], |r| {
                 r.get(0)
             })
             .unwrap();
@@ -630,7 +631,7 @@ fn rebind_recovers_from_expired_unmined_submission_after_abandon() {
         "payment_observe",
         json!({"operationId":id,"stepIndex":0,"wallTimeMs":1000,
         "observation":{"sourceId":"fixture","observedAt":"2026-09-13T00:00:00.000Z","txid":finalized["txid"],
-        "state":"notSeen","inclusion":null,"tip":{"height":4_700_000,"hash":tip_hash},"priorInclusion":null}}),
+        "state":"notSeen","inclusion":null,"tip":{"height":tip,"hash":tip_hash},"priorInclusion":null}}),
     );
     call(
         "payment_attempt_begin",
@@ -638,6 +639,14 @@ fn rebind_recovers_from_expired_unmined_submission_after_abandon() {
         "routeBinding":"01".repeat(32),"mode":"explicit","origin":"broadcast","wallTimeMs":1000,
         "monotonicElapsedMs":1000,"observationSequence":observed["observationSequence"],"maximum":2097152}),
     );
+    (w, g, plan, finalized)
+}
+
+#[test]
+fn rebind_recovers_from_expired_unmined_submission_after_abandon() {
+    let (w, g, plan, finalized) = finalized_submission(4_700_000);
+    let id = plan["operationId"].as_str().unwrap();
+    let _ = &finalized;
     let expiry = payment(g, &plan).unwrap()["state"]["steps"][0]["expiry"]["height"]
         .as_u64()
         .unwrap() as u32;
@@ -704,4 +713,150 @@ fn rebind_recovers_from_expired_unmined_submission_after_abandon() {
     let attempts = &payment(g, &plan).unwrap()["state"]["steps"][0]["attempts"];
     assert_eq!(attempts.as_array().unwrap().len(), 1, "{attempts}");
     crate::wallet::storage_close(g).unwrap();
+}
+
+// Raises the wallet's synced chain tip (scan queue) to `tip` without blocks.
+fn sync_tip(path: &str, from: u32, tip: u32) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute("DELETE FROM scan_queue", []).unwrap();
+    conn.execute(
+        "INSERT INTO scan_queue(block_range_start,block_range_end,priority) VALUES(?1,?2,10)",
+        [from + 1, tip + 1],
+    )
+    .unwrap();
+}
+
+// A finalized, submitted payment whose settlement window crosses NU8 can never lapse under
+// /2 (no /2 wallet syncs past activation). Its signed bytes are retained, so the rebind
+// admits it unresolved (#455 B2): under /3 it reconciles, keeps its bytes and attempt
+// history, still cannot be abandoned, and lapses once /3 syncs past expiry + window.
+fn finalized_payment_crosses_activation(tip: u32) {
+    let (w, g, plan, finalized) = finalized_submission(tip);
+    let id = plan["operationId"].as_str().unwrap().to_string();
+    let expiry = payment(g, &plan).unwrap()["state"]["steps"][0]["expiry"]["height"]
+        .as_u64()
+        .unwrap() as u32;
+    assert!(expiry + 1000 >= 4_726_000);
+    let bytes = |g| {
+        serde_json::from_str::<Value>(&crate::wallet::pczt_finalize::finalized_get(g, &id).unwrap())
+            .unwrap()["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["txid"].clone(),
+                    t["bytes"].clone(),
+                    t["exactBytesSha256"].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let signed = bytes(g);
+    assert_eq!(signed[0].0, finalized["txid"]);
+    assert_eq!(
+        abandon(g, &plan, Some(true)).unwrap_err(),
+        "ROLE_PRECONDITION"
+    );
+    crate::wallet::storage_close(g).unwrap();
+    crate::wallet::signer::signer_release(w.token).unwrap();
+    let v3 = v3(TEST_V2, "4726000");
+    let genesis = genesis(TEST_GENESIS);
+    let g = crate::wallet::initialize_path(&w.path, "zcash-js-network/3", v3.as_bytes(), &genesis)
+        .unwrap();
+    assert_eq!(crate::wallet::storage_binding(g).unwrap(), v3.as_bytes());
+    let reconcile = |g| {
+        crate::wallet::payment::payment_call(
+            g,
+            "payment_reconcile",
+            &json!({"operationId":id,"wallTimeMs":9_000_000}).to_string(),
+        )
+        .unwrap()
+    };
+    reconcile(g);
+    let state = payment(g, &plan).unwrap();
+    assert_eq!(state["state"]["phase"], "observing", "{state}");
+    let attempts = state["state"]["steps"][0]["attempts"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(
+        attempts[0]["outcome"], "unknown",
+        "submission stays uncertain"
+    );
+    assert_eq!(bytes(g), signed);
+    if tip + 1 >= 4_726_000 {
+        // NU7 bytes are never submitted at a height /3 makes NU8.
+        let call = |command: &str, input: Value| {
+            crate::wallet::payment::payment_call(g, command, &input.to_string())
+                .map(|s| serde_json::from_str::<Value>(&s).unwrap())
+        };
+        let hash = {
+            let conn = rusqlite::Connection::open(&w.path).unwrap();
+            let mut h: Vec<u8> = conn
+                .query_row("SELECT hash FROM blocks WHERE height=?1", [tip], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            h.reverse();
+            hex::encode(h)
+        };
+        let observed = call("payment_observe", json!({"operationId":id,"stepIndex":0,"wallTimeMs":9_000_001,
+            "observation":{"sourceId":"fixture","observedAt":"2026-09-14T00:00:00.000Z","txid":finalized["txid"],
+            "state":"notSeen","inclusion":null,"tip":{"height":tip,"hash":hash},"priorInclusion":null}}))
+        .unwrap();
+        assert_eq!(
+            call("payment_attempt_begin", json!({"operationId":id,"stepIndex":0,"sourceId":"fixture",
+                "routeBinding":"01".repeat(32),"mode":"explicit","origin":"broadcast","wallTimeMs":9_000_002,
+                "monotonicElapsedMs":1000,"observationSequence":observed["observationSequence"],"maximum":2097152}))
+            .unwrap_err(),
+            "PAYMENT_BLOCKED"
+        );
+    }
+    // Inside the window it cannot be abandoned under /3 either.
+    assert_eq!(
+        abandon(g, &plan, Some(true)).unwrap_err(),
+        "ROLE_PRECONDITION"
+    );
+    crate::wallet::storage_close(g).unwrap();
+    sync_tip(&w.path, tip, expiry + 1000);
+    let g = crate::wallet::initialize_path(&w.path, "zcash-js-network/3", v3.as_bytes(), &genesis)
+        .unwrap();
+    reconcile(g);
+    assert_eq!(
+        abandon(g, &plan, None).unwrap()["state"]["phase"],
+        "abandoned"
+    );
+    assert_eq!(bytes(g), signed);
+    let state = payment(g, &plan).unwrap();
+    assert_eq!(
+        state["state"]["steps"][0]["attempts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    super::call(
+        g,
+        "account_import",
+        json!({"viewingKey":viewing_key(&v3, 12),"birthday":checkpoint(&v3, TEST_GENESIS, "test", 4_200_000)}),
+    )
+    .unwrap();
+    let accounts = super::call(g, "account_list", json!({})).unwrap();
+    assert_eq!(accounts.as_array().unwrap().len(), 2, "{accounts}");
+    crate::wallet::storage_close(g).unwrap();
+}
+
+// Target 4,725,501: the same consensus branch under both documents.
+#[test]
+fn rebind_admits_finalized_payment_whose_window_crosses_activation() {
+    finalized_payment_crosses_activation(4_725_500);
+}
+
+// Target 4,726,000: NU7 bytes at a height /3 makes NU8. They read as signed under /3 and
+// are never submitted there.
+#[test]
+fn rebind_admits_finalized_nu7_bytes_at_the_activation_height() {
+    finalized_payment_crosses_activation(4_725_999);
 }

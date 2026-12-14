@@ -48,8 +48,12 @@ pub(super) fn project(
     let mut reader = &bytes[..];
     let transaction = zcash_primitives::transaction::Transaction::read(&mut reader, branch)
         .map_err(|_| Failure::from("STORAGE_ERROR"))?;
+    // Bytes signed under a predecessor preset for a height its successor makes NU8 carry
+    // the NU7 branch (#455 B2); they are read as signed, and submission compares the branch
+    // a block at the next height takes against the signed one.
+    let signed = transaction.consensus_branch_id();
     if !reader.is_empty()
-        || transaction.consensus_branch_id() != branch
+        || (signed != branch && !(branch == BranchId::Nu8 && signed == BranchId::Nu7))
         || transaction.txid().as_ref() != txid.as_slice()
     {
         return Err("STORAGE_ERROR".into());
