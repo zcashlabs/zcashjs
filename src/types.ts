@@ -657,7 +657,9 @@ export type BonsaiSyncResult
   /** Keys `start..end` must be provisioned first: call `addresses.bonsai` with the phrase. */
     | { readonly status: 'provision'; readonly start: number; readonly end: number };
 export interface BonsaiReceiveState {
-  readonly balance: BonsaiBalance | null; // null until a sync completes
+  /** null while discovery does not cover the tip: before the first sync, or after a rewind. */
+  readonly balance: BonsaiBalance | null;
+  /** Empty whenever `balance` is null: a rewind's stale mined or spent facts are never shown. */
   readonly history: readonly BonsaiReceipt[];
 }
 /** Bonsai receive discovery; separate from `getBalance`, which covers shielded/transparent pools. */

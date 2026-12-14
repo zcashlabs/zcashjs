@@ -476,7 +476,11 @@ where
     }
 }
 
-/// Stored Bonsai balance (when discovery is complete) and history, with no server request.
+/// Stored Bonsai balance and history, with no server request, only while discovery covers
+/// the wallet's tip. A rewind (or a birthday moved earlier) withdraws that coverage, and the
+/// stored receipts may then name blocks that are no longer on the chain: a receipt mined in
+/// a replaced block, or spent by a transaction that was. Until a sync covers the tip again,
+/// the read reports neither, as `getHistory({ bonsai: true })` does (#455 I11).
 pub(super) fn read<C, P, CL, R>(
     db: &mut zcash_client_sqlite::WalletDb<C, P, CL, R>,
     account: AccountUuid,
@@ -487,11 +491,12 @@ where
     P: zcash_protocol::consensus::Parameters,
 {
     bonsai_capable(db, account)?;
-    let balance = match db.pq_transparent_balance(account, confirmations)? {
-        PqTransparentBalanceStatus::Complete(b) => balance_json(&b),
-        _ => Value::Null,
-    };
-    Ok(json!({ "balance": balance, "history": history(db, account)? }))
+    Ok(match db.pq_transparent_balance(account, confirmations)? {
+        PqTransparentBalanceStatus::Complete(b) => {
+            json!({ "balance": balance_json(&b), "history": history(db, account)? })
+        }
+        _ => json!({ "balance": Value::Null, "history": [] }),
+    })
 }
 
 /// `pq_history_call(generation, op, input)`: `op` is `sync` (one discovery pass with the
@@ -883,6 +888,26 @@ mod tests {
         }
         // The capable account is untouched by those refusals.
         assert_eq!(sync_all(&mut db)["status"], "complete");
+
+        // #455 I11: a rewind below the receipt's block withdraws coverage, and the stored
+        // read stops reporting the receipt's former mining (and any spend) until a sync
+        // covers the tip again; the rescan then finds it once more.
+        // Nothing is scanned locally here, so this is the rewind that keeps indexed
+        // receivers' coverage honest above the scanned range.
+        db.rewind_to_chain_state(
+            ChainState::empty((mined as u32 - 1).into(), BlockHash([5; 32])),
+            std::collections::HashSet::new(),
+        )
+        .unwrap();
+        let rewound = read(&mut db, account, ConfirmationsPolicy::default()).unwrap();
+        assert_eq!(rewound, json!({"balance": null, "history": []}), "{rewound}");
+        let rescanned = sync_all(&mut db);
+        assert_eq!(rescanned["status"], "complete", "{rescanned}");
+        assert_eq!(rescanned["history"], first["history"]);
+        assert_eq!(
+            read(&mut db, account, ConfirmationsPolicy::default()).unwrap()["history"],
+            first["history"]
+        );
         drop(db);
         std::fs::remove_file(&path).ok();
     }
