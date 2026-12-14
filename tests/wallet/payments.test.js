@@ -7,6 +7,7 @@ import {installWalletWorker} from '../../dist/src/wallet/worker.js';
 import {WalletPayments} from '../../dist/src/wallet/payments.js';
 import {defineNetwork} from '../../dist/src/network.js';
 import {failure,isZcashError} from '../../dist/src/errors.js';
+import {grpcStatusError} from '../../dist/src/clients/grpc-status.js';
 import {networkDefinition} from '../sdk/light-client-fixture.js';
 import {scalar,bytesField,concat} from '../clients/light-chain-reads-fixtures.js';
 const network=await defineNetwork(networkDefinition()),txid='12'.repeat(32),hash='34'.repeat(32);
@@ -71,7 +72,7 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
     throw Error(command);
   }},channels.port2);
   const session=attachWalletWorker(channels.port1,async()=>{channels.port2.close();},{maxQueuedJobs:8,maxQueuedBytes:65536,maxPcztBytes:65536},budget);
-  const client={network,async getTreeState({height}){control.requests++;const block=height===0?network.genesisHash:hash;return {network,point:{height,hash:block},sapling:null,ironwood:null,encoded:concat(scalar(2,height),bytesField(3,new TextEncoder().encode(block))),sourceId:'source',observedAt:new Date().toISOString()};},
+  const client={network,async getTreeState({height}){control.requests++;if(height>0&&control.treeErrors?.length)throw control.treeErrors.length>1||!control.treeErrorsPersist?control.treeErrors.shift():control.treeErrors[0];const block=height===0?network.genesisHash:hash;return {network,point:{height,hash:block},sapling:null,ironwood:null,encoded:concat(scalar(2,height),bytesField(3,new TextEncoder().encode(block))),sourceId:'source',observedAt:new Date().toISOString()};},
     async getTip(){control.requests++;return {height:control.sourceHeight,hash,sourceId:'source',observedAt:new Date().toISOString()};},
     async getTransaction(){throw Error('not used');},
     async getTransactionStatus({txid}){if(control.offline)throw Object.assign(Error('offline'),{code:'TRANSPORT_ERROR'});control.reads++;control.visited?.push(txid);if(control.stalled){control.started?.();return new Promise(()=>{});}if(control.catchUpAfter && control.reads > control.catchUpAfter)control.sourceHeight=21;return {txid,state:control.mined?'mined':control.seen.has(txid)?'mempool':'notSeen',inclusion:control.mined?{height:control.minedHeight??19,blockHash:control.blockHash??hash,confirmations:999}:null,tip:null,priorInclusion:control.prior??null,sourceId:'source',observedAt:new Date().toISOString()};},
@@ -113,6 +114,53 @@ test('persistent lag respects payment wait deadline and preserves prior coherent
   const reads = control.reads;
   await wait(30);
   assert.equal(control.reads, reads, 'deadline stops background observation');
+});
+
+// #455: a light server can report a transaction's inclusion before it has indexed that
+// block's tree state (gRPC OUT_OF_RANGE, "compact block height N is outside indexed
+// coverage"). wait() keeps polling as for an inclusion ahead of the tip.
+const coverageGap=()=>grpcStatusError(11);
+test('a coverage gap on the inclusion tree read is a pending observation, then wait resolves', async t => {
+  const { payments, control } = setup(t);
+  await payments.recover();
+  control.mined = true; control.treeErrors = [coverageGap()];
+  const handle = await payments.operations.resume({ operationId: operationId(1) });
+  const result = await handle.wait({ confirmations: 1, timeoutMs: 5000 });
+  assert.equal(result.transactions[0].height, 19);
+  assert.equal(control.treeErrors.length, 0, 'the gap was met once');
+  assert.equal(control.dispatches, 0);
+});
+
+test('any other status on the inclusion tree read still fails wait', async t => {
+  for (const code of [13, 3, 2]) {
+    const { payments, control } = setup(t);
+    await payments.recover();
+    control.mined = true; control.treeErrors = [grpcStatusError(code)];
+    const handle = await payments.operations.resume({ operationId: operationId(1) });
+    await assert.rejects(handle.wait({ timeoutMs: 2000 }), { code: 'TRANSPORT_ERROR', retryable: false });
+  }
+  // An unqualified error that merely says OUT_OF_RANGE is not the adapter's wire status.
+  const { payments, control } = setup(t);
+  await payments.recover();
+  control.mined = true; control.treeErrors = [Object.assign(Error('x'), { code: 11 })];
+  const handle = await payments.operations.resume({ operationId: operationId(1) });
+  await assert.rejects(handle.wait({ timeoutMs: 2000 }), error => error.code !== 'TIMEOUT');
+});
+
+test('a persistent coverage gap respects the wait deadline and abort', async t => {
+  const { payments, control, journal } = setup(t);
+  await payments.recover();
+  const before = structuredClone(journal[0].state.steps[0]);
+  control.mined = true; control.treeErrors = [coverageGap()]; control.treeErrorsPersist = true;
+  const handle = await payments.operations.resume({ operationId: operationId(1) });
+  await assert.rejects(handle.wait({ timeoutMs: 400 }), { code: 'TIMEOUT' });
+  const abort = new AbortController();
+  setTimeout(() => abort.abort(), 100);
+  await assert.rejects(handle.wait({ signal: abort.signal }), { code: 'ABORTED' });
+  assert.deepEqual(journal[0].state.steps[0], before, 'no incoherent inclusion was recorded');
+  const reads = control.requests;
+  await wait(30);
+  assert.equal(control.requests, reads, 'the deadline and abort stop background observation');
 });
 
 test('payment wait does not swallow permanent inclusion conflicts', async t => {

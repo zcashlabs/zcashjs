@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Server, ServerCredentials, Metadata, status } from '@grpc/grpc-js';
 import { createGrpcNodeTransport } from '../../dist/src/clients/grpc-node.js';
-import { isGrpcNotFound } from '../../dist/src/clients/grpc-status.js';
+import { isGrpcNotFound, isGrpcOutOfRange } from '../../dist/src/clients/grpc-status.js';
 
 const unary = ['GetLatestBlock', 'GetLightdInfo', 'GetTransaction', 'GetAddressUtxos', 'GetTaddressBalance', 'GetTreeState', 'SendTransaction'];
 const streams = ['GetSubtreeRoots', 'GetBlockRange', 'GetTaddressTransactions', 'GetMempoolStream'];
@@ -25,6 +25,15 @@ test('only actual native NOT_FOUND retains private absence identity', async t =>
   assert.equal(isGrpcNotFound({ code: 5 }), false);
   await assert.rejects(create({ headers: async () => { throw { code: 5 }; } }).unary(args('GetTransaction')),
     error => error.code === 'INVALID_ARGUMENT' && !isGrpcNotFound(error));
+});
+
+test('only actual native OUT_OF_RANGE is marked as a coverage gap, and stays non-retryable', async t => {
+  const create = await fixture(t, (method, call, callback) => callback({ code: status.OUT_OF_RANGE, details: 'compact block height 155 is outside indexed coverage' }));
+  await assert.rejects(create().unary(args('GetTreeState')),
+    error => error.code === 'TRANSPORT_ERROR' && !error.retryable && isGrpcOutOfRange(error) && !isGrpcNotFound(error));
+  const other = await fixture(t, (method, call, callback) => callback({ code: status.INTERNAL, details: 'SECRET' }));
+  await assert.rejects(other().unary(args('GetTreeState')), error => error.code === 'TRANSPORT_ERROR' && !isGrpcOutOfRange(error));
+  assert.equal(isGrpcOutOfRange({ code: 11 }), false);
 });
 
 test('native transient status marks read-retry eligibility without replaying the adapter call', async t => {
