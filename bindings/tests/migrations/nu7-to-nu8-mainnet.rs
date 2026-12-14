@@ -5,8 +5,8 @@
 // fixtures are synthetic wallets on disposable files: notes in shifted compact blocks, never
 // a live chain.
 use super::nu7_to_nu8_preset_rebind::{
-    Funded, Stored, abandon, checkpoint, finalized_submission_on, funded_at, genesis, payment,
-    retained_rows, stored_birthday_parameters, sync_tip, viewing_key,
+    Funded, Stored, abandon, checkpoint, finalize_and_submit, finalized_submission_on, funded_at,
+    genesis, payment, retained_rows, stored_birthday_parameters, sync_tip, viewing_key,
 };
 use serde_json::{Value, json};
 
@@ -643,6 +643,307 @@ fn mainnet_keyed_retries_find_operations_from_both_predecessors() {
         NU8_BRANCH_ID
     );
     crate::wallet::storage_close(g).unwrap();
+}
+
+fn proving() -> (Vec<u8>, Vec<u8>) {
+    let root = std::env::var("PCZT_PROVING_PARAMETERS").unwrap();
+    (
+        std::fs::read(format!("{root}/sapling-spend.params")).unwrap(),
+        std::fs::read(format!("{root}/sapling-output.params")).unwrap(),
+    )
+}
+
+/// Every native entry that could hand retained pre-upgrade work to a signer or extend it,
+/// for each review the caller may hold: restoring the proposal (where signing, proving and
+/// PCZT export start), building, importing or finalizing a PCZT, and the fused native send.
+fn extension_attempts(
+    g: u32,
+    token: u32,
+    id: &str,
+    reviews: &[&Value],
+    artifact: &Value,
+) -> Vec<(&'static str, Result<String, String>)> {
+    let (spend, output) = proving();
+    let mut out = vec![(
+        "proposal_get",
+        crate::wallet::proposal::proposal_call(
+            g,
+            "proposal_get",
+            &json!({"operationId":id}).to_string(),
+        ),
+    )];
+    for review in reviews {
+        out.push((
+            "pczt_build",
+            crate::wallet::pczt_build::pczt_build_call(
+                g,
+                "pczt_build",
+                &json!({"operationId":id,"proposalId":review["proposalId"],
+                    "reviewCommitment":review["reviewCommitment"]})
+                .to_string(),
+            ),
+        ));
+        out.push((
+            "fused_send",
+            crate::wallet::fused_send::fused_send_call(
+                g,
+                id,
+                review["proposalId"].as_str().unwrap(),
+                review["reviewCommitment"].as_str().unwrap(),
+                token,
+                &spend,
+                &output,
+                4194304,
+            ),
+        ));
+    }
+    let bytes = hex::decode(artifact["bytes"].as_str().unwrap()).unwrap();
+    out.push((
+        "pczt_import",
+        crate::wallet::pczt_build::pczt_import_call(g, id, &bytes, 4194304),
+    ));
+    out.push((
+        "pczt_finalize",
+        crate::wallet::pczt_finalize::pczt_finalize_call(
+            g,
+            id,
+            artifact["artifactId"].as_str().unwrap(),
+            &spend,
+            &output,
+            4194304,
+        ),
+    ));
+    out
+}
+
+fn artifacts(path: &str) -> i64 {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM ext_wallet_pczt_artifacts", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+// #482 HOLD 1: an unsigned PCZT built under a predecessor for H-1 is admitted by the rebind
+// (its branch is NU7 under both documents), but work reviewed under the old document is never
+// extended under the new one. After the upgrade, at the old tip, at H-1 and at H, a keyed
+// retry returns the original review, and every path that could reach a signer, add an
+// artifact, finalize bytes or dispatch refuses before doing so; the PCZT later lapses.
+// Both predecessors, both operation schemas.
+#[test]
+fn mainnet_retained_pre_activation_pczt_is_never_signed_after_rebind() {
+    for stored in &PREDECESSORS {
+        for v1 in [false, true] {
+            let start = H - 2;
+            let (w, g) = funded_at(stored, u64::from(start));
+            let to = super::call(
+                g,
+                "address_next",
+                json!({"accountId":w.account,"request":{"format":"transparent"}}),
+            )
+            .unwrap()["address"]
+                .clone();
+            let plan = keyed(&w, g, "held", &to).unwrap();
+            assert_eq!(plan["targetHeight"], H - 1);
+            assert_eq!(plan["branchId"], NU7_BRANCH_ID);
+            w.build(g, &plan);
+            let id = plan["operationId"].as_str().unwrap().to_string();
+            let artifact: Value = serde_json::from_str(
+                &crate::wallet::pczt_build::pczt_build_call(
+                    g,
+                    "pczt_get_artifact",
+                    &json!({"operationId":id}).to_string(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let expiry = payment(g, &plan).unwrap()["state"]["steps"][0]["expiry"]["height"]
+                .as_u64()
+                .unwrap() as u32;
+            let rows = retained_rows(&w.path, &plan["operationId"]);
+            assert_eq!(rows, [1, 0, 0]);
+            crate::wallet::storage_close(g).unwrap();
+            if v1 {
+                to_v1(&w.path);
+            }
+            let mut at = start;
+            for tip in [start, H - 1, H] {
+                if tip != at {
+                    sync_tip(&w.path, at, tip);
+                    at = tip;
+                }
+                let g = open_v3(&w.path).unwrap();
+                let replay = keyed(&w, g, "held", &to).unwrap();
+                let outcomes = extension_attempts(g, w.token, &id, &[&plan, &replay], &artifact);
+                for (entry, outcome) in &outcomes {
+                    assert!(
+                        outcome.is_err(),
+                        "tip {tip}: {entry} extended pre-upgrade work: {outcome:?}"
+                    );
+                }
+                assert_eq!(outcomes[0].1.as_ref().unwrap_err(), "STALE_PROPOSAL");
+                assert_eq!(
+                    replay, plan,
+                    "tip {tip}: keyed retry keeps the original review"
+                );
+                assert_ne!(payment(g, &plan).unwrap()["state"]["phase"], "abandoned");
+                crate::wallet::storage_close(g).unwrap();
+                assert_eq!(
+                    retained_rows(&w.path, &plan["operationId"]),
+                    rows,
+                    "tip {tip}"
+                );
+                assert_eq!(artifacts(&w.path), 0, "tip {tip}: no new artifact");
+            }
+            sync_tip(&w.path, at, expiry + 1000);
+            let g = open_v3(&w.path).unwrap();
+            assert_eq!(
+                abandon(g, &plan, None).unwrap()["state"]["phase"],
+                "abandoned"
+            );
+            crate::wallet::storage_close(g).unwrap();
+            assert_eq!(retained_rows(&w.path, &plan["operationId"]), rows);
+            crate::wallet::signer::signer_release(w.token).unwrap();
+        }
+    }
+}
+
+fn consent(path: &str) -> Vec<String> {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let mut statement = conn
+        .prepare("SELECT hex(operation)||'|'||step||'|'||COALESCE(consent,'') FROM ext_wallet_submission ORDER BY 1")
+        .unwrap();
+    statement
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+// #482 HOLD 2: a keyed, signed payment that was dispatched under a predecessor keeps its
+// review across the rebind and later reopens: the same operation id, proposal, review
+// commitment and reviewed branch (NU7 even for a target the new preset makes NU8), the same
+// exact bytes and the same consent evidence. A changed intent still conflicts. Recovery under
+// that consent may resubmit the same bytes while the next block is NU7, and never once the
+// next block is NU8.
+fn keyed_signed_payment_keeps_review_and_consent(stored: &Stored, v1: bool, tip: u32) {
+    let (w, g) = funded_at(stored, u64::from(tip));
+    let to = super::call(
+        g,
+        "address_next",
+        json!({"accountId":w.account,"request":{"format":"transparent"}}),
+    )
+    .unwrap()["address"]
+        .clone();
+    let plan = keyed(&w, g, "signed", &to).unwrap();
+    assert_eq!(plan["branchId"], NU7_BRANCH_ID);
+    let id = plan["operationId"].as_str().unwrap().to_string();
+    let (finalized, begun) = finalize_and_submit(&w, g, stored, &plan, tip);
+    let call = |g: u32, command: &str, input: Value| {
+        crate::wallet::payment::payment_call(g, command, &input.to_string())
+            .map(|s| serde_json::from_str::<Value>(&s).unwrap())
+    };
+    // The broadcaster accepted it: evidence of a dispatch, which automatic recovery follows.
+    call(
+        g,
+        "payment_attempt_finish",
+        json!({"operationId":id,"attemptId":begun["attemptId"],"outcome":"acknowledged",
+            "txid":finalized["txid"],"wallTimeMs":1001}),
+    )
+    .unwrap();
+    let signed = signed_bytes(g, &id);
+    crate::wallet::storage_close(g).unwrap();
+    crate::wallet::signer::signer_release(w.token).unwrap();
+    if v1 {
+        to_v1(&w.path);
+    }
+    let evidence = consent(&w.path);
+    assert_eq!(evidence.len(), 1);
+    assert!(evidence[0].contains("\"binding\""), "{evidence:?}");
+    for reopen in 0..2 {
+        let g = open_v3(&w.path).unwrap();
+        assert_eq!(
+            keyed(&w, g, "signed", &to).unwrap(),
+            plan,
+            "reopen {reopen}: id, proposal, commitment and branch kept"
+        );
+        let other = super::call(
+            g,
+            "address_next",
+            json!({"accountId":w.account,"request":{"format":"transparent"}}),
+        )
+        .unwrap()["address"]
+            .clone();
+        assert_eq!(
+            keyed(&w, g, "signed", &other).unwrap_err(),
+            "IDEMPOTENCY_CONFLICT"
+        );
+        assert_eq!(signed_bytes(g, &id), signed);
+        crate::wallet::storage_close(g).unwrap();
+        assert_eq!(consent(&w.path), evidence, "reopen {reopen}: consent kept");
+    }
+    let g = open_v3(&w.path).unwrap();
+    let observed = call(g, "payment_observe", json!({"operationId":id,"stepIndex":0,"wallTimeMs":9_000_000,
+        "observation":{"sourceId":"fixture","observedAt":"2026-12-17T03:00:00.000Z","txid":finalized["txid"],
+        "state":"notSeen","inclusion":null,"tip":{"height":tip,"hash":tip_hash(&w.path, tip)},"priorInclusion":null}}))
+    .unwrap();
+    let automatic = call(
+        g,
+        "payment_attempt_begin",
+        json!({"operationId":id,"stepIndex":0,"sourceId":"fixture",
+        "routeBinding":"01".repeat(32),"mode":"automatic","wallTimeMs":9_000_001,
+        "monotonicElapsedMs":1000,"observationSequence":observed["observationSequence"],
+        "policy":{"maxAttempts":3,"minIntervalMs":100},"maximum":2097152}),
+    );
+    let attempts = |g| {
+        payment(g, &plan).unwrap()["state"]["steps"][0]["attempts"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    if tip + 1 >= H {
+        // The next block is NU8: the retained NU7 bytes are never dispatched, by either mode.
+        assert!(
+            matches!(&automatic, Err(e) if e == "PAYMENT_BLOCKED")
+                || matches!(&automatic, Ok(v) if v.is_null()),
+            "{automatic:?}"
+        );
+        let explicit = call(
+            g,
+            "payment_attempt_begin",
+            json!({"operationId":id,"stepIndex":0,"sourceId":"fixture",
+            "routeBinding":"01".repeat(32),"mode":"explicit","origin":"broadcast","wallTimeMs":9_000_002,
+            "monotonicElapsedMs":1000,"observationSequence":observed["observationSequence"],"maximum":2097152}),
+        );
+        assert_eq!(explicit.unwrap_err(), "PAYMENT_BLOCKED");
+        assert_eq!(attempts(g), 1);
+    } else {
+        // The consent given before the upgrade still authorizes recovery of the same bytes.
+        let begun = automatic.unwrap();
+        assert_eq!(begun["bytes"], json!(signed[0][1]), "{begun}");
+        assert_eq!(attempts(g), 2);
+    }
+    assert_eq!(signed_bytes(g, &id), signed, "never re-signed");
+    crate::wallet::storage_close(g).unwrap();
+}
+
+#[test]
+fn mainnet_keyed_signed_payment_keeps_review_and_consent_and_recovers_before_activation() {
+    for stored in &PREDECESSORS {
+        for v1 in [false, true] {
+            keyed_signed_payment_keeps_review_and_consent(stored, v1, H - 500);
+        }
+    }
+}
+
+#[test]
+fn mainnet_keyed_signed_crossing_payment_keeps_nu7_review_and_stays_blocked() {
+    for stored in &PREDECESSORS {
+        for v1 in [false, true] {
+            keyed_signed_payment_keeps_review_and_consent(stored, v1, H - 1);
+        }
+    }
 }
 
 // Writes dormant mainnet wallets for the JS endpoint test

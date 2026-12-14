@@ -235,6 +235,10 @@ pub(super) fn rebind_preset(
             }
         }
     }
+    // Every operation stored now was reviewed under the old document: record it, so its
+    // review, intent and consent keep those exact bytes and its work is never extended under
+    // the new one (#482).
+    super::operations::record_rebound(conn, from.as_bytes()).map_err(|_| "STORAGE_INIT_FAILED")?;
     conn.execute(
         "UPDATE ext_wallet_storage SET parameters=?1 WHERE id=1",
         [bytes],
@@ -522,6 +526,20 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             );
         }
     }
+    if actual.contains_key(super::operations::REBOUND) {
+        expected.insert(
+            super::operations::REBOUND.into(),
+            (
+                "table".into(),
+                super::operations::REBOUND.into(),
+                Some(super::operations::REBOUND_SQL.into()),
+            ),
+        );
+        expected.insert(
+            format!("sqlite_autoindex_{}_1", super::operations::REBOUND),
+            ("index".into(), super::operations::REBOUND.into(), None),
+        );
+    }
     // Exact producer text preserves literals and SQLite's indirect rewrites.
     // No view is prepared: legitimate intermediate views can be unselectable.
     if actual != expected {
@@ -532,6 +550,22 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
     }
     if actual.contains_key(super::revision::TABLE) {
         super::revision::validate(conn).map_err(|_| MISMATCH.to_string())?;
+    }
+    // Recorded review documents are exact built-in predecessors of the bound one.
+    if actual.contains_key(super::operations::REBOUND) {
+        let mut statement = conn
+            .prepare("SELECT DISTINCT parameters FROM ext_wallet_rebound")
+            .map_err(|_| MISMATCH)?;
+        let recorded = statement
+            .query_map([], |r| r.get::<_, Vec<u8>>(0))
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+            .map_err(|_| MISMATCH)?;
+        if recorded
+            .iter()
+            .any(|old| !predecessors(&parameters, genesis).any(|p| p == old.as_slice()))
+        {
+            return Err(MISMATCH.into());
+        }
     }
     Ok(true)
 }

@@ -144,6 +144,9 @@ fn review(
     if super::proposal::is_pq(ext, &raw)? {
         return super::pq_operation::stored_review(ext, &raw).map(Some);
     }
+    // Pre-rebind work keeps the branch it was reviewed for (#482).
+    let reviewed = super::operations::reviewed_document(ext, &raw)?;
+    let p = reviewed.as_ref().map_or(p, |(_, document)| document);
     super::proposal::load(ext, &raw)?
         .map(|stored| {
             super::proposal::review(
@@ -690,6 +693,9 @@ pub(super) fn begin<D: ChainView>(
     }
     let(consent,max,interval,count,last,next,observed,used,observation)=ext.query_row("SELECT CASE WHEN length(consent)<=4096 THEN consent END,max_attempts,min_interval,automatic_count,last_start,next_eligible,observation_sequence,used_observation,CASE WHEN length(observation)<=8192 THEN observation END FROM ext_wallet_submission WHERE operation=?1 AND step=?2",params![raw,index],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,i64>(3)?,r.get::<_,Option<i64>>(4)?,r.get::<_,Option<i64>>(5)?,r.get::<_,i64>(6)?,r.get::<_,i64>(7)?,r.get::<_,Option<String>>(8)?)))?;
     let (identity,epoch,parameters,genesis):(Vec<u8>,i64,Vec<u8>,Vec<u8>)=ext.query_row("SELECT m.identity,m.retry_epoch,s.parameters,s.genesis FROM ext_wallet_submission_meta m JOIN ext_wallet_storage s ON s.id=m.id WHERE m.id=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    // Consent given before a preset rebind bound the document the operation was reviewed
+    // under; it keeps authorizing exactly what it did (#482).
+    let parameters = super::operations::reviewed_under(ext, &raw)?.unwrap_or(parameters);
     // The consent binds what was reviewed: the ordinary plan and policy, or a PQ
     // operation's engine payment and immutable review (#459).
     let (encoded,policy_text):(Vec<u8>,String)=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END,CASE WHEN length(policy)<=16384 THEN policy END FROM ext_wallet_proposals WHERE operation=?1 AND kind=0 UNION ALL SELECT payment,review FROM ext_wallet_pq_operations WHERE operation=?1",[&raw],|r|Ok((r.get(0)?,r.get(1)?)))?;

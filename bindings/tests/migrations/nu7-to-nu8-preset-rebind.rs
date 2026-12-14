@@ -632,6 +632,20 @@ fn finalized_submission(tip: u32) -> (Funded, u32, Value, Value) {
 pub(super) fn finalized_submission_on(stored: &Stored, tip: u32) -> (Funded, u32, Value, Value) {
     let (w, g) = funded_at(stored, u64::from(tip));
     let plan = w.propose(g, "sapling");
+    let (finalized, _) = finalize_and_submit(&w, g, stored, &plan, tip);
+    (w, g, plan, finalized)
+}
+
+/// Builds, signs, proves and finalizes `plan` (a one-step Sapling proposal of `w` at `tip`),
+/// observes it unmined at `tip`, and starts one explicit broadcast attempt, which records the
+/// submission consent. Returns the finalized transaction and the started attempt.
+pub(super) fn finalize_and_submit(
+    w: &Funded,
+    g: u32,
+    stored: &Stored,
+    plan: &Value,
+    tip: u32,
+) -> (Value, Value) {
     let id = plan["operationId"].as_str().unwrap();
     let root = std::env::var("PCZT_PROVING_PARAMETERS").unwrap();
     let spend = std::fs::read(format!("{root}/sapling-spend.params")).unwrap();
@@ -707,13 +721,13 @@ pub(super) fn finalized_submission_on(stored: &Stored, tip: u32) -> (Funded, u32
         "observation":{"sourceId":"fixture","observedAt":"2026-09-13T00:00:00.000Z","txid":finalized["txid"],
         "state":"notSeen","inclusion":null,"tip":{"height":tip,"hash":tip_hash},"priorInclusion":null}}),
     );
-    call(
+    let begun = call(
         "payment_attempt_begin",
         json!({"operationId":id,"stepIndex":0,"sourceId":"fixture",
         "routeBinding":"01".repeat(32),"mode":"explicit","origin":"broadcast","wallTimeMs":1000,
         "monotonicElapsedMs":1000,"observationSequence":observed["observationSequence"],"maximum":2097152}),
     );
-    (w, g, plan, finalized)
+    (finalized, begun)
 }
 
 // A dormant /2 wallet closed at 4,700,000 holding a signed, submitted payment whose

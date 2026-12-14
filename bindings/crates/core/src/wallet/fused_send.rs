@@ -119,6 +119,7 @@ pub fn fused_send_call(
                 if size>i64::from(maximum){return Err("RESOURCE_LIMIT".into());}
                 return super::pczt_finalize::read_all(ext,&p,operation_id);
             }
+            super::operations::refuse_rebound(ext,&operation)?;
             if super::revision::read(ext)?!=revision||db.chain_height()?.map(u32::from).and_then(|h|h.checked_add(1))!=Some(wire.min_target_height){return Err("STALE_PROPOSAL".into());}
             let account_id=zcash_client_sqlite::AccountUuid::from_uuid(account);
             super::signer::with_spending_key(token,|key,key_parameters,key_genesis| {

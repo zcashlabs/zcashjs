@@ -135,7 +135,9 @@ pub(super) fn load(
 }
 
 impl Stored {
-    /// The review for `operation`, bound to the proposal bytes, network and policy.
+    /// The review for `operation`, bound to the proposal bytes, network and policy. An
+    /// operation that predates a preset rebind keeps the review it was given: its branch and
+    /// commitment stay those of the document it was reviewed under (#482).
     pub(super) fn bound_review(
         &self,
         ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
@@ -148,6 +150,12 @@ impl Stored {
             [],
             |r| r.get(0),
         )?;
+        let raw = hex::decode(operation).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
+        let reviewed = super::operations::reviewed_document(ext, &raw)?;
+        let (p, parameters) = match &reviewed {
+            Some((bytes, document)) => (document, bytes.as_slice()),
+            None => (p, parameters),
+        };
         let review = review(
             &self.wire,
             p,
@@ -619,6 +627,8 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                 if bytes.len()!=32||hex::encode(&bytes)!=id{return Err("INVALID_ARGUMENT".into());}
                 if is_pq(ext,&bytes)?{return Ok(Value::Null);}
                 super::payment::require_active(ext,&bytes)?;
+                // Signing, proving and PCZT export start here: never for pre-rebind work (#482).
+                super::operations::refuse_rebound(ext,&bytes)?;
                 return match load(ext,&bytes)? {None=>Ok(Value::Null),Some(stored)=>{
                     stored.wire.try_into_standard_proposal(&p,db).map_err(|_|Failure::from("STALE_PROPOSAL"))?;
                     stored.bound_review(ext,&p,&parameters,id)
