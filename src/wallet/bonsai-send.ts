@@ -11,8 +11,8 @@ import { txId } from '../primitives.js';
 import { requirePqTransparentSupport } from '../clients/light-server-observation.js';
 import { lightBonsaiSource } from './bonsai-receive.js';
 import type {
-  BonsaiBroadcast, BonsaiImportArgs, BonsaiPayment, BonsaiPaymentArgs, BonsaiPcztExport, BonsaiProposeArgs,
-  BonsaiSignArgs, BonsaiSigned, BroadcastReport, LightClient, Op, PublicClient, TxId,
+  BonsaiBroadcast, BonsaiCancelArgs, BonsaiImportArgs, BonsaiPayment, BonsaiPaymentArgs, BonsaiPcztExport,
+  BonsaiProposeArgs, BonsaiSignArgs, BonsaiSigned, BroadcastReport, LightClient, Op, PublicClient, TxId,
 } from '../types.js';
 import type { NativeBonsaiPayment } from './session.js';
 
@@ -24,7 +24,7 @@ export interface BonsaiSendSession {
   export(args: { paymentId: string } & Op): Promise<{ paymentId: string; pczt: string; funding: string[] }>;
   import(args: { paymentId: string; pczt: string; funding: string[] } & Op):
   Promise<{ paymentId: string; status: 'signed' }>;
-  cancel(args: { paymentId: string } & Op): Promise<{ cancelled: boolean }>;
+  cancel(args: { paymentId: string; confirmNoExternalSignature: boolean } & Op): Promise<{ cancelled: boolean }>;
   broadcast(args: { paymentId: string; replies: string } & Op): Promise<Record<string, unknown>>;
 }
 
@@ -77,14 +77,19 @@ function pcztV3(value: unknown): string {
   return hex(value);
 }
 
-export function bonsaiSend(
-  session: BonsaiSendSession,
-  light: LightClient | undefined,
-  submitter: BonsaiSubmitter | undefined = light,
-) {
-  /** Fetches one index read upstream's broadcast check named. Hashes go in protocol order. */
-  const fetchRequest = async (request: BroadcastRequest, op: Op): Promise<unknown> => {
-    const client = light!;
+/** One index read upstream's broadcast admission names, fetched over the light client. */
+export type BonsaiIndexFetch = (request: Record<string, unknown>, op: Op) => Promise<unknown>;
+
+/**
+ * Fetches the index reads upstream's broadcast admission names (#453, #459). Hashes go in
+ * protocol order. Holds no protocol logic: Rust decides every read and checks every answer.
+ */
+export function bonsaiIndexFetcher(client: LightClient): BonsaiIndexFetch {
+  return (request, op) => fetchIndex(client, request as BroadcastRequest, op);
+}
+
+async function fetchIndex(client: LightClient, request: BroadcastRequest, op: Op): Promise<unknown> {
+  {
     switch (request.method) {
       case 'getLightdInfo': {
         const info = await client.getServerInfo(op);
@@ -119,7 +124,15 @@ export function bonsaiSend(
       }
       default: throw protocol();
     }
-  };
+  }
+}
+
+export function bonsaiSend(
+  session: BonsaiSendSession,
+  light: LightClient | undefined,
+  submitter: BonsaiSubmitter | undefined = light,
+) {
+  const fetchRequest = (request: BroadcastRequest, op: Op) => fetchIndex(light!, request, op);
   /** Raw funding transactions, hex, fetched over the light client in the order given. */
   const funding = async (ids: readonly TxId[], op: Op): Promise<string[]> => {
     if (ids.length === 0) return [];
@@ -184,8 +197,10 @@ export function bonsaiSend(
       const raw = await funding(txids(args.funding), op(signal));
       return signed(await session.import({ paymentId: id, pczt, funding: raw, ...op(signal) }));
     },
-    async cancel(args: BonsaiPaymentArgs, signal?: AbortSignal): Promise<{ readonly cancelled: boolean }> {
-      const r = await session.cancel({ paymentId: paymentId(args.paymentId), ...op(signal) });
+    async cancel(args: BonsaiCancelArgs, signal?: AbortSignal): Promise<{ readonly cancelled: boolean }> {
+      const confirmNoExternalSignature = args.confirmNoExternalSignature === true;
+      const id = paymentId(args.paymentId);
+      const r = await session.cancel({ paymentId: id, confirmNoExternalSignature, ...op(signal) });
       return Object.freeze({ cancelled: r.cancelled === true });
     },
     /**

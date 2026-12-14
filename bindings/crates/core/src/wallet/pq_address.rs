@@ -37,14 +37,14 @@ fn pq_failure(e: SqliteClientError) -> Failure {
     }
 }
 
-/// Provisions the account's missing PQ public keys from `seed` and issues its Bonsai
-/// address. Generic over the connection so tests drive it on a plain `WalletDb`.
-pub(super) fn issue<C, P, CL, R>(
+/// Provisions the account's missing PQ public keys from `seed`, issuing nothing: what a
+/// `provision` discovery result asks for. A restored account cannot issue before its
+/// discovery completes, so this step stands alone (#455 B6). `true` when keys were added.
+pub(super) fn provision<C, P, CL, R>(
     db: &mut WalletDb<C, P, CL, R>,
     account: AccountUuid,
     seed: &SecretVec<u8>,
-    pq_only: bool,
-) -> Result<Value>
+) -> Result<bool>
 where
     C: BorrowMut<Connection>,
     P: Parameters + Clone,
@@ -72,7 +72,25 @@ where
             .map_err(|_| Failure::from("UNSUPPORTED_POOL"))?;
         db.provision_pq_transparent_keys(account, &mut signer, range)
             .map_err(pq_failure)?;
+        return Ok(true);
     }
+    Ok(false)
+}
+
+/// Provisions the account's missing PQ public keys from `seed` and issues its Bonsai
+/// address. Generic over the connection so tests drive it on a plain `WalletDb`.
+pub(super) fn issue<C, P, CL, R>(
+    db: &mut WalletDb<C, P, CL, R>,
+    account: AccountUuid,
+    seed: &SecretVec<u8>,
+    pq_only: bool,
+) -> Result<Value>
+where
+    C: BorrowMut<Connection>,
+    P: Parameters + Clone,
+    CL: Clock,
+{
+    provision(db, account, seed)?;
     let issued = if pq_only {
         db.issue_pq_transparent_receiver(account)
     } else {
@@ -108,13 +126,23 @@ fn execute(generation: u32, input: &str, seed: &SecretVec<u8>) -> Result<Value> 
         return Err("INVALID_ARGUMENT".into());
     }
     let v: Value = serde_json::from_str(input).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
-    fields(&v, &["accountId", "pqOnly"])?;
+    fields(&v, &["accountId", "pqOnly", "provisionOnly"])?;
     let account = bonsai_account(&v)?;
-    let pq_only = match v.get("pqOnly") {
-        None => false,
-        Some(Value::Bool(b)) => *b,
-        Some(_) => return Err("INVALID_ARGUMENT".into()),
+    let flag = |name| match v.get(name) {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(Failure::from("INVALID_ARGUMENT")),
     };
+    let (pq_only, provision_only) = (flag("pqOnly")?, flag("provisionOnly")?);
+    if provision_only {
+        if pq_only {
+            return Err("INVALID_ARGUMENT".into());
+        }
+        let provisioned = super::with_bonsai_wallet(generation, |db| provision(db, account, seed))?;
+        return Ok(
+            json!({ "accountId": account.expose_uuid().to_string(), "provisioned": provisioned }),
+        );
+    }
     super::with_bonsai_wallet(generation, |db| issue(db, account, seed, pq_only))
 }
 

@@ -10,7 +10,9 @@
  */
 import { failure } from '../errors.js';
 import { requirePqTransparentSupport } from '../clients/light-server-observation.js';
-import type { BonsaiBalance, BonsaiReceipt, HeightRange, LightClient, Op, PublicTransaction } from '../types.js';
+import type {
+  BonsaiBalance, BonsaiHistoryEntry, BonsaiReceipt, HeightRange, TxId, LightClient, Op, PublicTransaction,
+} from '../types.js';
 
 /** One compact block header; hashes are hex in protocol (internal) byte order. */
 export interface BonsaiBlock { readonly height: number; readonly hash: string; readonly prevHash: string }
@@ -26,7 +28,7 @@ export interface BonsaiIndexSource {
 export type { BonsaiBalance, BonsaiReceipt };
 export type BonsaiSync
   = | { readonly status: 'complete'; readonly balance: BonsaiBalance; readonly history: readonly BonsaiReceipt[] }
-  /** Keys `start..end` must be provisioned from the phrase first (`addresses.bonsai`). */
+  /** Keys `start..end` must be provisioned from the phrase first (`bonsai.provision`). */
     | { readonly status: 'provision'; readonly start: number; readonly end: number };
 
 type NativeRequest
@@ -117,6 +119,24 @@ export async function readBonsaiReceive(call: PqHistoryCall, accountId: string):
     balance: Record<string, unknown> | null; history: Record<string, unknown>[];
   };
   return { balance: reply.balance === null ? null : bonsaiBalance(reply.balance), history: reply.history.map(receipt) };
+}
+
+/** Groups receipts by transaction: received where they landed, spent where `spentBy` names. */
+export function bonsaiHistory(
+  receipts: readonly BonsaiReceipt[], ordinary: ReadonlySet<string>,
+): BonsaiHistoryEntry[] {
+  const rows = new Map<string, { received: bigint; spent: bigint; minedHeight: number | null }>();
+  const row = (txid: string) => rows.get(txid)
+    ?? rows.set(txid, { received: 0n, spent: 0n, minedHeight: null }).get(txid)!;
+  for (const r of receipts) {
+    const into = row(r.txid);
+    into.received += r.value;
+    into.minedHeight = r.minedHeight;
+    if (r.spentBy !== null) row(r.spentBy).spent += r.value;
+  }
+  return [...rows].map(([txid, r]) => Object.freeze({
+    txid: txid as TxId, pool: 'bonsai' as const, ...r, inOrdinaryHistory: ordinary.has(txid),
+  })).sort((a, b) => (b.minedHeight ?? Infinity) - (a.minedHeight ?? Infinity) || a.txid.localeCompare(b.txid));
 }
 
 const reverseHex = (hex: string) => hex.match(/../g)!.reverse().join('');

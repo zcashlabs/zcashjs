@@ -12,15 +12,16 @@ import {scalar,bytesField,concat} from '../clients/light-chain-reads-fixtures.js
 const network=await defineNetwork(networkDefinition()),txid='12'.repeat(32),hash='34'.repeat(32);
 const operationId=n=>n.toString(16).padStart(64,'0');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delayed=false,steps=1,retry,submissionSync=false,recoveryTimeoutMs=30}={}){
-  const journal=Array.from({length:count},(_,index)=>({sequence:String(index+1),observationSequence:'0',state:{operationId:operationId(index+1),revision:'1',accountIds:['account'],lockExpiryHeight:40021,phase:finalized?'ready':'proposed',missing:finalized?[]:['artifact','finalizedBytes'],steps:[{index:0,dependsOn:[],txid:finalized?txid:null,exactBytesSha256:finalized?'56'.repeat(32):null,attempts:[],inclusion:null,observation:null,expiry:{height:0,reached:false,confirmedUnminedAt:null},blockedBy:[]}]}}));
+function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delayed=false,steps=1,retry,submissionSync=false,recoveryTimeoutMs=30,pq=null,journal:reopened}={}){
+  const journal=reopened??Array.from({length:count},(_,index)=>({sequence:String(index+1),observationSequence:'0',state:{operationId:operationId(index+1),revision:'1',accountIds:['account'],lockExpiryHeight:40021,phase:finalized?'ready':'proposed',missing:finalized?[]:['artifact','finalizedBytes'],steps:[{index:0,dependsOn:[],txid:finalized?txid:null,exactBytesSha256:finalized?'56'.repeat(32):null,attempts:[],inclusion:null,observation:null,expiry:{height:0,reached:false,confirmedUnminedAt:null},blockedBy:[]}]}}));
   const stepTxid=index=>(0x12+index).toString(16).repeat(32);
-  for(const row of journal){row.state.steps=Array.from({length:steps},(_,index)=>({...structuredClone(row.state.steps[0]),index,dependsOn:index?[index-1]:[],txid:finalized?stepTxid(index):null}));row.observationSequences=Array(steps).fill('0');}
+  if(!reopened)for(const row of journal){row.state.steps=Array.from({length:steps},(_,index)=>({...structuredClone(row.state.steps[0]),index,dependsOn:index?[index-1]:[],txid:finalized?stepTxid(index):null}));row.observationSequences=Array(steps).fill('0');}
+  if(pq&&!reopened)for(const row of journal)row.state.pq={route:'bonsai-ironwood',funding:'bonsai',exposure:'none',restricted:false,routeKnown:true,expired:false,recoverable:false,engine:{present:true}};
   const control={revision:1,calls:[],requests:0,dispatches:0,finish:0,position:'0',closed:0,reads:0,mined:false,stalled:false,started:null,reply:null};
   control.seen=new Set();control.order=[];control.policies=[];
   control.scannedHeight=19;control.sourceHeight=20;control.refreshes=0;
   const channels=new MessageChannel(),budget={jobs:0,bytes:0,active:false,wake:new Set(),signers:new Map(),proving:{capacity:128*1024*1024,bytes:0,active:false}};
-  const current=row=>{row.state.revision=String(control.revision);return structuredClone({state:row.state,observationSequence:row.observationSequence,observationSequences:row.observationSequences});};
+  const current=row=>{row.state.revision=String(control.revision);if(control.expiryReached)for(const step of row.state.steps)step.expiry.reached=true;return structuredClone({state:row.state,observationSequence:row.observationSequence,observationSequences:row.observationSequences});};
   installWalletWorker({generation:1,instance:'wallet',close(){control.closed++;},call(_g,_i,command,args){
     control.calls.push(command);
     if(command==='scan_state')return {revision:String(control.revision),tipHeight:control.scannedHeight,maxScannedHeight:control.scannedHeight,fullyScannedHeight:control.scannedHeight,scanComplete:true};
@@ -32,16 +33,32 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
     if(command==='payment_get'){if(control.getGate){control.started?.();return control.getGate.then(()=>row?current(row):null);}return row?current(row):null;}
     if(!row)throw Object.assign(Error('OPERATION_NOT_FOUND'),{commit:'none'});
     const step=command==='payment_attempt_finish'?row.state.steps.find(step=>step.attempts.some(attempt=>attempt.attemptId===args.attemptId)):row.state.steps[args.stepIndex??0];
-    if(command==='payment_reconcile'){if(args.policy)control.policies.push(args.policy);for(const step of row.state.steps)for(const attempt of step.attempts)if(attempt.outcome==='started')attempt.outcome='unknown';control.revision++;return current(row);}
-    if(command==='payment_observe'){if(control.observeError)throw Object.assign(Error(control.observeError),{commit:control.observeCommit??'none'});step.observation=args.observation;step.inclusion=args.observation.inclusion;row.observationSequence=String(+row.observationSequence+1);row.observationSequences[step.index]=row.observationSequence;control.revision++;if(control.observeGate){control.observeStarted?.();return control.observeGate.then(()=>current(row));}return current(row);}
+    if(command==='payment_reconcile'){if(args.policy)control.policies.push(args.policy);for(const step of row.state.steps)for(const attempt of step.attempts)if(attempt.outcome==='started')Object.assign(attempt,{outcome:'unknown',completedAt:args.wallTimeMs,diagnosticCode:'INTERRUPTED'});control.revision++;return current(row);}
+    if(command==='payment_observe'){if(control.observeError)throw Object.assign(Error(control.observeError),{commit:control.observeCommit??'none'});step.observation=args.observation;step.inclusion=args.observation.inclusion&&control.confirmations?{...args.observation.inclusion,confirmations:control.confirmations.length>1?control.confirmations.shift():control.confirmations[0]}:args.observation.inclusion;row.observationSequence=String(+row.observationSequence+1);row.observationSequences[step.index]=row.observationSequence;control.revision++;if(control.observeGate){control.observeStarted?.();return control.observeGate.then(()=>current(row));}return current(row);}
+    if(command==='pq_broadcast'){
+      // PQ admission (#459): the engine names index reads until every answer is in.
+      assert.ok(pq,'only a PQ operation reaches the engine admission');
+      const replies=JSON.parse(args.replies);control.pqRounds=[...(control.pqRounds??[]),replies];
+      const missing=pq.requests.filter(request=>!Object.hasOwn(replies,request.id));
+      if(missing.length)return {status:'needs',requests:missing.slice(0,1)};
+      const step=row.state.steps[args.stepIndex??0];
+      step.attempts.push({attemptId:step.index+':'+(step.attempts.length+1),outcome:'started',sourceId:args.sourceId,startedAt:args.wallTimeMs,completedAt:null,diagnosticCode:null});control.revision++;
+      return {status:'ready',attemptId:step.attempts.at(-1).attemptId,bytes:new Uint8Array([step.index+1,2,3]),txid:step.txid};
+    }
     if(command==='payment_attempt_begin'){
+      assert.ok(!pq,'a PQ operation never uses the ordinary attempt');
       if(submissionSync)assert.equal(control.scannedHeight,control.sourceHeight,'submission requires the scanned observation tip');
       assert.equal(args.maximum,65536);if(!step.txid)throw Object.assign(Error('NOT_FINALIZED'),{commit:'none'});
-      if(args.mode==='automatic')return null;
+      // The engine's own eligibility (#459 B3 changes it in Rust); here any prior attempt is eligible when asked.
+      if(args.mode==='automatic'&&!(control.automaticEligible&&step.attempts.length))return null;
+      // payment.rs: an automatic begin needs a finished attempt that reconcile did not mark INTERRUPTED.
+      if(args.mode==='automatic'&&control.automaticEligible==='engine'&&!step.attempts.some(a=>a.outcome!=='started'&&a.diagnosticCode!=='INTERRUPTED'))return null;
+      if(args.mode==='automatic')control.automaticBegins=(control.automaticBegins??0)+1;
       assert.equal(args.observationSequence,row.observationSequences[step.index]);
       for(const parent of step.dependsOn)assert.equal(row.state.steps[parent].observation.state,'mempool','child requires a new parent observation, not its broadcast acknowledgment');
       assert.equal(step.attempts.some(attempt=>attempt.outcome==='started'),false);
       step.attempts.push({attemptId:step.index+':'+(step.attempts.length+1),outcome:'started',sourceId:args.sourceId,startedAt:args.wallTimeMs,completedAt:null,diagnosticCode:null});control.revision++;
+      control.onBegin?.();
       return {attemptId:step.attempts.at(-1).attemptId,bytes:new Uint8Array([step.index+1,2,3]),txid:step.txid};
     }
     if(command==='payment_attempt_finish'){
@@ -63,7 +80,7 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
     if(control.refreshError)throw control.refreshError;
     control.scannedHeight=control.sourceHeight;
     if(control.advanceOnRefresh)control.sourceHeight++;
-  }:undefined);
+  }:undefined,pq?async(request)=>{control.indexReads=[...(control.indexReads??[]),request.id];return pq.answers[request.id];}:undefined);
   t.after(async()=>{await payments.close();await session.close();assert.equal(budget.proving.bytes,0);});
   return {payments,session,journal,control,budget,client,wallet,options};
 }
@@ -363,4 +380,110 @@ test('confirmation helper preserves payment timeout context and drains scanning'
   });
   assert.equal(scanClosed, true);
   assert.equal(control.dispatches, 0);
+});
+
+test('PQ submission repeats engine admission with each index answer, then sends the exact admitted bytes (#459)', async t => {
+  const requests=[{id:'info',method:'getLightdInfo'},{id:'block',method:'getBlock',height:19}];
+  const answers={info:{pqTransparentSupport:true,chainName:'regtest'},block:{height:19,hash:'ab'.repeat(32)}};
+  const { payments, control, journal } = setup(t, { pq: { requests, answers } });
+  await payments.recover();
+  const state = await payments.broadcast({ operationId: operationId(1) });
+  // One round per missing read, each repeating every earlier answer; nothing recorded before.
+  assert.deepEqual(control.pqRounds, [{}, { info: answers.info }, answers]);
+  assert.deepEqual(control.indexReads, ['info', 'block']);
+  assert.equal(control.calls.includes('payment_attempt_begin'), false);
+  assert.equal(control.dispatches, 1, 'the admitted bytes are sent once');
+  assert.equal(journal[0].state.steps[0].attempts[0].outcome, 'acknowledged');
+  assert.equal(control.finish, 1);
+  assert.ok(state.steps[0].attempts.length === 1);
+});
+
+test('PQ submission admission that never converges starts no attempt (#459)', async t => {
+  const looping = setup(t, { pq: { requests: Array.from({ length: 12 }, (_, i) => ({ id: `r${i}`, method: 'getLightdInfo' })),
+    answers: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`r${i}`, { ok: i }])) } });
+  await looping.payments.recover();
+  await assert.rejects(looping.payments.broadcast({ operationId: operationId(1) }), { code: 'RESOURCE_LIMIT' });
+  assert.equal(looping.control.dispatches, 0);
+  assert.equal(looping.journal[0].state.steps[0].attempts.length, 0);
+  assert.equal(looping.control.pqRounds.length, 8, 'admission is bounded');
+});
+
+test('a payment mined before its expiry keeps gaining confirmations past it; an unmined one expires (#459)', async t => {
+  const mined = setup(t);
+  await mined.payments.recover();
+  // Mined at 19 with expiry reached at the tip: two confirmations, then three.
+  Object.assign(mined.control, { mined: true, minedHeight: 19, expiryReached: true, confirmations: [2, 2, 3] });
+  const handle = await mined.payments.operations.resume({ operationId: operationId(1) });
+  const result = await handle.wait({ confirmations: 3, timeoutMs: 5000 });
+  assert.equal(result.transactions[0].confirmations, 3);
+  assert.equal(result.snapshot.steps[0].expiry.reached, true, 'expiry was reached while it waited');
+
+  const unmined = setup(t);
+  await unmined.payments.recover();
+  Object.assign(unmined.control, { expiryReached: true });
+  const pending = await unmined.payments.operations.resume({ operationId: operationId(1) });
+  await assert.rejects(pending.wait({ confirmations: 1, timeoutMs: 5000 }), { code: 'TRANSACTION_EXPIRED' });
+
+  // A displaced inclusion is re-evaluated: no longer mined, so expiry applies again.
+  const displaced = setup(t);
+  await displaced.payments.recover();
+  Object.assign(displaced.control, { mined: true, minedHeight: 19, confirmations: [1] });
+  const first = await displaced.payments.operations.resume({ operationId: operationId(1) });
+  await first.wait({ confirmations: 1, timeoutMs: 5000 });
+  Object.assign(displaced.control, { mined: false, expiryReached: true });
+  const again = await displaced.payments.operations.resume({ operationId: operationId(1) });
+  await assert.rejects(again.wait({ confirmations: 2, timeoutMs: 5000 }), { code: 'TRANSACTION_EXPIRED' });
+});
+
+test('automatic recovery never makes the first dispatch of an attempt interrupted before its broadcaster call (#459)', async t => {
+  const retry = { mode: 'previously-dispatched', maxAttempts: 3, minIntervalMs: 1 };
+  // Interrupted: the attempt was committed, then the process stopped before the broadcaster saw it.
+  const interrupted = setup(t, { online: true, retry });
+  interrupted.journal[0].state.steps[0].attempts.push({ attemptId: '0:1', outcome: 'started', sourceId: 'source',
+    startedAt: 1, completedAt: null, diagnosticCode: null });
+  interrupted.control.automaticEligible = true; // even if the engine would admit it
+  const report = await interrupted.payments.recover();
+  assert.equal(report.local, 'complete');
+  assert.equal(interrupted.control.dispatches, 0, 'zero broadcaster calls');
+  assert.equal(interrupted.control.automaticBegins ?? 0, 0, 'no automatic attempt is even started');
+  const retained = interrupted.journal[0].state.steps[0].attempts;
+  assert.deepEqual(retained.map(a => [a.outcome, a.diagnosticCode]), [['unknown', 'INTERRUPTED']], 'the uncertain attempt is kept');
+  // Explicit submission is still possible, with the same stored bytes.
+  await interrupted.payments.broadcast({ operationId: operationId(1) });
+  assert.equal(interrupted.control.dispatches, 1);
+
+  // Previously dispatched: the SDK finished an attempt after its broadcaster call (outcome unknown).
+  const sent = setup(t, { online: true, retry });
+  sent.journal[0].state.steps[0].attempts.push({ attemptId: '0:1', outcome: 'unknown', sourceId: 'source',
+    startedAt: 1, completedAt: 2, diagnosticCode: null });
+  sent.control.automaticEligible = true;
+  await sent.payments.recover();
+  assert.equal(sent.control.automaticBegins, 1, 'engine admission decides the retry');
+  assert.equal(sent.control.dispatches, 1, 'an eligible previously dispatched transaction is retried');
+  assert.deepEqual(sent.control.order, [0], 'the same stored bytes');
+});
+
+test('a caller abort while the attempt commits is never recorded as a dispatch (#459 B3)', async t => {
+  // Explicit submission; the caller aborts while the worker returns the committed attempt.
+  const first = setup(t);
+  await first.payments.recover();
+  const controller = new AbortController();
+  first.control.onBegin = () => controller.abort();
+  await assert.rejects(first.payments.broadcast({ operationId: operationId(1), signal: controller.signal }), { code: 'ABORTED' });
+  assert.equal(first.control.dispatches, 0, 'the broadcaster never ran');
+  const attempt = first.journal[0].state.steps[0].attempts[0];
+  const recorded = [attempt.outcome, attempt.diagnosticCode];
+
+  // Reopen over the same journal with otherwise eligible automatic recovery: no first send.
+  const retry = { mode: 'previously-dispatched', maxAttempts: 3, minIntervalMs: 1 };
+  const reopened = setup(t, { online: true, retry, journal: first.journal });
+  reopened.control.automaticEligible = 'engine';
+  await reopened.payments.recover();
+  assert.deepEqual({ automaticDispatches: reopened.control.dispatches, recorded },
+    { automaticDispatches: 0, recorded: ['unknown', 'INTERRUPTED'] }, 'no automatic first send; recorded as interrupted');
+  assert.equal(reopened.control.automaticBegins ?? 0, 0);
+  // Explicit submission sends the stored bytes.
+  await reopened.payments.broadcast({ operationId: operationId(1) });
+  assert.equal(reopened.control.dispatches, 1);
+  assert.deepEqual(reopened.control.order, [0], 'identical bytes');
 });
