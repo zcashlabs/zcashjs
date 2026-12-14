@@ -82,7 +82,7 @@ fn sequence(v: &Value, name: &str) -> Result<i64> {
     }
     Ok(n)
 }
-fn id(s: &str) -> Result<Vec<u8>> {
+pub(super) fn id(s: &str) -> Result<Vec<u8>> {
     if s.len() != 64 {
         return Err("INVALID_ARGUMENT".into());
     }
@@ -115,6 +115,9 @@ fn review(
     operation: &str,
 ) -> Result<Option<Value>> {
     let raw = id(operation)?;
+    if super::proposal::is_pq(ext, &raw)? {
+        return super::pq_operation::stored_review(ext, &raw).map(Some);
+    }
     super::proposal::load(ext, &raw)?
         .map(|stored| {
             super::proposal::review(
@@ -128,24 +131,98 @@ fn review(
         })
         .transpose()
 }
+/// One finalized step of either kind: ordinary retained bytes, or a PQ operation's
+/// engine-owned transaction by txid and digest (bytes stay with the engine; #459).
+pub(super) fn read_step(
+    ext: &ExtensionTransaction<'_>,
+    p: &crate::Document,
+    operation: &str,
+    step: u32,
+) -> Result<Value> {
+    let raw = id(operation)?;
+    if super::proposal::is_pq(ext, &raw)? {
+        return super::pq_operation::finalized_step(ext, operation, &raw, step);
+    }
+    super::pczt_finalize::read_step(ext, p, operation, step)
+}
+fn read_all(ext: &ExtensionTransaction<'_>, p: &crate::Document, operation: &str) -> Result<Value> {
+    let raw = id(operation)?;
+    if !super::proposal::is_pq(ext, &raw)? {
+        return super::pczt_finalize::read_all(ext, p, operation);
+    }
+    let step = super::pq_operation::finalized_step(ext, operation, &raw, 0)?;
+    let transactions = if step.is_null() { vec![] } else { vec![step] };
+    Ok(
+        json!({"operationId":operation,"revision":super::revision::read(ext)?,"transactions":transactions}),
+    )
+}
 fn attempts(ext: &ExtensionTransaction<'_>, operation: &[u8], index: usize) -> Result<Value> {
     let rows:String=ext.query_row("SELECT json_group_array(json_object('attemptId',lower(hex(attempt)),'outcome',outcome,'sourceId',source,'startedAt',started,'completedAt',completed,'diagnosticCode',diagnostic)) FROM (SELECT * FROM ext_wallet_attempts WHERE operation=?1 AND step=?2 ORDER BY sequence)",params![operation,index],|r|r.get(0))?;
     parse(&rows)
 }
-fn block_matches<D: WalletRead>(db: &D, height: u32, hash: &str) -> Result<Option<bool>>
+/// The chain facts submission checks read: a block hash at a height and the wallet's tip.
+/// A wallet answers from its database. PQ broadcast admission (#459) re-runs [`begin`]
+/// inside the engine's final transaction, where only the extension handle is available,
+/// from the answers a preflight [`Recording`] captured in the same owner call.
+pub(super) trait ChainView {
+    fn block_hash(&self, height: u32) -> Result<Option<[u8; 32]>>;
+    fn tip(&self) -> Result<Option<u32>>;
+}
+impl<D: WalletRead> ChainView for D
 where
     Failure: From<D::Error>,
 {
+    fn block_hash(&self, height: u32) -> Result<Option<[u8; 32]>> {
+        Ok(self.get_block_hash(height.into())?.map(|h| h.0))
+    }
+    fn tip(&self) -> Result<Option<u32>> {
+        Ok(self.chain_height()?.map(u32::from))
+    }
+}
+/// One chain answer: a block hash at a height, or the tip.
+pub(super) type Answer = (Option<u32>, Option<[u8; 32]>, Option<u32>);
+/// Records every chain answer a wallet gives, for [`Replaying`].
+pub(super) struct Recording<'a, D> {
+    pub(super) db: &'a D,
+    pub(super) answers: std::cell::RefCell<Vec<Answer>>,
+}
+impl<D: ChainView> ChainView for Recording<'_, D> {
+    fn block_hash(&self, height: u32) -> Result<Option<[u8; 32]>> {
+        let hash = self.db.block_hash(height)?;
+        self.answers.borrow_mut().push((Some(height), hash, None));
+        Ok(hash)
+    }
+    fn tip(&self) -> Result<Option<u32>> {
+        let tip = self.db.tip()?;
+        self.answers.borrow_mut().push((None, None, tip));
+        Ok(tip)
+    }
+}
+/// Serves the answers a [`Recording`] captured, in order. A question the preflight did not
+/// ask means the journal changed in between: recovery, never a guess.
+pub(super) struct Replaying(pub(super) std::cell::RefCell<std::collections::VecDeque<Answer>>);
+impl ChainView for Replaying {
+    fn block_hash(&self, height: u32) -> Result<Option<[u8; 32]>> {
+        match self.0.borrow_mut().pop_front() {
+            Some((Some(h), hash, None)) if h == height => Ok(hash),
+            _ => Err("RECOVERY_REQUIRED".into()),
+        }
+    }
+    fn tip(&self) -> Result<Option<u32>> {
+        match self.0.borrow_mut().pop_front() {
+            Some((None, None, tip)) => Ok(tip),
+            _ => Err("RECOVERY_REQUIRED".into()),
+        }
+    }
+}
+fn block_matches<D: ChainView>(db: &D, height: u32, hash: &str) -> Result<Option<bool>> {
     let mut expected = id(hash)?;
     expected.reverse();
     Ok(db
-        .get_block_hash(height.into())?
-        .map(|h| h.0.as_slice() == expected.as_slice()))
+        .block_hash(height)?
+        .map(|h| h.as_slice() == expected.as_slice()))
 }
-fn checked_observation<D: WalletRead>(db: &D, observation: &Value) -> Result<(Value, bool)>
-where
-    Failure: From<D::Error>,
-{
+fn checked_observation<D: ChainView>(db: &D, observation: &Value) -> Result<(Value, bool)> {
     if observation.is_null() {
         return Ok((Value::Null, false));
     }
@@ -153,8 +230,7 @@ where
         .map_err(|_| Failure("STORAGE_ERROR".into()))?;
     let tip = &observation["tip"];
     let known = if let (Some(height), Some(hash)) = (tip["height"].as_u64(), tip["hash"].as_str()) {
-        block_matches(db, height as u32, hash)? == Some(true)
-            && db.chain_height()?.map(u32::from) == Some(height as u32)
+        block_matches(db, height as u32, hash)? == Some(true) && db.tip()? == Some(height as u32)
     } else {
         false
     };
@@ -181,15 +257,12 @@ where
     }
     Ok((value, known))
 }
-pub(super) fn state<D: WalletRead>(
+pub(super) fn state<D: ChainView>(
     db: &D,
     ext: &ExtensionTransaction<'_>,
     p: &crate::Document,
     operation: &str,
-) -> Result<Value>
-where
-    Failure: From<D::Error>,
-{
+) -> Result<Value> {
     let Some(review) = review(ext, p, operation)? else {
         return Ok(Value::Null);
     };
@@ -199,7 +272,7 @@ where
     if size > 2097152 {
         return Err("RESOURCE_LIMIT".into());
     }
-    let finalized = super::pczt_finalize::read_all(ext, p, operation)?;
+    let finalized = read_all(ext, p, operation)?;
     let original=ext.query_row("SELECT artifact,CASE WHEN length(bytes)<=4194304 THEN bytes END FROM ext_wallet_pczt WHERE operation=?1",[&raw],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()?;
     let latest=ext.query_row("SELECT artifact,CASE WHEN length(bytes)<=4194304 THEN bytes END FROM ext_wallet_pczt_artifacts WHERE operation=?1 ORDER BY sequence DESC LIMIT 1",[&raw],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()?.or(original);
     let artifact = latest.is_some();
@@ -276,7 +349,12 @@ where
         let expiry = step["expiryHeight"]
             .as_u64()
             .ok_or(Failure("STORAGE_ERROR".into()))?;
-        let reached = if expiry == 0 {
+        // A transaction mined at or before its expiry height, in a block still on the
+        // wallet's chain, cannot expire: it keeps accumulating confirmations past expiry.
+        // An unmined one expires with the tip; a displaced inclusion is checked as unmined.
+        let coherent = inclusion["confirmations"].as_u64().is_some_and(|n| n > 0)
+            && inclusion["height"].as_u64().is_some_and(|h| h <= expiry);
+        let reached = if expiry == 0 || coherent {
             json!(false)
         } else if known {
             json!(observation["tip"]["height"].as_u64().unwrap() >= expiry)
@@ -422,7 +500,14 @@ fn list(ext: &ExtensionTransaction<'_>, input: &Value) -> Result<Value> {
     } else {
         None
     };
-    let rows:String=ext.query_row("SELECT json_group_array(json_object('sequence',CAST(sequence AS TEXT),'operationId',lower(hex(operation)))) FROM (SELECT sequence,operation FROM ext_wallet_proposals WHERE sequence>?1 AND sequence<=?2 AND (?3 IS NULL OR account=?3) ORDER BY sequence LIMIT ?4)",params![after,high,account,limit],|r|r.get(0))?;
+    // `newestFirst` reads the same (afterSequence, highWater] window from its top, so a
+    // newest-first reader pages by lowering highWater below the last sequence it saw (#455).
+    let newest = match input.get("newestFirst") {
+        None => false,
+        Some(v) => v.as_bool().ok_or(Failure("INVALID_ARGUMENT".into()))?,
+    };
+    let order = if newest { "DESC" } else { "ASC" };
+    let rows:String=ext.query_row(&format!("SELECT json_group_array(json_object('sequence',CAST(sequence AS TEXT),'operationId',lower(hex(operation)))) FROM (SELECT sequence,operation FROM ext_wallet_proposals WHERE sequence>?1 AND sequence<=?2 AND (?3 IS NULL OR account=?3) ORDER BY sequence {order} LIMIT ?4)"),params![after,high,account,limit],|r|r.get(0))?;
     let position: i64 = ext.query_row(
         "SELECT position FROM ext_wallet_submission_meta WHERE id=1",
         [],
@@ -467,16 +552,13 @@ fn adopt_policy(
     }
     Ok(())
 }
-fn begin<D: WalletRead>(
+pub(super) fn begin<D: ChainView>(
     db: &D,
     ext: &ExtensionTransaction<'_>,
     p: &crate::Document,
     input: &Value,
     operation: &str,
-) -> Result<Value>
-where
-    Failure: From<D::Error>,
-{
+) -> Result<Value> {
     let index = step(input)?;
     let raw = id(operation)?;
     let wall = wall_time(input)?;
@@ -524,7 +606,7 @@ where
     }
     let length: Option<i64> = ext
         .query_row(
-            "SELECT length(bytes) FROM ext_wallet_finalized WHERE operation=?1 AND step=?2",
+            "SELECT length(bytes) FROM ext_wallet_finalized WHERE operation=?1 AND step=?2 AND source=0",
             params![raw, index],
             |r| r.get(0),
         )
@@ -532,7 +614,7 @@ where
     if length.is_some_and(|n| n > maximum) {
         return Err("RESOURCE_LIMIT".into());
     }
-    let finalized = super::pczt_finalize::read_step(ext, p, operation, index)?;
+    let finalized = read_step(ext, p, operation, index)?;
     if finalized.is_null() {
         return if automatic {
             Ok(Value::Null)
@@ -546,7 +628,9 @@ where
     }
     let(consent,max,interval,count,last,next,observed,used,observation)=ext.query_row("SELECT CASE WHEN length(consent)<=4096 THEN consent END,max_attempts,min_interval,automatic_count,last_start,next_eligible,observation_sequence,used_observation,CASE WHEN length(observation)<=8192 THEN observation END FROM ext_wallet_submission WHERE operation=?1 AND step=?2",params![raw,index],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,i64>(3)?,r.get::<_,Option<i64>>(4)?,r.get::<_,Option<i64>>(5)?,r.get::<_,i64>(6)?,r.get::<_,i64>(7)?,r.get::<_,Option<String>>(8)?)))?;
     let (identity,epoch,parameters,genesis):(Vec<u8>,i64,Vec<u8>,Vec<u8>)=ext.query_row("SELECT m.identity,m.retry_epoch,s.parameters,s.genesis FROM ext_wallet_submission_meta m JOIN ext_wallet_storage s ON s.id=m.id WHERE m.id=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
-    let (encoded,policy_text):(Vec<u8>,String)=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END,CASE WHEN length(policy)<=16384 THEN policy END FROM ext_wallet_proposals WHERE operation=?1",[&raw],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    // The consent binds what was reviewed: the ordinary plan and policy, or a PQ
+    // operation's engine payment and immutable review (#459).
+    let (encoded,policy_text):(Vec<u8>,String)=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END,CASE WHEN length(policy)<=16384 THEN policy END FROM ext_wallet_proposals WHERE operation=?1 AND kind=0 UNION ALL SELECT payment,review FROM ext_wallet_pq_operations WHERE operation=?1",[&raw],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let binding = super::proposal::digest(
         b"zakura-submission-consent/1",
         &[
@@ -567,8 +651,14 @@ where
                 .as_bytes(),
         ],
     );
+    // Automatic recovery retries only bytes with evidence of a dispatch: an attempt the
+    // host finished. A start that reconciliation found interrupted (still `started` when
+    // the wallet reopened; outcome `unknown`, diagnostic `INTERRUPTED`) may have been
+    // interrupted before or after dispatch, so it fails closed: only an explicit
+    // submission (or an observation) may follow it. An attempt still in flight is no
+    // evidence either (#459).
     let prior: bool = ext.query_row(
-        "SELECT EXISTS(SELECT 1 FROM ext_wallet_attempts WHERE operation=?1 AND step=?2)",
+        "SELECT EXISTS(SELECT 1 FROM ext_wallet_attempts WHERE operation=?1 AND step=?2 AND outcome!='started' AND diagnostic IS NOT 'INTERRUPTED')",
         params![raw, index],
         |r| r.get(0),
     )?;
@@ -716,7 +806,7 @@ pub fn payment_call(
         let input:Value=serde_json::from_str(input).map_err(|_|Failure("INVALID_ARGUMENT".into()))?;
         fields(&input,match command{
             "payment_get"|"payment_abandon"=>&["operationId"][..],
-            "payment_list"=>&["afterSequence","highWater","limit","accountId"],
+            "payment_list"=>&["afterSequence","highWater","limit","accountId","newestFirst"],
             "payment_recovery_position"=>&["afterSequence"],
             "payment_reconcile"=>&["operationId","wallTimeMs","policy"],
             "payment_observe"=>&["operationId","stepIndex","observation","wallTimeMs"],
@@ -738,9 +828,14 @@ pub fn payment_call(
                     return Ok(json!({"revision":super::revision::read(ext)?,"observationPosition":position.to_string()}));
                 }
                 let operation=string(&input,"operationId")?;let raw=id(operation)?;
-                if command=="payment_get"{return state(db,ext,&p,operation);}
+                // Kind admission precedes every lifecycle check (#459). A PQ operation shares
+                // reads, observation and attempt completion; its attempts start only through
+                // engine broadcast admission, and it is cancelled through the engine.
+                let pq=super::proposal::is_pq(ext,&raw)?;
+                if pq&&matches!(command,"payment_abandon"|"payment_attempt_begin"){return Err("ROLE_PRECONDITION".into());}
+                if command=="payment_get"{return if pq{super::pq_operation::state(db,ext,&p,operation)}else{state(db,ext,&p,operation)};}
                 if command=="payment_abandon"{
-                    let encoded:Vec<u8>=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END FROM ext_wallet_proposals WHERE operation=?1",[&raw],|r|r.get(0)).optional()?.ok_or(Failure("OPERATION_NOT_FOUND".into()))?;
+                    let encoded:Vec<u8>=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END FROM ext_wallet_proposals WHERE operation=?1 AND kind=0",[&raw],|r|r.get(0)).optional()?.ok_or(Failure("OPERATION_NOT_FOUND".into()))?;
                     if abandoned(ext,&raw)?{return state(db,ext,&p,operation);}
                     let used:bool=ext.query_row("SELECT EXISTS(SELECT 1 FROM ext_wallet_pczt WHERE operation=?1 UNION ALL SELECT 1 FROM ext_wallet_pczt_artifacts WHERE operation=?1 UNION ALL SELECT 1 FROM ext_wallet_finalized WHERE operation=?1 UNION ALL SELECT 1 FROM ext_wallet_attempts WHERE operation=?1)",[&raw],|r|r.get(0))?;
                     if used{return Err("ROLE_PRECONDITION".into());}
@@ -762,12 +857,12 @@ pub fn payment_call(
                 if review(ext,&p,operation)?.is_none(){return Err("OPERATION_NOT_FOUND".into());}
                 match command {
                     "payment_reconcile"=>{
-                        if let Some((max,interval))=retry_policy(&input)? {let all=super::pczt_finalize::read_all(ext,&p,operation)?;for tx in all["transactions"].as_array().ok_or(Failure("STORAGE_ERROR".into()))? {adopt_policy(ext,&raw,tx["stepIndex"].as_u64().ok_or(Failure("STORAGE_ERROR".into()))? as u32,max,interval)?;}}
+                        if let Some((max,interval))=retry_policy(&input)? {let all=read_all(ext,&p,operation)?;for tx in all["transactions"].as_array().ok_or(Failure("STORAGE_ERROR".into()))? {adopt_policy(ext,&raw,tx["stepIndex"].as_u64().ok_or(Failure("STORAGE_ERROR".into()))? as u32,max,interval)?;}}
                         if ext.execute("UPDATE ext_wallet_attempts SET outcome='unknown',completed=?2,diagnostic='INTERRUPTED' WHERE operation=?1 AND outcome='started'",params![raw,now])?>0{super::revision::advance(ext)?;}
                     },
                     "payment_observe"=>{
                         let index=step(&input)?;
-                        let finalized=super::pczt_finalize::read_step(ext,&p,operation,index)?;if finalized.is_null(){return Err("NOT_FINALIZED".into());}
+                        let finalized=read_step(ext,&p,operation,index)?;if finalized.is_null(){return Err("NOT_FINALIZED".into());}
                         let mut observed=observation(&input,&finalized["txid"])?;
                         let prior_text:Option<String>=ext.query_row("SELECT CASE WHEN length(observation)<=8192 THEN observation END FROM ext_wallet_submission WHERE operation=?1 AND step=?2",params![raw,index],|r|r.get(0)).optional()?.flatten();
                         if let Some(prior)=&prior_text {
@@ -788,7 +883,7 @@ pub fn payment_call(
                         let diagnostic=match input.get("diagnosticCode"){None|Some(Value::Null)=>None,Some(Value::String(s)) if !s.is_empty()&&s.len()<=64&&s.bytes().all(|b|b.is_ascii_uppercase()||b.is_ascii_digit()||b==b'_')=>Some(s.as_str()),_=>return Err("INVALID_ARGUMENT".into())};
                         if outcome=="acknowledged"||input.get("txid").is_some() {
                             let index:u32=ext.query_row("SELECT step FROM ext_wallet_attempts WHERE operation=?1 AND attempt=?2",params![raw,attempt],|r|r.get(0))?;
-                            let finalized=super::pczt_finalize::read_step(ext,&p,operation,index)?;
+                            let finalized=read_step(ext,&p,operation,index)?;
                             if input["txid"]!=finalized["txid"]{return Err("PROTOCOL_MISMATCH".into());}
                         }
                         let previous:Option<String>=ext.query_row("SELECT outcome FROM ext_wallet_attempts WHERE operation=?1 AND attempt=?2",params![raw,attempt],|r|r.get(0)).optional()?;
@@ -799,7 +894,7 @@ pub fn payment_call(
                         }
                     },_=>unreachable!()
                 }
-                state(db,ext,&p,operation)
+                if pq{super::pq_operation::state(db,ext,&p,operation)}else{state(db,ext,&p,operation)}
             })
         })
     })().map(|value|value.to_string()).map_err(|e|e.0)

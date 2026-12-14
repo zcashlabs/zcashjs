@@ -181,7 +181,7 @@ pub fn complete_ironwood<P: Parameters>(
     params: &P,
     target: BlockHeight,
 ) -> Result<Vec<u8>> {
-    use orchard::circuit::{OrchardCircuitVersion, ProvingKey, VerifyingKey};
+    use orchard::circuit::VerifyingKey;
     let mut pczt = import(signed, params, target)?;
     if pczt.ironwood_outputs().map_err(pczt_failure)?.is_empty() {
         return Ok(signed.to_vec());
@@ -200,14 +200,22 @@ pub fn complete_ironwood<P: Parameters>(
     if ready {
         return Ok(signed.to_vec());
     }
-    static KEY: std::sync::OnceLock<Option<ProvingKey>> = std::sync::OnceLock::new();
-    let key = KEY
-        .get_or_init(|| ProvingKey::build(OrchardCircuitVersion::PostNu6_3).ok())
-        .as_ref()
-        .ok_or(Failure::from("ROLE_PRECONDITION"))?;
     pczt.finalize_io().map_err(pczt_failure)?;
-    pczt.prove(key).map_err(pczt_failure)?;
+    pczt.prove(ironwood_proving_key()?).map_err(pczt_failure)?;
     Ok(pczt.serialize())
+}
+
+/// The Ironwood (Orchard-protocol, post-NU6.3 circuit) proving key, built once per process.
+///
+/// It is the transaction builder's own process-wide key (#459): a second resident copy
+/// (about 60 MiB) beside the one ordinary Ironwood sends build exhausted the 256 MiB
+/// WebAssembly heap of a wallet runtime that had made a PQ payment, so its next ordinary
+/// Ironwood proof trapped (out of memory in the proving multiexp).
+pub(crate) fn ironwood_proving_key() -> Result<&'static orchard::circuit::ProvingKey> {
+    zcash_primitives::transaction::builder::cached_orchard_proving_key(
+        orchard::circuit::OrchardCircuitVersion::PostNu6_3,
+    )
+    .map_err(|_| Failure::from("ROLE_PRECONDITION"))
 }
 
 /// The capability a PQ signer advertises: v7/PCZT v3, for this network, only once NU8 is
@@ -225,6 +233,19 @@ pub fn capability<P: Parameters>(params: &P, target: BlockHeight) -> serde_json:
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    /// PQ proving and ordinary Ironwood sends share one resident proving key: the
+    /// builder's process-wide cache, which ordinary sends at NU8 (post-NU6.3 circuit) use.
+    /// A second ~60 MiB copy exhausted the WebAssembly heap of a runtime that made a PQ
+    /// payment before an ordinary Ironwood send (#459).
+    #[test]
+    fn pq_proving_reuses_the_builders_proving_key() {
+        let ordinary = zcash_primitives::transaction::builder::cached_orchard_proving_key(
+            orchard::circuit::OrchardCircuitVersion::PostNu6_3,
+        )
+        .unwrap();
+        assert!(std::ptr::eq(ironwood_proving_key().unwrap(), ordinary));
+    }
     use zcash_client_backend::pq_transparent::PqTransparentReceiver;
     use zcash_primitives::transaction::{pq::pczt::KeyOrigin, v7::PqTxOut};
     use zcash_protocol::{
@@ -526,3 +547,4 @@ pub(super) mod tests {
         std::fs::remove_file(&path).ok();
     }
 }
+
