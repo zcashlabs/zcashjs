@@ -674,8 +674,13 @@ export interface WalletBonsaiApi {
   exportPczt(args: BonsaiPaymentArgs): Promise<BonsaiPcztExport>;
   /** Stores an external signer's reply; it must combine with the saved request. */
   importPczt(args: BonsaiImportArgs): Promise<BonsaiSigned>;
-  /** Releases an unsigned payment's reserved coins; false when nothing was cancelled. */
-  cancel(args: BonsaiPaymentArgs): Promise<{ readonly cancelled: boolean }>;
+  /**
+   * Releases an unsigned payment's reserved coins; false when nothing was cancelled. A
+   * request that left the wallet (every `propose` here exports one) may carry an external
+   * signature, so it needs `confirmNoExternalSignature: true` (else INVALID_ARGUMENT,
+   * detail CONFIRMATION_REQUIRED); an unexported draft needs none.
+   */
+  cancel(args: BonsaiCancelArgs): Promise<{ readonly cancelled: boolean }>;
   /**
    * Submits a signed payment. Upstream first checks discovery and funding against the
    * light server's current block, then the exact stored signed bytes go to
@@ -699,6 +704,7 @@ export interface BonsaiProposeArgs extends Op {
   readonly amount: bigint | 'max'; // zatoshis; 'max' sends everything spendable less the fee
 }
 export interface BonsaiPaymentArgs extends Op { readonly paymentId: string }
+export interface BonsaiCancelArgs extends BonsaiPaymentArgs { readonly confirmNoExternalSignature?: boolean }
 export interface BonsaiPayment {
   readonly paymentId: string;
   readonly pczt: Uint8Array; // PCZT v3 signing request

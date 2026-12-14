@@ -6,6 +6,10 @@
 - A Bonsai payment to a unified address carrying an expiry height or time fails
   `INVALID_ADDRESS` before any coin is reserved, on the legacy `wallet.bonsai.propose`
   path as on `propose({ funding: 'bonsai' })`.
+- Breaking for the deprecated shim: `wallet.bonsai.cancel` no longer confirms on the
+  caller's behalf. Cancelling a request that left the wallet (every `wallet.bonsai.propose`
+  exports one) needs `confirmNoExternalSignature: true`, else `INVALID_ARGUMENT` with detail
+  `CONFIRMATION_REQUIRED`; an unexported draft cancels as before.
 
 ### One payment lifecycle for Bonsai and Ironwood (#459)
 - `propose` and `send` take explicit `funding` (`'policy'`, `'ironwood'` or `'bonsai'`)

@@ -456,7 +456,7 @@ export async function createWalletClient(
         sign: sendCall(compat.sign, ['paymentId', 'funding', 'mnemonic', 'passphrase', 'signal']),
         exportPczt: sendCall(compat.exportPczt, ['paymentId', 'signal']),
         importPczt: sendCall(compat.importPczt, ['paymentId', 'pczt', 'funding', 'signal']),
-        cancel: sendCall(compat.cancel, ['paymentId', 'signal']),
+        cancel: sendCall(compat.cancel, ['paymentId', 'confirmNoExternalSignature', 'signal']),
         broadcast: sendCall(compat.broadcast, ['paymentId', 'signal']),
       }),
       pczt: Object.freeze({

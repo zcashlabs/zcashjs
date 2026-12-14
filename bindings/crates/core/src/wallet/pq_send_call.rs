@@ -308,7 +308,7 @@ where
             }
         }
         "cancel" => {
-            fields(v, &["paymentId"])?;
+            fields(v, &["paymentId", "confirmNoExternalSignature"])?;
             let cancelled = db
                 .cancel_pq_transparent_payment(payment_id(v)?)
                 .map_err(wallet_failure)?;

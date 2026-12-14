@@ -97,6 +97,7 @@ export type {
   BonsaiReceiveState,
   WalletBonsaiApi,
   BonsaiProposeArgs,
+  BonsaiCancelArgs,
   BonsaiPaymentArgs,
   BonsaiPayment,
   BonsaiPcztExport,

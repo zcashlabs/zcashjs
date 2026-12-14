@@ -193,8 +193,11 @@ confirmed value are not recorded for PQ payments: use `operations.get` for inclu
 deprecated and kept as a thin shim over the operations above. `propose` creates a
 Bonsai-funded operation with the consent it always implied (Bonsai and transparent
 receivers), exports its request, and returns the operation id as `paymentId`; the other
-methods act on that operation (`cancel` confirms the release, `broadcast` uses the shared
-journal). A legacy payment UUID from an earlier version keeps the old commands, except
+methods act on that operation (`broadcast` uses the shared journal). `cancel` releases an
+exported request only with `confirmNoExternalSignature: true`, as `operations.abandon`
+does (else `INVALID_ARGUMENT`, detail `CONFIRMATION_REQUIRED`); every `propose` here
+exports its request, and a legacy payment the wallet associated with an operation counts as
+possibly exported. An unexported draft cancels without it. A legacy payment UUID from an earlier version keeps the old commands, except
 `broadcast`: once the wallet has associated that payment with an operation, it submits
 through the shared journal too. Unknown
 operation ids fail `OPERATION_NOT_FOUND` rather than `NOT_FOUND`, and `sign` no longer
