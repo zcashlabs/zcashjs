@@ -12,6 +12,9 @@
   `minIntervalMs` to elapse since open. `operations.recover()` runs a later bounded recovery
   pass (for example after an offline open), and `steps[].retry` shows each step's attempt
   count, limit and `nextEligibleAt`. Retries still only resend the stored exact bytes.
+- `operations.artifact({ operationId })` returns an ordinary operation's latest stored
+  PCZT artifact, so a reopened wallet can resume an external signing handoff with
+  `pczt.export({ pczt })` (the ordinary counterpart of `operations.proposal`).
 
 ### One payment lifecycle for Bonsai and Ironwood (#459)
 - `propose` and `send` take explicit `funding` (`'policy'`, `'ironwood'` or `'bonsai'`)

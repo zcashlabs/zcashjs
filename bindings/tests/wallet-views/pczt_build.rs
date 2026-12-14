@@ -2077,3 +2077,29 @@ fn account_remove_retires_lapsed_ordinary_operation_with_artifact() {
     // Past the window, by the wallet's own tip: removable.
     remove_at(expiry + window).unwrap();
 }
+
+/// I6 (#455): a reopened wallet resumes an ordinary signing handoff from the latest stored
+/// artifact: re-importing its own stored bytes returns the same artifact and writes nothing.
+#[test]
+fn pczt_resume_latest_stored_artifact_after_reopen() {
+    let (path, g, plan) = prepared(true);
+    let operation = plan["operationId"].clone();
+    let built = invoke(g, "pczt_build", request(&plan)).unwrap();
+    crate::wallet::storage_close(g).unwrap();
+    let g = crate::wallet::initialize_path(&path, "zcash-js-network/1", PARAMS, &[3; 32]).unwrap();
+    let latest = invoke(g, "pczt_get_artifact", json!({"operationId":operation})).unwrap();
+    assert_eq!(latest["artifactId"], built["artifactId"]);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let tables = ["ext_wallet_pczt", "ext_wallet_pczt_artifacts", "ext_wallet_revision"];
+    let before = policy_rows(&conn, &tables);
+    let bytes = hex::decode(latest["bytes"].as_str().unwrap()).unwrap();
+    let resumed: Value = serde_json::from_str(
+        &crate::wallet::pczt_build::pczt_import_call(g, operation.as_str().unwrap(), &bytes, 4194304).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(resumed["artifactId"], latest["artifactId"]);
+    assert_eq!(resumed["outputs"], built["outputs"]);
+    assert_eq!(policy_rows(&conn, &tables), before, "resuming writes nothing");
+    drop(conn);
+    crate::wallet::storage_close(g).unwrap();
+}

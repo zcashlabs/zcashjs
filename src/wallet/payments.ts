@@ -25,6 +25,7 @@ import type {
   WalletClient,
   NonEmpty,
   ConfirmedTransaction,
+  PcztArtifact,
 } from '../types.js';
 import type { openWalletRuntime } from '../runtime/wallet.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
@@ -155,6 +156,7 @@ export class WalletPayments {
         resume: args => this.resume(args),
         proposal: args => pqStoredProposal(this.wallet.session, args),
         recover: args => this.reconsider(args),
+        artifact: args => this.artifact(args),
       } satisfies OperationsApi,
     );
   }
@@ -445,6 +447,23 @@ export class WalletPayments {
       if (!value) throw missing();
     });
     return this.handle(operationId);
+  }
+
+  /** The latest stored signing artifact of an ordinary operation, for resuming an external
+   * signing handoff after restart (#455). The stored bytes re-enter through `import`, which
+   * reuses its association checks and projection; combining a PCZT with itself is a no-op,
+   * so nothing is written. Never builds, proves or signs. */
+  private async artifact(args: { operationId: string } & Op): Promise<PcztArtifact> {
+    const input = snapshot(args, ['operationId', 'signal']),
+      operationId = id(input.operationId);
+    const op = input.signal === undefined ? {} : { signal: input.signal };
+    const retained = await this.wallet.session.pczt.get({ operationId, ...op });
+    if (!retained) {
+      throw failure('ROLE_PRECONDITION', 'proposal', 'correct-input',
+        'The operation has no stored signing artifact.');
+    }
+    if (retained.operationId !== operationId) throw protocol();
+    return this.proposals.import({ operationId, bytes: retained.bytes, ...op });
   }
 
   private handle(operationId: string): PendingPayment {

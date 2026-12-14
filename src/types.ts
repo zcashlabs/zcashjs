@@ -1123,6 +1123,13 @@ export interface OperationsApi {
    * Concurrent calls share one pass. Never first-dispatches, rebuilds or re-signs.
    */
   recover(args?: Op): Promise<RecoveryReport>;
+  /**
+   * The latest stored signing artifact of an ordinary operation (#455), so a reopened wallet
+   * can resume an external signing handoff: pass it to `pczt.export({ pczt })`, then
+   * `pczt.import`. It reflects every reply imported so far. Local; never builds, proves or
+   * signs. ROLE_PRECONDITION when nothing was built; a PQ operation uses `proposal`.
+   */
+  artifact(args: { operationId: string } & Op): Promise<PcztArtifact>;
 }
 export interface OperationPage {
   readonly items: readonly PaymentState[];

@@ -30,6 +30,7 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
     if(command==='payment_list')return {revision:String(control.revision),highWater:args.highWater??String(count),observationPosition:control.position,
       items:journal.filter(row=>BigInt(row.sequence)>BigInt(args.afterSequence)&&BigInt(row.sequence)<=BigInt(args.highWater??count)).slice(0,args.limit).map(row=>({sequence:row.sequence,operationId:row.state.operationId}))};
     if(command==='payment_recovery_position'){if(control.positionError)throw Object.assign(Error(control.positionError),{commit:'none'});control.position=args.afterSequence;control.revision++;return;}
+    if(command==='pczt_get_artifact'){control.artifactReads=(control.artifactReads??0)+1;return control.artifact?.(args)??null;}
     if(command==='payment_get'){if(control.getGate){control.started?.();return control.getGate.then(()=>row?current(row):null);}return row?current(row):null;}
     if(!row)throw Object.assign(Error('OPERATION_NOT_FOUND'),{commit:'none'});
     const step=command==='payment_attempt_finish'?row.state.steps.find(step=>step.attempts.some(attempt=>attempt.attemptId===args.attemptId)):row.state.steps[args.stepIndex??0];
@@ -515,3 +516,20 @@ test('a later recovery pass retries eligible previously dispatched bytes after a
   await a;
 });
 
+test('operations.artifact resumes an ordinary signing handoff from the latest stored artifact (#455 I6)', async t => {
+  const pending = setup(t, { finalized: false });
+  await pending.payments.recover();
+  const id = operationId(1);
+  await assert.rejects(pending.payments.operations.artifact({ operationId: id }), { code: 'ROLE_PRECONDITION' });
+  const bytes = new Uint8Array([7, 8, 9]);
+  pending.control.artifact = args => ({ operationId: args.operationId, artifactId: 'ab'.repeat(32), accountId: 'account',
+    outputs: [], bytes, proofsComplete: false, authorizationComplete: false });
+  const imported = [];
+  pending.payments.proposals.import = async args => { imported.push(args); return { operationId: args.operationId, artifactId: 'ab'.repeat(32) }; };
+  const artifact = await pending.payments.operations.artifact({ operationId: id });
+  assert.equal(artifact.artifactId, 'ab'.repeat(32));
+  assert.equal(imported.length, 1);
+  assert.equal(imported[0].operationId, id);
+  assert.deepEqual([...imported[0].bytes], [7, 8, 9], 'the stored bytes, unchanged');
+  assert.equal(pending.control.calls.filter(c => /build|prove|sign|attempt/.test(c)).length, 0, 'nothing is built, proved, signed or sent');
+});

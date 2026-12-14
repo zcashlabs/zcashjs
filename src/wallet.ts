@@ -478,6 +478,7 @@ export async function createWalletClient(
         resume: call(paymentOwner.operations.resume),
         proposal: call(paymentOwner.operations.proposal),
         recover: call(paymentOwner.operations.recover),
+        artifact: call(paymentOwner.operations.artifact),
       }),
       propose: call(propose as (args: Op) => Promise<unknown>) as WalletClient['propose'],
       send: call(execute.send as (args: Op) => Promise<import('./types.js').PendingPayment>) as WalletClient['send'],
