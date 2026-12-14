@@ -81,6 +81,8 @@ export interface BonsaiAddressInput {
   readonly mnemonic: Uint8Array;
   readonly passphrase?: Uint8Array;
   readonly pqOnly?: boolean;
+  /** Derive and store the missing PQ public keys only; issue no address (#455 B6). */
+  readonly provisionOnly?: boolean;
 }
 export interface BonsaiSignInput {
   readonly paymentId: string;
@@ -100,6 +102,7 @@ export interface NativeBonsaiPayment {
   readonly coinType?: number;
 }
 export interface NativeBonsaiAddress { readonly accountId: string; readonly address: string; readonly fresh: boolean }
+export interface NativeBonsaiProvision { readonly accountId: string; readonly provisioned: boolean }
 export interface NativeCreatedAccount { readonly account: AccountRecord; readonly signerToken: number }
 
 /** Private scanner points use protocol-order hash hex; public points use display order. */

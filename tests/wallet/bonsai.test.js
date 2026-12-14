@@ -23,6 +23,7 @@ test('wallet.bonsai sync and read through the wallet API',async()=>{
     calls.push({command,args});
     if(command==='payment_list')return {revision:'1',highWater:'0',observationPosition:'0',items:[]};
     if(command==='account_list')return [];
+    if(command==='address_bonsai')return {accountId:args.accountId,provisioned:true};
     // The wallet's configured confirmations (createWalletClient below) reach native (#453).
     if(command.startsWith('bonsai_'))assert.deepEqual(args.confirmations,{trusted:1,untrusted:3,allowZeroConfirmationShielding:false});
     if(command==='bonsai_read')return stored??{balance:null,history:[]};
@@ -66,6 +67,11 @@ test('wallet.bonsai sync and read through the wallet API',async()=>{
     assert.deepEqual(reads,[['blocks',5,6],['taddr',address,5,6]]);
     const read=await wallet.bonsai.read({accountId});
     assert.equal(read.balance.spendable,5000n);assert.equal(read.history[0].minedHeight,6);
+    // #455 B6: provisioning alone, as a `provision` result asks; no address is issued.
+    assert.deepEqual(await wallet.bonsai.provision({accountId,mnemonic:new TextEncoder().encode('words')}),{provisioned:true});
+    const provision=calls.find(c=>c.command==='address_bonsai').args;
+    assert.equal(provision.provisionOnly,true);assert.equal(provision.accountId,accountId);assert.equal('pqOnly' in provision,false);
+    await assert.rejects(wallet.bonsai.provision({accountId,mnemonic:'words'}),{code:'INVALID_ARGUMENT'});
     await assert.rejects(wallet.bonsai.sync({accountId:7}),{code:'INVALID_ARGUMENT'});
     await assert.rejects(wallet.bonsai.sync({accountId,signal:AbortSignal.abort()}),{code:'ABORTED'});
   } finally {await wallet.close();}

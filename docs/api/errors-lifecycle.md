@@ -81,7 +81,7 @@ text in `cause`. See [Coin-holder voting](voting.md#errors) for its codes.
 | `ALREADY_SIGNED` | The Bonsai payment is already signed: do not sign or cancel it again |
 | `INPUT_UNAVAILABLE` | A Bonsai input is spent, immature or held: `sync({ bonsai })`, then propose again |
 | `SIGNATURE_INVALID` | The signed Bonsai PCZT does not verify: sign the exported request again |
-| `CHANGE_UNAVAILABLE` | No Bonsai change key: provision keys with `addresses.bonsai`, or send `'max'` |
+| `CHANGE_UNAVAILABLE` | No Bonsai change key: provision keys with `bonsai.provision`, or send `'max'` |
 | `SIGNER_MISMATCH` | The phrase or signer does not own the Bonsai inputs: use the account's own phrase |
 | `ROLE_PRECONDITION` | Complete the earlier PCZT or payment steps first |
 | `PROOF_FAILED` | Check the transaction and proving parameters; recover the retained operation |

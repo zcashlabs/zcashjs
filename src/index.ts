@@ -74,6 +74,8 @@ export type {
   WalletAddressesApi,
   BonsaiAddress,
   BonsaiAddressArgs,
+  BonsaiProvisionArgs,
+  BonsaiProvision,
   BonsaiBalance,
   BonsaiReceipt,
   BonsaiSyncArgs,

@@ -123,7 +123,7 @@ export async function spendBack(
 ) {
   const status = await wallet.sync({ bonsai: { accounts: [bob.id], discovery: 'public' } });
   const coverage = status.bonsai?.find(entry => entry.accountId === bob.id);
-  if (coverage?.status !== 'complete') throw Error('provision Bonsai keys with addresses.bonsai first');
+  if (coverage?.status !== 'complete') throw Error('provision Bonsai keys with bonsai.provision first');
   const payment = await wallet.send({
     accountId: bob.id, to: ironwood, amount: 'max', funding: 'bonsai', bonsaiSigner: { mnemonic },
   });

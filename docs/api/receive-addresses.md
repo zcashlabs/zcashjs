@@ -63,7 +63,7 @@ export async function bonsaiAddress(wallet: WalletClient, account: AccountRecord
 
 - `reused: true` is the ZIP 333 linkability warning: the account has no fresh post-quantum key left in its provisioned window, and the address shown is one already handed out. Show it only when linkable payments are acceptable.
 - `UNSUPPORTED_POOL`: NU8 is not active at the wallet's next block (sync first, or the network has no NU8 activation).
-- `SYNC_REQUIRED` on a restored or imported account. Only an account created for a new phrase with `accounts.create`, as that phrase's first account in the wallet, may issue before any scan: a new phrase cannot have received post-quantum payments. An imported phrase (`accounts.import` with a mnemonic), or a further `create` for a phrase the wallet already holds, may already have used post-quantum addresses, and issuing before discovering them could hand out a used one. Those accounts answer `SYNC_REQUIRED` until post-quantum discovery has run; that discovery is not yet available in this SDK, so for now they cannot issue Bonsai addresses. Use `accounts.create` only for a phrase you have just generated.
+- `SYNC_REQUIRED` on a restored or imported account. Only an account created for a new phrase with `accounts.create`, as that phrase's first account in the wallet, may issue before any scan: a new phrase cannot have received post-quantum payments. An imported phrase (`accounts.import` with a mnemonic), or a further `create` for a phrase the wallet already holds, may already have used post-quantum addresses, and issuing before discovering them could hand out a used one. Those accounts answer `SYNC_REQUIRED` until post-quantum discovery has run: restore with `bonsai.sync`, `bonsai.provision` when it asks, then `bonsai.sync` again (below), and issue once it is `complete`. Use `accounts.create` only for a phrase you have just generated.
 - `SIGNER_MISMATCH`: the phrase is not this account's. `SIGNER_CAPABILITY_MISMATCH`: the account is a viewing-key import and has no seed.
 
 ### Discover Bonsai receipts
@@ -75,9 +75,9 @@ import type { WalletClient, AccountRecord } from '@zcashlabs/zcash.js';
 
 export async function bonsaiBalance(wallet: WalletClient, account: AccountRecord, mnemonic: Uint8Array) {
   let result = await wallet.bonsai.sync({ accountId: account.id });
-  if (result.status === 'provision') {
-    // More keys are needed: issuing an address from the phrase provisions them.
-    await wallet.addresses.bonsai({ accountId: account.id, mnemonic });
+  while (result.status === 'provision') {
+    // More keys are needed: derive them from the phrase (no address is issued).
+    await wallet.bonsai.provision({ accountId: account.id, mnemonic });
     result = await wallet.bonsai.sync({ accountId: account.id });
   }
   if (result.status === 'complete') return result.balance.spendable; // zatoshis, bigint
@@ -86,7 +86,7 @@ export async function bonsaiBalance(wallet: WalletClient, account: AccountRecord
 ```
 
 - `complete`: `balance` (`spendable`, `locked`, `pending`, `total`, at `tipHeight`) and `history`, one entry per received output (`txid`, `outputIndex`, `keyIndex`, `value`, `minedHeight`, `spentBy`). Discovery commits as it goes, so a repeated or interrupted `sync` resumes and does not count a receipt twice.
-- `provision` (`start`, `end`): keys in that index range must be derived from the phrase before discovery can continue.
+- `provision` (`start`, `end`): keys in that index range must be derived from the phrase before discovery can continue. `wallet.bonsai.provision({ accountId, mnemonic, passphrase? })` derives and stores them and issues no address (`provisioned: false` when nothing was missing), so it works for a restored account before discovery completes. A restored account then issues its first Bonsai address with `addresses.bonsai` once `sync` is `complete`; issuing earlier still answers `SYNC_REQUIRED`.
 - `METHOD_NOT_SUPPORTED`: the light server does not report `pqTransparentSupport`. The SDK checks this before sending any receiver to the server, since such a server would answer an empty history rather than an error.
 - `SYNC_REQUIRED`: the server's index is behind the wallet or the chain changed during the read; sync again.
 - `OBSERVATION_UNAVAILABLE`: the wallet has no light client.
