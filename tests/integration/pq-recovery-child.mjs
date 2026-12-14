@@ -7,7 +7,10 @@
 //   block   - the broadcaster was called, nothing reaches the server; announce and hang
 //   forward - the server receives the bytes and answers; announce and hang before the SDK sees it
 //   count   - pass through and count (a reopened process reports its sends)
+//   drop    - the broadcaster was called and failed in transport, nothing reaches the server;
+//             the SDK records a finished (dispatched, outcome unknown) attempt (#455 I4)
 import { setTimeout as delay } from 'node:timers/promises';
+import { createHash } from 'node:crypto';
 import { Client } from '@grpc/grpc-js';
 
 const config = JSON.parse(process.argv[2]);
@@ -20,6 +23,10 @@ const unary = Client.prototype.makeUnaryRequest;
 Client.prototype.makeUnaryRequest = function (method, serialize, deserialize, argument, metadata, options, callback) {
   if (!String(method).endsWith('/SendTransaction')) return unary.apply(this, arguments);
   sends++;
+  if (hook === 'drop') {
+    setImmediate(() => callback(Object.assign(new Error('dropped'), { code: 14, details: 'dropped by harness' })));
+    return { cancel() {}, getPeer: () => '', on() { return this; } };
+  }
   if (hook === 'block') {
     say('KILLME', { point: 'attempt-committed-before-dispatch', bytes: argument.length });
     return { cancel() {}, getPeer: () => '', on() { return this; } };
@@ -65,6 +72,8 @@ const wallet = await sdk.createWalletClient(config.endpoint, {
   ...(config.recovery ? { recovery: config.recovery } : {}),
 });
 const account = async () => (await wallet.accounts.list())[0];
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const signer = async () => wallet.accounts.restoreSigner({ accountId: (await account()).id, mnemonic: phrase() });
 const summary = state => state && {
   operationId: state.operationId, phase: state.phase, missing: state.missing, pq: state.pq,
   steps: state.steps.map(s => ({ txid: s.txid, exactBytesSha256: s.exactBytesSha256,
@@ -173,6 +182,66 @@ try {
       await syncAll(a.id);
       const out = await wallet.bonsai.broadcast({ paymentId: config.paymentId }).then(r => r, e => `${e.code} ${e.detail ?? ''}`);
       say('RESULT', { out, sends });
+      break;
+    }
+    // Ordinary (v6, policy-funded) restart parity (#455).
+    case 'ordinary-export': { // I6: killed after an external-signing handoff was exported
+      const a = await account();
+      await syncAll(a.id);
+      const proposal = await wallet.propose({ accountId: a.id, to: config.to, amount: BigInt(config.amount), idempotencyKey: config.key });
+      const built = await wallet.build({ proposal });
+      const exchange = await wallet.pczt.export({ pczt: built });
+      say('KILLME', { point: 'ordinary-exported', operationId: proposal.operationId, artifactId: built.artifactId,
+        exportSha256: sha(exchange.bytes) });
+      await hang();
+      break;
+    }
+    case 'ordinary-resume': { // I6: the reopened wallet continues the same handoff, offline
+      const resumed = await wallet.operations.artifact({ operationId: config.operationId });
+      const exchange = await wallet.pczt.export({ pczt: resumed });
+      const s = await signer();
+      let done;
+      try {
+        const signed = await wallet.sign({ pczt: resumed, signer: s });
+        const proved = signed.proofsComplete ? signed : await wallet.prove({ pczt: signed });
+        await wallet.finalize({ pczt: proved });
+        done = { proofsComplete: proved.proofsComplete, authorizationComplete: proved.authorizationComplete };
+      } finally { await s.dispose(); }
+      say('RESULT', { artifactId: resumed.artifactId, exportSha256: sha(exchange.bytes), done, sends,
+        state: summary(await wallet.operations.get({ operationId: config.operationId })) });
+      break;
+    }
+    case 'ordinary-send': { // I4: send dispatches once; HOOK decides what the broadcaster saw
+      const a = await account();
+      await syncAll(a.id);
+      const s = await signer();
+      const out = await wallet.send({ accountId: a.id, to: config.to, amount: BigInt(config.amount), idempotencyKey: config.key, signer: s })
+        .then(p => p.operationId, e => ({ code: e.code, operationId: e.operationId }));
+      await s.dispose();
+      const operationId = typeof out === 'string' ? out : out.operationId;
+      say('RESULT', { out, operationId, sends, state: summary(await wallet.operations.get({ operationId })) });
+      break;
+    }
+    case 'recover': { // I4: startup recovery under the configured policy, then a later pass
+      const a = await account();
+      const opened = { recovery: wallet.recovery, sends };
+      const later = await wallet.operations.recover();
+      say('RESULT', { opened, later, sends, operations: await inventory(a.id) });
+      break;
+    }
+    case 'ordinary-stale': { // I5: a keyed, unbuilt proposal after the revision moved on
+      const a = await account();
+      await wallet.sync();
+      const intent = { accountId: a.id, to: config.to, amount: BigInt(config.amount), idempotencyKey: config.key };
+      const first = await wallet.propose(intent);
+      const replay = await wallet.propose(intent);
+      // Another write moves the wallet's revision on: a second, unrelated proposal.
+      const other = await wallet.propose({ ...intent, amount: 1000n, idempotencyKey: `${config.key}-other` });
+      await wallet.operations.abandon({ operationId: other.operationId });
+      const stale = await wallet.propose(intent).then(p => ({ operationId: p.operationId }),
+        e => ({ code: e.code, recovery: e.recovery, operationId: e.operationId }));
+      const abandoned = await wallet.operations.abandon({ operationId: first.operationId }).then(st => st.phase, e => e.code);
+      say('RESULT', { operationId: first.operationId, sameOnReplay: replay.operationId === first.operationId, stale, abandoned });
       break;
     }
     default: throw new Error(`unknown action ${config.action}`);

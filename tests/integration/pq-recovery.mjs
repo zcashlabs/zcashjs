@@ -7,6 +7,13 @@
 //      send nothing; explicit submission sends the same bytes
 //   4. after the server received the transaction, before the wallet recorded the reply: the
 //      reopened wallet keeps an uncertain attempt with the same txid, resolved by observation
+// then ordinary (policy-funded) restart parity (#455), from the Ironwood funds received above:
+//   6. a keyed, unbuilt ordinary proposal after the revision moved on: STALE_PROPOSAL (I5)
+//   7. SIGKILL after an ordinary external-signing export; the reopened wallet resumes the same
+//      artifact through operations.artifact and finishes it (I6)
+//   8. an ordinary dispatch that failed in transport (nothing reached the server); a reopen with
+//      configured rebroadcast retries the identical bytes, while one interrupted before dispatch
+//      is never sent automatically (I4)
 // plus backfill: a wallet whose pending Bonsai payment was made by the pre-#459 SDK
 // (LEGACY_SDK) is discovered on open and submitted through the journal.
 // At every point an offline reopen (no sync) lists the operation, its reservation and txid.
@@ -202,6 +209,63 @@ try {
     assert.equal(observed.done.txid, txid5);
     return { aborted: aborted.out.slice(0, 40), attempts: found.steps[0].attempts, recoverySends: reopened.sends,
       explicit: explicit.state.steps[0].attempts, mined: observed.done };
+  });
+  const retry = minIntervalMs => ({ mode: 'online', timeoutMs: 20_000,
+    rebroadcast: { mode: 'previously-dispatched', maxAttempts: 3, minIntervalMs } });
+  await step('6. a keyed unbuilt ordinary proposal from an older revision asks for a renewed review (I5)', async () => {
+    await tipSync();
+    const r = (await child({ ...W, action: 'ordinary-stale', to: w.ironwood, amount: '200000', key: `${id}-6` })).result;
+    assert.equal(r.sameOnReplay, true, 'a current replay returns the same proposal');
+    assert.equal(r.stale.code, 'STALE_PROPOSAL', J(r));
+    assert.equal(r.stale.recovery, 'review-new-proposal');
+    assert.equal(r.stale.operationId, r.operationId, 'the error names the retained operation');
+    assert.equal(r.abandoned, 'abandoned', 'renewal is explicit: abandon it');
+    return r;
+  });
+  await step('7. SIGKILL after an ordinary external-signing export; reopen resumes the same artifact (I6)', async () => {
+    const killed = await child({ ...W, action: 'ordinary-export', to: w.ironwood, amount: '200000', key: `${id}-7` }, { kill: true });
+    const op7 = killed.at.operationId;
+    const resumed = (await child({ ...W, action: 'ordinary-resume', operationId: op7 }, { hook: 'count' })).result;
+    assert.equal(resumed.artifactId, killed.at.artifactId, 'the same stored artifact');
+    assert.equal(resumed.exportSha256, killed.at.exportSha256, 'the same exported bytes');
+    assert.equal(resumed.sends, 0, 'resuming sends nothing');
+    assert.equal(resumed.done.authorizationComplete, true);
+    assert.equal(resumed.state.phase, 'ready', J(resumed.state));
+    const sent = (await child({ ...W, action: 'broadcast', operationId: op7 }, { hook: 'count' })).result;
+    assert.equal(sent.sends, 1);
+    await mine(1);
+    const observed = (await child({ ...W, action: 'observe', operationId: op7 })).result;
+    assert.equal(observed.done.txid, resumed.state.steps[0].txid);
+    return { killedAt: killed.at, resumed: { artifactId: resumed.artifactId, done: resumed.done }, mined: observed.done };
+  });
+  await step('8. ordinary restart retry: only previously dispatched identical bytes, never a first dispatch (I4)', async () => {
+    // Dispatched: the broadcaster ran and failed in transport; nothing reached the server.
+    const dropped = (await child({ ...W, action: 'ordinary-send', to: w.ironwood, amount: '200000', key: `${id}-8a` }, { hook: 'drop' })).result;
+    const op8 = dropped.operationId, txid8 = dropped.state.steps[0].txid;
+    assert.ok(txid8, J(dropped));
+    assert.deepEqual(dropped.state.steps[0].attempts.map(a => a.outcome), ['unknown'], J(dropped.state));
+    assert.equal((await rpc('getrawmempool', [])).includes(txid8), false);
+    // Undispatched: killed between the attempt commit and the broadcaster.
+    const blocked = await child({ ...W, action: 'ordinary-send', to: w.ironwood, amount: '200000', key: `${id}-8b` }, { kill: true, hook: 'block' });
+    // A realistic interval elapses while the wallet is closed; the reopen honours it at open.
+    await delay(2_500);
+    const reopened = (await child({ ...W, action: 'recover', recovery: retry(2_000) }, { hook: 'count' })).result;
+    const found = reopened.operations.find(o => o.operationId === op8);
+    const other = reopened.operations.find(o => o.operationId !== op8 && o.phase !== 'complete' && !o.pq && o.steps[0].attempts.some(a => a.diagnosticCode === 'INTERRUPTED'));
+    assert.equal(reopened.opened.sends, 1, `startup retried the dispatched step: ${J(reopened)}`);
+    assert.equal(reopened.sends, 1, 'the later pass sends nothing more, and the interrupted one is never sent');
+    assert.ok(other, 'the interrupted operation is kept for explicit submission');
+    assert.equal(found.steps[0].txid, txid8, 'identical transaction');
+    assert.equal(found.steps[0].exactBytesSha256, dropped.state.steps[0].exactBytesSha256, 'identical bytes');
+    assert.ok((await rpc('getrawmempool', [])).includes(txid8), 'the server has the retried bytes');
+    assert.equal((await rpc('getrawmempool', [])).includes(other.steps[0].txid), false, 'no automatic first dispatch');
+    const explicit = (await child({ ...W, action: 'broadcast', operationId: other.operationId }, { hook: 'count' })).result;
+    assert.equal(explicit.sends, 1);
+    await mine(1);
+    const observed = (await child({ ...W, action: 'observe', operationId: op8 })).result;
+    assert.equal(observed.done.txid, txid8);
+    return { dropped: dropped.state.steps[0].attempts, killedAt: blocked.at?.point, opened: reopened.opened.recovery,
+      later: reopened.later, attempts: found.steps[0].attempts, interrupted: other.steps[0].attempts, mined: observed.done };
   });
   if (d) {
     let legacyPayment, backfilled;
