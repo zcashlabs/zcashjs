@@ -252,9 +252,15 @@ try {
     const reopened = (await child({ ...W, action: 'recover', recovery: retry(2_000) }, { hook: 'count' })).result;
     const found = reopened.operations.find(o => o.operationId === op8);
     const other = reopened.operations.find(o => o.operationId !== op8 && o.phase !== 'complete' && !o.pq && o.steps[0].attempts.some(a => a.diagnosticCode === 'INTERRUPTED'));
-    assert.equal(reopened.opened.sends, 1, `startup retried the dispatched step: ${J(reopened)}`);
-    assert.equal(reopened.sends, 1, 'the later pass sends nothing more, and the interrupted one is never sent');
     assert.ok(other, 'the interrupted operation is kept for explicit submission');
+    // I4 by bytes, not by count or timing: startup resends the dispatched step at least once; every
+    // send (at open or in the later pass) is its identical bytes; the interrupted step is never sent.
+    const dispatched = dropped.state.steps[0].exactBytesSha256, interrupted = other.steps[0].exactBytesSha256;
+    assert.ok(dispatched && interrupted && dispatched !== interrupted, J({ dispatched, interrupted }));
+    assert.ok(reopened.opened.sends >= 1, `startup retried the dispatched step: ${J(reopened)}`);
+    assert.equal(reopened.sent.length, reopened.sends, J(reopened.sent));
+    assert.ok(!reopened.sent.some(s => s.exactBytesSha256 === interrupted), `the interrupted step was sent: ${J(reopened.sent)}`);
+    assert.deepEqual(reopened.sent.filter(s => s.exactBytesSha256 !== dispatched), [], `only the dispatched step's identical bytes: ${J({ dispatched, interrupted, sent: reopened.sent })}`);
     assert.equal(found.steps[0].txid, txid8, 'identical transaction');
     assert.equal(found.steps[0].exactBytesSha256, dropped.state.steps[0].exactBytesSha256, 'identical bytes');
     assert.ok((await rpc('getrawmempool', [])).includes(txid8), 'the server has the retried bytes');
@@ -265,7 +271,9 @@ try {
     const observed = (await child({ ...W, action: 'observe', operationId: op8 })).result;
     assert.equal(observed.done.txid, txid8);
     return { dropped: dropped.state.steps[0].attempts, killedAt: blocked.at?.point, opened: reopened.opened.recovery,
-      later: reopened.later, attempts: found.steps[0].attempts, interrupted: other.steps[0].attempts, mined: observed.done };
+      later: reopened.later, attempts: found.steps[0].attempts, interrupted: other.steps[0].attempts, mined: observed.done,
+      sends: { dispatched: { txid: txid8, exactBytesSha256: dispatched }, interrupted: { txid: other.steps[0].txid, exactBytesSha256: interrupted },
+        atOpen: reopened.opened.sends, sent: reopened.sent.map(x => ({ ...x, step: x.exactBytesSha256 === dispatched ? 'dispatched' : x.exactBytesSha256 === interrupted ? 'interrupted' : 'other' })) } };
   });
   if (d) {
     let legacyPayment, backfilled;

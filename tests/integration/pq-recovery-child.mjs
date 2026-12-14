@@ -18,11 +18,22 @@ const J = v => JSON.stringify(v, (_, x) => typeof x === 'bigint' ? x.toString() 
 const say = (tag, value) => process.stdout.write(`${tag} ${J(value)}\n`);
 const hang = () => new Promise(() => {});
 let sends = 0;
+// Each SendTransaction's raw transaction bytes (RawTransaction field 1), hashed as the SDK's
+// exactBytesSha256, with the time: a parent can tell a resend of dispatched bytes from a first dispatch.
+const sent = [];
+const rawTx = buf => {
+  if (buf[0] !== 0x0a) return buf;
+  let len = 0, shift = 0, i = 1;
+  for (;; i++) { len += (buf[i] & 0x7f) * 2 ** shift; shift += 7; if (!(buf[i] & 0x80)) break; }
+  return buf.subarray(i + 1, i + 1 + len);
+};
 const hook = process.env.HOOK;
 const unary = Client.prototype.makeUnaryRequest;
 Client.prototype.makeUnaryRequest = function (method, serialize, deserialize, argument, metadata, options, callback) {
   if (!String(method).endsWith('/SendTransaction')) return unary.apply(this, arguments);
   sends++;
+  const bytes = Buffer.isBuffer(argument) ? argument : Buffer.from(serialize(argument));
+  sent.push({ exactBytesSha256: createHash('sha256').update(rawTx(bytes)).digest('hex'), at: new Date().toISOString() });
   if (hook === 'drop') {
     setImmediate(() => callback(Object.assign(new Error('dropped'), { code: 14, details: 'dropped by harness' })));
     return { cancel() {}, getPeer: () => '', on() { return this; } };
@@ -224,9 +235,9 @@ try {
     }
     case 'recover': { // I4: startup recovery under the configured policy, then a later pass
       const a = await account();
-      const opened = { recovery: wallet.recovery, sends };
+      const opened = { recovery: wallet.recovery, sends, sent: [...sent] };
       const later = await wallet.operations.recover();
-      say('RESULT', { opened, later, sends, operations: await inventory(a.id) });
+      say('RESULT', { opened, later, sends, sent, operations: await inventory(a.id) });
       break;
     }
     case 'ordinary-stale': { // I5: a keyed, unbuilt proposal after the revision moved on
