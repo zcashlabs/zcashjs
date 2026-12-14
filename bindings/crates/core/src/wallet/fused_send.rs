@@ -10,6 +10,72 @@ use zcash_client_backend::{
     wallet::OvkPolicy,
 };
 
+/// Whether any step of `plan` spends, pays or returns change in Sapling. Upstream builds (and
+/// pads) a Sapling bundle only then, so otherwise no Sapling proof is ever requested.
+fn uses_sapling<F, N>(plan: &zcash_client_backend::proposal::Proposal<F, N>) -> bool {
+    use zcash_protocol::{PoolType, ShieldedPool::Sapling};
+    plan.steps().iter().any(|step| {
+        step.shielded_inputs().is_some_and(|inputs| {
+            inputs
+                .notes()
+                .iter()
+                .any(|note| note.note().pool() == Sapling)
+        }) || step
+            .payment_pools()
+            .values()
+            .any(|pool| *pool == PoolType::Shielded(Sapling))
+            || step
+                .balance()
+                .proposed_change()
+                .iter()
+                .any(|change| change.output_pool() == PoolType::Shielded(Sapling))
+    })
+}
+
+/// Sapling prover for a plan that [`uses_sapling`] reports Sapling-free: it is never asked
+/// for a proof, and a spend circuit request is refused rather than proven.
+struct NoSapling;
+impl sapling::prover::SpendProver for NoSapling {
+    type Proof = ();
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_circuit(
+        _: sapling::ProofGenerationKey,
+        _: sapling::Diversifier,
+        _: sapling::Rseed,
+        _: sapling::value::NoteValue,
+        _: jubjub::Fr,
+        _: sapling::value::ValueCommitTrapdoor,
+        _: bls12_381::Scalar,
+        _: sapling::MerklePath,
+    ) -> Option<sapling::circuit::Spend> {
+        None
+    }
+    fn create_proof<R: rand_core::Rng>(&self, _: sapling::circuit::Spend, _: &mut R) {
+        unreachable!("a Sapling-free plan requested a Sapling spend proof")
+    }
+    fn encode_proof(_: ()) -> sapling::bundle::GrothProofBytes {
+        unreachable!("a Sapling-free plan requested a Sapling spend proof")
+    }
+}
+impl sapling::prover::OutputProver for NoSapling {
+    type Proof = ();
+    fn prepare_circuit(
+        _: &sapling::keys::EphemeralSecretKey,
+        _: sapling::PaymentAddress,
+        _: jubjub::Fr,
+        _: sapling::value::NoteValue,
+        _: sapling::value::ValueCommitTrapdoor,
+    ) -> sapling::circuit::Output {
+        unreachable!("a Sapling-free plan requested a Sapling output proof")
+    }
+    fn create_proof<R: rand_core::Rng>(&self, _: sapling::circuit::Output, _: &mut R) {
+        unreachable!("a Sapling-free plan requested a Sapling output proof")
+    }
+    fn encode_proof(_: ()) -> sapling::bundle::GrothProofBytes {
+        unreachable!("a Sapling-free plan requested a Sapling output proof")
+    }
+}
+
 // One argument per field of the fused-send wire call.
 #[allow(clippy::too_many_arguments)]
 pub fn fused_send_call(
@@ -41,14 +107,13 @@ pub fn fused_send_call(
         let active=domain.active.iter_mut().find(|a|a.generation==generation).ok_or(Failure::from("STALE_HANDLE"))?;
         let p=active.wallet.params().clone();let parameters=active.bytes.clone();
         active.wallet.transactionally_with_extension(|db,ext|->Result<Value>{
-            super::payment::require_active(ext,&operation)?;
-            let stored=super::proposal::load(ext,&operation)?.ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+            let stored=super::proposal::load_active(ext,&operation)?;
             let review=stored.bound_review(ext,&p,&parameters,operation_id)?;
             let super::proposal::Stored{wire,account,revision,..}=stored;
             let genesis:Vec<u8>=ext.query_row("SELECT genesis FROM ext_wallet_storage WHERE id=1",[],|r|r.get(0))?;
             if review["proposalId"]!=proposal_id||review["reviewCommitment"]!=review_commitment{return Err("PCZT_ASSOCIATION_MISMATCH".into());}
             let branch=zcash_protocol::consensus::BranchId::for_height(&p,wire.min_target_height.into());
-            let (count,size):(i64,i64)=ext.query_row("SELECT COUNT(*),COALESCE(SUM(length(bytes)),0) FROM ext_wallet_finalized WHERE operation=?1",[&operation],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            let (count,size)=super::pczt_finalize::ordinary_finalized(ext,&operation)?;
             if count!=0 {
                 if count!=wire.steps.len() as i64{return Err("STORAGE_ERROR".into());}
                 if size>i64::from(maximum){return Err("RESOURCE_LIMIT".into());}
@@ -65,15 +130,21 @@ pub fn fused_send_call(
                 if db.get_account_for_ufvk(&ufvk)?.is_none_or(|a|a.id()!=account_id){return Err("ACCOUNT_KEY_MISMATCH".into());}
                 let plan=wire.try_into_standard_proposal(&p,db).map_err(|_|Failure::from("STALE_PROPOSAL"))?;
                 let expiry=review["expiryHeight"].as_u64().ok_or(Failure::from("STORAGE_ERROR"))? as u32;
-                let (spend,output)=super::pczt_prove::sapling_parameters(spend,output)?;
                 let keys=SpendingKeys::from_unified_spending_key(key.clone());
-                let ids=create_proposed_transactions::<_,_,std::convert::Infallible,_,std::convert::Infallible,_>(db,&p,&spend,&output,&keys,OvkPolicy::Sender,&plan,Some(expiry.into())).map_err(super::accounts::build_failure)?;
+                // Sapling parameters are needed only when a step builds a Sapling bundle; an
+                // Ironwood-only payment no longer requires them (#455 B8).
+                let ids=if uses_sapling(&plan) {
+                    let (spend,output)=super::pczt_prove::sapling_parameters(spend,output)?;
+                    create_proposed_transactions::<_,_,std::convert::Infallible,_,std::convert::Infallible,_>(db,&p,&spend,&output,&keys,OvkPolicy::Sender,&plan,Some(expiry.into()))
+                } else {
+                    create_proposed_transactions::<_,_,std::convert::Infallible,_,std::convert::Infallible,_>(db,&p,&NoSapling,&NoSapling,&keys,OvkPolicy::Sender,&plan,Some(expiry.into()))
+                }.map_err(super::accounts::build_failure)?;
                 let mut transactions=vec![];let mut size=0usize;
                 for (step,txid) in ids.iter().enumerate(){
                     let tx=db.get_transaction(*txid)?.ok_or(Failure::from("STORAGE_ERROR"))?;let mut bytes=vec![];tx.write(&mut bytes).map_err(|_|Failure::from("STORAGE_ERROR"))?;
                     size=size.checked_add(bytes.len()).ok_or(Failure::from("RESOURCE_LIMIT"))?;if size>maximum as usize{return Err("RESOURCE_LIMIT".into());}
                     let digest=Sha256::digest(&bytes).to_vec();let txid=txid.as_ref().to_vec();
-                    ext.execute("INSERT INTO ext_wallet_finalized VALUES(?1,?2,NULL,?3,?4,?5)",rusqlite::params![operation,step as u32,txid,bytes,digest])?;
+                    ext.execute("INSERT INTO ext_wallet_finalized(operation,step,artifact,txid,bytes,digest,source) VALUES(?1,?2,NULL,?3,?4,?5,0)",rusqlite::params![operation,step as u32,txid,bytes,digest])?;
                     transactions.push((step as u32,(None,txid,bytes,digest)));
                 }
                 super::revision::advance(ext)?;let revision=super::revision::read(ext)?;

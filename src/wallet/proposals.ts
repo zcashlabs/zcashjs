@@ -8,7 +8,7 @@ import type {
   PcztArtifact,
   ReviewedOutput,
   TransactionPolicy,
-  WalletPcztApi,
+  PcztExchange,
   LocalProvingOptions,
 } from '../types.js';
 import type { openWalletRuntime } from '../runtime/wallet.js';
@@ -252,10 +252,17 @@ export class WalletProposals {
       }
       authority.checkWallet(wallet);
       release = this.session.pczt.startProof();
-      const prepared = await this.sapling(pending.signal);
-      working = prepared.release;
+      // Sapling parameters are loaded only for a plan that builds a Sapling bundle; native
+      // execution checks the same condition and proves Ironwood-only plans without them (#455).
+      let assets: { spend: Uint8Array; output: Uint8Array } = { spend: new Uint8Array(), output: new Uint8Array() };
+      if (input.proposal.steps.some(step =>
+        step.inputs.some(i => i.pool === 'sapling') || step.outputs.some(o => o.pool === 'sapling'))) {
+        const prepared = await this.sapling(pending.signal);
+        working = prepared.release;
+        assets = prepared.assets;
+      }
       pending.check();
-      return await authority.execute(wallet, { ...binding, ...prepared.assets, signal: pending.signal });
+      return await authority.execute(wallet, { ...binding, ...assets, signal: pending.signal });
     } finally {
       working?.();
       release?.();
@@ -366,14 +373,16 @@ export class WalletProposals {
     }
   }
 
-  async import(args: Parameters<WalletPcztApi['import']>[0]): Promise<PcztArtifact> {
+  async import(args: { operationId: string; bytes: Uint8Array } & Op): Promise<PcztArtifact> {
     const input = snapshot(args, ['operationId', 'bytes', 'signal']);
     // Host admission owns the bounded byte copy before queuing native work.
     const value = await this.session.pczt.import(input);
     return this.projectArtifact(value, input.operationId);
   }
 
-  async export(args: Parameters<WalletPcztApi['export']>[0]): ReturnType<WalletPcztApi['export']> {
+  async export(
+    args: ({ proposal: Proposal; pczt?: never } | { pczt: PcztArtifact; proposal?: never }) & Op,
+  ): Promise<PcztExchange> {
     const input = snapshot(args, ['proposal', 'pczt', 'signal']);
     if (Object.hasOwn(input, 'proposal') === Object.hasOwn(input, 'pczt')) throw invalidArgument();
     const op = input.signal === undefined ? {} : { signal: input.signal };

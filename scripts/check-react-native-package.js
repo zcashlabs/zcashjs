@@ -23,7 +23,7 @@
 //   node scripts/check-react-native-package.js [--variant voting] [--platform android|ios | --symbols]
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -910,7 +910,9 @@ export function oneLine(error) {
   return String(error?.message ?? error).split('\n')[0] || String(error?.code ?? error);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// The path as run, resolved as Node resolves the module's own URL: through symlinks (macOS's /var
+// is /private/var), or the script would silently do nothing (#453).
+if (process.argv[1] && realpathSync(resolve(process.argv[1])) === fileURLToPath(import.meta.url)) {
   let name = NATIVE_PACKAGES[0].name;
   try {
     const { values: { variant, platform, symbols } } = parseArgs({ options: { variant: { type: 'string', default: 'wallet' },

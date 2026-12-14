@@ -19,6 +19,13 @@ import type {
   NativeFusedInput,
   NativeFused,
   PaymentReconcile,
+  NativePqProposeInput,
+  NativePqLookupInput,
+  NativePqBound,
+  NativePqReview,
+  NativePqExport,
+  NativePqSigned,
+  NativePqBroadcast,
 } from './payment-journal-types.js';
 import type {
   AccountRecord,
@@ -36,13 +43,14 @@ import type { HistoryPage, NotePage, UtxoPage, WalletClient, WalletTransaction }
 import type { ErrorInfo } from '../types.js';
 
 import type { InitializedSigners, NativeSignerAuthorization, MnemonicAccountInput, NativeCreatedAccount,
+  BonsaiAddressInput, NativeBonsaiAddress, NativeBonsaiProvision, BonsaiSignInput, NativeBonsaiPayment,
   ScanTarget, ScanPlan, ScanBatch, ScanReceipt, ScanBlock, ScanRewind, ScanCompletion,
   EnhancementRequests, EnhancementApply } from './session.js';
 import { copyRecord } from '../clients/owned-plumbing.js';
 import { invalidArgument } from '../errors.js';
 
 export interface NativeWalletCalls {
-  payment_abandon(args: { operationId: string }): NativePayment;
+  payment_abandon(args: { operationId: string; confirmNoExternalSignature?: boolean }): NativePayment;
   payment_get(args: { operationId: string }): NativePayment | null;
   payment_list(args: PaymentInventoryInput): PaymentInventory;
   payment_reconcile(args: PaymentReconcile): NativePayment;
@@ -99,6 +107,35 @@ export interface NativeWalletCalls {
   account_import_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
   account_restore_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
   account_create_mnemonic_signer(args: MnemonicAccountInput): NativeCreatedAccount;
+  address_bonsai(args: BonsaiAddressInput): NativeBonsaiAddress | NativeBonsaiProvision;
+  /** One Bonsai discovery round over host-fetched answers (`replies` is JSON object text). */
+  bonsai_sync(args: { accountId: string; replies: string; confirmations: ConfirmationsPolicy }):
+  Record<string, unknown>;
+  bonsai_read(args: { accountId: string; confirmations: ConfirmationsPolicy }): Record<string, unknown>;
+  /** Bonsai sends over pq_send_call / pq_send_sign; byte fields travel as hex (#453). */
+  bonsai_propose(args: { accountId: string; to: string; amount: string; confirmations: ConfirmationsPolicy }):
+  NativeBonsaiPayment;
+  bonsai_sign(args: BonsaiSignInput): { paymentId: string; status: 'signed' };
+  bonsai_export(args: { paymentId: string }): { paymentId: string; pczt: string; funding: string[] };
+  bonsai_import(args: { paymentId: string; pczt: string; funding: string[] }): { paymentId: string; status: 'signed' };
+  bonsai_cancel(args: { paymentId: string; confirmNoExternalSignature: boolean }): { cancelled: boolean };
+  /** One checked-broadcast round over host-fetched answers (`replies` is JSON object text). */
+  bonsai_broadcast(args: { paymentId: string; replies: string }): Record<string, unknown>;
+  /** PQ v7 operations on the one journal (#459); byte fields travel as hex. */
+  pq_propose(args: NativePqProposeInput): NativePqReview;
+  pq_lookup_intent(args: NativePqLookupInput): NativePqReview | null;
+  pq_get(args: { operationId: string }): { review: NativePqReview; payment: NativePayment } | null;
+  /** The PQ operation a legacy Bonsai payment id was backfilled into, if any. */
+  pq_payment_operation(args: { paymentId: string }): { operationId: string } | null;
+  pq_export(args: NativePqBound): NativePqExport;
+  pq_import(args: NativePqBound & { pczt: string }): NativePqSigned;
+  pq_cancel(args: { operationId: string; confirmNoExternalSignature?: boolean }): NativePayment;
+  /** Engine broadcast admission plus the shared attempt start; `replies` is JSON object text. */
+  pq_broadcast(args: PaymentAttemptInput & { replies: string }): NativePqBroadcast | null;
+  /** Signs an Ironwood-funded operation with a bound native signer token. */
+  pq_sign(args: NativePqBound & { token: number }): NativePqSigned;
+  /** Signs a Bonsai-funded operation with the phrase, for this call only. */
+  pq_sign_bonsai(args: NativePqBound & { mnemonic: Uint8Array; passphrase?: Uint8Array }): NativePqSigned;
   pczt_prove(
     args: { operationId: string; artifactId: string; spend: Uint8Array; output: Uint8Array; maximum: number },
   ): NativePcztArtifact;
@@ -226,6 +263,30 @@ export const walletCommands: Record<keyof NativeWalletCalls, CommandPolicy> = {
   account_import_mnemonic_signer: { stage: 'account', write: true, secret: true },
   account_restore_mnemonic_signer: { stage: 'account', secret: true },
   account_create_mnemonic_signer: { stage: 'account', write: true, secret: true },
+  // Takes the phrase like account import, but answers an address and issues no signer.
+  address_bonsai: { stage: 'address', write: true, secret: true },
+  bonsai_sync: { stage: 'sync', write: true },
+  bonsai_read: { stage: 'query' },
+  bonsai_propose: { stage: 'proposal', write: true },
+  // Takes the phrase for one signature; issues no signer token.
+  bonsai_sign: { stage: 'authorization', write: true, secret: true },
+  bonsai_export: { stage: 'authorization' },
+  bonsai_import: { stage: 'authorization', write: true },
+  bonsai_cancel: { stage: 'proposal', write: true },
+  bonsai_broadcast: { stage: 'submission', write: true },
+  pq_propose: { stage: 'proposal', write: true, proposal: true },
+  pq_lookup_intent: { stage: 'proposal' },
+  pq_get: { stage: 'proposal' },
+  pq_payment_operation: { stage: 'proposal' },
+  // Records the external exposure before the request is returned.
+  pq_export: { stage: 'authorization', write: true },
+  pq_import: { stage: 'authorization', write: true },
+  pq_cancel: { stage: 'proposal', write: true },
+  pq_broadcast: { stage: 'submission', write: true },
+  // A bound native signer token, as signer commands take.
+  pq_sign: { stage: 'authorization', write: true, signer: true },
+  // Takes the phrase for one signature; issues no signer token.
+  pq_sign_bonsai: { stage: 'authorization', write: true, secret: true },
   pczt_prove: { stage: 'proving', write: true },
   pczt_import: { stage: 'proposal', write: true },
   pczt_build: { stage: 'proposal', write: true },
@@ -309,3 +370,12 @@ export type WalletInput<C extends WalletCommand> = C extends 'account_import' ? 
 export type WalletResult<C extends WalletCommand> = Awaited<ReturnType<Method<C>>>;
 export const mnemonicCommand = (value: unknown): boolean => typeof value === 'string'
   && Object.hasOwn(commands, value) && commands[value as WalletCommand].secret === true;
+/** Secret commands that answer a signer token (every one but the Bonsai address and sign). */
+export const signerCommand = (value: unknown): boolean => mnemonicCommand(value)
+  && value !== 'address_bonsai' && value !== 'bonsai_sign' && value !== 'pq_sign_bonsai';
+/** Commands over a saved Bonsai payment, whose SIGNER_MISMATCH is the payment's own. */
+export const bonsaiSendCommand = (value: unknown): boolean => typeof value === 'string'
+  && ['bonsai_propose', 'bonsai_sign', 'bonsai_export', 'bonsai_import', 'bonsai_cancel', 'bonsai_broadcast',
+    'pq_propose', 'pq_lookup_intent', 'pq_export', 'pq_import', 'pq_cancel', 'pq_broadcast', 'pq_sign',
+    'pq_sign_bonsai']
+    .includes(value);

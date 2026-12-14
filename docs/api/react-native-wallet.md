@@ -279,9 +279,13 @@ export type SendResult =
   | { kind: 'confirmed'; txids: string[] }
   | { kind: 'pending'; operationId: string; code: string } // signed, may be on its way: show "sending", call send again with the same requestId
   | { kind: 'paused' }                      // stopped before signing: call send again with the same requestId
+  | { kind: 'review-required'; operationId: string } // recorded, never signed, no longer buildable: show it again, retire() it, then send anew
+  | { kind: 'needs-attention'; code: string; operationId?: string } // refused, and may have paid: keep it, check history, never a new requestId
   | { kind: 'needs-mnemonic' }              // biometrics changed: ask for the backup, then relinkMnemonic
   | { kind: 'cancelled' }                   // the user dismissed the biometric prompt
   | { kind: 'failed'; code: string; operationId?: string }; // nothing was signed
+/** The results that keep the send stored: the payment is not settled yet. */
+const unsettled = new Set<SendResult['kind']>(['pending', 'paused', 'review-required', 'needs-attention']);
 /** A payment handed to send(): stored before send() runs, cleared on its final result. */
 export interface PendingSend { requestId: string; to: string; zec: string; operationId?: string }
 /** What open() found unfinished from an earlier run, perhaps one the OS killed. */
@@ -292,6 +296,22 @@ export interface InFlight {
 }
 /** Another module that uses the open wallet, such as voting: told after each open and before each close. */
 export interface WalletUser { opened(wallet: WalletClient): void; closing(): Promise<void> }
+
+/**
+ * Runs `read` again, at most 3 times in all, while it fails with an error the SDK marks
+ * `retryable` (STORAGE_BUSY "Wallet changed during the status read", when the module's own
+ * watchSync writes meanwhile), or CURSOR_STALE: a listing that met such a write starts over.
+ * `again` can refuse a retry. Any other error, or the third failure, passes through.
+ */
+async function retrying<T>(read: () => Promise<T>, again: (error: unknown) => boolean = () => true): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await read(); } catch (error) {
+      const transient = isZcashError(error) && (error.retryable || error.code === 'CURSOR_STALE');
+      if (!transient || attempt === 3 || !again(error)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 250 * attempt));
+    }
+  }
+}
 
 /** The payment's operation when the error leaves it signed: a step with a txid has finalized
  * bytes, which may have reached the network or may still be dispatched. An unread state counts too. */
@@ -437,13 +457,16 @@ export class MobileWallet {
    * one set aside): its stored sends were another wallet's, and are cleared as `lost`.
    */
   private async unfinished(wallet: WalletClient, account: AccountRecord | undefined): Promise<InFlight> {
-    const operations: PaymentState[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await wallet.operations.list({ limit: 200, ...(cursor ? { cursor } : {}) });
-      operations.push(...page.items);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor);
+    const operations = await retrying(async () => {   // a stale cursor restarts the whole listing
+      const all: PaymentState[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await wallet.operations.list({ limit: 200, ...(cursor ? { cursor } : {}) });
+        all.push(...page.items);
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor);
+      return all;
+    });
     const done = (operation: PaymentState) => operation.phase === 'complete' || operation.phase === 'abandoned';
     const finished = new Set(operations.filter(done).map(operation => operation.operationId));
     const sends: PendingSend[] = [], lost: PendingSend[] = [];
@@ -609,7 +632,8 @@ export class MobileWallet {
   async balance() {
     const wallet = this.opened();
     if (!this.account) throw Error('The wallet has no account');
-    const { amounts } = await wallet.getBalance({ accountId: this.account.id });
+    const accountId = this.account.id;
+    const { amounts } = await retrying(() => wallet.getBalance({ accountId }));
     if (amounts === null) return null;
     return {
       total: formatZec(amounts.total),
@@ -621,16 +645,17 @@ export class MobileWallet {
   /**
    * Sends `zec` to `to`. `requestId` names this one payment: reuse it to finish the same payment.
    * The send is stored first, so a launch after the app was killed finds it in `inFlight`; it
-   * stays stored while the result is `pending` or `paused`.
+   * stays stored while the result is `pending`, `paused`, `review-required` or `needs-attention`.
+   * A stored send keeps its first `to` and `zec`: the same requestId never names another payment.
    */
   async send(to: string, zec: string, requestId: string): Promise<SendResult> {
     const wallet = this.opened();
     const account = this.account;
     if (!account) throw Error('The wallet has no account');
     // Never sign what is not stored: if storing fails, send() rejects before anything is signed.
-    await this.storeSends(stored => { stored[requestId] = { ...stored[requestId], requestId, to, zec }; });
+    await this.storeSends(stored => { stored[requestId] ??= { requestId, to, zec }; });
     const result = await this.attempt(wallet, account, to, zec, requestId);
-    if (result.kind !== 'pending' && result.kind !== 'paused') {
+    if (!unsettled.has(result.kind)) {
       // Final: confirmed, failed, or stopped before the wallet recorded anything.
       // A send left stored by a failed write shows as "sending" next launch; resuming it is safe.
       await this.storeSends(stored => { delete stored[requestId]; }).catch(() => undefined);
@@ -644,7 +669,11 @@ export class MobileWallet {
     let dispatched: string | undefined;    // the operationId once wallet.send has returned
     try {
       await this.signing(wallet, account);
-      const pending = await wallet.send({ accountId: account.id, to, amount: parseZec(zec), idempotencyKey: requestId, signal });
+      // Retried with the same requestId only while nothing is signed: the wallet then finds the
+      // recorded proposal by its idempotencyKey, so a retry continues it and never signs twice.
+      const pending = await retrying(
+        () => wallet.send({ accountId: account.id, to, amount: parseZec(zec), idempotencyKey: requestId, signal }),
+        error => !signal.aborted && signedOperation(error) === undefined);
       const operationId = dispatched = pending.operationId;
       // Lets the next open drop the stored send once its operation is complete. A hint only.
       await this.storeSends(stored => { stored[requestId] = { requestId, to, zec, operationId }; })
@@ -656,15 +685,42 @@ export class MobileWallet {
       const code = (error as { code?: string }).code ?? 'APP';
       if (code === 'NEEDS_MNEMONIC') return { kind: 'needs-mnemonic' };
       if (code === 'AUTH_FAILED') return { kind: 'cancelled' };       // the item stays; the next send asks again
+      // A proposal recorded under this requestId by an earlier run (killed before signing) that
+      // the wallet can no longer build: retrying never finishes it. Read it: never signed means review.
+      if (code === 'STALE_PROPOSAL' && dispatched === undefined && isZcashError(error) && error.operationId) {
+        const operationId = error.operationId;
+        const state = await retrying(() => wallet.operations.get({ operationId })).catch(() => undefined);
+        if (state?.phase === 'proposed' && state.steps.every(step => step.txid === null)) {
+          return { kind: 'review-required', operationId: error.operationId };
+        }
+      }
+      // The requestId is the wallet's, for a payment it cannot match to this one: it may be signed.
+      if (code === 'IDEMPOTENCY_CONFLICT' && dispatched === undefined) {
+        const operationId = (error as { operationId?: string }).operationId;
+        return { kind: 'needs-attention', code, ...(operationId ? { operationId } : {}) };
+      }
       // TIMEOUT (the wait gave up, the payment did not), SUBMISSION_UNKNOWN, OBSERVATION_UNAVAILABLE,
       // SYNC_REQUIRED after signing, ABORTED, CLOSED, RUNTIME_UNAVAILABLE...: never a new requestId.
       const operationId = dispatched ?? signedOperation(error);
       if (operationId) return { kind: 'pending', operationId, code };
       if (code === 'ABORTED' || code === 'CLOSED' || reopening) return { kind: 'paused' };
       if (!isZcashError(error)) throw error;
-      // INSUFFICIENT_FUNDS, IDEMPOTENCY_CONFLICT, SIGNER_REJECTED, ...
+      // INSUFFICIENT_FUNDS, SIGNER_REJECTED, ...
       return { kind: 'failed', code: error.code, ...(error.operationId ? { operationId: error.operationId } : {}) };
     }
+  }
+
+  /**
+   * After `review-required`, once the user has seen the payment again: retires its unsigned
+   * proposal (its inputs unlock) and clears the stored send. Sending it again is a new payment,
+   * under a new requestId. ROLE_PRECONDITION: something was built meanwhile; it stays stored.
+   */
+  async retire(requestId: string, operationId: string) {
+    const wallet = this.opened();
+    const state = await wallet.operations.abandon({ operationId });
+    await this.storeSends(stored => { delete stored[requestId]; });
+    if (this.found) this.found.sends = this.found.sends.filter(send => send.requestId !== requestId);
+    return state;
   }
 
   /**
@@ -816,6 +872,31 @@ retrying, call `wallet.operations.resume({ operationId })` (see
 `operationId`, when present, names a recorded proposal whose inputs stay locked until
 `lockExpiryHeight`; the same `requestId` continues it.
 
+While `watchSync` runs, a read can meet its writes: the SDK then fails with an error marked
+`retryable` (`STORAGE_BUSY`, "Wallet changed during the status read"), or a listing with
+`CURSOR_STALE`. The module's `retrying` tries such a call up to three times: the open's
+operation listing (from the start), `balance`, and `wallet.send` with the **same**
+`requestId` while nothing is signed. Other errors, and a third failure, are reported as
+they are.
+
+Two results keep the send stored without being "sending":
+
+- `{ kind: 'review-required', operationId }`: an earlier run recorded the proposal and was
+  killed before anything was signed, and the reopened wallet can no longer build it
+  (`STALE_PROPOSAL`, recovery `review-new-proposal`). The module checks with
+  `wallet.operations.get` that no step has a `txid`; retrying the same `requestId` would
+  meet the same proposal forever. Show the payment to the user again. `retire(requestId,
+  operationId)` abandons the unsigned proposal (`operations.abandon`, which releases its
+  inputs) and clears the stored send; if the user still wants it, that is a new payment,
+  sent under a **new** `requestId`. Until the user decides, the send stays stored. A stale
+  error whose operation turns out signed, or cannot be read, stays `pending`.
+- `{ kind: 'needs-attention', code }`: the wallet refused the `requestId`
+  (`IDEMPOTENCY_CONFLICT`) because its recorded payment does not match this one, so the
+  module cannot tell whether it already paid. It is never `failed`: the stored send stays,
+  with its first `to` and amount (a later call never overwrites them). Check
+  `inFlight.operations` and the history, or `wallet.operations.get` with its `operationId`,
+  before the user pays again under a new `requestId`.
+
 ### After the app was killed
 
 iOS ends a suspended app without warning, and Android can too. The `requestId` of a
@@ -823,7 +904,8 @@ payment in flight must outlive the process, or a retry after the next launch use
 one and the wallet makes a second payment. So the module stores each send's `requestId`,
 `to` and amount in AsyncStorage (`zcash.pending-sends`) **before** `send` signs anything:
 if storing fails, `send` rejects and nothing is signed. A `pending` or `paused` result keeps
-the entry, with the payment's `operationId` once `wallet.send` has returned. Any other
+the entry, with the payment's `operationId` once `wallet.send` has returned, and so do
+`review-required` and `needs-attention` until the user resolves them. Any other
 result is final for that `requestId` (`confirmed`, `failed`, or `cancelled` and
 `needs-mnemonic`, which stop before the wallet records anything), and clears it.
 
@@ -834,7 +916,7 @@ Every open reads them back, with the wallet's unresolved operations
 - `inFlight.sends`: show each as "sending", and offer to finish it. Finishing is
   `send(to, zec, requestId)` with the stored values: the wallet finds the recorded payment
   by its `idempotencyKey`, so the same payment continues, never a second one. Do not offer
-  "send again" with a new `requestId`. A stored send whose operation is `complete` or
+  "send again" with a new `requestId`, except after `retire` of a `review-required` send. A stored send whose operation is `complete` or
   `abandoned` is cleared on open.
 - `inFlight.operations`: the wallet's own record of unfinished payments, including any the
   app never stored. Inspect one with `wallet.operations.resume({ operationId })` (from

@@ -1,9 +1,9 @@
 {
   "name": "@zcashlabs/zcash.js-sapling-params",
-  "version": "1.0.0-rc.2",
+  "version": "2.0.0",
   "publishConfig": {
     "access": "public",
-    "tag": "next",
+    "tag": "latest",
     "registry": "https://registry.npmjs.org/"
   },
   "description": "The Sapling proving parameters for @zcashlabs/zcash.js, with their SHA-256s, for offline and air-gapped wallets (Node and browsers).",
@@ -30,7 +30,7 @@
     "prepack": "node ../../scripts/build-sapling-params-package.js"
   },
   "peerDependencies": {
-    "@zcashlabs/zcash.js": "1.0.0-rc.2"
+    "@zcashlabs/zcash.js": "2.0.0"
   },
   "exports": {
     ".": {

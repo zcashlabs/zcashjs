@@ -1,9 +1,9 @@
 {
   "name": "@zcashlabs/zcash.js-native-android",
-  "version": "1.0.0-rc.2",
+  "version": "2.0.0",
   "publishConfig": {
     "access": "public",
-    "tag": "next",
+    "tag": "latest",
     "registry": "https://registry.npmjs.org/"
   },
   "description": "The Android build of @zcashlabs/zcash.js-native (the native Zakura core for @zcashlabs/zcash.js on React Native), without the iOS libraries.",
@@ -44,7 +44,7 @@
     "react-native-url-polyfill": "^2.0.0"
   },
   "peerDependencies": {
-    "@zcashlabs/zcash.js": "1.0.0-rc.2",
+    "@zcashlabs/zcash.js": "2.0.0",
     "react-native": ">=0.79.0"
   },
   "codegenConfig": {

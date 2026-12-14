@@ -153,3 +153,59 @@ fn every_upgrade_boundary_without_marker_defaults() {
         }
     }
 }
+
+#[test]
+fn nu8_activation_is_explicit_and_v2_documents_remain_unchanged() {
+    let legacy = std::str::from_utf8(DOC).unwrap();
+    let v2 = legacy.replace('}', ",\"Nu7\":110}");
+    let v3 = legacy.replace('}', ",\"Nu7\":110,\"Nu8\":120}");
+    let nu7 = u32::from(BranchId::Nu7);
+    let nu8 = u32::from(BranchId::Nu8);
+    assert_eq!(nu8, 0x42e1_3092);
+    assert_eq!(
+        consensus_branch("zcash-js-network/3", v3.as_bytes(), 119),
+        Ok(nu7)
+    );
+    assert_eq!(
+        consensus_branch("zcash-js-network/3", v3.as_bytes(), 120),
+        Ok(nu8)
+    );
+    // /2 bytes keep parsing as /2 with NU8 inactive at every height.
+    assert_eq!(
+        consensus_branch("zcash-js-network/2", v2.as_bytes(), u32::MAX),
+        Ok(nu7)
+    );
+    let disabled = legacy.replace('}', ",\"Nu7\":110,\"Nu8\":null}");
+    assert_eq!(
+        consensus_branch("zcash-js-network/3", disabled.as_bytes(), u32::MAX),
+        Ok(nu7)
+    );
+    // Formats are not interchangeable.
+    assert!(consensus_branch("zcash-js-network/2", v3.as_bytes(), 120).is_err());
+    assert!(consensus_branch("zcash-js-network/3", v2.as_bytes(), 120).is_err());
+    assert!(consensus_branch("zcash-js-network/3", DOC, 120).is_err());
+    for bad in [
+        v3.replace("\"Nu8\":120", "\"Nu8\":109"),
+        v3.replace("\"Nu8\":120", "\"Nu8\":4294967296"),
+        v3.replace("\"Nu7\":110", "\"Nu7\":null"),
+        v3.replace('}', ",\"Nu8\":120}"),
+        v3.replace("\"Nu8\":120", "\"Nu8\":0120"),
+    ] {
+        assert!(consensus_branch("zcash-js-network/3", bad.as_bytes(), 120).is_err());
+    }
+}
+
+#[test]
+fn v3_document_cap_boundary() {
+    let max = u32::MAX;
+    let doc = format!(
+        "{{\"encoding\":\"regtest\",\"Overwinter\":{max},\"Sapling\":{max},\"Blossom\":{max},\"Heartwood\":{max},\"Canopy\":{max},\"Nu5\":{max},\"Nu6\":{max},\"Nu6_1\":{max},\"Nu6_2\":{max},\"Nu6_3\":{max},\"Nu7\":{max},\"Nu8\":{max}}}"
+    );
+    // The largest canonical /3 document fits the 256-byte cap exactly.
+    assert_eq!(doc.len(), 256);
+    assert_eq!(
+        consensus_branch("zcash-js-network/3", doc.as_bytes(), max),
+        Ok(u32::from(BranchId::Nu8))
+    );
+    assert!(consensus_branch("zcash-js-network/3", (doc + " ").as_bytes(), max).is_err());
+}

@@ -4,6 +4,7 @@ import { dirname, resolve, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { copyRuntimeNotices } from './notices.mjs';
 import { rolldown, VERSION } from 'rolldown';
 
 // The node_modules directory rolldown resolved from, not a developer's checkout (#126).
@@ -23,7 +24,7 @@ const overlays = ['wallet.mjs', 'views.mjs', 'wallet-host/storage-host.mjs'];
 export const profile = {
   contractRevision: 'zakura-private-wallet/1', abiVersion: 'checked-bindgen-0.2.128/1',
   schemas: { operations: { walletViews: '6', walletSigner: '2', walletProposals: '2', walletPczt: '4', walletPayments: '2', walletFused: '1', walletScan: '1', walletSync: '2', walletEnhancement: '2', walletQueries: '2', consensusContext: '1', decodeTransaction: '1' },
-    protobuf: 'not-used', networkParameters: 'zcash-js-network/1', database: 'wallet-storage/7',
+    protobuf: 'not-used', networkParameters: 'zcash-js-network/3', database: 'wallet-storage/7',
     hostServices: { nodeFilesystem: 'linux-flock/1', browserOpfs: 'sync-access-handle/1', storage: 'scalar-vfs/1' } },
 };
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -117,7 +118,7 @@ export async function buildWalletPackage({ nativeBuild, output, workerPath }) {
     writeFileSync(resolve(output, name), bytes, { flag: 'wx' });
   }
   cpSync(resolve(root, 'LICENSE'), resolve(output, 'LICENSE'));
-  cpSync(resolve(root, 'licenses'), resolve(output, 'licenses'), { recursive: true });
+  copyRuntimeNotices(root, output);
   return { output, manifestSha256: sha(manifestBytes), manifest };
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

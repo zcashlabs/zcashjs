@@ -1,7 +1,7 @@
 // Node createEngine: coded input errors, the module's declared memory limits, and no
 // engine threads left behind by a failed start (#153, #199).
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -67,7 +67,9 @@ test('wasm defaults to the engine.wasm of the installed @zcashlabs/zcash.js-voti
   // here a stand-in, which compiles and is then refused as no engine.
   const installed = join(consumer, 'node_modules/@zcashlabs/zcash.js-voting');
   const { createEngine: installedEngine } = await import(pathToFileURL(join(installed, 'engine/node.js')).href);
-  const engineWasm = join(consumer, 'node_modules/@zcashlabs/zcash.js-voting-engine/engine.wasm');
+  // The path the installed package reads: its import.meta.url, through symlinks (macOS's
+  // temporary directory is under /var, a link to /private/var) (#453).
+  const engineWasm = join(realpathSync(consumer), 'node_modules/@zcashlabs/zcash.js-voting-engine/engine.wasm');
   writeFileSync(engineWasm, module());
   await assert.rejects(installedEngine({ root }), { code: 'RUNTIME_UNAVAILABLE', message: /not a WASI reactor/ });
   rmSync(engineWasm);

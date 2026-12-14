@@ -1,12 +1,12 @@
 // Private worker-local account/address primitive. The enclosing host authenticates
 // this packaged executable closure; this is not the public WalletClient factory.
 import { initializeStorage } from './wallet.mjs';
-import { account_lifecycle_call, enhancement_call, finalized_get, pir_call, fused_send_call, payment_call, pczt_build_call, pczt_finalize_call, pczt_import_call, pczt_prove_call, proposal_call, query_call, scan_call, signer_create_account, signer_release, sync_call, views_call, views_mnemonic_call, views_seed_call } from './bindings.js';
+import { account_lifecycle_call, enhancement_call, finalized_get, pir_call, fused_send_call, payment_call, pczt_build_call, pczt_finalize_call, pczt_import_call, pczt_prove_call, proposal_call, query_call, scan_call, signer_create_account, signer_release, sync_call, views_call, views_mnemonic_call, views_seed_call, pq_address_call, pq_history_call, pq_send_call, pq_send_sign, pq_operation_call, pq_operation_sign, pq_operation_sign_bonsai } from './bindings.js';
 // Named imports keep the generated module tree-shakeable (no namespace object).
-const wasmBinding = Object.freeze({ account_lifecycle_call, enhancement_call, finalized_get, pir_call, fused_send_call, payment_call, pczt_build_call, pczt_finalize_call, pczt_import_call, pczt_prove_call, proposal_call, query_call, scan_call, signer_create_account, signer_release, sync_call, views_call, views_mnemonic_call, views_seed_call });
+const wasmBinding = Object.freeze({ account_lifecycle_call, enhancement_call, finalized_get, pir_call, fused_send_call, payment_call, pczt_build_call, pczt_finalize_call, pczt_import_call, pczt_prove_call, proposal_call, query_call, scan_call, signer_create_account, signer_release, sync_call, views_call, views_mnemonic_call, views_seed_call, pq_address_call, pq_history_call, pq_send_call, pq_send_sign, pq_operation_call, pq_operation_sign, pq_operation_sign_bonsai });
 import { copyBytes } from './bytes.mjs';
 const aborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted').get;
-const operations = new Set(['account_balance','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_restore_mnemonic_signer','account_create_mnemonic_signer','account_list','account_get','address_current','address_next','address_list','address_at']);
+const operations = new Set(['account_balance','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_restore_mnemonic_signer','account_create_mnemonic_signer','account_list','account_get','address_current','address_next','address_list','address_at','address_bonsai']);
 const queries = new Set(['wallet_history','wallet_transaction','wallet_notes','wallet_utxos']);
 const syncs = new Set(['scan_state','scan_block_hash','scan_rewind','scan_complete']);
 const enhancements = new Set(['enhancement_requests','enhancement_apply']);
@@ -16,8 +16,15 @@ const proposals = new Set(['proposal_create','proposal_get','proposal_list','pro
 const pczt = new Set(['fused_send','pczt_finalize','finalized_get','pczt_prove','pczt_build','pczt_get_artifact','pczt_import']);
 const lifecycle = new Set(['account_remove','account_check_key','account_viewing_key']);
 const payments = new Set(['payment_abandon','payment_get','payment_list','payment_reconcile','payment_observe','payment_attempt_begin','payment_attempt_finish','payment_recovery_position']);
-const scans = new Set([...payments,...pczt,...lifecycle,...proposals,'scan_plan','scan_ingest_batch',...syncs,...enhancements,...queries,...pirs]);
-const writes = new Set(['pir_receiver_enable','pir_receiver_begin','pir_receiver_record','pir_enhance_apply','payment_abandon','fused_send','payment_reconcile','payment_observe','payment_attempt_begin','payment_attempt_finish','payment_recovery_position','pczt_finalize','pczt_prove','pczt_import','pczt_build','account_remove','proposal_create','scan_plan','scan_ingest_batch','scan_rewind','scan_complete','enhancement_apply','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_create_mnemonic_signer','address_next','address_at']);
+// Bonsai (ZIP 333) receive discovery rounds and stored reads (#453).
+const bonsais = new Set(['bonsai_sync','bonsai_read']);
+// Bonsai sends (#453): pq_send_call propose/export/import/cancel; bonsai_sign takes the phrase.
+const pqSends = new Set(['bonsai_propose','bonsai_sign','bonsai_export','bonsai_import','bonsai_cancel','bonsai_broadcast']);
+// PQ v7 operations on the one journal (#459): pq_operation_call by operation id;
+// pq_sign takes a bound signer token, pq_sign_bonsai the phrase for this call only.
+const pqOps = new Set(['pq_propose','pq_lookup_intent','pq_get','pq_payment_operation','pq_export','pq_import','pq_cancel','pq_broadcast','pq_sign','pq_sign_bonsai']);
+const scans = new Set([...bonsais,...pqSends,...pqOps,...payments,...pczt,...lifecycle,...proposals,'scan_plan','scan_ingest_batch',...syncs,...enhancements,...queries,...pirs]);
+const writes = new Set(['pq_propose','pq_export','pq_import','pq_cancel','pq_broadcast','pq_sign','pq_sign_bonsai','bonsai_sync','bonsai_propose','bonsai_sign','bonsai_import','bonsai_cancel','bonsai_broadcast','pir_receiver_enable','pir_receiver_begin','pir_receiver_record','pir_enhance_apply','payment_abandon','fused_send','payment_reconcile','payment_observe','payment_attempt_begin','payment_attempt_finish','payment_recovery_position','pczt_finalize','pczt_prove','pczt_import','pczt_build','account_remove','proposal_create','scan_plan','scan_ingest_batch','scan_rewind','scan_complete','enhancement_apply','account_import','account_import_hd','account_create_hd','account_import_mnemonic','account_import_mnemonic_signer','account_create_mnemonic_signer','address_next','address_at','address_bonsai']);
 function abort(signal, commit) {
   if (signal !== undefined && aborted.call(signal)) throw Object.assign(Error('ABORTED'), { commit });
 }
@@ -36,7 +43,7 @@ function lower(value, name = '', depth = 0) {
   if (typeof value==='number'&&Number.isSafeInteger(value)) return value;
   if (Array.isArray(value)) {if(name!=='enabledPools'||value.length<1||value.length>3)throw TypeError('INVALID_ARGUMENT');return value.map(v=>lower(v,'',depth+1));}
   if (!value||Object.getPrototypeOf(value)!==Object.prototype) throw TypeError('INVALID_ARGUMENT');
-  const allowed=depth===0?['confirmations','accountIndex','accountId','viewingKey','birthday','name','viewOnly','enabledPools','request','index','signal']:name==='confirmations'?['trusted','untrusted','allowZeroConfirmationShielding']:name==='birthday'?['parameters','genesis','firstScanHeight','priorTreeState','recoverUntilExclusive','source']:name==='request'?['format','transparent','sapling','ironwood']:[];
+  const allowed=depth===0?['confirmations','accountIndex','accountId','viewingKey','birthday','name','viewOnly','enabledPools','request','index','pqOnly','provisionOnly','signal']:name==='confirmations'?['trusted','untrusted','allowZeroConfirmationShielding']:name==='birthday'?['parameters','genesis','firstScanHeight','priorTreeState','recoverUntilExclusive','source']:name==='request'?['format','transparent','sapling','ironwood']:[];
   const result=Object.create(null);
   for (const key of Reflect.ownKeys(value)) {
     if (typeof key!=='string'||!allowed.includes(key))throw TypeError('INVALID_ARGUMENT');
@@ -127,7 +134,7 @@ function lowerProposal(args, operation) {
   scanHeight(policy.lockExpiryBlocks);input.policy=policy;return input;
 }
 function lowerPayment(args, operation) {
-  const keys={payment_abandon:['operationId'],payment_get:['operationId'],payment_list:['afterSequence','highWater','limit','accountId'],payment_reconcile:['operationId','wallTimeMs','policy'],payment_observe:['operationId','stepIndex','observation','wallTimeMs'],payment_attempt_begin:['operationId','stepIndex','sourceId','routeBinding','mode','origin','wallTimeMs','monotonicElapsedMs','observationSequence','policy','maximum'],payment_attempt_finish:['operationId','attemptId','outcome','txid','wallTimeMs','diagnosticCode'],payment_recovery_position:['afterSequence']}[operation];
+  const keys={payment_abandon:['operationId','confirmNoExternalSignature'],payment_get:['operationId'],payment_list:['afterSequence','highWater','limit','accountId','newestFirst'],payment_reconcile:['operationId','wallTimeMs','policy'],payment_observe:['operationId','stepIndex','observation','wallTimeMs'],payment_attempt_begin:['operationId','stepIndex','sourceId','routeBinding','mode','origin','wallTimeMs','monotonicElapsedMs','observationSequence','policy','maximum'],payment_attempt_finish:['operationId','attemptId','outcome','txid','wallTimeMs','diagnosticCode'],payment_recovery_position:['afterSequence']}[operation];
   const input=scanFields(args,[...keys,'signal']);delete input.signal;
   const owned=(value,depth=0)=>{
     if(depth>3)throw TypeError('INVALID_ARGUMENT');
@@ -157,6 +164,72 @@ function lowerPir(args,operation) {
   return input;
 }
 function lowerScan(args,operation,native=false) {
+  if(pqOps.has(operation)) {
+    const intent=['revision','accountId','to','amount','funding','allowBonsaiRecipient','allowTransparentRecipient','confirmations','maxFee','idempotencyKey'];
+    // proposalId/reviewCommitment bind a request or reply to the reviewed proposal (#459).
+    const bound=['operationId','proposalId','reviewCommitment'];
+    const names={pq_propose:intent,pq_lookup_intent:intent,pq_payment_operation:['paymentId'],
+      pq_get:['operationId'],pq_export:bound,pq_import:[...bound,'pczt'],pq_cancel:['operationId','confirmNoExternalSignature'],
+      pq_broadcast:['operationId','stepIndex','sourceId','routeBinding','mode','origin','wallTimeMs','monotonicElapsedMs','observationSequence','policy','maximum','replies'],
+      pq_sign:[...bound,'token'],pq_sign_bonsai:bound}[operation];
+    const input=scanFields(args,[...names,'signal']);delete input.signal;
+    const proposing=operation==='pq_propose'||operation==='pq_lookup_intent';
+    for(const name of ['proposalId','reviewCommitment'])if(Object.hasOwn(input,name)&&(typeof input[name]!=='string'||!/^[0-9a-f]{64}$/.test(input[name])))throw TypeError('INVALID_ARGUMENT');
+    if(operation==='pq_payment_operation'){
+      if(typeof input.paymentId!=='string'||input.paymentId.length>64)throw TypeError('INVALID_ARGUMENT');
+      return input;
+    }
+    if(!proposing&&(typeof input.operationId!=='string'||!/^[0-9a-f]{64}$/.test(input.operationId)))throw TypeError('INVALID_ARGUMENT');
+    if(proposing){
+      if(Object.hasOwn(input,'confirmations'))input.confirmations=lower(input.confirmations,'confirmations',1);
+      // A lookup reads no revision: it answers only a retained idempotency key.
+      for(const name of operation==='pq_lookup_intent'?['accountId','to','amount','funding']:['revision','accountId','to','amount','funding'])if(typeof input[name]!=='string'||input[name].length>4096)throw TypeError('INVALID_ARGUMENT');
+      if(operation==='pq_lookup_intent'&&(Object.hasOwn(input,'revision')||typeof input.idempotencyKey!=='string'))throw TypeError('INVALID_ARGUMENT');
+    }
+    if(operation==='pq_import'&&(typeof input.pczt!=='string'||input.pczt.length>(16<<20)))throw TypeError('INVALID_ARGUMENT');
+    if(operation==='pq_sign'&&(!Number.isInteger(input.token)||input.token<=0||input.token>0xffffffff))throw TypeError('INVALID_ARGUMENT');
+    if(operation==='pq_broadcast') {
+      // Host-fetched index answers travel as JSON object text, as for bonsai_broadcast.
+      if(typeof input.replies!=='string'||input.replies.length>(64<<20)-128)throw TypeError('INVALID_ARGUMENT');
+      let replies;try{replies=JSON.parse(input.replies);}catch{throw TypeError('INVALID_ARGUMENT');}
+      if(!replies||typeof replies!=='object'||Array.isArray(replies))throw TypeError('INVALID_ARGUMENT');
+      const {replies:_,...attempt}=input;void _;
+      return {...lowerPayment(attempt,'payment_attempt_begin'),replies};
+    }
+    return input;
+  }
+  if(pqSends.has(operation)) {
+    const names=operation==='bonsai_propose'?['accountId','to','amount']:operation==='bonsai_sign'?['paymentId','funding']:operation==='bonsai_import'?['paymentId','pczt','funding']:operation==='bonsai_broadcast'?['paymentId','replies']:['paymentId'];
+    // A legacy cancel carries the caller's own external-signature confirmation (#455 I12).
+    const extra=operation==='bonsai_propose'?['confirmations']:operation==='bonsai_cancel'?['confirmNoExternalSignature']:[];
+    const input=scanFields(args,[...names,...extra,'signal']);delete input.signal;
+    if(Object.hasOwn(input,'confirmNoExternalSignature')&&typeof input.confirmNoExternalSignature!=='boolean')throw TypeError('INVALID_ARGUMENT');
+    if(Object.hasOwn(input,'confirmations'))input.confirmations=lower(input.confirmations,'confirmations',1);
+    for(const name of names)if(name!=='funding'&&(typeof input[name]!=='string'||input[name].length>(32<<20)))throw TypeError('INVALID_ARGUMENT');
+    if(names.includes('funding')&&(!Array.isArray(input.funding)||input.funding.length>256||input.funding.some(t=>typeof t!=='string')))throw TypeError('INVALID_ARGUMENT');
+    if(names.includes('funding'))input.funding=[...input.funding];
+    if(operation==='bonsai_broadcast') {
+      // Host-fetched index answers, as for bonsai_sync; Rust decodes and checks each one.
+      let replies;try{replies=JSON.parse(input.replies);}catch{throw TypeError('INVALID_ARGUMENT');}
+      if(!replies||typeof replies!=='object'||Array.isArray(replies))throw TypeError('INVALID_ARGUMENT');
+      input.replies=replies;
+    }
+    return input;
+  }
+  if(bonsais.has(operation)) {
+    const input=scanFields(args,operation==='bonsai_sync'?['accountId','replies','confirmations','signal']:['accountId','confirmations','signal']);delete input.signal;
+    // The wallet's configured confirmations policy (#453); Rust validates its values.
+    if(Object.hasOwn(input,'confirmations'))input.confirmations=lower(input.confirmations,'confirmations',1);
+    if(typeof input.accountId!=='string'||input.accountId.length!==36)throw TypeError('INVALID_ARGUMENT');
+    if(operation==='bonsai_sync') {
+      // Host-fetched answers travel as one JSON object text; Rust bounds and decodes each answer.
+      if(typeof input.replies!=='string'||input.replies.length>(64<<20)-128)throw TypeError('INVALID_ARGUMENT');
+      let replies;try{replies=JSON.parse(input.replies);}catch{throw TypeError('INVALID_ARGUMENT');}
+      if(!replies||typeof replies!=='object'||Array.isArray(replies))throw TypeError('INVALID_ARGUMENT');
+      input.replies=replies;
+    }
+    return input;
+  }
   if(payments.has(operation))return lowerPayment(args,operation);
   if(pirs.has(operation))return lowerPir(args,operation);
   if(pczt.has(operation)) {
@@ -336,13 +409,13 @@ export function viewsForStorage(storage) {
       let result;
       let ownedSeed,ownedMnemonic,ownedPassphrase;
       try {
-        if(['account_import_mnemonic','account_import_mnemonic_signer','account_create_mnemonic_signer','account_restore_mnemonic_signer'].includes(operation)) {
+        if(['account_import_mnemonic','account_import_mnemonic_signer','account_create_mnemonic_signer','account_restore_mnemonic_signer','address_bonsai','bonsai_sign','pq_sign_bonsai'].includes(operation)) {
           if(seed!==undefined)throw 'INVALID_ARGUMENT';
           try {
             ownedMnemonic=copyBytes(mnemonic,4096,'INVALID_ARGUMENT');
             ownedPassphrase=passphrase===undefined?new Uint8Array():copyBytes(passphrase,65536,'INVALID_ARGUMENT',0);
           }catch {throw 'INVALID_ARGUMENT';}
-          result=storage.run(()=>operation==='account_import_mnemonic' ? binding.views_mnemonic_call(token,input,ownedMnemonic,ownedPassphrase) : binding.signer_create_account(token,operation==='account_restore_mnemonic_signer'?'account_restore_signer':operation==='account_create_mnemonic_signer'?'account_create_hd':'account_import_hd',input,ownedMnemonic,ownedPassphrase));
+          result=storage.run(()=>operation==='address_bonsai' ? binding.pq_address_call(token,input,ownedMnemonic,ownedPassphrase) : operation==='pq_sign_bonsai' ? binding.pq_operation_sign_bonsai(token,input,ownedMnemonic,ownedPassphrase) : operation==='bonsai_sign' ? binding.pq_send_sign(token,input,ownedMnemonic,ownedPassphrase) : operation==='account_import_mnemonic' ? binding.views_mnemonic_call(token,input,ownedMnemonic,ownedPassphrase) : binding.signer_create_account(token,operation==='account_restore_mnemonic_signer'?'account_restore_signer':operation==='account_create_mnemonic_signer'?'account_create_hd':'account_import_hd',input,ownedMnemonic,ownedPassphrase));
         } else if(mnemonic!==undefined||passphrase!==undefined) {
           throw 'INVALID_ARGUMENT';
         } else if(operation==='account_import_hd'||operation==='account_create_hd') {
@@ -351,7 +424,7 @@ export function viewsForStorage(storage) {
           result=storage.run(()=>binding.views_seed_call(token,operation,input,ownedSeed));
         } else {
           if(seed!==undefined)throw 'INVALID_ARGUMENT';
-          result=storage.run(()=>payments.has(operation)?binding.payment_call(token,operation,input):operation==='finalized_get'?binding.finalized_get(token,JSON.parse(input).operationId):operation==='fused_send'?binding.fused_send_call(token,proof.operationId,proof.proposalId,proof.reviewCommitment,proof.token,proof.spend,proof.output,proof.maximum):operation==='pczt_finalize'?binding.pczt_finalize_call(token,proof.operationId,proof.artifactId,proof.spend,proof.output,proof.maximum):operation==='pczt_prove'?binding.pczt_prove_call(token,proof.operationId,proof.artifactId,proof.spend,proof.output,proof.maximum):operation==='pczt_import'?binding.pczt_import_call(token,pcztOperationId,ownedPczt,pcztMaximum):pczt.has(operation)?binding.pczt_build_call(token,operation,input):lifecycle.has(operation)?binding.account_lifecycle_call(token,operation,input):proposals.has(operation)?binding.proposal_call(token,operation,input):queries.has(operation)?binding.query_call(token,operation,input):enhancements.has(operation)?binding.enhancement_call(token,operation,input):pirs.has(operation)?binding.pir_call(token,operation,input):syncs.has(operation)?binding.sync_call(token,operation,input):
+          result=storage.run(()=>operation==='pq_sign'?(({token:signerToken,...bound})=>binding.pq_operation_sign(token,JSON.stringify(bound),signerToken))(JSON.parse(input)):pqOps.has(operation)?binding.pq_operation_call(token,operation,input):pqSends.has(operation)?binding.pq_send_call(token,operation.slice(7),input):bonsais.has(operation)?binding.pq_history_call(token,operation==='bonsai_sync'?'sync':'read',input):payments.has(operation)?binding.payment_call(token,operation,input):operation==='finalized_get'?binding.finalized_get(token,JSON.parse(input).operationId):operation==='fused_send'?binding.fused_send_call(token,proof.operationId,proof.proposalId,proof.reviewCommitment,proof.token,proof.spend,proof.output,proof.maximum):operation==='pczt_finalize'?binding.pczt_finalize_call(token,proof.operationId,proof.artifactId,proof.spend,proof.output,proof.maximum):operation==='pczt_prove'?binding.pczt_prove_call(token,proof.operationId,proof.artifactId,proof.spend,proof.output,proof.maximum):operation==='pczt_import'?binding.pczt_import_call(token,pcztOperationId,ownedPczt,pcztMaximum):pczt.has(operation)?binding.pczt_build_call(token,operation,input):lifecycle.has(operation)?binding.account_lifecycle_call(token,operation,input):proposals.has(operation)?binding.proposal_call(token,operation,input):queries.has(operation)?binding.query_call(token,operation,input):enhancements.has(operation)?binding.enhancement_call(token,operation,input):pirs.has(operation)?binding.pir_call(token,operation,input):syncs.has(operation)?binding.sync_call(token,operation,input):
             scans.has(operation)?binding.scan_call(token,operation,input):binding.views_call(token,operation,input));
         }
       }
@@ -388,6 +461,10 @@ export function viewsForStorage(storage) {
         }
       }
       abort(signal,writes.has(operation)?'committed':'none');
+      if(operation==='pq_broadcast'&&value!==null&&value.status==='ready') {
+        const hex=value.bytes;value.bytes=new Uint8Array(hex.length/2);
+        for(let i=0;i<value.bytes.length;i++)value.bytes[i]=parseInt(hex.slice(2*i,2*i+2),16);
+      }
       if((pczt.has(operation)||operation==='payment_attempt_begin')&&value!==null) {
         for(const row of operation==='finalized_get'||operation==='fused_send'?value.transactions:[value]) {
           const hex=row.bytes;row.bytes=new Uint8Array(hex.length/2);

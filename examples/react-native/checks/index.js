@@ -1,5 +1,8 @@
 // Device checks: viewing tools, memory and durable encrypted wallets, reopen, and the
-// errors apps rely on. Synthetic regtest data only (shared with the SDK's own tests).
+// errors apps rely on, and NU8 (./nu8.js). Synthetic regtest data only (shared with the
+// SDK's own tests).
+import { nu8Checks } from './nu8.js';
+
 const fixture = {
   parameters: '{"encoding":"regtest","Overwinter":10,"Sapling":20,"Blossom":30,"Heartwood":40,"Canopy":50,"Nu5":60,"Nu6":70,"Nu6_1":80,"Nu6_2":90,"Nu6_3":100}',
   ufvk: 'uviewregtest144wz2yp95kwgdp70ehmf0krq47ftkjqj5x4d66uxluw2fga0qg7ryd49yxzdm64uewephagsfz98uar3h73xa3zpl8d2wwykhwmxeu8w4ypff6nk23r9d706t9gxaqn5js8wpd7f3g2wgvm2xdf5t3kvwgd7u0ng45n7z9t7jwsru3tfpxm4r5csa20u3z8ys9gjh4hv5wjldlwf4f8uec5dhv7awvwjwrqcu96d85lyp836u7z6vksj62d5tarzzhl2ldeh7jf7zszy4g024frgdlyek8nw8k0dmjxnwtyky932qta7sfw7mwhx59kle0n9hfp25lpgtr3fg99snygqydz7qc3flmtuemn9vt30lzywx3uujw8jk8rt6hz6vtrelaywtzrxsmv600lnuwsw7hfcrvfvtumm2232zvk0y6neud887jaluzqrs9nppza8dfjl4dvk93lwndj6u5naf2cdke43f2d9xzmcn0w24d4c7s8xfrf0',
@@ -11,7 +14,7 @@ async function rejects(promise, code) {
   throw new Error(`${code} expected`);
 }
 
-export async function checks(zcash, directory, log) {
+export async function checks(zcash, directory, log, options) {
   const definition = { identity: 'example-regtest', genesisHash: '03'.repeat(32), parametersFormat: 'zcash-js-network/1',
     parameters: new TextEncoder().encode(fixture.parameters) };
   const network = await zcash.defineNetwork(definition);
@@ -54,4 +57,6 @@ export async function checks(zcash, directory, log) {
     check(accounts.length === 1 && accounts[0].id === imported.id, 'account persisted across encrypted reopen');
   } finally { await reopened.close(); }
   log('Encrypted durable wallet and reopen: ok');
+
+  await nu8Checks(zcash, directory, log, fixture.ufvk, options);
 }

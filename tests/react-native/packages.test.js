@@ -99,7 +99,7 @@ test('a companion peer pin on another SDK version is refused', () => {
     refused('packages/react-native-voting', native => { native.version = '0.0.0'; }, /packages\/react-native-voting version/);
     refused('packages/react-native-voting', native => { native.peerDependencies['@zcashlabs/zcash.js'] = '0.0.0'; },
       /packages\/react-native-voting peer pin on @zcashlabs\/zcash.js/);
-    refused('packages/react-native-voting', native => { native.publishConfig.tag = 'latest'; }, /react-native-voting publishConfig/);
+    refused('packages/react-native-voting', native => { native.publishConfig.tag = 'next'; }, /react-native-voting publishConfig/);
     // The voting build is the same package but for its name: files, codegen, peers and prepack.
     refused('packages/react-native-voting', native => { native.files.pop(); }, /must match packages\/react-native/);
     refused('packages/react-native-voting', native => { native.codegenConfig.name = 'Other'; }, /must match packages\/react-native/);
@@ -125,7 +125,7 @@ test('a companion peer pin on another SDK version is refused', () => {
     refused('packages/voting', voting => { delete voting.peerDependenciesMeta['@zcashlabs/zcash.js-native-voting-android']; },
       /packages\/voting's peer on @zcashlabs\/zcash.js-native-voting-android must be optional/);
     // The voting engine for Node and browsers: its own package, an exact dependency (#391).
-    refused('packages/voting', voting => { voting.dependencies['@zcashlabs/zcash.js-voting-engine'] = '^1.0.0-rc.2'; },
+    refused('packages/voting', voting => { voting.dependencies['@zcashlabs/zcash.js-voting-engine'] = '^2.0.0'; },
       /packages\/voting depends on exactly @zcashlabs\/zcash.js-voting-engine/);
     refused('packages/voting', voting => { delete voting.dependencies; },
       /packages\/voting depends on exactly @zcashlabs\/zcash.js-voting-engine/);
@@ -790,13 +790,20 @@ test('ELF dynamic exports and LOAD alignments are what llvm-nm -D --defined-only
     assert.equal(elfLoadAlignments(at('short.so', whole.subarray(0, 64 + 56))), undefined);
     assert.equal(elfDynamicExports(at('cut.so', whole.subarray(0, 300))), undefined);
     // Cross-checked against the real tools where they are installed.
+    // macOS's nm (Apple LLVM) lists ELF symbols with type ?, no binding: nothing to compare (#453).
+    const checked = [];
     for (const tool of ['llvm-nm', 'nm']) {
       if (spawnSync('which', [tool]).status !== 0) continue;
       const listed = spawnSync(tool, ['-D', '--defined-only', library], { encoding: 'utf8' });
+      const lines = listed.stdout.trim().split('\n').map(line => line.split(' '));
+      if (listed.status !== 0 || lines.every(([, type]) => type === '?')) continue;
       // Global, weak and unique symbols: an upper-case type, or u (nm lists local ones too).
-      const global = listed.stdout.trim().split('\n').map(line => line.split(' ')).filter(([, type]) => /^[A-Zu]$/.test(type));
-      if (listed.status === 0) assert.deepEqual(global.map(fields => fields.at(-1)).sort(), elfDynamicExports(library), tool);
+      const global = lines.filter(([, type]) => /^[A-Zu]$/.test(type));
+      assert.deepEqual(global.map(fields => fields.at(-1)).sort(), elfDynamicExports(library), tool);
+      checked.push(tool);
     }
+    // Linux (CI) has binutils' nm: the cross-check is never silently skipped there.
+    if (process.platform === 'linux') assert.ok(checked.length > 0, 'no nm that reads ELF symbol bindings');
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -1110,7 +1117,7 @@ test('CI points the example at packed tarballs, as an app installs them (#292, #
     const pluginNames = () => read('app.json').expo.plugins.map(entry => (Array.isArray(entry) ? entry[0] : entry));
     reset();
     const version = manifest('.').version;
-    assert.equal(tarball('@zcashlabs/zcash.js-native', '1.0.0-rc.2'), 'zcashlabs-zcash.js-native-1.0.0-rc.2.tgz');
+    assert.equal(tarball('@zcashlabs/zcash.js-native', '2.0.0'), 'zcashlabs-zcash.js-native-2.0.0.tgz');
     assert.throws(() => exampleFromPacks({ packs, example }), /no .*zcashlabs-zcash\.js-.*\.tgz: run npm pack/);
     // Every package CI packs for an app, each named as npm pack names it.
     const names = ['@zcashlabs/zcash.js', ...new Set(Object.values(NATIVE_SETS).flat())];
@@ -1139,6 +1146,8 @@ test('CI points the example at packed tarballs, as an app installs them (#292, #
     reset();
     assert.throws(() => exampleFromPacks({ packs, example, native: 'voting' }), /no .*zcashlabs-zcash\.js-native-voting-.*\.tgz/);
     for (const name of names) writeFileSync(join(packs, tarball(name, version)), '');
+    assert.throws(() => exampleFromPacks({ packs, example, native: 'voting' }), /no .*zcashlabs-zcash\.js-voting-engine-.*\.tgz/);
+    writeFileSync(join(packs, tarball('@zcashlabs/zcash.js-voting-engine', version)), '');
     for (const [native, installed] of Object.entries(NATIVE_SETS)) {
       reset();
       const pinned = read('package.json').dependencies;
@@ -1146,6 +1155,15 @@ test('CI points the example at packed tarballs, as an app installs them (#292, #
       const zcashlabs = Object.keys(swapped).filter(name => name.startsWith('@zcashlabs/'));
       assert.deepEqual(zcashlabs.sort(), ['@zcashlabs/zcash.js', ...installed].sort(), native);
       for (const name of zcashlabs) assert.equal(swapped[name], `file:${join(packs, tarball(name, version))}`);
+      // With the voting package: its engine and the voting natives not installed resolve from
+      // their tarballs, as from the registry once published, and are not installed (#453).
+      const overrides = read('package.json').overrides;
+      if (!installed.includes('@zcashlabs/zcash.js-voting')) assert.equal(overrides, undefined, native);
+      else {
+        const expected = ['@zcashlabs/zcash.js-voting-engine', ...['', '-android', '-ios'].map(suffix => `@zcashlabs/zcash.js-native-voting${suffix}`)
+          .filter(name => !installed.includes(name))];
+        assert.deepEqual(overrides, Object.fromEntries(expected.map(name => [name, `file:${join(packs, tarball(name, version))}`])), native);
+      }
       // Everything else stays as the example pins it.
       for (const [name, range] of Object.entries(pinned)) if (!name.startsWith('@zcashlabs/')) assert.equal(swapped[name], range);
       const plugins = pluginNames();
@@ -1453,6 +1471,7 @@ test('the prepack guard of an --out package runs the check of the checkout it wa
   try {
     // Two levels below the checkout's root but not in packages/: ../../scripts is not the checkout's.
     const out = join(base, 'build/deeper/out');
+    cpSync(join(root, 'bindings/runtime/notices.mjs'), join(base, 'bindings/runtime/notices.mjs'));
     for (const name of ['check-react-native-package.js', 'build-native-wallet.js', 'build-lock.js']) {
       cpSync(join(root, 'scripts', name), join(base, 'scripts', name));
     }

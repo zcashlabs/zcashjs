@@ -18,7 +18,7 @@ export function networkPreset(name: BuiltinNetwork): NetworkDefinition {
     genesisHash: blockHash(main
       ? '00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08'
       : '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38'),
-    parametersFormat: 'zcash-js-network/2',
+    parametersFormat: 'zcash-js-network/3',
     parameters: new TextEncoder().encode(JSON.stringify(main
       ? {
           encoding: 'main',
@@ -33,6 +33,8 @@ export function networkPreset(name: BuiltinNetwork): NetworkDefinition {
           Nu6_2: 3364600,
           Nu6_3: 3428143,
           Nu7: 3543405,
+          // Not yet scheduled on mainnet; never invent a height here.
+          Nu8: null,
         }
       : {
           encoding: 'test',
@@ -47,6 +49,7 @@ export function networkPreset(name: BuiltinNetwork): NetworkDefinition {
           Nu6_2: 4052000,
           Nu6_3: 4134000,
           Nu7: 4465026,
+          Nu8: 4726000,
         })),
   };
 }

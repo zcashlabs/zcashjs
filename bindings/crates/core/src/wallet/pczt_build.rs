@@ -138,7 +138,7 @@ fn projection(
                         });
                         Ok(Output {
                             pool: "sapling",
-                            address: Address::Sapling(address),
+                            address: Address::Sapling(Box::new(address)),
                             user: raw.user_address().clone(),
                             value: amount,
                             memo,
@@ -207,10 +207,16 @@ fn projection(
                             .is_some();
                         Ok(Output {
                             pool: "ironwood",
-                            address: Address::Unified(
-                                UnifiedAddress::from_receivers(Some(address), None, None)
-                                    .ok_or_else(bad)?,
-                            ),
+                            address: Address::Unified(Box::new(
+                                UnifiedAddress::from_receivers(
+                                    Some(address),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                )
+                                .ok_or_else(bad)?,
+                            )),
                             user: out.user_address().clone(),
                             value: amount,
                             memo,
@@ -342,8 +348,7 @@ fn execute(
         let active=domain.active.iter_mut().find(|a|a.generation==generation).ok_or(Failure::from("STALE_HANDLE"))?;
         let p=active.wallet.params().clone();let parameters=active.bytes.clone();
         active.wallet.transactionally_with_extension(|db,ext|->Result<Value>{
-            super::payment::require_active(ext,&operation_bytes)?;
-            let stored=super::proposal::load(ext,&operation_bytes)?.ok_or(Failure::from("OPERATION_NOT_FOUND"))?;
+            let stored=super::proposal::load_active(ext,&operation_bytes)?;
             let review=stored.bound_review(ext,&p,&parameters,id)?;
             let super::proposal::Stored{wire,account,revision,..}=stored;
             let genesis:Vec<u8>=ext.query_row("SELECT genesis FROM ext_wallet_storage WHERE id=1",[],|r|r.get(0))?;

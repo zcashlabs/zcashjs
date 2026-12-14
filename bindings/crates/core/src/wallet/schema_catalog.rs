@@ -85,7 +85,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 CONSTRAINT tx_outpoint UNIQUE (prevout_txid, prevout_idx)
             )"###) }) },
     ] },
-    // ufvk_support; source sha256 ec59b9cad641fd047758dbd3eec752a19d48183c439d0825a73ff0406284c881
+    // ufvk_support; source sha256 4aded0a28920e1a3a79ed171ae6a0270b9ce36c305135357a6243cbd9cde2c24
     Migration { id: 0xbe57ef3b388e42ea97e2678dafcf9754, dependencies: &[0xbc4f5e57d6004b6c990fb3538f0bfce1], effects: &[
         Effect { name: r###"accounts"###, object: Some(Object { kind: r###"table"###, table: r###"accounts"###, sql: Some(r###"CREATE TABLE "accounts" (
                 account INTEGER PRIMARY KEY,
@@ -107,7 +107,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 CONSTRAINT tx_output UNIQUE (tx, output_pool, output_index)
             )"###) }) },
     ] },
-    // addresses_table; source sha256 c486064c25444121712edfbbf23a9d7b772cc532dcc948f392a12e6dca2186d7
+    // addresses_table; source sha256 2a08fec4213bc41531459b55533e4c31e7eee9d38f8ee2b9b7e4f00b60eecb6d
     Migration { id: 0xd956978c9c874d6e815dfb8f088d094c, dependencies: &[0xbe57ef3b388e42ea97e2678dafcf9754], effects: &[
         Effect { name: r###"accounts"###, object: Some(Object { kind: r###"table"###, table: r###"accounts"###, sql: Some(r###"CREATE TABLE "accounts" (
                 account INTEGER PRIMARY KEY,
@@ -123,7 +123,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             )"###) }) },
         Effect { name: r###"sqlite_autoindex_addresses_1"###, object: Some(Object { kind: r###"index"###, table: r###"addresses"###, sql: None }) },
     ] },
-    // add_utxo_account; source sha256 5bad41bd91ac61eaec248fc9efcf1be9046bffc9faa0f66a1739926a7424e355
+    // add_utxo_account; source sha256 479499faa27821bb17ae3cee24d21ee4f2aaf035fce1a5ffe5afac58c6f91006
     Migration { id: 0x761884d630d844efb2040b82551c4ca1, dependencies: &[0xa2e0ed2e8852475eb0a4f154b15b9dbe, 0xd956978c9c874d6e815dfb8f088d094c], effects: &[
         Effect { name: r###"utxos"###, object: Some(Object { kind: r###"table"###, table: r###"utxos"###, sql: Some(r###"CREATE TABLE "utxos" (
                 id_utxo INTEGER PRIMARY KEY,
@@ -161,7 +161,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 )
             )"###) }) },
     ] },
-    // add_transaction_views; source sha256 d4063973e8204d8be29a1cadb9bb68a3f056628b2b03cc81b6d2e233704a23ca
+    // add_transaction_views; source sha256 3e14ac1fb6bfd691ef499d9421c866e8e0f0996bf680e24ba2bf5decf4c02958
     Migration { id: 0x282fad2e83724ca08bed71821320909f, dependencies: &[0x761884d630d844efb2040b82551c4ca1, 0x0ddbe561825942129ab766fdc4a74e1d], effects: &[
         Effect { name: r###"transactions"###, object: Some(Object { kind: r###"table"###, table: r###"transactions"###, sql: Some(r###"CREATE TABLE transactions (
                 id_tx INTEGER PRIMARY KEY,
@@ -286,7 +286,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                           ON transactions.block = blocks.height
             GROUP BY sent_notes.tx, sent_notes.from_account"###) }) },
     ] },
-    // v_transactions_net; source sha256 172a8826dd668ff31d70ce6deea2aca08bd0aebe3b1df2fa79aa8852acaa2348
+    // v_transactions_net; source sha256 d179e3deab55532d7a38c7e95021a5a75d8ab5a35f9c1edbdb516803c1bf5a3e
     Migration { id: 0x2aa4d24f51aa4a4c8d9be5b8a762865f, dependencies: &[0x282fad2e83724ca08bed71821320909f], effects: &[
         Effect { name: r###"v_transactions"###, object: Some(Object { kind: r###"view"###, table: r###"v_transactions"###, sql: Some(r###"CREATE VIEW v_transactions AS
             WITH
@@ -423,7 +423,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         Effect { name: r###"v_tx_received"###, object: None },
         Effect { name: r###"v_tx_sent"###, object: None },
     ] },
-    // received_notes_nullable_nf; source sha256 f1cf1704d1e4ad38d040f03b89c314d76d68c58d5cc3d93b0a5621441867d8aa
+    // received_notes_nullable_nf; source sha256 8a064d2ac0fd20b3fb989a0a8e6c0828e60cf20c10d51299957cb5386c25f2bb
     Migration { id: 0xbdcdcedc7b294f1c830735f937f0d32a, dependencies: &[0x2aa4d24f51aa4a4c8d9be5b8a762865f], effects: &[
         Effect { name: r###"received_notes"###, object: None },
         Effect { name: r###"sapling_received_notes"###, object: Some(Object { kind: r###"table"###, table: r###"sapling_received_notes"###, sql: Some(r###"CREATE TABLE sapling_received_notes (
@@ -739,7 +739,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 subtree_end_height,
                 contains_marked"###) }) },
     ] },
-    // receiving_key_scopes; source sha256 b9bbaffcd5692e0ace89042923a8209568803aec74a080e8559ce3359856548b
+    // receiving_key_scopes; source sha256 98ff9705fc11c971e63857f49af11c53432f0404c1b3ba61f8a7ca4d92e1160b
     Migration { id: 0xee89ed2bc1c2421e9e98c1e3e54a7fc2, dependencies: &[0x7da6489de83546578be5f512bcce6cbf], effects: &[
         Effect { name: r###"sapling_received_notes"###, object: Some(Object { kind: r###"table"###, table: r###"sapling_received_notes"###, sql: Some(r###"CREATE TABLE sapling_received_notes (
                 id_note INTEGER PRIMARY KEY,
@@ -759,7 +759,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 CONSTRAINT tx_output UNIQUE (tx, output_index)
             )"###) }) },
     ] },
-    // add_account_birthdays; source sha256 7584f087b0796a566cac0fe0f2e2e225171a297cabe5310739a0f9662f871e42
+    // add_account_birthdays; source sha256 cc61a445fde82083f74e08d3038ef345fcde995f86bc444a27a5c3f9c3dd34a4
     Migration { id: 0xeeec0d0dfee042318c685f3a7c7c2245, dependencies: &[0x7da6489de83546578be5f512bcce6cbf], effects: &[
         Effect { name: r###"accounts"###, object: Some(Object { kind: r###"table"###, table: r###"accounts"###, sql: Some(r###"CREATE TABLE "accounts" (
                 account INTEGER PRIMARY KEY,
@@ -1163,7 +1163,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                       AND sent_note_counts.txid = notes.txid
             GROUP BY notes.account_id, notes.txid"###) }) },
     ] },
-    // v_transactions_note_uniqueness; source sha256 b65d5011432cd0444da7526b495ef5b449acc035fd5fd5a9a8c9851f71ae08e3
+    // v_transactions_note_uniqueness; source sha256 08d4a40c040bab27f78ecf3c11cae7eb9e26c5595fbb5aeb69a77dbc6a758a82
     Migration { id: 0xdba47c8613b5460194b20cde0abe1e45, dependencies: &[0xb8fe51124365473c8b422b07c0f0adaf], effects: &[
         Effect { name: r###"v_transactions"###, object: Some(Object { kind: r###"view"###, table: r###"v_transactions"###, sql: Some(r###"CREATE VIEW v_transactions AS
             WITH
@@ -1345,7 +1345,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 subtree_end_height,
                 contains_marked"###) }) },
     ] },
-    // full_account_ids; source sha256 a7b2cf55603034c52ae20df73aaa4c6319954f504d44ef5811b2c55178d6bce2
+    // full_account_ids; source sha256 dc3d1a2e97795b5d15273c66703f173c30064e56876320199cb1bd6713523e02
     Migration { id: 0x6d02ec7687204cc6b646c4e2ce69221c, dependencies: &[0xee89ed2bc1c2421e9e98c1e3e54a7fc2, 0xeeec0d0dfee042318c685f3a7c7c2245, 0xdba47c8613b5460194b20cde0abe1e45, 0xc5bf7f71229741ff89e175e07c4e8838], effects: &[
         Effect { name: r###"accounts"###, object: Some(Object { kind: r###"table"###, table: r###"accounts"###, sql: Some(r###"CREATE TABLE "accounts" (
                 id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
@@ -1882,7 +1882,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                     ON sent_notes.id = v_received_notes.sent_note_id
                 WHERE COALESCE(v_received_notes.is_change, 0) = 0"###) }) },
     ] },
-    // ensure_orchard_ua_receiver; source sha256 7121c596da1299416addd29a41d0a6e518e89c008724697cfe3bce62c5e7364e
+    // ensure_orchard_ua_receiver; source sha256 b52be422a60950dbfb68d6fde8f48c363917f2652bd5c138fdca4b82ac7addad
     Migration { id: 0x604349c75ce54768bea612d106ccda93, dependencies: &[0x51d7a273aa194109932580e4a5545048], effects: &[
     ] },
     // utxos_to_txos; source sha256 129d837051e01154093ee58754941e0a0974bd98a84d0fc4835119177fcce4f2
@@ -2149,7 +2149,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             -- exclude any sent notes for which a row exists in the v_received_outputs view
             WHERE ro.account_id IS NULL"###) }) },
     ] },
-    // ephemeral_addresses; source sha256 dcb44684f8e56e14716bb5738d1b7d71a7ce065a7601416e1a710f4a6123e03e
+    // ephemeral_addresses; source sha256 ac0c556ae94556818aa0990d0543cb0fda6a96ce0595dae3aaa655da179faf0b
     Migration { id: 0x0e1d42741f8e44e2909d689a4bc2967b, dependencies: &[0x3a2562b3f17446a1aa8c1d122ca2e884], effects: &[
         Effect { name: r###"ephemeral_addresses"###, object: Some(Object { kind: r###"table"###, table: r###"ephemeral_addresses"###, sql: Some(r###"CREATE TABLE ephemeral_addresses (
                 account_id INTEGER NOT NULL,
@@ -2319,7 +2319,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             -- exclude any sent notes for which a row exists in the v_received_outputs view
             WHERE ro.account_id IS NULL"###) }) },
     ] },
-    // fix_broken_commitment_trees; source sha256 fe76c5b6749a1a6538b9ed4676d1e7076996d989a1aaa229d58e16ec3469d657
+    // fix_broken_commitment_trees; source sha256 d6da63cb513d35ba80c7ceeec61c6fd31e4e9728ef46c2bb633c4da90c95d05d
     Migration { id: 0x9fa43ce0a38745d1be0357a3edc76d01, dependencies: &[0x156d8c8f21734b5989b675697d5a2103], effects: &[
     ] },
     // fix_bad_change_flagging; source sha256 7043fca0e86a33c8f0ef1cb2a52a7ac37841214b5f05fd5206e3f2e3fb49e318
@@ -2666,7 +2666,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                  AND sent_note_counts.txid = notes.txid
             GROUP BY notes.account_id, notes.txid"###) }) },
     ] },
-    // transparent_gap_limit_handling; source sha256 4127d8c0ca4892b11804024636bd05439360da1285539d41061f0d7189b88cb4
+    // transparent_gap_limit_handling; source sha256 992935f9258d407587b9812ed83810d8354fc55d51f5acbf17f9853650f47e47
     Migration { id: 0xc41dfc0ee8704859be47d2f572f5ca73, dependencies: &[0xcccc623f324343c7b884ceef25149e04], effects: &[
         Effect { name: r###"addresses"###, object: Some(Object { kind: r###"table"###, table: r###"addresses"###, sql: Some(r###"CREATE TABLE "addresses" (
                 id INTEGER NOT NULL PRIMARY KEY,
@@ -3758,7 +3758,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             FROM unioned
             GROUP BY txid, output_pool, output_index"###) }) },
     ] },
-    // standalone_p2sh; source sha256 04ea8f98906e3c15fa813e2924f3d05c80c62426161f01b0b6ed862ac6d05404
+    // standalone_p2sh; source sha256 891384e32cee2e982fae811ab37c56e9b0cf75afadb5d2934a2cd6ead2a8d37b
     Migration { id: 0x944f8a1ebdfa4d5290ca663dee8efc62, dependencies: &[0x07770bfdc54940699e05822458f81cc4], effects: &[
         Effect { name: r###"addresses"###, object: Some(Object { kind: r###"table"###, table: r###"addresses"###, sql: Some(r###"CREATE TABLE "addresses" (
                 id INTEGER NOT NULL PRIMARY KEY,
@@ -3817,7 +3817,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             )"###) }) },
         Effect { name: r###"sqlite_autoindex_addresses_3"###, object: Some(Object { kind: r###"index"###, table: r###"addresses"###, sql: None }) },
     ] },
-    // add_transparent_receiver_address_index; source sha256 6dd1303b7668d71766bac844c42c94511822fb04fa2cb203d01a6868b5717315
+    // add_transparent_receiver_address_index; source sha256 d2d57d81155f0e2807468ee0e68b14b139ee45c970d972f442a82735bf681b90
     Migration { id: 0x3d4f12d63da94aceac65a0dd0a7adc32, dependencies: &[0x944f8a1ebdfa4d5290ca663dee8efc62], effects: &[
         Effect { name: r###"idx_addresses_cached_transparent_receiver_address"###, object: Some(Object { kind: r###"index"###, table: r###"addresses"###, sql: Some(r###"CREATE UNIQUE INDEX idx_addresses_cached_transparent_receiver_address
                  ON addresses (cached_transparent_receiver_address ASC)"###) }) },
@@ -3827,7 +3827,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         Effect { name: r###"idx_transparent_received_outputs_value_zat"###, object: Some(Object { kind: r###"index"###, table: r###"transparent_received_outputs"###, sql: Some(r###"CREATE INDEX idx_transparent_received_outputs_value_zat
                  ON transparent_received_outputs (value_zat DESC)"###) }) },
     ] },
-    // ironwood_shardtree; source sha256 955bc281ceaa8920eeb0b3603eea91bd52a4f8886801426504b6ddec2f8aa490
+    // ironwood_shardtree; source sha256 4353b5b1da0dafa3f089928e60a686ce43857b11e73e4aedfd7ef6635a8c625a
     Migration { id: 0x1f5420e3f8a04afda9e5e20fc6fae271, dependencies: &[0x3a6487f7e06842bb9d126bb8dbe6da00, 0xc5bf7f71229741ff89e175e07c4e8838], effects: &[
         Effect { name: r###"blocks"###, object: Some(Object { kind: r###"table"###, table: r###"blocks"###, sql: Some(r###"CREATE TABLE blocks (
                 height INTEGER PRIMARY KEY,
@@ -3921,7 +3921,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 subtree_end_height,
                 contains_marked"###) }) },
     ] },
-    // witness_stabilized_notes; source sha256 b4065a1b05f528b963da4595510e6d5a1496c108ff106f0d97c1fefc4f1ca85d
+    // witness_stabilized_notes; source sha256 6a6980e1e9c868a57c909046b00f612d6c56e5f9ee5fee164eedf4b104eccb42
     Migration { id: 0x6492556765ae495eb6cfd5f56e99e422, dependencies: &[0x07770bfdc54940699e05822458f81cc4, 0x1f5420e3f8a04afda9e5e20fc6fae271], effects: &[
         Effect { name: r###"idx_orchard_received_notes_witness_stabilized"###, object: Some(Object { kind: r###"index"###, table: r###"orchard_received_notes"###, sql: Some(r###"CREATE INDEX idx_orchard_received_notes_witness_stabilized
                  ON orchard_received_notes (witness_stabilized)"###) }) },
@@ -4046,7 +4046,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
     // fix_bad_ironwood_change_flagging; source sha256 ed359e2853aa5677f39e78f2824bb6c9b89c57b050a0cf6fbf0a5be60f589643
     Migration { id: 0xcc104d0d54d64e079404202676561d94, dependencies: &[0xdc0d6c91b3db429e9a7bd671cc19656e], effects: &[
     ] },
-    // ironwood_pool_code_views; source sha256 02d6fa86786e0a09560cb657a46a73eec574905711cd8b2d389e6eef3dc4d3db
+    // ironwood_pool_code_views; source sha256 36446df92f01c2bc2f2454f336e66c294f38ae34b36d1b25cd474c18837dcf98
     Migration { id: 0xa6ef40c7050a43c6a4e22f034168c979, dependencies: &[0xdc0d6c91b3db429e9a7bd671cc19656e], effects: &[
         Effect { name: r###"v_received_output_spends"###, object: Some(Object { kind: r###"view"###, table: r###"v_received_output_spends"###, sql: Some(r###"CREATE VIEW v_received_output_spends AS
             SELECT
@@ -4145,7 +4145,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 ON (sent_notes.transaction_id, sent_notes.output_pool, sent_notes.output_index) =
                    (u.transaction_id, 0, u.output_index)"###) }) },
     ] },
-    // ivk_item_cache; source sha256 178358bb32d6102db93ed45939a67f2901307e9e25ea7d055c09abb44d5d3af2
+    // ivk_item_cache; source sha256 c7175674028854b71425eab7c5f3f96430b3b44e8522b25eb17e41aaf2d5cc90
     Migration { id: 0x93278b0f77fe473cb88e7f285da38dd3, dependencies: &[0x944f8a1ebdfa4d5290ca663dee8efc62], effects: &[
         Effect { name: r###"accounts"###, object: Some(Object { kind: r###"table"###, table: r###"accounts"###, sql: Some(r###"CREATE TABLE "accounts" (
                 id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
@@ -4425,7 +4425,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                 CONSTRAINT tx_retrieval_intent UNIQUE (txid, query_type)
             )"###) }) },
     ] },
-    // v_address_uses_ironwood; source sha256 858290dfc472840a2b8c5ecb217393bd496c9fb342c3bf393e00d9b0a9300b2d
+    // v_address_uses_ironwood; source sha256 be73a02a2ac2db713070018e3c2516d2579f0f7e6c43373f1bf58e22afc94cf7
     Migration { id: 0xdab89587cd0543b0a5b58cb64a702791, dependencies: &[0xdc0d6c91b3db429e9a7bd671cc19656e], effects: &[
         Effect { name: r###"v_address_uses"###, object: Some(Object { kind: r###"view"###, table: r###"v_address_uses"###, sql: Some(r###"CREATE VIEW v_address_uses AS
                 SELECT orn.address_id, orn.account_id, orn.transaction_id, t.mined_height,
@@ -5281,7 +5281,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         Effect { name: r###"sqlite_autoindex_ironwood_one_time_keys_1"###, object: Some(Object { kind: r###"index"###, table: r###"ironwood_one_time_keys"###, sql: None }) },
         Effect { name: r###"sqlite_autoindex_ironwood_one_time_operations_1"###, object: Some(Object { kind: r###"index"###, table: r###"ironwood_one_time_operations"###, sql: None }) },
     ] },
-    // one_time_ivk_discovery; source sha256 388c0b0aa771e2529c8940446eaa2ee6c9c361cb223d0f5ab8dfcab85814961e
+    // one_time_ivk_discovery; source sha256 939e4824a9f3a62e0c5337dbdc2138c14cb5234f31eca81b5e6b47dfc8ebfaae
     Migration { id: 0xc5b63b3b81904d0fb2173921d7aac225, dependencies: &[0x5775610295834af5b4115eead49fc9f0], effects: &[
         Effect { name: r###"idx_ironwood_spend_journal_nullifiers_nf"###, object: Some(Object { kind: r###"index"###, table: r###"ironwood_spend_journal_nullifiers"###, sql: Some(r###"CREATE INDEX idx_ironwood_spend_journal_nullifiers_nf
                 ON ironwood_spend_journal_nullifiers(nf)"###) }) },
@@ -5398,7 +5398,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         Effect { name: r###"sqlite_autoindex_orchard_ironwood_migration_transaction_deps_1"###, object: None },
         Effect { name: r###"sqlite_autoindex_orchard_ironwood_migration_transactions_1"###, object: None },
     ] },
-    // transparent_ledger_schema; source sha256 b0bf10834d7b5c35c905aed4afd9582bebbb648623508832b3a2b218919d5036
+    // transparent_ledger_schema; source sha256 07c74f48f032de7219f90fdfc968ae23c0b1954f7116882e82657fe27b221548
     Migration { id: 0x8f290af0eb5a4f1e88d43550fc0ff911, dependencies: &[0x772a06323d0e4dffb1f8c64863eefaaa, 0x856ecde7c67047c19345b80ba5b12c4f, 0x93278b0f77fe473cb88e7f285da38dd3, 0x3d4f12d63da94aceac65a0dd0a7adc32, 0x47c0e9c22eda4b9cbe1563c636c0e1c7], effects: &[
         Effect { name: r###"sqlite_autoindex_tpir_output_origins_1"###, object: Some(Object { kind: r###"index"###, table: r###"tpir_output_origins"###, sql: None }) },
         Effect { name: r###"sqlite_autoindex_tpir_spend_origins_1"###, object: Some(Object { kind: r###"index"###, table: r###"tpir_spend_origins"###, sql: None }) },
@@ -6240,5 +6240,153 @@ GROUP BY transaction_id, output_pool, output_index"###) }) },
                 key_scope ASC,
                 transparent_child_index ASC
             )"###) }) },
+    ] },
+    // pq_transparent_keys; source sha256 03a5175cae017cf7d629907595233e5ed7cfccd30132c8bfbf4970b47ea6fbc1
+    Migration { id: 0x81feabea30de4ddfa967a78dba4289df, dependencies: &[0x199336a4731c48ec954fa3645adf8430], effects: &[
+        Effect { name: r###"pq_transparent_key_pools"###, object: Some(Object { kind: r###"table"###, table: r###"pq_transparent_key_pools"###, sql: Some(r###"CREATE TABLE pq_transparent_key_pools (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    network INTEGER NOT NULL CHECK(network IN (0, 1, 2)),
+    scheme INTEGER NOT NULL CHECK(scheme = 1),
+    profile INTEGER NOT NULL CHECK(profile = 0),
+    derivation_version INTEGER NOT NULL CHECK(derivation_version = 1),
+    window_size INTEGER NOT NULL CHECK(window_size = 10),
+    initial_scan_required INTEGER NOT NULL DEFAULT 1 CHECK(initial_scan_required IN (0, 1)),
+    scan_generation INTEGER NOT NULL DEFAULT 0,
+    target_height INTEGER,
+    target_hash BLOB CHECK(length(target_hash) = 32),
+    highest_used INTEGER CHECK(highest_used BETWEEN 0 AND 2147483646),
+    highest_settled INTEGER CHECK(highest_settled BETWEEN 0 AND 2147483646),
+    issued_end INTEGER NOT NULL DEFAULT 0 CHECK(issued_end BETWEEN 0 AND 2147483647),
+    provisioned_end INTEGER NOT NULL DEFAULT 0 CHECK(provisioned_end BETWEEN 0 AND 2147483647),
+    CHECK (highest_settled IS NULL OR (highest_used IS NOT NULL AND highest_settled <= highest_used)),
+    CHECK (issued_end <= provisioned_end)
+)"###) }) },
+        Effect { name: r###"pq_transparent_keys"###, object: Some(Object { kind: r###"table"###, table: r###"pq_transparent_keys"###, sql: Some(r###"CREATE TABLE pq_transparent_keys (
+    account_id INTEGER NOT NULL REFERENCES pq_transparent_key_pools(account_id) ON DELETE CASCADE,
+    key_index INTEGER NOT NULL CHECK(key_index BETWEEN 0 AND 2147483646),
+    public_key BLOB NOT NULL CHECK(length(public_key) = 40),
+    commitment BLOB NOT NULL UNIQUE CHECK(length(commitment) = 32),
+    scanned_start INTEGER CHECK(scanned_start >= 0),
+    scanned_height INTEGER CHECK(scanned_height >= 0),
+    scanned_hash BLOB CHECK(length(scanned_hash) = 32),
+    CHECK ((scanned_start IS NULL) = (scanned_height IS NULL)),
+    CHECK ((scanned_height IS NULL) = (scanned_hash IS NULL)),
+    PRIMARY KEY (account_id, key_index)
+)"###) }) },
+        Effect { name: r###"pq_transparent_receipts"###, object: Some(Object { kind: r###"table"###, table: r###"pq_transparent_receipts"###, sql: Some(r###"CREATE TABLE pq_transparent_receipts (
+    txid BLOB NOT NULL CHECK(length(txid) = 32),
+    output_index INTEGER NOT NULL CHECK(output_index BETWEEN 0 AND 4294967295),
+    account_id INTEGER NOT NULL,
+    key_index INTEGER NOT NULL,
+    value_zat INTEGER NOT NULL CHECK(value_zat >= 0),
+    mined_height INTEGER NOT NULL,
+    spent_by BLOB CHECK(length(spent_by) = 32),
+    PRIMARY KEY(txid, output_index),
+    FOREIGN KEY(account_id, key_index) REFERENCES pq_transparent_keys(account_id, key_index) ON DELETE CASCADE
+)"###) }) },
+        Effect { name: r###"pq_transparent_transactions"###, object: Some(Object { kind: r###"table"###, table: r###"pq_transparent_transactions"###, sql: Some(r###"CREATE TABLE pq_transparent_transactions (
+    account_id INTEGER NOT NULL,
+    key_index INTEGER NOT NULL,
+    txid BLOB NOT NULL CHECK(length(txid) = 32),
+    mined_height INTEGER NOT NULL,
+    raw BLOB NOT NULL,
+    PRIMARY KEY(account_id, key_index, txid),
+    FOREIGN KEY(account_id, key_index) REFERENCES pq_transparent_keys(account_id, key_index) ON DELETE CASCADE
+)"###) }) },
+        Effect { name: r###"sqlite_autoindex_pq_transparent_keys_1"###, object: Some(Object { kind: r###"index"###, table: r###"pq_transparent_keys"###, sql: None }) },
+        Effect { name: r###"sqlite_autoindex_pq_transparent_keys_2"###, object: Some(Object { kind: r###"index"###, table: r###"pq_transparent_keys"###, sql: None }) },
+        Effect { name: r###"sqlite_autoindex_pq_transparent_receipts_1"###, object: Some(Object { kind: r###"index"###, table: r###"pq_transparent_receipts"###, sql: None }) },
+        Effect { name: r###"sqlite_autoindex_pq_transparent_transactions_1"###, object: Some(Object { kind: r###"index"###, table: r###"pq_transparent_transactions"###, sql: None }) },
+    ] },
+    // pq_transparent_payments; source sha256 1e10a5453431449fef2294654f6c26050d43b1fbf04667ecd1325a55190cf137
+    Migration { id: 0xda0fa267f2a74ff68903a9c65dd0a0a6, dependencies: &[0x81feabea30de4ddfa967a78dba4289df], effects: &[
+        Effect { name: r###"idx_transparent_outpoint_reservations_proposal"###, object: Some(Object { kind: r###"index"###, table: r###"transparent_outpoint_reservations"###, sql: Some(r###"CREATE INDEX idx_transparent_outpoint_reservations_proposal
+            ON transparent_outpoint_reservations (proposal_id)"###) }) },
+        Effect { name: r###"pq_transparent_proposals"###, object: Some(Object { kind: r###"table"###, table: r###"pq_transparent_proposals"###, sql: Some(r###"CREATE TABLE pq_transparent_proposals (
+    id BLOB PRIMARY KEY NOT NULL CHECK(length(id) = 16),
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    expiry_height INTEGER NOT NULL CHECK(expiry_height BETWEEN 0 AND 4294967295),
+    envelope BLOB NOT NULL,
+    signed_tx BLOB,
+    signed_reply_digest BLOB CHECK(length(signed_reply_digest) = 32),
+    ironwood_anchor_height INTEGER,
+    ironwood_anchor_hash BLOB CHECK(length(ironwood_anchor_hash) = 32)
+)"###) }) },
+        Effect { name: r###"sqlite_autoindex_pq_transparent_proposals_1"###, object: Some(Object { kind: r###"index"###, table: r###"pq_transparent_proposals"###, sql: None }) },
+        Effect { name: r###"sqlite_autoindex_transparent_outpoint_reservations_1"###, object: Some(Object { kind: r###"index"###, table: r###"transparent_outpoint_reservations"###, sql: None }) },
+        Effect { name: r###"transparent_outpoint_reservations"###, object: Some(Object { kind: r###"table"###, table: r###"transparent_outpoint_reservations"###, sql: Some(r###"CREATE TABLE transparent_outpoint_reservations (
+    txid BLOB NOT NULL CHECK(length(txid) = 32),
+    output_index INTEGER NOT NULL CHECK(output_index BETWEEN 0 AND 4294967295),
+    proposal_id BLOB NOT NULL REFERENCES pq_transparent_proposals(id) ON DELETE CASCADE,
+    PRIMARY KEY(txid, output_index)
+)"###) }) },
+    ] },
+    // pq_transparent_schema_repair; source sha256 481d0920aabdad6f89351d7b689cc99971575d354b618545525765f07fd61f7c
+    Migration { id: 0x3b3811d4cab44992b277439caae8ee7f, dependencies: &[0xda0fa267f2a74ff68903a9c65dd0a0a6], effects: &[
+    ] },
+    // pq_transparent_coin_storage; source sha256 9fe2aa3982ee26de7516d3d120918a78ee9db15381b08ffa842a5b746dd208b1
+    Migration { id: 0xa227d5e874f44d3baa5539b5ba0de900, dependencies: &[0x3b3811d4cab44992b277439caae8ee7f], effects: &[
+        Effect { name: r###"idx_pq_transparent_receipts_account_key"###, object: Some(Object { kind: r###"index"###, table: r###"pq_transparent_receipts"###, sql: Some(r###"CREATE INDEX idx_pq_transparent_receipts_account_key
+                ON pq_transparent_receipts (account_id, key_index, spent_by)"###) }) },
+        Effect { name: r###"pq_transparent_receipts"###, object: Some(Object { kind: r###"table"###, table: r###"pq_transparent_receipts"###, sql: Some(r###"CREATE TABLE "pq_transparent_receipts" (
+                txid BLOB NOT NULL CHECK(length(txid) = 32) REFERENCES pq_transparent_transactions(txid),
+                output_index INTEGER NOT NULL CHECK(output_index BETWEEN 0 AND 4294967295),
+                account_id INTEGER NOT NULL,
+                key_index INTEGER NOT NULL,
+                value_zat INTEGER NOT NULL CHECK(value_zat >= 0),
+                spent_by BLOB CHECK(length(spent_by) = 32),
+                PRIMARY KEY(txid, output_index),
+                FOREIGN KEY(account_id, key_index) REFERENCES pq_transparent_keys(account_id, key_index) ON DELETE CASCADE
+            )"###) }) },
+        Effect { name: r###"pq_transparent_transactions"###, object: Some(Object { kind: r###"table"###, table: r###"pq_transparent_transactions"###, sql: Some(r###"CREATE TABLE "pq_transparent_transactions" (
+                txid BLOB PRIMARY KEY NOT NULL CHECK(length(txid) = 32),
+                mined_height INTEGER NOT NULL CHECK(mined_height BETWEEN 0 AND 4294967295),
+                raw BLOB NOT NULL
+            )"###) }) },
+    ] },
+    // pq_transparent_key_path_reset; source sha256 54d1d9dd27b5c81802c59257b7061ab338eb1850e20c3034f33537ae8fe435b0
+    Migration { id: 0x97b8f7df62e1422188787f3d608e063c, dependencies: &[0xa227d5e874f44d3baa5539b5ba0de900], effects: &[
+        Effect { name: r###"idx_pq_transparent_receipts_account_key"###, object: Some(Object { kind: r###"index"###, table: r###"pq_transparent_receipts"###, sql: Some(r###"CREATE INDEX idx_pq_transparent_receipts_account_key
+    ON pq_transparent_receipts (account_id, scope, key_index, spent_by)"###) }) },
+        Effect { name: r###"pq_transparent_accounts"###, object: Some(Object { kind: r###"table"###, table: r###"pq_transparent_accounts"###, sql: Some(r###"CREATE TABLE pq_transparent_accounts (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    network INTEGER NOT NULL CHECK(network IN (0, 1, 2)),
+    scheme INTEGER NOT NULL,
+    profile INTEGER NOT NULL,
+    derivation_version INTEGER NOT NULL,
+    initial_scan_required INTEGER NOT NULL DEFAULT 1 CHECK(initial_scan_required IN (0, 1)),
+    scan_generation INTEGER NOT NULL DEFAULT 0,
+    target_height INTEGER,
+    target_hash BLOB CHECK(length(target_hash) = 32),
+    CHECK ((target_height IS NULL) = (target_hash IS NULL))
+)"###) }) },
+        Effect { name: r###"pq_transparent_key_pools"###, object: None },
+        Effect { name: r###"pq_transparent_keys"###, object: Some(Object { kind: r###"table"###, table: r###"pq_transparent_keys"###, sql: Some(r###"CREATE TABLE pq_transparent_keys (
+    account_id INTEGER NOT NULL REFERENCES pq_transparent_accounts(account_id) ON DELETE CASCADE,
+    scope INTEGER NOT NULL CHECK(scope IN (0, 1)),
+    key_index INTEGER NOT NULL CHECK(key_index BETWEEN 0 AND 2147483646),
+    public_key BLOB NOT NULL CHECK(length(public_key) = 40),
+    commitment BLOB NOT NULL UNIQUE CHECK(length(commitment) = 32),
+    issued INTEGER NOT NULL DEFAULT 0 CHECK(issued IN (0, 1)),
+    settled INTEGER NOT NULL DEFAULT 0 CHECK(settled IN (0, 1)),
+    scanned_start INTEGER CHECK(scanned_start >= 0),
+    scanned_height INTEGER CHECK(scanned_height >= 0),
+    scanned_hash BLOB CHECK(length(scanned_hash) = 32),
+    CHECK ((scanned_start IS NULL) = (scanned_height IS NULL)),
+    CHECK ((scanned_height IS NULL) = (scanned_hash IS NULL)),
+    PRIMARY KEY (account_id, scope, key_index),
+    CHECK (settled <= issued)
+)"###) }) },
+        Effect { name: r###"pq_transparent_receipts"###, object: Some(Object { kind: r###"table"###, table: r###"pq_transparent_receipts"###, sql: Some(r###"CREATE TABLE pq_transparent_receipts (
+    txid BLOB NOT NULL CHECK(length(txid) = 32) REFERENCES pq_transparent_transactions(txid),
+    output_index INTEGER NOT NULL CHECK(output_index BETWEEN 0 AND 4294967295),
+    account_id INTEGER NOT NULL,
+    scope INTEGER NOT NULL,
+    key_index INTEGER NOT NULL,
+    value_zat INTEGER NOT NULL CHECK(value_zat >= 0),
+    spent_by BLOB CHECK(length(spent_by) = 32),
+    PRIMARY KEY(txid, output_index),
+    FOREIGN KEY(account_id, scope, key_index) REFERENCES pq_transparent_keys(account_id, scope, key_index) ON DELETE CASCADE
+)"###) }) },
     ] },
 ];

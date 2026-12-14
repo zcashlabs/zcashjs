@@ -3,12 +3,12 @@ import { types } from 'node:util';
 import { Client, Metadata, connectivityState, credentials, status } from '@grpc/grpc-js';
 import type { CustomLightTransport, LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
-import { isGrpcNotFound, recordNotFound } from './grpc-status.js';
+import { isGrpcNotFound, recordNotFound, recordOutOfRange } from './grpc-status.js';
 import { anySignal, releaseSignal } from '../abort.js';
 import { grpcNodeKeepalive, isCalmOrigin, markCalmOrigin } from './grpc-node-keepalive.js';
 
 const service = '/cash.z.wallet.sdk.rpc.CompactTxStreamer/';
-const revision = 'lightwire:80575dbe59a9bf2e6b79e2391eb78679c453f1a0477292eb97ea3b58bb6c8b10:d8d0c8aaa5ceec7d5dcc188ef25b04011df2ec0254901620fce982fc13aeb32d';
+const revision = 'lightwire:5201109f4ea761fc0120af7976897f48fae320a6b25238f2cd5d4abe89d3b2db:d8d0c8aaa5ceec7d5dcc188ef25b04011df2ec0254901620fce982fc13aeb32d';
 const unaryMethods = new Set(
   [
     'GetLatestBlock',
@@ -63,7 +63,8 @@ function normalize(error: unknown, wireStatus = false): ZcashError {
   if (code === status.RESOURCE_EXHAUSTED) return limit();
   const result = failure(code === status.UNIMPLEMENTED ? 'METHOD_NOT_SUPPORTED' : 'TRANSPORT_ERROR',
     'transport', 'configure', 'gRPC request failed.', wireStatus && code === status.UNAVAILABLE);
-  return wireStatus && code === status.NOT_FOUND ? recordNotFound(result) : result;
+  if (wireStatus && code === status.NOT_FOUND) return recordNotFound(result);
+  return wireStatus && code === status.OUT_OF_RANGE ? recordOutOfRange(result) : result;
 }
 
 // grpc-js reports a call that a GOAWAY with an error code ended as if the server had reset

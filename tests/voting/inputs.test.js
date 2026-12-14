@@ -167,6 +167,7 @@ test('createVoting refuses options.network for a wallet on another network (#211
   await assert.rejects(createVoting(wallet, { ...options(engine), network: 'regtest' }), mismatch);
   await assert.rejects(createVoting(mainnet, { ...options(engine), network: 'testnet' }), mismatch);
   await assert.rejects(createVoting(custom, { ...options(engine), network: 'mainnet' }), mismatch);
+  await assert.rejects(createVoting(custom, { ...options(engine), network: 'testnet' }), mismatch);
   await assert.rejects(createVoting({ [ENGINE]: wallet[ENGINE] }, options(engine)), { code: 'INVALID_ARGUMENT', message: /wallet/ });
   assert.deepEqual(engine.calls, []);
   await createVoting(mainnet, { ...options(engine), network: 'mainnet' });

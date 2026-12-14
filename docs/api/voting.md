@@ -12,7 +12,7 @@ fetches, itself, off the JavaScript thread. On Node and in browsers,
 and on React Native when you pass your own `fetch`, the package performs them with
 `fetch`, passing request and response bodies as bytes.
 
-The package is an experimental prerelease. The full package README is in the
+The package is experimental. The full package README is in the
 [repository](https://github.com/zcashlabs/zcashjs/blob/main/packages/voting/README.md).
 
 ## Install
@@ -22,9 +22,9 @@ exact version. Install them together:
 
 ```sh
 # Node and browsers
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next
+npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-voting
 # React Native also needs a voting build of the native core
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native-voting@next @zcashlabs/zcash.js-voting@next
+npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-native-voting @zcashlabs/zcash.js-voting
 ```
 
 On React Native, `@zcashlabs/zcash.js-native-voting` replaces `@zcashlabs/zcash.js-native`.

@@ -229,12 +229,21 @@ export class WalletSync {
       const delayed = pending.requests.filter(
         r => r.kind === 'address' && r.requestAt !== null && r.requestAt > Date.now(),
       ).length;
+      // Native reissues a standing poll after every answer, so one answered at the current
+      // target is satisfied, not outstanding work: counting it would leave the wallet
+      // permanently unfresh for proposals.
+      const at = this.target && `${this.target.height}:${this.target.hash}`;
+      const answered = at
+        ? pending.requests.filter(
+          r => standingPoll(r) && this.polled.get(JSON.stringify(r)) === at,
+        ).length
+        : 0;
       return {
         activity: this.activity,
         scan,
         target: this.target,
         targetReached: this.reached,
-        enhancement: { actionable: pending.requests.length - delayed, delayed },
+        enhancement: { actionable: pending.requests.length - delayed - answered, delayed },
         // The backend's own measure of scan work, in note commitments (#430).
         workEstimate: progress
           ? Object.freeze({

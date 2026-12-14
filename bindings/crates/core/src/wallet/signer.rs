@@ -98,7 +98,7 @@ pub fn signer_describe(token: u32) -> Result<String, String> {
         let signer=table.get(index(token)?).and_then(Option::as_ref).ok_or("STALE_HANDLE")?;
         let p=crate::Document::parse(&signer.parameters).map_err(|_|"DOMAIN_INVALID")?;
         Ok(json!({"parameters":hex::encode(&signer.parameters),"genesis":hex::encode(&signer.genesis),
-            "accountIndex":signer.account_index,"viewingKey":signer.key.to_unified_full_viewing_key().encode(&p)}).to_string())
+            "accountIndex":signer.account_index,"viewingKey":signer.key.to_unified_full_viewing_key().encode(&p).map_err(|_|"DOMAIN_INVALID")?}).to_string())
     })
 }
 /// Native role profile; the host maps the retained network identity to its registered ID.
@@ -118,7 +118,11 @@ pub fn signer_capabilities(token: u32) -> Result<String, String> {
             ],
             vec![1, 2],
         ),
-        (6, vec![BranchId::Nu6_3, BranchId::Nu7], vec![2]),
+        (
+            6,
+            vec![BranchId::Nu6_3, BranchId::Nu7, BranchId::Nu8],
+            vec![2],
+        ),
     ] {
         for pool in if version == 5 {
             &["transparent", "sapling"][..]
@@ -667,7 +671,7 @@ mod authorization_tests {
             orchard::value::ValueCommitTrapdoor::from_bytes(alpha).unwrap(),
         )
         .to_bytes();
-        if matches!(branch, BranchId::Nu6_3 | BranchId::Nu7) {
+        if matches!(branch, BranchId::Nu6_3 | BranchId::Nu7 | BranchId::Nu8) {
             value["ironwood"] = json!({"actions":[{"cv_net":cv,"spend":{"nullifier":vec![0u8;32],"rk":rk,"alpha":alpha,"fvk":orchard::keys::FullViewingKey::from(key.orchard()).to_bytes().to_vec(),"proprietary":{}},"output":{"cmx":vec![0u8;32],"ephemeral_key":rk,"enc_ciphertext":{"Encrypted":vec![0u8;580]},"out_ciphertext":vec![0u8;80],"proprietary":{}}}],"flags":7,"value_sum":[0,true],"anchor":null,"note_version":"V3"});
         }
         let path = vec![0x8000002c, 0x80000001, 0x80000000, 0, 5];
@@ -753,6 +757,69 @@ mod authorization_tests {
             .apply_sapling_signature(0, sapling_signature.unwrap())
             .unwrap();
         verifier
+            .apply_ironwood_signature(
+                0,
+                signed.ironwood().actions()[0]
+                    .spend()
+                    .spend_auth_sig()
+                    .unwrap()
+                    .into(),
+            )
+            .unwrap();
+    }
+    #[test]
+    fn nu8_signer_advertises_v6_only_and_signs_across_activation() {
+        // Regtest document with NU8 active at 120; v6 keeps the PostNu6_3 Ironwood circuit.
+        let parameters = std::str::from_utf8(PARAMS)
+            .unwrap()
+            .replace('}', ",\"Nu7\":110,\"Nu8\":120}")
+            .into_bytes();
+        let nu8 = u32::from(BranchId::Nu8);
+        let authority = key(64);
+        let original = fixture_for(&authority, BranchId::Nu8);
+        let bytes = original.clone().serialize().unwrap();
+        let token = SIGNERS.with(|table| {
+            let mut table = table.borrow_mut();
+            table.push(Some(Signer {
+                key: authority,
+                parameters: parameters.clone(),
+                genesis: vec![3; 32],
+                account_index: 0,
+                bindings: vec![],
+            }));
+            table.len() as u32
+        });
+        let capabilities: serde_json::Value =
+            serde_json::from_str(&signer_capabilities(token).unwrap()).unwrap();
+        let roles = capabilities["authorizations"].as_array().unwrap();
+        // No v7 authorization is advertised until real v7 signing exists.
+        assert!(roles.iter().all(|role| role["txVersion"] != 7));
+        for pool in ["transparent", "sapling", "ironwood"] {
+            assert!(roles.iter().any(|role| role["pool"] == pool
+                && role["txVersion"] == 6
+                && role["pcztVersions"] == json!([2])
+                && role["branchIds"].as_array().unwrap().contains(&json!(nu8))));
+        }
+        assert!(roles.iter().any(|role| role["pool"] == "ironwood"
+            && role["circuitVersions"] == json!(["ironwood-post-nu6_3/1"])));
+        // A NU8 PCZT is refused in the NU7 context and signed from NU8 activation.
+        assert_eq!(
+            signer_authorize(token, &parameters, &[3; 32], 119, nu8, &bytes, 65536).unwrap_err(),
+            "NETWORK_MISMATCH"
+        );
+        let signed = Pczt::parse(
+            &signer_authorize(token, &parameters, &[3; 32], 120, nu8, &bytes, 65536).unwrap(),
+        )
+        .unwrap();
+        signer_release(token).unwrap();
+        Verifier::new(signed.clone())
+            .with_transparent::<(), _>(|bundle| {
+                assert_eq!(bundle.inputs()[0].partial_signatures().len(), 1);
+                Ok(())
+            })
+            .unwrap();
+        Role::new(original)
+            .unwrap()
             .apply_ironwood_signature(
                 0,
                 signed.ironwood().actions()[0]

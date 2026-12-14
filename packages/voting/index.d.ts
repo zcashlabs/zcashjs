@@ -1,5 +1,5 @@
 import type { EngineTransport } from '@zcashlabs/zcash.js';
-import type { WalletClient } from '@zcashlabs/zcash.js';
+import type { LightClient, WalletClient } from '@zcashlabs/zcash.js';
 
 export interface VotingOptions {
   /**
@@ -365,7 +365,8 @@ export interface RoundDescription {
 }
 /** Building a round (#95): everything short of the coordinator-approved chain write. */
 export interface RoundBuilder {
-  resolveAnchor(args: { pir: string; light: { getTreeState(args: { height: number; signal?: AbortSignal }): Promise<{ encoded: Uint8Array }> };
+  /** `light` must be on `network` (known by its genesis block), or this rejects with `NETWORK_MISMATCH` before any request. */
+  resolveAnchor(args: { pir: string; light: Pick<LightClient, 'network'> & { getTreeState(args: { height: number; signal?: AbortSignal }): Promise<{ encoded: Uint8Array }> };
     network: 'mainnet' | 'testnet' | 'regtest'; signal?: AbortSignal }): Promise<RoundAnchor>;
   /** `voteEndTime` is in Unix seconds and in the future; milliseconds or a past time reject with `INVALID_ARGUMENT`. */
   describeRound(args: { anchor: RoundAnchor; proposals: BallotProposal[]; voteEndTime: number }): Promise<RoundDescription>;

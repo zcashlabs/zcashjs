@@ -15,8 +15,11 @@ type Source = {
   readonly sourceId: string;
 };
 // Revisions this client speaks. v0.6.0 (lightwallet-protocol 2026-10-19) only
-// adds GetStandardFee; every message this client exchanges is unchanged.
-export const supportedProtocolRevisions = ['v0.5.0', 'v0.6.0'] as const;
+// adds GetStandardFee; v0.7.0-pq.1 (zcashlabs/lightwallet-protocol 8be776d0) only
+// adds the PQ_TRANSPARENT pool type, CompactTx.pqVin/pqVout, CompactPqTxOut and
+// LightdInfo.pqCompactSupport, and documents PQ address strings. Every message and
+// field this client exchanges is unchanged in both.
+export const supportedProtocolRevisions = ['v0.5.0', 'v0.6.0', 'v0.7.0-pq.1'] as const;
 export type SupportedProtocolRevision = (typeof supportedProtocolRevisions)[number];
 function supportedRevision(value: string): value is SupportedProtocolRevision {
   return (supportedProtocolRevisions as readonly string[]).includes(value);
@@ -33,8 +36,27 @@ export type LightdObservation = {
   readonly branchId: string;
   readonly blockHeight: number;
   readonly taddrSupport: boolean;
+  /**
+   * Whether the server's transparent address RPCs accept Revision 2 `tu` PQ
+   * (Bonsai) receivers and populate `GetAddressUtxosReply.pq` (#453). Servers
+   * that predate the extension omit the field and report false.
+   */
+  readonly pqTransparentSupport: boolean;
 };
 const apply = Reflect.apply;
+
+/**
+ * Stable refusal for PQ (Bonsai) transparent discovery against a server without
+ * `pqTransparentSupport`. Such a server cannot report PQ outputs, so querying it
+ * would yield a silently empty history; callers must surface this instead.
+ */
+export const pqTransparentUnsupportedMessage
+  = 'Light server does not support post-quantum transparent (Bonsai) receivers.';
+export function requirePqTransparentSupport(observation: Pick<LightdObservation, 'pqTransparentSupport'>): void {
+  if (observation.pqTransparentSupport !== true) {
+    throw failure('METHOD_NOT_SUPPORTED', 'transport', 'configure', pqTransparentUnsupportedMessage);
+  }
+}
 
 /** Regtest servers may use the BIP70 test label; this never establishes chain identity. */
 export function matchesLightNetwork(name: string, encoding: NetworkParameters['encoding']): boolean {
@@ -93,13 +115,14 @@ export async function readLightdInfo(source: Source, args: Op = {}): Promise<Lig
       || typeof dto.lightwallet_protocol_version !== 'string'
       || typeof dto.chain_name !== 'string' || !dto.chain_name
       || typeof dto.consensus_branch_id !== 'string' || !/^[0-9a-f]{8}$/.test(dto.consensus_branch_id)
-      || typeof dto.taddr_support !== 'boolean') throw protocol();
+      || typeof dto.taddr_support !== 'boolean'
+      || dto.pq_transparent_support !== undefined && typeof dto.pq_transparent_support !== 'boolean') throw protocol();
     const revision = dto.lightwallet_protocol_version;
     if (!supportedRevision(revision)) {
       throw failure(
         'PROTOCOL_MISMATCH', 'transport', 'configure',
         'Light server protocol revision is unsupported; this client supports '
-        + `${supportedProtocolRevisions.join(' and ')}.`,
+        + `${supportedProtocolRevisions.slice(0, -1).join(', ')} and ${supportedProtocolRevisions.at(-1)}.`,
       );
     }
     const saplingActivationHeight = height(dto.sapling_activation_height),
@@ -115,6 +138,7 @@ export async function readLightdInfo(source: Source, args: Op = {}): Promise<Lig
       branchId: dto.consensus_branch_id,
       blockHeight,
       taddrSupport: dto.taddr_support,
+      pqTransparentSupport: dto.pq_transparent_support === true,
       observedAt: new Date().toISOString(),
     };
   } catch (error) {

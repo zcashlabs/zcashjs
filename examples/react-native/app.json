@@ -8,6 +8,8 @@
     "android": { "package": "com.zcashlabs.zcashjs.example" },
     "plugins": [
       "@zcashlabs/zcash.js-native",
+      "expo-asset",
+      "expo-font",
       ["expo-build-properties", { "android": { "minSdkVersion": 24 } }]
     ],
     "extra": {

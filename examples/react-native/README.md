@@ -7,7 +7,7 @@ an encrypted durable wallet that is reopened, using synthetic regtest data.
 This example builds against this repository: its dependencies are `file:../..` and
 `file:../../packages/react-native`, and the native package is built locally. Run it from
 a clone; it cannot be copied into another project as is. An app outside the repository
-installs `@zcashlabs/zcash.js@next` and `@zcashlabs/zcash.js-native@next` from npm
+installs `@zcashlabs/zcash.js` and `@zcashlabs/zcash.js-native` from npm
 instead (see [Platforms](../../docs/api/platforms.md#react-native)). The example commits
 no lockfile, so `npm run setup` resolves the newest versions its ranges allow; the
 `package-lock.json` it writes is ignored by Git.

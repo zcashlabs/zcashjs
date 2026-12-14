@@ -76,6 +76,33 @@ export interface MnemonicAccountInput {
   readonly birthday?: unknown;
   readonly name?: string;
 }
+export interface BonsaiAddressInput {
+  readonly accountId: string;
+  readonly mnemonic: Uint8Array;
+  readonly passphrase?: Uint8Array;
+  readonly pqOnly?: boolean;
+  /** Derive and store the missing PQ public keys only; issue no address (#455 B6). */
+  readonly provisionOnly?: boolean;
+}
+export interface BonsaiSignInput {
+  readonly paymentId: string;
+  readonly funding: readonly string[]; // raw funding transactions, hex
+  readonly mnemonic: Uint8Array;
+  readonly passphrase?: Uint8Array;
+}
+export interface NativeBonsaiPayment {
+  readonly paymentId: string;
+  readonly pczt: string;
+  readonly recipientValue: string;
+  readonly changeValue: string;
+  readonly fee: string;
+  readonly funding: readonly string[];
+  readonly txVersion: number;
+  readonly pcztVersion: number;
+  readonly coinType?: number;
+}
+export interface NativeBonsaiAddress { readonly accountId: string; readonly address: string; readonly fresh: boolean }
+export interface NativeBonsaiProvision { readonly accountId: string; readonly provisioned: boolean }
 export interface NativeCreatedAccount { readonly account: AccountRecord; readonly signerToken: number }
 
 /** Private scanner points use protocol-order hash hex; public points use display order. */
@@ -193,7 +220,8 @@ export class WalletSession {
           return bound as ReturnType<NativeWalletCalls[C]>;
         }
         if (operation === 'account_import_mnemonic_signer' || operation === 'account_create_mnemonic_signer'
-          || operation === 'account_restore_mnemonic_signer') {
+          || operation === 'account_restore_mnemonic_signer' || operation === 'address_bonsai'
+          || operation === 'bonsai_sign' || operation === 'pq_sign_bonsai') {
           const { mnemonic, passphrase, ...input } = args as MnemonicAccountInput;
           // Native runtimes answer asynchronously; await so rejections are recorded below.
           return await this.owner.call(

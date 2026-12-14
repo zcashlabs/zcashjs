@@ -2,7 +2,7 @@
 
 Build a Zcash application with TypeScript: read the chain, maintain a local wallet, receive funds, review a payment, and recover its state after a restart.
 
-The SDK is available from npm as an experimental release candidate. Start with
+The SDK is available from npm as an experimental release. Start with
 [Installation](installation.md). Public and light queries use the included
 codecs. Wallet operations automatically load the included baseline WASM runtime;
 the Sapling proving parameters are downloaded and checked when a proof first needs them. See [platforms and

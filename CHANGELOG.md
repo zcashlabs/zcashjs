@@ -1,6 +1,180 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 — 2026-12-14
+
+All 12 packages share version 2.0.0:
+`@zcashlabs/zcash.js`, `-sapling-params` (new), `-voting`, `-voting-engine` (new),
+`-native`, `-native-android`, `-native-ios`, `-native-symbols`, `-native-voting` (new),
+`-native-voting-android`, `-native-voting-ios` and `-native-voting-symbols`. Install
+matching versions of every `@zcashlabs` package you use.
+
+### Upgrading from 1.0.0-rc.x
+- **NU8 is scheduled on testnet only.** Testnet activates NU8 at height 4726000; mainnet
+  presets carry `Nu8: null` until NU8 is scheduled there. Payments involving Bonsai
+  require NU8; ordinary Ironwood payments do not.
+- **One-way storage upgrade.** The first open upgrades the wallet's operation storage and
+  rebinds wallets stored under the previous built-in preset to the version-3 preset.
+  Earlier versions then fail with `MIGRATION_REQUIRED`; back up a wallet directory first if
+  you may need to downgrade. Custom network schedules still reject with `NETWORK_MISMATCH`.
+  If a pending payment blocks the rebind, resolve it (mine, let it lapse, or
+  `operations.abandon` with `confirmNoExternalSignature: true` for exported work).
+- **Sapling parameters are no longer bundled.** They download on first use (Node caches
+  them), or install `@zcashlabs/zcash.js-sapling-params` and pass
+  `proving: packagedProving(saplingParams)`. Browsers must self-host them or use the package.
+- **Voting engine moved.** Import `@zcashlabs/zcash.js-voting-engine/engine.wasm` instead of
+  `@zcashlabs/zcash.js-voting/engine.wasm`; `createEngine` and `close()` return promises.
+- **React Native voting apps** install `@zcashlabs/zcash.js-native-voting` instead of
+  `-native` (never both); Metro needs `allowOptionalDependencies`.
+- **Breaking for the deprecated `wallet.bonsai` shim:** `cancel` of an exported request
+  needs `confirmNoExternalSignature: true`. Move to `propose`/`send` with `funding`.
+- `METHOD_NOT_SUPPORTED` from the runtime now has `recovery: 'configure'`; Bonsai discovery
+  on a viewing-key account fails `SIGNER_CAPABILITY_MISMATCH` (was `PROTOCOL_MISMATCH`).
+
+### Payment recovery and confirmation (#455)
+- `wait()` no longer fails a mined payment when the light server reports its inclusion
+  before serving that block's tree state (gRPC `OUT_OF_RANGE`, "outside indexed
+  coverage"): the observation stays pending and polling continues until its deadline.
+  The status is still a non-retryable `TRANSPORT_ERROR` elsewhere.
+- The NU8 preset rebind admits dormant pre-activation payment work: signed bytes for every
+  step (each with a nonzero expiry height) and unfinished retained work (unsigned PCZT or
+  partial signing) built for a height below activation. It resolves under the new preset
+  by mining or lapse; bytes, attempts and reservations are kept. Signed bytes with expiry
+  height 0 are not admitted, and an admitted unsigned PCZT with expiry 0 can only resolve
+  by being mined.
+- An identical keyed retry after a preset rebind finds its original operation instead of
+  failing with an idempotency conflict; different intents still conflict.
+- Creating a new seed's first account commits the account, its metadata and revision in
+  one transaction; an interrupted creation leaves nothing and a retry creates exactly one
+  account.
+- Docs: retrying React Native reads that meet the module's own sync writes, and repeating a
+  Bonsai walkthrough step after a transient failure.
+
+### Ordinary payment restart parity (#455)
+- `accounts.remove` no longer stays blocked forever by an ordinary payment that kept a
+  signing artifact or signed bytes but never reached the chain: once the wallet's synced
+  tip passes each unmined step's expiry by the 1000-block rewind window and its input
+  locks lapse, the account can be removed.
+- Configured `rebroadcast` now retries an eligible previously dispatched step at open: the
+  persisted wall-clock schedule decides the first start in a session, instead of requiring
+  `minIntervalMs` to elapse since open. `operations.recover()` runs a later bounded recovery
+  pass (for example after an offline open), and `steps[].retry` shows each step's attempt
+  count, limit and `nextEligibleAt`. Retries still only resend the stored exact bytes.
+- `operations.artifact({ operationId })` returns an ordinary operation's latest stored
+  PCZT artifact, so a reopened wallet can resume an external signing handoff with
+  `pczt.export({ pczt })` (the ordinary counterpart of `operations.proposal`).
+- A keyed `propose` whose retained proposal was never built and is from an older wallet
+  revision rejects with `STALE_PROPOSAL` naming its `operationId`, instead of returning a
+  proposal that can no longer be built; abandon it and propose under a new key.
+- Docs: send-shield.md, operations.md and the `wallet.bonsai` shim comments now agree on
+  cancellation (`operations.abandon`, `confirmNoExternalSignature`), `INTERRUPTED` attempts
+  (never retried automatically), PQ rebroadcast of identical bytes, `operations.artifact`,
+  and broadcast of signed Bonsai payments.
+
+### Spendable balance per funding source (#455)
+- The documented spendable calculation (`docs/api/queries.md`, walkthrough) no longer
+  presents one summed figure: from NU8 `spendableBySource` reports policy funding from
+  Sapling alone (also the only funding for a Sapling receiver, ZIP 219), policy funding from
+  Ironwood plus regular transparent, `funding: 'ironwood'` and `funding: 'bonsai'`
+  separately; they are alternatives, never added. Bonsai coverage that
+  is absent or `'incomplete'` is `null` (unknown), never 0. Docs only; no API change.
+
+### Restore, discovery and destination fixes (#455)
+- A Bonsai payment to a unified address carrying an expiry height or time fails
+  `INVALID_ADDRESS` before any coin is reserved, on the legacy `wallet.bonsai.propose`
+  path as on `propose({ funding: 'bonsai' })`.
+- Breaking for the deprecated shim: `wallet.bonsai.cancel` no longer confirms on the
+  caller's behalf. Cancelling a request that left the wallet (every `wallet.bonsai.propose`
+  exports one) needs `confirmNoExternalSignature: true`, else `INVALID_ARGUMENT` with detail
+  `CONFIRMATION_REQUIRED`; an unexported draft cancels as before.
+- Bonsai discovery (`bonsai.sync`, `bonsai.read`, `sync({ bonsai })`) checks the account
+  first: an unknown account fails `ACCOUNT_NOT_FOUND` and a viewing-key account
+  `SIGNER_CAPABILITY_MISMATCH`, where a viewing account used to fail `PROTOCOL_MISMATCH` and
+  invalidate the runtime. Unreadable stored discovery state is `STORAGE_ERROR`; a server
+  without the RPC is `METHOD_NOT_SUPPORTED`.
+- `propose({ funding: 'bonsai' })` from an account without PQ keys fails
+  `SIGNER_CAPABILITY_MISMATCH`, as discovery does, instead of `SYNC_REQUIRED`. A view-only
+  account's `funding: 'ironwood'` proposal keeps answering `INSUFFICIENT_FUNDS`, the
+  deliberate view-only convention for every spend.
+- Every `METHOD_NOT_SUPPORTED` from the wallet runtime (a light server without PQ indexing,
+  `EXTERNAL_SIGNING_UNSUPPORTED`) now has `recovery: 'configure'`, as the SDK's own
+  refusals already did; it was `correct-input`.
+- `wallet.bonsai.read` follows the same coverage as `getHistory({ bonsai: true })`: after a
+  rewind it answers `{ balance: null, history: [] }` until discovery covers the tip again,
+  instead of receipts whose mined height or spend came from replaced blocks.
+- New `wallet.bonsai.provision({ accountId, mnemonic, passphrase? })` derives the PQ keys a
+  `provision` discovery result asks for without issuing an address. A restored phrase now
+  follows sync, provision, sync, then `addresses.bonsai`, with no step failing
+  `SYNC_REQUIRED` after its keys were stored.
+
+### One payment lifecycle for Bonsai and Ironwood (#459)
+- `propose` and `send` take explicit `funding` (`'policy'`, `'ironwood'` or `'bonsai'`)
+  with `allowBonsaiRecipient` / `allowTransparentRecipient`. Omitted or `'policy'` is the
+  ordinary v6 payment, unchanged. PQ payments return a `PqProposal` and use the shared
+  journal: `send`, `broadcast`, `operations.*`, `wait`, `events` and startup recovery.
+- Signing: Ironwood funding with a memory signer (in Rust); Bonsai funding with
+  `bonsaiSigner`, or externally through `pczt.export({ proposal })` and
+  `pczt.import({ ..., kind: 'pq' })`. `operations.abandon` cancels a PQ operation and
+  takes `confirmNoExternalSignature` for an exported request.
+- `sync({ bonsai: { accounts, discovery: 'public' } })` runs Bonsai discovery for the named
+  accounts only and reports coverage; `getBalance({ bonsai: true })` adds the stored Bonsai
+  balance with `coverage`, never counted in `amounts.total`; `getHistory({ bonsai: true })`
+  adds Bonsai movements per transaction on the first page, apart from `items`, and the
+  account's PQ payments from the journal (`bonsai.sent`).
+- `bonsai.sent` is newest first over the newest 1000 journal operations (it previously
+  read the oldest 1000 and could omit the newest payments), and `inOrdinaryHistory`
+  checks the account's whole ordinary history, not only the first page (#455).
+- The shared binding facade admits `payment_list`'s `newestFirst`; `getHistory({ bonsai: true })`
+  no longer fails `INVALID_ARGUMENT` before reaching the engine (#455).
+- `operations.proposal({ operationId })` rebuilds a PQ operation's `PqProposal` from its
+  stored review, so a reopened wallet can `send` it without an idempotency key.
+- PQ export, signing and import are bound to the review (`PqProposal.proposalId`); a
+  mismatched request or reply fails `PCZT_ASSOCIATION_MISMATCH`.
+- New runtime tags reported in `detail`: `RECIPIENT_CONSENT_REQUIRED` and
+  `CONFIRMATION_REQUIRED` (`INVALID_ARGUMENT`), `UNSUPPORTED_ROUTE` (`UNSUPPORTED_POOL`),
+  `EXTERNAL_SIGNING_UNSUPPORTED` (`METHOD_NOT_SUPPORTED`), `FUNDING_EVIDENCE_REQUIRED`
+  (`SYNC_REQUIRED`). Wrapped send failures now keep their `detail`.
+- Deprecated: `wallet.bonsai.propose`, `sign`, `exportPczt`, `importPczt`, `cancel` and
+  `broadcast`, now a shim over the journal whose `paymentId` is the operation id (see
+  send-shield.md). `wallet.addresses.bonsai` is unchanged.
+
+### Operation storage for Bonsai and Ironwood payments (#459)
+- The first open by this version upgrades the wallet's operation storage in one
+  transaction: proposals gain an operation kind (ordinary, or post-quantum with no
+  ordinary plan), finalized transactions record whether their bytes are kept by the SDK
+  or by the wallet engine, and a new table holds post-quantum payment details. Existing
+  operations, intents, PCZTs, finalized bytes, submissions and attempts are kept byte
+  for byte. The rebuild is one transaction with bounded memory: if it is interrupted,
+  the operation tables keep their previous form and the next open upgrades them. The
+  upgrade is one-way: earlier versions fail to open an upgraded wallet with
+  `MIGRATION_REQUIRED`.
+- A wallet stored under an older built-in preset is not rebound to its successor while
+  an operation is still pending (neither abandoned nor mined in every step); it keeps
+  failing with `NETWORK_MISMATCH` until each is resolved.
+- Ordinary operation commands never read post-quantum operations: lists skip them,
+  lookups report them as not found, and account removal treats them as pending.
+
+### NU8 network schedule (#453)
+- Network parameter documents gain version 3 (`zcash-js-network/3`), which adds `Nu8`
+  after `Nu7`. Version-1 and version-2 documents parse unchanged, with identical bytes.
+- Built-in presets are now version 3: testnet activates NU8 at 4726000; mainnet sets
+  `Nu8: null` until NU8 is scheduled there.
+- Wallets stored with the previous built-in mainnet or testnet preset reopen under the
+  new preset through an explicit one-way rebind of the stored document. Custom schedules
+  still reject with `NETWORK_MISMATCH`. Nothing is re-signed. A testnet wallet
+  that already stored blocks at or above 4726000 is not rebound.
+- The preset rebind now rewrites account birthdays recorded under the previous preset in
+  the same transaction, so adding or importing accounts after the upgrade no longer fails
+  `NETWORK_MISMATCH`; a birthday bound to any other document refuses the rebind. It is
+  also refused, before any change and leaving the wallet usable under the previous preset,
+  while any payment operation is neither abandoned nor mined (except finalized work whose
+  settlement window reaches NU8 activation, below); an interrupted upgrade can
+  be retried (#455). To recover, `operations.abandon` now also accepts work that can never
+  mine: an ordinary transaction that expired unmined beyond the rewind window, and an
+  unsent PCZT built for a height the new preset makes NU8 (with
+  `confirmNoExternalSignature: true`). Retained bytes and attempts are kept. A finalized payment
+  whose settlement window reaches NU8 activation no longer blocks the upgrade: it stays
+  unresolved under the new preset until mined, lapsed or abandoned, and NU7 bytes at a
+  height the new preset makes NU8 are never resubmitted.
 
 Fixes from a fresh-eyes review of React Native and voting (#159).
 
@@ -37,8 +211,8 @@ Fixes from a fresh-eyes review of React Native and voting (#159).
   `@zcashlabs/zcash.js-voting/engine.wasm`. The engine package's `license` field names every
   license its third-party code carries; `@zcashlabs/zcash.js-voting` is MIT only, and both
   declare the SDK's `engines`.
-- The bundled engine (`engine/engine.wasm`) is also exported as
-  `@zcashlabs/zcash.js-voting/engine.wasm`, and the package carries the third-party license
+- The bundled engine (`engine/engine.wasm`) was briefly exported as
+  `@zcashlabs/zcash.js-voting/engine.wasm` before moving (above), and the package carries the third-party license
   notices. `npm pack` checks the engine build's receipt (voting variant, committed
   `bindings/` revision, SHA-256) and stops if it does not match (#144).
 - `createEngine` returns a promise on Node and in browsers, and `close()` does too; one

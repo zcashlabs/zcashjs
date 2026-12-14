@@ -254,7 +254,7 @@ fn independent_malformed_prefixes() {
             count += 1;
         }
     }
-    assert_eq!(count, 1638);
+    assert_eq!(count, 1689);
 }
 #[test]
 fn duplicated_nested_messages_cannot_amplify_without_a_bound() {

@@ -12,7 +12,7 @@ An experimental TypeScript SDK for Zcash chain queries and local wallets on Node
 - Exact bigint amounts, validated network/identifier values, viewing/address tools, and PCZT utilities.
 - Shielded coin-holder voting through the companion package `@zcashlabs/zcash.js-voting` (see [Coin-holder voting](https://zcashlabs.github.io/zcashjs/api/voting.html)).
 
-`@zcashlabs/zcash.js@1.0.0-rc.2` is an experimental release. It includes codec capsules, the baseline wallet engine and workers. Wallet execution loads the bundled engine automatically; the Sapling proving parameters (about 51 MB) download on first use, checked against pinned SHA-256s, or come from the opt-in `@zcashlabs/zcash.js-sapling-params` package for offline use. Mainnet/testnet presets include genesis hashes and activation schedules; applications supply endpoints and storage. Custom network definitions remain supported. See [wallet setup](https://zcashlabs.github.io/zcashjs/api/wallet-runtime.html) and [platform limits](https://zcashlabs.github.io/zcashjs/api/platforms.html).
+`@zcashlabs/zcash.js@2.0.0` is an experimental release. It includes codec capsules, the baseline wallet engine and workers. Wallet execution loads the bundled engine automatically; the Sapling proving parameters (about 51 MB) download on first use, checked against pinned SHA-256s, or come from the opt-in `@zcashlabs/zcash.js-sapling-params` package for offline use. Mainnet/testnet presets include genesis hashes and activation schedules; applications supply endpoints and storage. Custom network definitions remain supported. See [wallet setup](https://zcashlabs.github.io/zcashjs/api/wallet-runtime.html) and [platform limits](https://zcashlabs.github.io/zcashjs/api/platforms.html).
 
 ```js
 import { createLightClient, createWalletClient } from '@zcashlabs/zcash.js';
@@ -29,9 +29,9 @@ main().catch(console.error);
 Install from the `next` tag; the companion packages share the SDK's version:
 
 ```sh
-npm install @zcashlabs/zcash.js@next
-# React Native: npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
-# Voting: add @zcashlabs/zcash.js-voting@next
+npm install @zcashlabs/zcash.js
+# React Native: npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-native
+# Voting: add @zcashlabs/zcash.js-voting
 ```
 
 The same import works in Node, browser and React Native applications (React Native

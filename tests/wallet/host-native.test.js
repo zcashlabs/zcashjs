@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fixturesRoot } from '../support/paths.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -17,8 +19,10 @@ for (const name of ['bindings.js', 'bindings_bg.wasm', 'views.mjs', 'wallet.mjs'
 const fixture = JSON.parse(await readFile(new URL('tests/views-fixture.json', bundle)));
 const { initialize } = await import(new URL('tests/wallet-support.mjs', bundle));
 
-test('production port bridge uses real Rust filesystem account/address/balance persistence', async () => {
-  const root = await mkdtemp('/tmp/zcash-wallet-host-');
+// The wallet-host fixture's owner lease is a Linux flock (node-fs.mjs): elsewhere it refuses (#453).
+test('production port bridge uses real Rust filesystem account/address/balance persistence',
+  { skip: process.platform !== 'linux' && 'the owner lease of the wallet-host fixture is Linux-only' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'zcash-wallet-host-'));
   let destructions = 0;
   async function open(create) {
     const { port1, port2 } = new MessageChannel();

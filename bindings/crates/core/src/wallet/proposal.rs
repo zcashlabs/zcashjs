@@ -17,10 +17,13 @@ use zcash_client_backend::{
     fees::{DustOutputPolicy, StandardFeeRule, standard::SingleOutputChangeStrategy},
     proto::proposal as wire,
 };
-use zcash_protocol::{ShieldedPool, consensus::BranchId, value::Zatoshis};
+use zcash_protocol::{
+    ShieldedPool,
+    consensus::{BranchId, NetworkUpgrade, Parameters},
+    value::Zatoshis,
+};
 
 pub(super) const TABLE: &str = "ext_wallet_proposals";
-pub(super) const SQL: &str = "CREATE TABLE ext_wallet_proposals(sequence INTEGER PRIMARY KEY CHECK(sequence>0),operation BLOB NOT NULL UNIQUE CHECK(typeof(operation)='blob' AND length(operation)=32),account BLOB NOT NULL CHECK(typeof(account)='blob' AND length(account)=16),plan BLOB NOT NULL CHECK(typeof(plan)='blob' AND length(plan)>0 AND length(plan)<=2097152),policy TEXT NOT NULL CHECK(typeof(policy)='text' AND length(policy)<=16384),revision TEXT NOT NULL CHECK(typeof(revision)='text' AND length(revision)<=64))";
 
 pub(super) const INTENTS: &str = "ext_wallet_proposal_intents";
 pub(super) const INTENTS_SQL: &str = "CREATE TABLE ext_wallet_proposal_intents(key TEXT PRIMARY KEY NOT NULL CHECK(length(key)=64),intent TEXT NOT NULL CHECK(length(intent)=64),operation BLOB NOT NULL UNIQUE REFERENCES ext_wallet_proposals(operation) CHECK(typeof(operation)='blob' AND length(operation)=32))";
@@ -34,7 +37,7 @@ pub(super) fn initialize(conn: &mut Connection) -> std::result::Result<(), Strin
         )
         .map_err(|_| "STORAGE_INIT_FAILED")?;
     if !exists {
-        conn.execute_batch(SQL).map_err(|_| "STORAGE_INIT_FAILED")?;
+        super::operations::create_v1(conn, TABLE)?;
     }
     let exists = conn
         .query_row(
@@ -69,14 +72,47 @@ pub(super) struct Stored {
     pub(super) revision: String,
 }
 
-/// The proposal retained for `operation`, or `None` if there is none.
+/// Whether `operation` is a post-quantum (kind 1) root, which ordinary commands refuse.
+pub(super) fn is_pq(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    operation: &[u8],
+) -> Result<bool> {
+    Ok(ext.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ext_wallet_proposals WHERE operation=?1 AND kind=1)",
+        [operation],
+        |r| r.get(0),
+    )?)
+}
+/// Refuses a post-quantum root in an ordinary command, before any lifecycle check, so it is
+/// never reported as anything but not found (#459).
+pub(super) fn require_ordinary(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    operation: &[u8],
+) -> Result<()> {
+    if is_pq(ext, operation)? {
+        return Err("OPERATION_NOT_FOUND".into());
+    }
+    Ok(())
+}
+/// The active (not abandoned) ordinary proposal for an ordinary command, or the failure it
+/// reports: the shared entry of construction and signing commands.
+pub(super) fn load_active(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    operation: &[u8],
+) -> Result<Stored> {
+    require_ordinary(ext, operation)?;
+    super::payment::require_active(ext, operation)?;
+    load(ext, operation)?.ok_or(Failure::from("OPERATION_NOT_FOUND"))
+}
+/// The ordinary proposal retained for `operation`, or `None` if there is none. A
+/// post-quantum operation (kind 1) has no ordinary plan and is never returned (#459).
 pub(super) fn load(
     ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
     operation: &[u8],
 ) -> Result<Option<Stored>> {
     let row = ext
         .query_row(
-            "SELECT CASE WHEN length(plan)<=2097152 THEN plan END,CASE WHEN length(policy)<=16384 THEN policy END,account,revision FROM ext_wallet_proposals WHERE operation=?1",
+            "SELECT CASE WHEN length(plan)<=2097152 THEN plan END,CASE WHEN length(policy)<=16384 THEN policy END,account,revision FROM ext_wallet_proposals WHERE operation=?1 AND kind=0",
             [operation],
             |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?, r.get::<_, uuid::Uuid>(2)?, r.get::<_, String>(3)?)),
         )
@@ -180,7 +216,7 @@ fn pool(value: &str) -> Result<ShieldedPool> {
         _ => Err("INVALID_ARGUMENT".into()),
     }
 }
-fn money(value: &Value, name: &str) -> Result<Zatoshis> {
+pub(super) fn money(value: &Value, name: &str) -> Result<Zatoshis> {
     let text = string(value, name)?;
     let n = text
         .parse::<u64>()
@@ -231,6 +267,33 @@ pub(super) fn review(
     Ok(
         json!({"operationId":id,"accountId":account,"revision":revision,"targetHeight":target,"branchId":u32::from(BranchId::for_height(p,target.into())),"expiryHeight":expiry_height,"lockExpiryHeight":lock_expiry,"totalFee":total.to_string(),"steps":project(plan,account,expiry_height)?}),
     )
+}
+/// ZIP 219 (NU8 onward): each step's Sapling value balance must be nonnegative, so Sapling
+/// outputs (payments and change) may not exceed Sapling inputs. Sapling->Sapling transfers
+/// and withdrawals out of Sapling stay allowed. Takes projected steps from `project`.
+fn refuse_sapling_deposit(steps: &[Value]) -> Result<()> {
+    let sum = |items: &Value| -> Result<u128> {
+        items
+            .as_array()
+            .ok_or(Failure::from("BACKEND_ERROR"))?
+            .iter()
+            .filter(|item| item["pool"] == "sapling")
+            .try_fold(0u128, |total, item| {
+                let value = item
+                    .get("value")
+                    .or_else(|| item.get("amount"))
+                    .and_then(Value::as_str)
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .ok_or(Failure::from("BACKEND_ERROR"))?;
+                Ok(total + u128::from(value))
+            })
+    };
+    for step in steps {
+        if sum(&step["outputs"])? > sum(&step["inputs"])? {
+            return Err("UNSUPPORTED_POOL".into());
+        }
+    }
+    Ok(())
 }
 #[allow(deprecated)]
 fn project(plan: &wire::Proposal, account: &str, expiry: u32) -> Result<Vec<Value>> {
@@ -547,13 +610,14 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                 let high=if input.get("highWater").is_none(){ext.query_row("SELECT COALESCE(MAX(sequence),0) FROM ext_wallet_proposals",[],|r|r.get::<_,i64>(0))?}else{sequence("highWater")?};
                 let limit=height(input,"limit")?;
                 if limit==0||limit>200||after>high{return Err("INVALID_ARGUMENT".into());}
-                let rows:String=ext.query_row("SELECT json_group_array(json_object('sequence',CAST(sequence AS TEXT),'operationId',lower(hex(operation)))) FROM (SELECT sequence,operation FROM ext_wallet_proposals WHERE sequence>?1 AND sequence<=?2 ORDER BY sequence LIMIT ?3)",rusqlite::params![after,high,limit],|r|r.get(0))?;
+                let rows:String=ext.query_row("SELECT json_group_array(json_object('sequence',CAST(sequence AS TEXT),'operationId',lower(hex(operation)))) FROM (SELECT sequence,operation FROM ext_wallet_proposals WHERE sequence>?1 AND sequence<=?2 AND kind=0 ORDER BY sequence LIMIT ?3)",rusqlite::params![after,high,limit],|r|r.get(0))?;
                 return Ok(json!({"highWater":high.to_string(),"items":serde_json::from_str::<Value>(&rows).map_err(|_|Failure::from("STORAGE_ERROR"))?}));
             }
             if operation=="proposal_get" {
                 let id=string(input,"operationId")?;
                 let bytes=hex::decode(id).map_err(|_|Failure::from("INVALID_ARGUMENT"))?;
                 if bytes.len()!=32||hex::encode(&bytes)!=id{return Err("INVALID_ARGUMENT".into());}
+                if is_pq(ext,&bytes)?{return Ok(Value::Null);}
                 super::payment::require_active(ext,&bytes)?;
                 return match load(ext,&bytes)? {None=>Ok(Value::Null),Some(stored)=>{
                     stored.wire.try_into_standard_proposal(&p,db).map_err(|_|Failure::from("STALE_PROPOSAL"))?;
@@ -607,21 +671,20 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                 if shielding{Some(u64::from(threshold).to_string())}else{None},
                 if input.get("fromAddresses").is_some(){Some(sources.keys().cloned().collect::<Vec<_>>())}else{None},
                 canonical_policy,max_fee.map(|v|u64::from(v).to_string())]).to_string();
-            let identity=if let Some(value)=input.get("idempotencyKey") {
-                let key=value.as_str().ok_or(Failure::from("INVALID_ARGUMENT"))?;
-                if key.is_empty()||key.len()>1024{return Err("INVALID_ARGUMENT".into());}
-                Some((digest(b"zakura-wallet-idempotency-key/1",&[key.as_bytes()]),digest(b"zakura-wallet-intent/1",&[&parameters,&genesis,intent.as_bytes()])))
-            }else{None};
-            if let Some((key,intent))=&identity {
-                let found=ext.query_row("SELECT intent,operation FROM ext_wallet_proposal_intents WHERE key=?1",[key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()?;
-                if let Some((stored,id))=found {
-                    if stored!=*intent{return Err("IDEMPOTENCY_CONFLICT".into());}
-                    super::payment::require_active(ext,&id)?;
-                    let (encoded,policy,revision):(Vec<u8>,String,String)=ext.query_row("SELECT CASE WHEN length(plan)<=2097152 THEN plan END,policy,revision FROM ext_wallet_proposals WHERE operation=?1",[&id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-                    let plan=wire::Proposal::decode(&encoded[..]).map_err(|_|Failure::from("STORAGE_ERROR"))?;
-                    let policy=serde_json::from_str(&policy).map_err(|_|Failure::from("STORAGE_ERROR"))?;
-                    return Ok(bind_review(review(&plan,&p,account_text,&hex::encode(id),&policy,&revision)?,&encoded,&parameters,&genesis,&policy));
-                }
+            let identity=intent_identity(input,&parameters,&genesis,&intent)?;
+            // A key that names a post-quantum operation is never an ordinary replay.
+            let replay=match replayed(ext,identity.as_ref(),false) {
+                // A wallet rebound from a built-in preset (#455): the exact same intent stored
+                // under the predecessor document still names its retained operation.
+                Err(e) if e.0=="IDEMPOTENCY_CONFLICT" => match super::schema::predecessor(&parameters,&genesis) {
+                    Some(old)=>replayed(ext,intent_identity(input,old,&genesis,&intent)?.as_ref(),false).map_err(|_|e)?,
+                    None=>return Err(e),
+                },
+                other=>other?,
+            };
+            if let Some(id)=replay {
+                // The intent digest covers the account, so the stored one is the caller's.
+                return load_active(ext,&id)?.bound_review(ext,&p,&parameters,&hex::encode(id));
             }
             if operation=="proposal_lookup_intent" {if identity.is_none(){return Err("INVALID_ARGUMENT".into());}return Ok(Value::Null);}
             if super::revision::read(ext)?!=string(input,"revision")? {return Err("STALE_REVISION".into());}
@@ -643,15 +706,20 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                 super::view_only::refuse_spend(db,account,true)?;
                 let plan=propose_shielding::<_,_,_,_,rusqlite::Error>(db,&p,&selector,&strategy,threshold,&addresses,account,confirmations,
                     zcash_client_backend::data_api::CoinbaseFilter::AllTransparentOutputs,Some(LockRequest::new(LockOwner::new(id),lock_blocks)))
-                    .map_err(|e|Failure::from(match e {zcash_client_backend::data_api::error::Error::InsufficientFunds{..}|zcash_client_backend::data_api::error::Error::Change(zcash_client_backend::fees::ChangeError::InsufficientFunds{..})=>"NOTHING_TO_SHIELD",zcash_client_backend::data_api::error::Error::ScanRequired=>"SYNC_REQUIRED",_=>"BACKEND_ERROR"}))?;
+                    .map_err(|e|Failure::from(match e {zcash_client_backend::data_api::error::Error::InsufficientFunds{..}|zcash_client_backend::data_api::error::Error::Change(zcash_client_backend::fees::ChangeError::InsufficientFunds{..})=>"NOTHING_TO_SHIELD",zcash_client_backend::data_api::error::Error::Proposal(zcash_client_backend::proposal::ProposalError::SaplingOutputWithExternalInput)=>"UNSUPPORTED_POOL",zcash_client_backend::data_api::error::Error::ScanRequired=>"SYNC_REQUIRED",_=>"BACKEND_ERROR"}))?;
                 wire::Proposal::from_standard_proposal(&plan.with_proposed_version(Some(version)))
             }else{
                 super::view_only::refuse_spend(db,account,false)?;
                 let plan=propose_transfer::<_,_,_,_,rusqlite::Error>(db,&p,account,&selector,&strategy,request.unwrap(),confirmations,&spend,Some(LockRequest::new(LockOwner::new(id),lock_blocks)),Some(version))
-                    .map_err(|e|Failure::from(match e {zcash_client_backend::data_api::error::Error::InsufficientFunds{..}=>"INSUFFICIENT_FUNDS",zcash_client_backend::data_api::error::Error::ScanRequired=>"SYNC_REQUIRED",_=>"BACKEND_ERROR"}))?;
+                    .map_err(|e|Failure::from(match e {zcash_client_backend::data_api::error::Error::InsufficientFunds{..}=>"INSUFFICIENT_FUNDS",
+                        // A PQ-only (Bonsai) recipient: the app must use the Bonsai send API (#453).
+                        zcash_client_backend::data_api::error::Error::NoteSelection(zcash_client_backend::data_api::wallet::input_selection::GreedyInputSelectorError::PqTransparentPaymentRequired)=>"BONSAI_SEND_REQUIRED",zcash_client_backend::data_api::error::Error::Proposal(zcash_client_backend::proposal::ProposalError::SaplingOutputWithExternalInput)=>"UNSUPPORTED_POOL",zcash_client_backend::data_api::error::Error::ScanRequired=>"SYNC_REQUIRED",_=>"BACKEND_ERROR"}))?;
                 wire::Proposal::from_standard_proposal(&plan)
             };
             if wire.steps.len()>16{return Err("RESOURCE_LIMIT".into());}
+            // ZIP 219: from NU8 no step may net-deposit into Sapling. Refuse with a stable code
+            // here rather than surfacing the builder's SaplingDeposit at construction time.
+            if p.is_nu_active(NetworkUpgrade::Nu8,target.into()){refuse_sapling_deposit(&project(&wire,account_text,0)?)?;}
             let mut total=0u64;
             for step in &wire.steps {
                 let balance=step.balance.as_ref().ok_or(Failure::from("BACKEND_ERROR"))?;
@@ -665,13 +733,88 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
             let revision=super::revision::read(ext)?;
             let genesis:Vec<u8>=ext.query_row("SELECT genesis FROM ext_wallet_storage WHERE id=1",[],|r|r.get(0))?;
             let review=bind_review(review(&wire,&p,account_text,&hex::encode(id),policy,&revision)?,&encoded,&parameters,&genesis,policy);
-            let sequence=ext.query_row("SELECT COALESCE(MAX(sequence),0) FROM ext_wallet_proposals",[],|r|r.get::<_,i64>(0))?.checked_add(1).ok_or(Failure::from("RESOURCE_LIMIT"))?;
-            ext.execute("INSERT INTO ext_wallet_proposals VALUES(?1,?2,?3,?4,?5,?6)",rusqlite::params![sequence,&id[..],uuid,encoded,policy.to_string(),revision])?;
-            if let Some((key,intent))=identity {ext.execute("INSERT INTO ext_wallet_proposal_intents VALUES(?1,?2,?3)",rusqlite::params![key,intent,&id[..]])?;}
+            let sequence=next_sequence(ext)?;
+            ext.execute("INSERT INTO ext_wallet_proposals(sequence,operation,account,plan,policy,revision,kind) VALUES(?1,?2,?3,?4,?5,?6,0)",rusqlite::params![sequence,&id[..],uuid,encoded,policy.to_string(),revision])?;
+            record_intent(ext,identity,&id)?;
             Ok(review)
         })
     })
 }
+/// The idempotency identity of a request: its key digest and its canonical intent digest
+/// (bound to the network and wallet). Shared by ordinary and PQ proposals (#459).
+pub(super) fn intent_identity(
+    input: &Value,
+    parameters: &[u8],
+    genesis: &[u8],
+    intent: &str,
+) -> Result<Option<(String, String)>> {
+    let Some(value) = input.get("idempotencyKey") else {
+        return Ok(None);
+    };
+    let key = value.as_str().ok_or(Failure::from("INVALID_ARGUMENT"))?;
+    if key.is_empty() || key.len() > 1024 {
+        return Err("INVALID_ARGUMENT".into());
+    }
+    Ok(Some((
+        digest(b"zakura-wallet-idempotency-key/1", &[key.as_bytes()]),
+        digest(
+            b"zakura-wallet-intent/1",
+            &[parameters, genesis, intent.as_bytes()],
+        ),
+    )))
+}
+
+/// The operation a key already names, if any: another intent, or an operation of the other
+/// kind, is a conflict. The caller admits the replay (an abandoned operation is terminal).
+pub(super) fn replayed(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    identity: Option<&(String, String)>,
+    pq: bool,
+) -> Result<Option<Vec<u8>>> {
+    let Some((key, intent)) = identity else {
+        return Ok(None);
+    };
+    let found = ext
+        .query_row(
+            "SELECT intent,operation FROM ext_wallet_proposal_intents WHERE key=?1",
+            [key],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )
+        .optional()?;
+    let Some((stored, id)) = found else {
+        return Ok(None);
+    };
+    if stored != *intent || is_pq(ext, &id)? != pq {
+        return Err("IDEMPOTENCY_CONFLICT".into());
+    }
+    Ok(Some(id))
+}
+
+/// The next value of the journal's shared operation sequence.
+pub(super) fn next_sequence(ext: &zcash_client_sqlite::ExtensionTransaction<'_>) -> Result<i64> {
+    ext.query_row(
+        "SELECT COALESCE(MAX(sequence),0) FROM ext_wallet_proposals",
+        [],
+        |r| r.get::<_, i64>(0),
+    )?
+    .checked_add(1)
+    .ok_or(Failure::from("RESOURCE_LIMIT"))
+}
+
+pub(super) fn record_intent(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    identity: Option<(String, String)>,
+    id: &[u8],
+) -> Result<()> {
+    if let Some((key, intent)) = identity {
+        ext.execute(
+            "INSERT INTO ext_wallet_proposal_intents VALUES(?1,?2,?3)",
+            rusqlite::params![key, intent, id],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn proposal_call(
     generation: u32,
     operation: &str,
@@ -684,4 +827,69 @@ pub fn proposal_call(
     execute(generation, operation, &value)
         .map(|v| v.to_string())
         .map_err(|e| e.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn step(inputs: &[(&str, u64)], outputs: &[(&str, u64)]) -> Value {
+        json!({
+            "inputs": inputs.iter().map(|(p, v)| json!({"pool": p, "value": v.to_string()})).collect::<Vec<_>>(),
+            "outputs": outputs.iter().map(|(p, v)| json!({"pool": p, "amount": v.to_string()})).collect::<Vec<_>>(),
+        })
+    }
+    #[test]
+    fn zip219_refuses_net_sapling_deposits() {
+        // Sapling change funded by Ironwood.
+        assert_eq!(
+            refuse_sapling_deposit(&[step(
+                &[("ironwood", 100_000)],
+                &[("ironwood", 40_000), ("sapling", 50_000)]
+            )])
+            .unwrap_err()
+            .0,
+            "UNSUPPORTED_POOL"
+        );
+        // Shielding transparent funds to Sapling.
+        assert!(
+            refuse_sapling_deposit(&[step(&[("transparent", 200_000)], &[("sapling", 190_000)])])
+                .is_err()
+        );
+        // Payment to a Sapling receiver funded partly by Ironwood.
+        assert!(
+            refuse_sapling_deposit(&[step(
+                &[("sapling", 10_000), ("ironwood", 90_000)],
+                &[("sapling", 80_000)]
+            )])
+            .is_err()
+        );
+        // Any later step depositing is enough.
+        assert!(
+            refuse_sapling_deposit(&[
+                step(&[("sapling", 10)], &[("sapling", 5)]),
+                step(&[("transparent", 10)], &[("sapling", 1)])
+            ])
+            .is_err()
+        );
+    }
+    #[test]
+    fn zip219_allows_sapling_transfers_and_withdrawals() {
+        // Sapling -> Sapling with Sapling change; fee comes out of Sapling.
+        refuse_sapling_deposit(&[step(
+            &[("sapling", 100_000)],
+            &[("sapling", 60_000), ("sapling", 30_000)],
+        )])
+        .unwrap();
+        // Withdrawal to Ironwood and transparent.
+        refuse_sapling_deposit(&[step(
+            &[("sapling", 100_000)],
+            &[("ironwood", 50_000), ("transparent", 40_000)],
+        )])
+        .unwrap();
+        // Ironwood-only default policy is unaffected.
+        refuse_sapling_deposit(&[step(&[("ironwood", 100_000)], &[("ironwood", 90_000)])]).unwrap();
+        // Exactly balanced Sapling.
+        refuse_sapling_deposit(&[step(&[("sapling", 5), ("ironwood", 5)], &[("sapling", 5)])])
+            .unwrap();
+    }
 }

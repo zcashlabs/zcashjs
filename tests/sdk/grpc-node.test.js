@@ -2,16 +2,20 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { build } from 'vite';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Server, ServerCredentials, Metadata, status } from '@grpc/grpc-js';
 import { createGrpcNodeTransport } from '../../dist/src/clients/grpc-node.js';
-import { isGrpcNotFound } from '../../dist/src/clients/grpc-status.js';
+import { isGrpcNotFound, isGrpcOutOfRange } from '../../dist/src/clients/grpc-status.js';
 
 const unary = ['GetLatestBlock', 'GetLightdInfo', 'GetTransaction', 'GetAddressUtxos', 'GetTaddressBalance', 'GetTreeState', 'SendTransaction'];
 const streams = ['GetSubtreeRoots', 'GetBlockRange', 'GetTaddressTransactions', 'GetMempoolStream'];
 const options = { sourceId: 'synthetic', timeoutMs: 1000 };
 const args = (method, request = new Uint8Array([8, 1, 18, 2, 0, 255])) => ({ method, request });
+const vendored = name => createHash('sha256').update(readFileSync(new URL(`../../bindings/lightwire/vendor/${name}`, import.meta.url))).digest('hex');
+// The revision names the exact vendored protocol: service.proto, then compact_formats.proto.
+const lightwireRevision = `lightwire:${vendored('service.proto')}:${vendored('compact_formats.proto')}`;
 const code = expected => error => error.code === expected && !error.message.includes('SECRET');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -21,6 +25,15 @@ test('only actual native NOT_FOUND retains private absence identity', async t =>
   assert.equal(isGrpcNotFound({ code: 5 }), false);
   await assert.rejects(create({ headers: async () => { throw { code: 5 }; } }).unary(args('GetTransaction')),
     error => error.code === 'INVALID_ARGUMENT' && !isGrpcNotFound(error));
+});
+
+test('only actual native OUT_OF_RANGE is marked as a coverage gap, and stays non-retryable', async t => {
+  const create = await fixture(t, (method, call, callback) => callback({ code: status.OUT_OF_RANGE, details: 'compact block height 155 is outside indexed coverage' }));
+  await assert.rejects(create().unary(args('GetTreeState')),
+    error => error.code === 'TRANSPORT_ERROR' && !error.retryable && isGrpcOutOfRange(error) && !isGrpcNotFound(error));
+  const other = await fixture(t, (method, call, callback) => callback({ code: status.INTERNAL, details: 'SECRET' }));
+  await assert.rejects(other().unary(args('GetTreeState')), error => error.code === 'TRANSPORT_ERROR' && !isGrpcOutOfRange(error));
+  assert.equal(isGrpcOutOfRange({ code: 11 }), false);
 });
 
 test('native transient status marks read-retry eligibility without replaying the adapter call', async t => {
@@ -67,7 +80,7 @@ test('native byte methods, metadata, owned request, terminal success', async t =
   });
   const transport = create({ headers: async () => ({ authorization: 'Bearer SECRET' }) });
   assert.equal(transport.kind, 'custom-lightwallet');
-  assert.match(transport.protocolRevision, /^lightwire:80575/);
+  assert.equal(transport.protocolRevision, lightwireRevision);
   for (const method of unary) assert.deepEqual(await transport.unary(args(method)), args(method).request);
   for (const method of streams) {
     const request = new Uint8Array([8, 1]);

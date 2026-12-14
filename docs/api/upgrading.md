@@ -43,8 +43,8 @@ module.exports = ({ config }) => ({
 ```
 
 Name the package your app installs (`@zcashlabs/zcash.js-native-voting/package.json`, for
-example). With app version `1.4.0` and SDK `1.0.0-rc.2`, the runtime version is
-`1.4.0-zcashjs-1.0.0-rc.2`. A build made after an SDK upgrade gets a new runtime version,
+example). With app version `1.4.0` and SDK `2.0.0`, the runtime version is
+`1.4.0-zcashjs-2.0.0`. A build made after an SDK upgrade gets a new runtime version,
 and bundles made for it never reach older binaries.
 
 Expo's fingerprint policy works too, without a config file:
@@ -131,6 +131,13 @@ it up to date:
   remaining migrations. If they fail every time, keep the directory, report the
   failure, and rebuild in a new directory as in step 3 of
   [MIGRATION_REQUIRED after a rollback](#migration-required-after-a-rollback).
+- **Operation storage (#459).** The first open by this version rebuilds the tables
+  that hold proposals and finalized transactions, so the same records can also hold
+  Bonsai and Ironwood payments. Every existing operation, its bytes and its retry
+  history are kept exactly. The rebuild itself is one transaction: if it is
+  interrupted, the operation tables keep their previous form and the next open runs it
+  again (other steps of that open may already have committed). It cannot be undone, so
+  an earlier SDK version then fails to open the wallet with `MIGRATION_REQUIRED`.
 - **Damage.** A truncated or overwritten file fails with `STORAGE_ERROR` instead (see
   [errors](errors-lifecycle.md)).
 

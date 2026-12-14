@@ -35,7 +35,7 @@ rusqlite = { version = "=0.37.0", features = ["bundled", "array"], optional = tr
 libc = { version = "0.2", optional = true }
 zakura-lightwire = { path = "../../lightwire" }
 sha2 = "=0.10.9"
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 aes-gcm = "0.10"
 hkdf = "0.12"
 hmac = "0.12"
@@ -72,7 +72,7 @@ http-body-util = "0.1.5"
 # src/voting/tests.rs: real proofs from the hermetic fixtures in crates/voting/tests/support (#366).
 voting-circuits = "=0.15.0"
 voting-crypto-deps = "=0.5.0"
-vote-commitment-tree = { git = "https://github.com/jp4g/zcash_voting", branch = "feat/optional-builtin-network", default-features = false, features = ["zakura"] }
+vote-commitment-tree = { git = "https://github.com/jp4g/zcash_voting", rev = "99e04eac30a163a9fea9afbb8e571068c8d8ce7e", default-features = false, features = ["zakura"] }
 
 [[bin]]
 name = "zcashjs-native-bridge"

@@ -3,7 +3,7 @@ import { errorMessage, failure, isZcashError, errorTag } from '../errors.js';
 import { WalletSession } from './session.js';
 import type { Completion, InitializedViews, InitializedSigners } from './session.js';
 
-import { commands, walletCommands, signerCommands, mnemonicCommand } from './commands.js';
+import { commands, walletCommands, signerCommands, mnemonicCommand, bonsaiSendCommand } from './commands.js';
 import type { WalletCommand } from './commands.js';
 export type { WalletCommand } from './commands.js';
 export { mnemonicCommand } from './commands.js';
@@ -22,6 +22,21 @@ export function clearMnemonic(value: unknown): void {
 
 const nativeCodes: Record<string, ErrorCode> = {
   NOT_FINALIZED: 'NOT_FINALIZED',
+  // Bonsai (ZIP 333) sends (#453): proposal_create refuses a PQ-only recipient, and the
+  // saved-payment steps answer these for their own causes.
+  BONSAI_SEND_REQUIRED: 'BONSAI_SEND_REQUIRED',
+  // PQ operations (#459): the runtime's tag stays in `detail`.
+  RECIPIENT_CONSENT_REQUIRED: 'INVALID_ARGUMENT', // pass allowBonsaiRecipient for a PQ-only recipient
+  CONFIRMATION_REQUIRED: 'INVALID_ARGUMENT', // pass confirmNoExternalSignature for an exported request
+  UNSUPPORTED_ROUTE: 'UNSUPPORTED_POOL',
+  EXTERNAL_SIGNING_UNSUPPORTED: 'METHOD_NOT_SUPPORTED',
+  FUNDING_EVIDENCE_REQUIRED: 'SYNC_REQUIRED', // Bonsai discovery retains the funding transactions
+  NOT_FOUND: 'NOT_FOUND',
+  ALREADY_SIGNED: 'ALREADY_SIGNED',
+  INPUT_UNAVAILABLE: 'INPUT_UNAVAILABLE',
+  SIGNATURE_INVALID: 'SIGNATURE_INVALID',
+  CHANGE_UNAVAILABLE: 'CHANGE_UNAVAILABLE',
+  INVALID_ADDRESS: 'INVALID_ARGUMENT',
   PAYMENT_BLOCKED: 'PAYMENT_BLOCKED',
   TRANSACTION_EXPIRED: 'TRANSACTION_EXPIRED',
   SUBMISSION_REJECTED: 'SUBMISSION_REJECTED',
@@ -103,7 +118,9 @@ const nativeCodes: Record<string, ErrorCode> = {
   ABORTED: 'ABORTED',
   CLOSED: 'CLOSED',
 };
-export const walletErrorCodes: ReadonlySet<string> = new Set([...Object.values(nativeCodes), 'RUNTIME_UNAVAILABLE']);
+export const walletErrorCodes: ReadonlySet<string> = new Set(
+  [...Object.values(nativeCodes), 'RUNTIME_UNAVAILABLE', 'SIGNER_MISMATCH'],
+);
 
 /** @internal Exported for tests. */
 export function errorInfo(error: unknown, command: WalletCommand): { error: ErrorInfo; invalid: boolean } {
@@ -113,6 +130,8 @@ export function errorInfo(error: unknown, command: WalletCommand): { error: Erro
   else if (tag !== undefined && Object.hasOwn(nativeCodes, tag)) code = nativeCodes[tag];
   const definition = commands[command];
   if (definition.proposal && code === 'CURSOR_STALE') code = 'STALE_PROPOSAL';
+  // A Bonsai payment's phrase or signer owns none of its inputs: not a damaged account.
+  if (tag === 'SIGNER_MISMATCH' && bonsaiSendCommand(command)) code = 'SIGNER_MISMATCH';
   // Preserve conservative invalidation for native invariant/persisted-data failures.
   // Missing authority during import is a rejected pool request, not damaged storage.
   const invariant = ['ACCOUNT_KEY_MISMATCH', 'PROTOCOL_MISMATCH', 'ACCOUNT_NOT_SPENDABLE',
@@ -132,13 +151,16 @@ export function errorInfo(error: unknown, command: WalletCommand): { error: Erro
   // A busy store is a transient lock held elsewhere: retry, nothing to reopen (#125).
   // A busy store is a lock held elsewhere; a transport error is an outage. Both pass.
   const busy = (code === 'STORAGE_BUSY' || code === 'TRANSPORT_ERROR') && !invalid;
-  const recovery: ErrorInfo['recovery'] = code === 'RESOURCE_LIMIT'
+  // An unsupported capability (server, signer route) is fixed by configuration, as the
+  // SDK's own METHOD_NOT_SUPPORTED refusals say (#455 I10).
+  const recovery: ErrorInfo['recovery'] = code === 'RESOURCE_LIMIT' || code === 'METHOD_NOT_SUPPORTED' && !invalid
     ? 'configure'
     : busy
       ? 'none'
       : invalid || storage
         ? 'reopen'
-        : code === 'SYNC_REQUIRED' || sync && ['CURSOR_STALE', 'PROTOCOL_MISMATCH'].includes(code)
+        : code === 'SYNC_REQUIRED' || code === 'INPUT_UNAVAILABLE'
+          || sync && ['CURSOR_STALE', 'PROTOCOL_MISMATCH'].includes(code)
           ? 'sync'
 
           : code === 'STALE_PROPOSAL'

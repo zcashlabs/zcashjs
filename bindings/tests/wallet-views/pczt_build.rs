@@ -20,7 +20,7 @@ pub(super) fn scan_fixture(with_signer: bool, internal: bool) -> Value {
     } else {
         UnifiedFullViewingKey::decode(&p, import["viewingKey"].as_str().unwrap()).unwrap()
     };
-    import["viewingKey"] = json!(key.encode(&p));
+    import["viewingKey"] = json!(key.encode(&p).unwrap());
     let state = TreeState {
         network: "regtest".into(),
         height: 39998,
@@ -152,6 +152,9 @@ fn prepared_mode(
             .unwrap();
     let mut input = json!({"revision":state["revision"],"accountId":account["id"],"payments":[{"to":t["address"],"amount":"10000"},{"to":s["address"],"amount":"10000","memo":hex::encode(zcash_protocol::memo::MemoBytes::empty().as_array())}],
         "policy":{"spendPools":["sapling"],"transparent":"disallow","changePool":if ironwood{"ironwood"}else{"sapling"},"feeRule":"zip317-standard","confirmations":{"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false},"expiry":{"kind":"offset","blocks":40},"lockExpiryBlocks":20}});
+    if mode == "transfer-keyed" {
+        input["idempotencyKey"] = json!("operations-v1-fixture");
+    }
     if mode == "tex" {
         input["payments"] = json!([{"to":zcash_keys::address::Address::Tex([4;20]).encode(&crate::Document::parse(PARAMS).unwrap()),"amount":"10000"}]);
     }
@@ -256,7 +259,7 @@ fn pczt_build_atomic_exact_outputs_and_retained_reopen() {
         key.sapling()
             .unwrap()
             .diversified_change_address(*change.diversifier()),
-        Some(change)
+        Some(*change)
     );
     assert_eq!(artifact["proofsComplete"], false);
     assert_eq!(artifact["authorizationComplete"], false);
@@ -819,7 +822,7 @@ fn prove_retained(ironwood: bool, finalize: bool) {
                     .as_array()
                     .unwrap()
                     .len(),
-                2
+                3
             );
             let conn = rusqlite::Connection::open(&path).unwrap();
             assert_eq!(
@@ -844,6 +847,12 @@ fn prove_retained(ironwood: bool, finalize: bool) {
     crate::wallet::signer::signer_release(token).unwrap();
     if finalize && !ironwood {
         payment_expiry_branch_edges(&path, &plan);
+        mined_payment_waits_past_expiry(
+            &path,
+            plan["operationId"].as_str().unwrap(),
+            "zcash-js-network/1",
+            PARAMS,
+        );
     }
 }
 
@@ -919,8 +928,10 @@ fn payment_migration_enumerates_unfinalized_and_preserves_identity() {
     );
     crate::wallet::storage_close(g).unwrap();
     // An older database has no submission records: migration must not invent consent.
+    // Its genuine shape predates operation storage v2 too (#459): v2 requires the journal.
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch("DROP TABLE ext_wallet_attempts; DROP TABLE ext_wallet_submission; DROP TABLE ext_wallet_submission_meta;").unwrap();
+    super::operations::to_v1(&conn);
+    conn.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE ext_wallet_attempts; DROP TABLE ext_wallet_submission; DROP TABLE ext_wallet_submission_meta;").unwrap();
     // Closed-DB inventory fixture: native retained plan shape, no txid/artifact/consent.
     for sequence in 2u32..=205 {
         let mut operation = [0; 32];
@@ -943,6 +954,43 @@ fn payment_migration_enumerates_unfinalized_and_preserves_identity() {
     );
     let first = payment(g, "payment_list", json!({"afterSequence":"0","limit":200})).unwrap();
     assert_eq!(first["items"].as_array().unwrap().len(), 200);
+    // Newest first (#455): the same window from its top, paged by lowering highWater.
+    let newest = payment(
+        g,
+        "payment_list",
+        json!({"afterSequence":"0","limit":200,"newestFirst":true}),
+    )
+    .unwrap();
+    let top: Vec<i64> = newest["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["sequence"].as_str().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(top.len(), 200);
+    assert_eq!(top[0].to_string(), newest["highWater"].as_str().unwrap());
+    assert!(top.windows(2).all(|w| w[0] == w[1] + 1));
+    let below = payment(
+        g,
+        "payment_list",
+        json!({"afterSequence":"0","highWater":(top[199] - 1).to_string(),"limit":200,"newestFirst":true}),
+    )
+    .unwrap();
+    let rest: Vec<&str> = below["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["sequence"].as_str().unwrap())
+        .collect();
+    assert_eq!(rest, ["5", "4", "3", "2", "1"]);
+    assert!(
+        payment(
+            g,
+            "payment_list",
+            json!({"afterSequence":"0","limit":1,"newestFirst":"yes"}),
+        )
+        .is_err()
+    );
     for row in first["items"].as_array().unwrap() {
         payment(
             g,
@@ -1083,6 +1131,25 @@ fn payment_real_journal(g: u32, path: &str, plan: &Value, finalized: &Value) {
     begin.as_object_mut().unwrap().remove("origin");
     begin["observationSequence"] = observe(g)["observationSequence"].clone();
     begin["wallTimeMs"] = json!(1000000);
+    begin["monotonicElapsedMs"] = json!(100);
+    // An interrupted start carries no evidence of dispatch: automatic recovery does not
+    // follow it, with every other condition met; only an explicit submission may (#459 B3).
+    assert!(
+        payment(g, "payment_attempt_begin", begin.clone())
+            .unwrap()
+            .is_null(),
+        "an interrupted start is not a dispatch"
+    );
+    let mut explicit = begin.clone();
+    explicit["mode"] = json!("explicit");
+    explicit["origin"] = json!("broadcast");
+    explicit["wallTimeMs"] = json!(1002);
+    let dispatched = payment(g, "payment_attempt_begin", explicit).unwrap();
+    assert_eq!(dispatched["bytes"], started["bytes"]);
+    // The host dispatched it and could not learn the outcome: a genuine dispatch, which
+    // automatic recovery may retry.
+    payment(g,"payment_attempt_finish",json!({"operationId":operation,"attemptId":dispatched["attemptId"],"outcome":"unknown","wallTimeMs":1003})).unwrap();
+    begin["observationSequence"] = observe(g)["observationSequence"].clone();
     begin["monotonicElapsedMs"] = json!(99);
     assert!(
         payment(g, "payment_attempt_begin", begin.clone())
@@ -1090,7 +1157,23 @@ fn payment_real_journal(g: u32, path: &str, plan: &Value, finalized: &Value) {
             .is_null(),
         "wall clock jump cannot bypass monotonic interval"
     );
-    begin["monotonicElapsedMs"] = json!(100);
+    // I4 (#455): eligibility is observable, and the first start in a reopened session
+    // (no monotonic reading yet) follows the persisted wall-clock schedule alone.
+    let shown = payment(g, "payment_get", json!({"operationId":operation})).unwrap();
+    assert_eq!(
+        shown["state"]["steps"][0]["retry"],
+        json!({"automaticAttempts":0,"maxAttempts":2,"nextEligibleAt":1102})
+    );
+    let mut early = begin.clone();
+    early["monotonicElapsedMs"] = Value::Null;
+    early["wallTimeMs"] = json!(1101);
+    assert!(
+        payment(g, "payment_attempt_begin", early)
+            .unwrap()
+            .is_null(),
+        "the persisted schedule still defers a reopened session"
+    );
+    begin["monotonicElapsedMs"] = Value::Null;
     let mut foreign = begin.clone();
     foreign["routeBinding"] = json!("02".repeat(32));
     assert!(
@@ -1127,11 +1210,58 @@ fn payment_real_journal(g: u32, path: &str, plan: &Value, finalized: &Value) {
             .as_array()
             .unwrap()
             .len(),
-        2
+        3
     );
     let mut mined = json!({"operationId":operation,"stepIndex":0,"wallTimeMs":2000001,"observation":{"sourceId":"fixture","observedAt":"2026-09-13T00:00:00.000Z","txid":finalized["txid"],"state":"mined","inclusion":{"height":40000,"blockHash":"08".repeat(32),"confirmations":1},"tip":{"height":40000,"hash":"08".repeat(32)},"priorInclusion":null}});
     let included = payment(g, "payment_observe", mined.clone()).unwrap();
     assert_eq!(included["state"]["phase"], "complete");
+    // The wallet's chain moves past the observed tip with the inclusion block still on it
+    // (#455): the payment stays complete, its confirmations counted against the wallet tip.
+    {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let queue: Vec<(i64, i64, i64)> = conn
+            .prepare("SELECT block_range_start,block_range_end,priority FROM scan_queue")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        conn.execute("INSERT INTO blocks SELECT 40001,zeroblob(32),time,sapling_tree,sapling_commitment_tree_size,orchard_commitment_tree_size,sapling_output_count,orchard_action_count,ironwood_commitment_tree_size,ironwood_action_count FROM blocks WHERE height=40000",[]).unwrap();
+        conn.execute("DELETE FROM scan_queue", []).unwrap();
+        conn.execute(
+            "INSERT INTO scan_queue(block_range_start,block_range_end,priority) VALUES(20,40002,0)",
+            [],
+        )
+        .unwrap();
+        let later = payment(g, "payment_get", json!({"operationId":operation})).unwrap();
+        assert_eq!(later["state"]["phase"], "complete", "{later}");
+        assert_eq!(
+            later["state"]["steps"][0]["observation"]["inclusion"]["confirmations"],
+            2
+        );
+        // A displaced inclusion block is still never complete.
+        let hash: Vec<u8> = conn
+            .query_row("SELECT hash FROM blocks WHERE height=40000", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        conn.execute("UPDATE blocks SET hash=zeroblob(32) WHERE height=40000", [])
+            .unwrap();
+        let displaced = payment(g, "payment_get", json!({"operationId":operation})).unwrap();
+        assert_eq!(displaced["state"]["phase"], "observing", "{displaced}");
+        conn.execute("UPDATE blocks SET hash=?1 WHERE height=40000", [hash])
+            .unwrap();
+        conn.execute("DELETE FROM blocks WHERE height=40001", [])
+            .unwrap();
+        conn.execute("DELETE FROM scan_queue", []).unwrap();
+        for (start, end, priority) in queue {
+            conn.execute(
+                "INSERT INTO scan_queue(block_range_start,block_range_end,priority) VALUES(?1,?2,?3)",
+                [start, end, priority],
+            )
+            .unwrap();
+        }
+    }
     mined["observation"]["inclusion"]["height"] = json!(40001);
     assert_eq!(
         payment(g, "payment_observe", mined).unwrap_err(),
@@ -1256,7 +1386,7 @@ fn fused_signer_lookup_accepts_ironwood_only_account() {
         .unwrap()
         .to_unified_full_viewing_key();
     let mut input = fixture(10);
-    input["viewingKey"] = json!(ufvk.encode(&p));
+    input["viewingKey"] = json!(ufvk.encode(&p).unwrap());
     input["enabledPools"] = json!(["ironwood"]);
     let account = call(g, "account_import", input).unwrap();
     crate::wallet::DOMAIN.with(|domain| {
@@ -1401,7 +1531,7 @@ fn generate_public_wallet_funding() {
         .unwrap()
         .0;
     let t = json!({"address":zcash_keys::address::Address::Transparent(*ua.transparent().unwrap()).encode(&p)});
-    let s = json!({"address":zcash_keys::address::Address::Sapling(receiver.sapling().unwrap().default_address().1).encode(&p)});
+    let s = json!({"address":zcash_keys::address::Address::Sapling(Box::new(receiver.sapling().unwrap().default_address().1)).encode(&p)});
     let parent = input
         .as_object_mut()
         .unwrap()
@@ -1517,6 +1647,7 @@ pub(super) fn public_wallet_funds(funding: &Value) -> Value {
         .unwrap()
         .to_unified_full_viewing_key()
         .encode(&p)
+        .unwrap()
     );
     import["birthday"]["firstScanHeight"] = json!(40001);
     import["birthday"]["priorTreeState"] = json!(hex::encode(prior.encode_to_vec()));
@@ -1875,4 +2006,219 @@ fn view_only_account_scans_without_marks_and_cannot_propose() {
             "view-only value is reported as pending, not hidden"
         );
     }
+}
+
+/// Writes the v1 operation-storage database behind `tests/fixtures/operations-v1.sql`, from
+/// the 077b59e producer: an ordinary keyed proposal with its intent, a retained PCZT and its
+/// artifacts, finalized bytes, a submission and an attempt (#459). Regenerate only from that
+/// producer, then `python3 -I tests/fixtures/sqlite-dump.py dump|check <db> <sql>`.
+#[test]
+#[ignore = "generates the committed v1 operation-storage fixture; requires proving parameters"]
+fn operations_v1_fixture_generate() {
+    let out = std::env::var("OPERATIONS_V1_FIXTURE_OUT").unwrap();
+    let root = std::env::var("PCZT_PROVING_PARAMETERS").unwrap();
+    let spend = std::fs::read(format!("{root}/sapling-spend.params")).unwrap();
+    let output = std::fs::read(format!("{root}/sapling-output.params")).unwrap();
+    let (path, g, plan, token) = prepared_mode(true, true, false, false, "transfer-keyed");
+    let token = token.unwrap();
+    let id = plan["operationId"].as_str().unwrap();
+    let original = invoke(g, "pczt_build", request(&plan)).unwrap();
+    let signed = crate::wallet::signer::signer_authorize(
+        token,
+        PARAMS,
+        &[3; 32],
+        40001,
+        plan["branchId"].as_u64().unwrap() as u32,
+        &hex::decode(original["bytes"].as_str().unwrap()).unwrap(),
+        4194304,
+    )
+    .unwrap();
+    let retained: Value = serde_json::from_str(
+        &crate::wallet::pczt_build::pczt_import_call(g, id, &signed, 4194304).unwrap(),
+    )
+    .unwrap();
+    let proven: Value = serde_json::from_str(
+        &crate::wallet::pczt_prove::pczt_prove_call(
+            g,
+            id,
+            retained["artifactId"].as_str().unwrap(),
+            &spend,
+            &output,
+            4194304,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let finalized: Value = serde_json::from_str(
+        &crate::wallet::pczt_finalize::pczt_finalize_call(
+            g,
+            id,
+            proven["artifactId"].as_str().unwrap(),
+            &spend,
+            &output,
+            4194304,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let finalized = json!({"transactions":[finalized]});
+    let operation = &plan["operationId"];
+    let observed = payment(g,"payment_observe",json!({"operationId":operation,"stepIndex":0,"wallTimeMs":1000,"observation":{"sourceId":"fixture","observedAt":"2026-09-13T00:00:00.000Z","txid":finalized["transactions"][0]["txid"],"state":"notSeen","inclusion":null,"tip":{"height":40000,"hash":"08".repeat(32)},"priorInclusion":null}})).unwrap();
+    let begin = json!({"operationId":operation,"stepIndex":0,"sourceId":"fixture","routeBinding":"01".repeat(32),"mode":"explicit","origin":"broadcast","wallTimeMs":1000,"monotonicElapsedMs":1000,"observationSequence":observed["observationSequence"],"policy":{"maxAttempts":2,"minIntervalMs":100},"maximum":2097152});
+    let started = payment(g, "payment_attempt_begin", begin).unwrap();
+    assert_eq!(started["txid"], finalized["transactions"][0]["txid"]);
+    crate::wallet::storage_close(g).unwrap();
+    crate::wallet::signer::signer_release(token).unwrap();
+    std::fs::copy(&path, &out).unwrap();
+}
+
+/// Copies `path` and extends the copy's chain with blocks up to `tip` (each a copy of block
+/// 40000, hash 08..). Only synthetic chain evidence changes (as in
+/// `payment_expiry_branch_edges`).
+fn extend_chain(path: &str, fork: &str, tip: u32) {
+    if !std::path::Path::new(fork).exists() {
+        std::fs::copy(path, fork).unwrap();
+    }
+    let conn = rusqlite::Connection::open(fork).unwrap();
+    for h in 40001..=tip {
+        conn.execute("INSERT OR IGNORE INTO blocks SELECT ?1,hash,time,sapling_tree,sapling_commitment_tree_size,orchard_commitment_tree_size,sapling_output_count,orchard_action_count,ironwood_commitment_tree_size,ironwood_action_count FROM blocks WHERE height=40000",[h]).unwrap();
+    }
+    conn.execute("DELETE FROM scan_queue", []).unwrap();
+    conn.execute(
+        "INSERT INTO scan_queue(block_range_start,block_range_end,priority) VALUES(20,?1,0)",
+        [tip + 1],
+    )
+    .unwrap();
+}
+
+/// B2: a payment mined at its expiry height minus one keeps accumulating confirmations
+/// past expiry (never `expiry.reached`), so a wait for 3 confirmations succeeds at expiry
+/// plus one. An unmined or displaced one still reaches expiry. Shared by ordinary and PQ
+/// operations (one journal).
+pub(super) fn mined_payment_waits_past_expiry(
+    path: &str,
+    operation: &str,
+    network: &str,
+    params: &[u8],
+) {
+    let fork = format!("{path}-mined-expiry");
+    let g = crate::wallet::initialize_path(path, network, params, &[3; 32]).unwrap();
+    let state = payment(g, "payment_get", json!({"operationId":operation})).unwrap();
+    crate::wallet::storage_close(g).unwrap();
+    let txid = state["state"]["steps"][0]["txid"].clone();
+    assert!(txid.is_string(), "{state}");
+    let expiry = state["state"]["steps"][0]["expiry"]["height"]
+        .as_u64()
+        .unwrap() as u32;
+    let observe = |tip: u32, inclusion: Value| {
+        extend_chain(path, &fork, tip);
+        let g = crate::wallet::initialize_path(&fork, network, params, &[3; 32]).unwrap();
+        let mined = !inclusion.is_null();
+        let out = payment(
+            g,
+            "payment_observe",
+            json!({"operationId":operation,"stepIndex":0,"wallTimeMs":5000000+tip,
+            "observation":{"sourceId":"fixture","observedAt":"2026-12-13T00:00:00.000Z","txid":txid,
+            "state":if mined{"mined"}else{"notSeen"},"inclusion":inclusion,
+            "tip":{"height":tip,"hash":"08".repeat(32)},"priorInclusion":null}}),
+        )
+        .unwrap();
+        crate::wallet::storage_close(g).unwrap();
+        out["state"]["steps"][0].clone()
+    };
+    let at = |h: u32, hash: &str| json!({"height":h,"blockHash":hash.repeat(32),"confirmations":1});
+    // Unmined at expiry: expired.
+    assert_eq!(observe(expiry, Value::Null)["expiry"]["reached"], true);
+    // Mined at expiry - 1, tip at expiry: two confirmations, not expired.
+    let step = observe(expiry, at(expiry - 1, "08"));
+    assert_eq!(step["inclusion"]["confirmations"], 2);
+    assert_eq!(step["expiry"]["reached"], false, "{step}");
+    // Displaced (the block at that height is another one): re-evaluated as unmined.
+    let step = observe(expiry, at(expiry - 1, "09"));
+    assert!(step["inclusion"].is_null(), "{step}");
+    assert_eq!(step["expiry"]["reached"], true);
+    // Tip at expiry + 1: three confirmations, still not expired.
+    let step = observe(expiry + 1, at(expiry - 1, "08"));
+    assert_eq!(step["inclusion"]["confirmations"], 3);
+    assert_eq!(step["expiry"]["reached"], false);
+    std::fs::remove_file(&fork).ok();
+}
+
+/// I3 (#455): an ordinary operation retaining an artifact that never reaches the chain stops
+/// blocking account removal once the wallet's own tip passes its expiry by the rewind window
+/// and its input locks lapse; before then it still blocks.
+#[test]
+fn account_remove_retires_lapsed_ordinary_operation_with_artifact() {
+    let (path, g, plan) = prepared(true);
+    let operation = plan["operationId"].clone();
+    invoke(g, "pczt_build", request(&plan)).unwrap();
+    let state = payment(g, "payment_get", json!({"operationId":operation})).unwrap();
+    let account = state["state"]["accountIds"][0].clone();
+    let expiry = state["state"]["steps"][0]["expiry"]["height"]
+        .as_u64()
+        .unwrap() as u32;
+    crate::wallet::storage_close(g).unwrap();
+    let window =
+        zcash_client_sqlite::wallet::pq_transparent::PQ_TRANSPARENT_SETTLEMENT_DEPTH as u32;
+    let remove_at = |tip: u32| {
+        let fork = format!("{path}-lapse-{tip}");
+        extend_chain(&path, &fork, tip);
+        let g =
+            crate::wallet::initialize_path(&fork, "zcash-js-network/1", PARAMS, &[3; 32]).unwrap();
+        let out = crate::wallet::account_lifecycle::account_lifecycle_call(
+            g,
+            "account_remove",
+            &json!({"accountId":account,"acknowledge":"deletes-local-history"}).to_string(),
+        );
+        crate::wallet::storage_close(g).unwrap();
+        std::fs::remove_file(&fork).ok();
+        out
+    };
+    // Expired but inside the rewind window: a rewind could still revive the signed spend.
+    assert_eq!(
+        remove_at(expiry + window - 1).unwrap_err(),
+        "OPERATION_PENDING"
+    );
+    // Past the window, by the wallet's own tip: removable.
+    remove_at(expiry + window).unwrap();
+}
+
+/// I6 (#455): a reopened wallet resumes an ordinary signing handoff from the latest stored
+/// artifact: re-importing its own stored bytes returns the same artifact and writes nothing.
+#[test]
+fn pczt_resume_latest_stored_artifact_after_reopen() {
+    let (path, g, plan) = prepared(true);
+    let operation = plan["operationId"].clone();
+    let built = invoke(g, "pczt_build", request(&plan)).unwrap();
+    crate::wallet::storage_close(g).unwrap();
+    let g = crate::wallet::initialize_path(&path, "zcash-js-network/1", PARAMS, &[3; 32]).unwrap();
+    let latest = invoke(g, "pczt_get_artifact", json!({"operationId":operation})).unwrap();
+    assert_eq!(latest["artifactId"], built["artifactId"]);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let tables = [
+        "ext_wallet_pczt",
+        "ext_wallet_pczt_artifacts",
+        "ext_wallet_revision",
+    ];
+    let before = policy_rows(&conn, &tables);
+    let bytes = hex::decode(latest["bytes"].as_str().unwrap()).unwrap();
+    let resumed: Value = serde_json::from_str(
+        &crate::wallet::pczt_build::pczt_import_call(
+            g,
+            operation.as_str().unwrap(),
+            &bytes,
+            4194304,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(resumed["artifactId"], latest["artifactId"]);
+    assert_eq!(resumed["outputs"], built["outputs"]);
+    assert_eq!(
+        policy_rows(&conn, &tables),
+        before,
+        "resuming writes nothing"
+    );
+    drop(conn);
+    crate::wallet::storage_close(g).unwrap();
 }

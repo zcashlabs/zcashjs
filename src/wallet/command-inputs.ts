@@ -85,6 +85,50 @@ export function prepareCommand(command: WalletCommand, args: object, pcztMaximum
     case 'account_import_mnemonic_signer':
     case 'account_create_mnemonic_signer':
       return result(accountInput(command, args), mnemonicCommand(command) ? mnemonicBounds : {});
+    case 'address_bonsai': {
+      const input = fields(args as unknown,
+        ['accountId', 'mnemonic', 'passphrase', 'pqOnly', 'provisionOnly', 'signal']);
+      if (typeof input.accountId !== 'string' || !(input.mnemonic instanceof Uint8Array)
+        || input.passphrase !== undefined && !(input.passphrase instanceof Uint8Array)
+        || input.pqOnly !== undefined && typeof input.pqOnly !== 'boolean'
+        || input.provisionOnly !== undefined && typeof input.provisionOnly !== 'boolean') throw invalidArgument();
+      return result(input, mnemonicBounds);
+    }
+    case 'bonsai_sign': {
+      const input = fields(args as unknown, ['paymentId', 'funding', 'mnemonic', 'passphrase', 'signal']);
+      if (typeof input.paymentId !== 'string' || !Array.isArray(input.funding)
+        || !(input.mnemonic instanceof Uint8Array)
+        || input.passphrase !== undefined && !(input.passphrase instanceof Uint8Array)) throw invalidArgument();
+      return result(input, { fields: { ...mnemonicBounds.fields, funding: { items: 256 } } });
+    }
+    case 'bonsai_import': {
+      const input = fields(args as unknown, ['paymentId', 'pczt', 'funding', 'signal']);
+      if (typeof input.paymentId !== 'string' || typeof input.pczt !== 'string' || input.pczt.length > 2 * maximum
+        || !Array.isArray(input.funding)) throw invalidArgument();
+      return result(input, { fields: { funding: { items: 256 } } });
+    }
+    case 'pq_sign_bonsai': {
+      const input = fields(args as unknown,
+        ['operationId', 'proposalId', 'reviewCommitment', 'mnemonic', 'passphrase', 'signal']);
+      if (typeof input.operationId !== 'string' || !(input.mnemonic instanceof Uint8Array)
+        || input.passphrase !== undefined && !(input.passphrase instanceof Uint8Array)) throw invalidArgument();
+      return result(input, mnemonicBounds);
+    }
+    case 'pq_import': {
+      const input = fields(args as unknown, ['operationId', 'proposalId', 'reviewCommitment', 'pczt', 'signal']);
+      if (typeof input.operationId !== 'string' || typeof input.pczt !== 'string'
+        || input.pczt.length > 2 * maximum) throw invalidArgument();
+      return result(input);
+    }
+    case 'pq_broadcast':
+      return result({
+        ...fields(
+          args as unknown,
+          ['operationId', 'stepIndex', 'sourceId', 'routeBinding', 'mode', 'origin', 'wallTimeMs',
+            'monotonicElapsedMs', 'observationSequence', 'policy', 'replies', 'signal'],
+        ),
+        maximum: Math.min(pcztMaximum, 2 * 1024 * 1024),
+      });
     case 'pczt_prove':
     case 'pczt_finalize':
       return result(

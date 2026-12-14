@@ -4,7 +4,7 @@ import { failure, invalidArgument } from './errors.js';
 import { blockHash } from './primitives.js';
 
 const invalidParameters = () => failure('INVALID_ARGUMENT', 'validation', 'correct-input',
-  'Network parameters must be canonical zcash-js-network/1 or zcash-js-network/2 JSON '
+  'Network parameters must be canonical zcash-js-network/1, zcash-js-network/2 or zcash-js-network/3 JSON '
   + 'with encoding and every upgrade in order, '
   + 'using nondecreasing heights followed by null.');
 
@@ -20,16 +20,23 @@ const upgrades = [
   'Nu6_2',
   'Nu6_3',
   'Nu7',
+  'Nu8',
 ] as const;
+
+// Each format is a strict prefix of the next: /1 ends at Nu6_3, /2 at Nu7, /3 at Nu8.
+const formats = ['zcash-js-network/1', 'zcash-js-network/2', 'zcash-js-network/3'] as const;
+const formatKeys = (format: string) => upgrades.slice(0, upgrades.length - 2 + formats.indexOf(format as never));
 
 /** Encode a complete typed schedule for defineNetwork without exposing canonical JSON details. */
 export function encodeNetworkParameters(
   parameters: NetworkParameters,
 ): Pick<NetworkDefinition, 'parametersFormat' | 'parameters'> {
   const input = snapshot(parameters, ['encoding', ...upgrades]);
-  const hasNu7 = Object.hasOwn(input, 'Nu7');
-  const keys = hasNu7 ? upgrades : upgrades.slice(0, -1);
-  const format = hasNu7 ? 'zcash-js-network/2' : 'zcash-js-network/1';
+  // The newest upgrade key present selects the format; omitted trailing keys keep legacy bytes.
+  const format = Object.hasOwn(input, 'Nu8')
+    ? formats[2]
+    : Object.hasOwn(input, 'Nu7') ? formats[1] : formats[0];
+  const keys = formatKeys(format);
   // Validate primitive values before JSON serialization can coerce NaN/Infinity to null.
   if (typeof input.encoding !== 'string' || keys.some(key => input[key] !== null
     && (typeof input[key] !== 'number' || !Number.isFinite(input[key])))) throw invalidArgument();
@@ -43,9 +50,9 @@ export function encodeNetworkParameters(
 
 /** Internal document validation only; does not create or register a Network. */
 export function parseNetworkParameters(input: Uint8Array, parametersFormat: string) {
-  if (!['zcash-js-network/1', 'zcash-js-network/2'].includes(parametersFormat)
+  if (!(formats as readonly string[]).includes(parametersFormat)
     || !(input instanceof Uint8Array)) throw invalidParameters();
-  const keys = parametersFormat === 'zcash-js-network/2' ? upgrades : upgrades.slice(0, -1);
+  const keys = formatKeys(parametersFormat);
   // Uint8Array construction copies Buffer too; Buffer.slice() would alias its input.
   let bytes: Uint8Array;
   let text: string;

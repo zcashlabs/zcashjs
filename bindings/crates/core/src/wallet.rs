@@ -183,6 +183,33 @@ struct Domain {
 // One serialized native owner; bounded databases share its existing memory ceiling.
 thread_local! { static DOMAIN: RefCell<Domain> = RefCell::new(Domain::default()); }
 
+fn with_bonsai_wallet<T>(
+    generation: u32,
+    f: impl FnOnce(&mut Wallet) -> accounts::Result<T>,
+) -> accounts::Result<T> {
+    with_active(generation, |active| f(&mut active.wallet))
+}
+
+/// The open wallet of `generation`, with its parameters (#459: one lookup for every caller).
+fn with_active<T>(
+    generation: u32,
+    f: impl FnOnce(&mut Active) -> accounts::Result<T>,
+) -> accounts::Result<T> {
+    DOMAIN.with(|domain| {
+        let mut domain = domain.try_borrow_mut().map_err(|_| "STORAGE_BUSY")?;
+        if domain.failed.is_some() {
+            return Err("DOMAIN_INVALID".into());
+        }
+        let active = domain
+            .active
+            .iter_mut()
+            .find(|a| a.generation == generation)
+            .ok_or("STALE_HANDLE")?;
+        f(active)
+    })
+}
+
+mod operations;
 mod revision;
 mod schema;
 
@@ -209,10 +236,19 @@ fn damaged(conn: &Connection) -> bool {
     !matches!(rows.as_deref(), Ok([ok]) if ok == "ok")
 }
 
+/// Whether `schema` would rebind the stored preset marker to `bytes`. Rolled back.
+fn rebinds(conn: &mut Connection, bytes: &[u8], genesis: &[u8]) -> Result<bool, String> {
+    let tx = conn.transaction().map_err(|_| "STORAGE_BUSY")?;
+    schema::rebind_preset(&tx, bytes, genesis)
+}
+
 fn bind_network(conn: &mut Connection, bytes: &[u8], genesis: &[u8]) -> Result<(), String> {
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| "STORAGE_BUSY")?;
+    // Explicit built-in preset rebind (see schema::rebind_preset); rolled back with `tx`
+    // when validation below fails.
+    schema::rebind_preset(&tx, bytes, genesis)?;
     if !validate_schema(&tx, bytes, genesis)? {
         // Independent host bootstrap migration, committed before backend migrations:
         // an interrupted empty-wallet migration remains bound to the same network.
@@ -328,7 +364,9 @@ fn schema(
     pczt_build::initialize(conn)?;
     pczt_import::initialize(conn)?;
     pczt_finalize::initialize(conn)?;
-    payment::initialize(conn)
+    payment::initialize(conn)?;
+    // One-way v1 -> v2 operation storage (#459), before the wallet is exposed.
+    operations::upgrade(conn)
 }
 
 fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<u32, String> {
@@ -365,7 +403,12 @@ fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<
             if !memory {
                 claim(conn)?;
             }
-            let existing = validate_schema(conn, bytes, genesis)?;
+            // A stored older built-in preset fails this check until `schema` rebinds it
+            // (see schema::rebind_preset); a dry run here keeps it an existing wallet.
+            let existing = match validate_schema(conn, bytes, genesis) {
+                Err(code) if code == "NETWORK_MISMATCH" && rebinds(conn, bytes, genesis)? => true,
+                result => result?,
+            };
             policy(conn, memory)?;
             if !memory && !existing {
                 // A new wallet file. Its setup is about a hundred transactions (one per
@@ -442,6 +485,17 @@ fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<
             } else {
                 "VIEWING_SCHEMA_REQUIRED".into()
             });
+        }
+        // Associate every engine PQ payment the journal does not know with an operation
+        // before the wallet is exposed (#459). Resumable: an interrupted pass continues on
+        // the next open.
+        if let Err(failure) = pq_operation::backfill(&mut wallet) {
+            drop(wallet);
+            if receipt.borrow().error.is_some() {
+                domain.failed = Some(receipt);
+                return Err("STORAGE_CLOSE_FAILED".into());
+            }
+            return Err(failure.0);
         }
         domain.generation = generation;
         domain.active.push(Active {
@@ -540,6 +594,16 @@ mod pczt_build;
 mod pczt_finalize;
 mod pczt_import;
 mod pczt_prove;
+mod pq_address;
+#[cfg_attr(not(test), allow(dead_code))]
+mod pq_send;
+pub use pq_address::pq_address_call;
+mod pq_history;
+pub use pq_history::pq_history_call;
+mod pq_operation;
+mod pq_send_call;
+pub use pq_operation::{pq_operation_call, pq_operation_sign, pq_operation_sign_bonsai};
+pub use pq_send_call::{pq_send_call, pq_send_sign};
 #[cfg(feature = "wallet-pir")]
 mod pir;
 #[cfg(feature = "wallet-pir")]
@@ -579,3 +643,42 @@ pub use signer::{
     signer_release, signer_unbind,
 };
 pub use sync::sync_call;
+
+// #453: every Bonsai entry point refuses a failed domain before touching any wallet, and a
+// missing generation is STALE_HANDLE, not a failure of the domain.
+#[cfg(test)]
+mod bonsai_domain {
+    use super::*;
+
+    fn calls() -> Vec<(&'static str, std::result::Result<String, String>)> {
+        let account = r#"{"accountId":"00000000-0000-4000-8000-000000000000"}"#;
+        let payment = r#"{"paymentId":"00000000-0000-4000-8000-000000000000"}"#;
+        let sign = r#"{"paymentId":"00000000-0000-4000-8000-000000000000","funding":[]}"#;
+        let words = b"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".to_vec();
+        vec![
+            (
+                "address",
+                pq_address_call(7, account, words.clone(), vec![]),
+            ),
+            ("read", pq_history_call(7, "read", account)),
+            ("sync", pq_history_call(7, "sync", account)),
+            ("cancel", pq_send_call(7, "cancel", payment)),
+            ("broadcast", pq_send_call(7, "broadcast", payment)),
+            ("sign", pq_send_sign(7, sign, words, vec![])),
+        ]
+    }
+
+    #[test]
+    fn bonsai_calls_refuse_a_failed_domain_and_stale_handles() {
+        for (name, result) in calls() {
+            assert_eq!(result.unwrap_err(), "STALE_HANDLE", "{name}");
+        }
+        DOMAIN
+            .with(|d| d.borrow_mut().failed = Some(Rc::new(RefCell::new(CloseReceipt::default()))));
+        let failed = calls();
+        DOMAIN.with(|d| d.borrow_mut().failed = None);
+        for (name, result) in failed {
+            assert_eq!(result.unwrap_err(), "DOMAIN_INVALID", "{name}");
+        }
+    }
+}
