@@ -25,6 +25,12 @@ const nativeCodes: Record<string, ErrorCode> = {
   // Bonsai (ZIP 333) sends (#453): proposal_create refuses a PQ-only recipient, and the
   // saved-payment steps answer these for their own causes.
   BONSAI_SEND_REQUIRED: 'BONSAI_SEND_REQUIRED',
+  // PQ operations (#459): the runtime's tag stays in `detail`.
+  RECIPIENT_CONSENT_REQUIRED: 'INVALID_ARGUMENT', // pass allowBonsaiRecipient for a PQ-only recipient
+  CONFIRMATION_REQUIRED: 'INVALID_ARGUMENT', // pass confirmNoExternalSignature for an exported request
+  UNSUPPORTED_ROUTE: 'UNSUPPORTED_POOL',
+  EXTERNAL_SIGNING_UNSUPPORTED: 'METHOD_NOT_SUPPORTED',
+  FUNDING_EVIDENCE_REQUIRED: 'SYNC_REQUIRED', // Bonsai discovery retains the funding transactions
   NOT_FOUND: 'NOT_FOUND',
   ALREADY_SIGNED: 'ALREADY_SIGNED',
   INPUT_UNAVAILABLE: 'INPUT_UNAVAILABLE',

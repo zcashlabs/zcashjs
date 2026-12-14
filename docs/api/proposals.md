@@ -45,4 +45,6 @@ Show recipients, amounts, input pools, changes, total fee, expiry, and dependenc
 
 `operations.abandon` retires an unbuilt proposal and releases its proposal locks. Once artifacts or finalized transactions exist, it can reject. Abandoning an operation is not a way to undo broadcast.
 
+A repeated `propose` with the same `idempotencyKey` returns the retained proposal. If nothing was built from it and the wallet has moved on since (a sync or another write changed its revision), that proposal can no longer be built, so `propose` rejects with `STALE_PROPOSAL` (recovery `review-new-proposal`) and the error's `operationId` names it. Review again explicitly: `operations.abandon({ operationId })`, then propose under a new key. A built, signed or sent operation is always returned as it is; the SDK never replaces it.
+
 For external signing, `build({ proposal })` creates a PCZT artifact. The next chapter explains signing and explicit local finalization.

@@ -503,7 +503,9 @@ fn proposal_shielding_uses_native_utxos_and_atomic_idempotency() {
 fn proposal_intent_table_migrates_without_replanning_and_rejects_wrong_schema() {
     let (path, g) = open();
     crate::wallet::storage_close(g).unwrap();
+    // A database from before the intent table, which also predates operation storage v2.
     let conn = rusqlite::Connection::open(&path).unwrap();
+    super::operations::to_v1(&conn);
     conn.execute_batch("DROP TABLE ext_wallet_proposal_intents")
         .unwrap();
     drop(conn);

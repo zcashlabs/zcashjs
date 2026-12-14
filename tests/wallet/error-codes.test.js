@@ -49,3 +49,18 @@ test('a partial unified address request names its cause (#356)', () => {
   assert.deepEqual([error.code, error.detail, error.stage, error.recovery],
     ['INVALID_ARGUMENT', 'ADDRESS_REQUEST_INCOMPLETE', 'validation', 'correct-input']);
 });
+
+test('every PQ operation failure has a public code and keeps its tag (#459)', () => {
+  const expected = {
+    RECIPIENT_CONSENT_REQUIRED: ['INVALID_ARGUMENT', 'correct-input'],
+    CONFIRMATION_REQUIRED: ['INVALID_ARGUMENT', 'correct-input'],
+    UNSUPPORTED_ROUTE: ['UNSUPPORTED_POOL', 'correct-input'],
+    EXTERNAL_SIGNING_UNSUPPORTED: ['METHOD_NOT_SUPPORTED', 'correct-input'],
+    FUNDING_EVIDENCE_REQUIRED: ['SYNC_REQUIRED', 'sync'],
+  };
+  for (const [tag, [code, recovery]] of Object.entries(expected)) {
+    const { error, invalid } = errorInfo(tag, 'payment_get');
+    assert.equal(invalid, false, `${tag} never invalidates the wallet`);
+    assert.deepEqual([error.code, error.recovery, error.detail], [code, recovery, tag]);
+  }
+});

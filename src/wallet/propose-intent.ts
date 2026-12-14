@@ -1,5 +1,5 @@
 import { confirmationsPolicy } from '../options.js';
-import type { Payment, Pool, SyncStatus, TransactionPolicy, WalletClient } from '../types.js';
+import type { Op, Payment, Pool, Proposal, SendIntent, ShieldIntent, SyncStatus, TransactionPolicy } from '../types.js';
 import { snapshot, ownBytes } from '../clients/owned-plumbing.js';
 import { operation } from '../clients/light-chain-reads.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
@@ -97,24 +97,30 @@ function payment(value: Payment): { to: string; amount: bigint; memo?: Uint8Arra
   }
   return { to: text(input.to, 2048), amount: money(input.amount), ...(memo === undefined ? {} : { memo }) };
 }
-const CATCH_UP_ROUNDS = 8;
-function progressed(before: SyncStatus, after: SyncStatus) {
+export const CATCH_UP_ROUNDS = 8;
+export function progressed(before: SyncStatus, after: SyncStatus) {
   return after.scan.revision !== before.scan.revision
     || after.enhancement.actionable !== before.enhancement.actionable;
 }
-function fresh(status: SyncStatus, maxLag: number) {
+export function fresh(status: SyncStatus, maxLag: number) {
   const tip = status.scan.tipHeight,
     scanned = status.scan.fullyScannedHeight;
   return tip !== null && scanned !== null && status.scan.scanComplete === true && status.enhancement.actionable === 0
     && Math.max(tip, status.target?.height ?? tip) - scanned <= maxLag;
 }
 
+/** The ordinary (v6) proposal intent; PQ intents route elsewhere (pq-payments.ts). */
+export type OrdinaryProposeArgs = (SendIntent | ({ kind: 'shield' } & ShieldIntent)) & Op;
+export type OrdinaryPropose = (args: OrdinaryProposeArgs) => Promise<Proposal>;
+
 /** Exact public intent shape; caller supplies the configured policy and existing sync owner. */
 export function walletPropose(
   proposals: WalletProposals,
   sync: Pick<WalletSync, 'getSyncStatus' | 'sync'>,
   policy: TransactionPolicy,
-): WalletClient['propose'] {
+  /** Whether a retained proposal is unbuilt and its revision is no longer current (local). */
+  stale?: (operationId: string, revision: string, signal: AbortSignal) => Promise<boolean>,
+): OrdinaryPropose {
   const configured = policyCopy(policy);
   return async (args) => {
     const input = snapshot(
@@ -187,7 +193,18 @@ export function walletPropose(
           signal: pending.signal,
         });
         pending.check();
-        if (retained !== null) return retained;
+        if (retained !== null) {
+          // A retained proposal nothing was built from cannot be built once the wallet's
+          // revision moved on (#455 I5): say so, with its operation, instead of returning
+          // it forever. Review it again explicitly: abandon this operation, then propose
+          // under a new key. A built or sent one is returned as it is, never replaced.
+          if (stale && await pending.wait(stale(retained.operationId, retained.revision, pending.signal))) {
+            throw failure('STALE_PROPOSAL', 'proposal', 'review-new-proposal',
+              'The retained proposal for this idempotency key is stale; abandon it and propose again.',
+              false, undefined, undefined, retained.operationId);
+          }
+          return retained;
+        }
       }
       if (freshness.mode === 'catch-up') {
         timer = setTimeout(() => {
