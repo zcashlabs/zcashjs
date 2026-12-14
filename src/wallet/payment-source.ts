@@ -144,11 +144,22 @@ export class PaymentSource {
     return Promise.resolve().then(() => Reflect.apply(this.methods[method]!, this.client, [args]));
   }
 
-  async route(): Promise<string | null> {
+  /**
+   * The route identity bound into submission consent. An operation reviewed before a
+   * built-in preset rebind keeps the definition it was reviewed under (#482): the same
+   * network identity and genesis with that exact earlier document, as its consent recorded.
+   */
+  async route(reviewed?: { parametersFormat: string; parameters: string } | null): Promise<string | null> {
     if (this.endpoint === null) return null;
-    const bytes = new TextEncoder().encode(
-      JSON.stringify([this.protocolName, this.endpoint, this.bound.definition.binding]),
-    );
+    let binding = this.bound.definition.binding;
+    if (reviewed !== undefined && reviewed !== null) {
+      if (typeof reviewed !== 'object' || typeof reviewed.parametersFormat !== 'string'
+        || typeof reviewed.parameters !== 'string' || reviewed.parameters.length > 4096
+        || !['zcash-js-network/2', 'zcash-js-network/3'].includes(reviewed.parametersFormat)) throw protocol();
+      const { identity, genesisHash } = this.bound.definition;
+      binding = JSON.stringify([identity, genesisHash, reviewed.parametersFormat, reviewed.parameters]);
+    }
+    const bytes = new TextEncoder().encode(JSON.stringify([this.protocolName, this.endpoint, binding]));
     return sha256Hex(bytes);
   }
 

@@ -454,8 +454,18 @@ pub(super) fn state<D: ChainView>(
     if is_abandoned {
         missing.clear();
     }
+    // The document a pre-rebind operation was reviewed under (#482): its submission consent
+    // and route stay bound to it, so the host derives the route under it.
+    let reviewed_under = super::operations::reviewed_under(ext, &raw)?
+        .map(|bytes| -> Result<Value> {
+            let format = super::schema::preset_format(&bytes);
+            let text = String::from_utf8(bytes).map_err(|_| Failure("STORAGE_ERROR".into()))?;
+            Ok(json!({"parametersFormat":format,"parameters":text}))
+        })
+        .transpose()?
+        .unwrap_or(Value::Null);
     Ok(
-        json!({"state":{"operationId":operation,"revision":super::revision::read(ext)?,"accountIds":[review["accountId"]],"lockExpiryHeight":review["lockExpiryHeight"],"phase":if is_abandoned{"abandoned"}else if mined{"complete"}else if has_attempt{"observing"}else if complete_bytes{"ready"}else if facts["authorizationComplete"]==false{"awaitingAuthorization"}else{"proposed"},"missing":missing,"steps":steps},"observationSequence":position.to_string(),"observationSequences":sequences,"artifactFacts":facts}),
+        json!({"reviewedUnder":reviewed_under,"state":{"operationId":operation,"revision":super::revision::read(ext)?,"accountIds":[review["accountId"]],"lockExpiryHeight":review["lockExpiryHeight"],"phase":if is_abandoned{"abandoned"}else if mined{"complete"}else if has_attempt{"observing"}else if complete_bytes{"ready"}else if facts["authorizationComplete"]==false{"awaitingAuthorization"}else{"proposed"},"missing":missing,"steps":steps},"observationSequence":position.to_string(),"observationSequences":sequences,"artifactFacts":facts}),
     )
 }
 fn observation(input: &Value, txid: &Value) -> Result<Value> {

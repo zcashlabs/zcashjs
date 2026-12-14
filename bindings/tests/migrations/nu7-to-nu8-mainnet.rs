@@ -884,6 +884,15 @@ fn keyed_signed_payment_keeps_review_and_consent(stored: &Stored, v1: bool, tip:
         assert_eq!(consent(&w.path), evidence, "reopen {reopen}: consent kept");
     }
     let g = open_v3(&w.path).unwrap();
+    // The host derives the consent's route under the document the payment was reviewed
+    // under; a payment proposed after the upgrade names none.
+    assert_eq!(
+        payment(g, &plan).unwrap()["reviewedUnder"],
+        json!({"parametersFormat":stored.format,"parameters":stored.bytes})
+    );
+    let fresh = w.propose(g, "ironwood");
+    assert_eq!(payment(g, &fresh).unwrap()["reviewedUnder"], Value::Null);
+    abandon(g, &fresh, None).unwrap();
     let observed = call(g, "payment_observe", json!({"operationId":id,"stepIndex":0,"wallTimeMs":9_000_000,
         "observation":{"sourceId":"fixture","observedAt":"2026-12-17T03:00:00.000Z","txid":finalized["txid"],
         "state":"notSeen","inclusion":null,"tip":{"height":tip,"hash":tip_hash(&w.path, tip)},"priorInclusion":null}}))

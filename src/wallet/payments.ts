@@ -623,7 +623,7 @@ export class WalletPayments {
     }
     let value = observed ?? await this.observe(current, this.light ?? this.broadcaster, signal);
     const sourceId = await this.broadcaster.verify(signal),
-      routeBinding = await this.broadcaster.route();
+      routeBinding = await this.broadcaster.route(current.reviewedUnder);
     if (signal.aborted) throw failure('ABORTED', 'submission', 'none', 'Submission aborted.');
     this.project(value);
     if (!value.state.steps.length

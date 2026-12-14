@@ -78,6 +78,16 @@ pub(super) fn successor_nu8(bytes: &[u8], genesis: &[u8]) -> Option<u32> {
         .map(u32::from)
 }
 
+/// The parameters format of an exact built-in preset: the version-2 presets have no NU8
+/// field. Only recorded predecessors reach this (see `operations::REBOUND`).
+pub(super) fn preset_format(bytes: &[u8]) -> &'static str {
+    if [MAIN_V2, TEST_V2].iter().any(|v| v.as_bytes() == bytes) {
+        "zcash-js-network/2"
+    } else {
+        "zcash-js-network/3"
+    }
+}
+
 /// Rebinds earlier releases performed and this one no longer offers (2.0.0: mainnet /2 to
 /// the unscheduled /3). Wallets they produced keep idempotency keys committed under the
 /// document they replaced, so keyed retries still look there; opens never take them.
