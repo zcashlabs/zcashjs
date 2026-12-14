@@ -56,3 +56,15 @@ test('catch-up repeats sync passes while they progress, then reports SYNC_REQUIR
   await assert.rejects(walletPropose(native,{getSyncStatus:async()=>pending(0),sync:async()=>pending(++syncs)},catchup)(input()),{code:'SYNC_REQUIRED'});
   assert.equal(syncs,8);assert.equal(creates,1);
 });
+
+test('a keyed lookup of an unbuilt proposal from an older revision asks for a renewed review (#455 I5)',async()=>{
+  const retained={operationId:'aa'.repeat(32),revision:'epoch:1'};let creates=0,asked=[];
+  const native={lookup:async()=>retained,create:async()=>{creates++;}};
+  const sync={getSyncStatus:async()=>{throw Error('local only');},sync:async()=>{throw Error('must not sync');}};
+  // Unbuilt and stale: STALE_PROPOSAL naming the operation, never a silent new selection.
+  const stale=walletPropose(native,sync,policy(),async(id,revision)=>{asked.push([id,revision]);return true;});
+  await assert.rejects(stale(input()),error=>error.code==='STALE_PROPOSAL'&&error.recovery==='review-new-proposal'&&error.operationId===retained.operationId);
+  assert.deepEqual(asked,[[retained.operationId,'epoch:1']]);assert.equal(creates,0);
+  // Built (or current) work is returned as it is.
+  assert.equal(await walletPropose(native,sync,policy(),async()=>false)(input()),retained);
+});

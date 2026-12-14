@@ -354,8 +354,13 @@ export async function createWalletClient(
         return result;
       };
     }
+    const journal = wallet.session.payments;
     const ordinaryPropose = policy
-      ? walletPropose(proposals, syncOwner, policy)
+      ? walletPropose(proposals, syncOwner, policy, async (operationId, revision, signal) => {
+        // The journal reports the current revision; nothing built means nothing authorized.
+        const value = await journal.get({ operationId, signal });
+        return value !== null && value.state.revision !== revision && value.state.missing.includes('artifact');
+      })
       : async () => {
         throw noPolicy();
       };

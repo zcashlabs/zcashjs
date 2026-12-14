@@ -118,6 +118,8 @@ export function walletPropose(
   proposals: WalletProposals,
   sync: Pick<WalletSync, 'getSyncStatus' | 'sync'>,
   policy: TransactionPolicy,
+  /** Whether a retained proposal is unbuilt and its revision is no longer current (local). */
+  stale?: (operationId: string, revision: string, signal: AbortSignal) => Promise<boolean>,
 ): OrdinaryPropose {
   const configured = policyCopy(policy);
   return async (args) => {
@@ -191,7 +193,18 @@ export function walletPropose(
           signal: pending.signal,
         });
         pending.check();
-        if (retained !== null) return retained;
+        if (retained !== null) {
+          // A retained proposal nothing was built from cannot be built once the wallet's
+          // revision moved on (#455 I5): say so, with its operation, instead of returning
+          // it forever. Review it again explicitly: abandon this operation, then propose
+          // under a new key. A built or sent one is returned as it is, never replaced.
+          if (stale && await pending.wait(stale(retained.operationId, retained.revision, pending.signal))) {
+            throw failure('STALE_PROPOSAL', 'proposal', 'review-new-proposal',
+              'The retained proposal for this idempotency key is stale; abandon it and propose again.',
+              false, undefined, undefined, retained.operationId);
+          }
+          return retained;
+        }
       }
       if (freshness.mode === 'catch-up') {
         timer = setTimeout(() => {

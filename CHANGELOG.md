@@ -15,6 +15,9 @@
 - `operations.artifact({ operationId })` returns an ordinary operation's latest stored
   PCZT artifact, so a reopened wallet can resume an external signing handoff with
   `pczt.export({ pczt })` (the ordinary counterpart of `operations.proposal`).
+- A keyed `propose` whose retained proposal was never built and is from an older wallet
+  revision rejects with `STALE_PROPOSAL` naming its `operationId`, instead of returning a
+  proposal that can no longer be built; abandon it and propose under a new key.
 
 ### One payment lifecycle for Bonsai and Ironwood (#459)
 - `propose` and `send` take explicit `funding` (`'policy'`, `'ironwood'` or `'bonsai'`)
