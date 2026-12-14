@@ -20,7 +20,7 @@ const light = () => createLightClient({ network, transport: {
   kind: 'custom-lightwallet', sourceId: 'bonsai-binding', protocolRevision: revision,
   async unary({ method, request }) {
     if (method === 'GetLightdInfo') return concat(text(1, 'fixture'), text(2, 'synthetic'), text(4, 'regtest'), scalar(5, 1),
-      text(6, codec.consensusContext(definition.parametersFormat, definition.parameters.bytes, 1).branchId.toString(16).padStart(8, '0')),
+      text(6, codec.consensusContext(definition.parametersFormat, definition.parameters.bytes, tip).branchId.toString(16).padStart(8, '0')),
       scalar(7, tip), text(18, 'v0.5.0'));
     if (method === 'GetLatestBlock') return tipBytes(tip, hashAt(tip));
     if (method === 'GetTreeState') {
