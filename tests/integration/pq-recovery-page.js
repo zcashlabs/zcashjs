@@ -42,8 +42,18 @@ export async function run(config) {
   const network = await sdk.defineNetwork({ identity: config.identity, genesisHash: config.genesisHash,
     ...sdk.encodeNetworkParameters(config.parameters) });
   const phrase = () => new TextEncoder().encode(config.phrase);
+  // Encrypted mode: the same 32-byte key opens the wallet on every reopen.
+  const key = hex => hex && Uint8Array.from(hex.match(/../g), b => parseInt(b, 16));
+  const storage = { kind: 'browser-opfs', name: config.storage, ...(config.encryptionKey ? { encryptionKey: key(config.encryptionKey) } : {}) };
+  if (config.action === 'refused') { // an opening with this key (or none) must be refused
+    const opened = await sdk.createWalletClient(location.origin, { network, storage })
+      .then(async w => { await w.close(); return 'opened'; }, e => e.code ?? String(e));
+    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(config.storage);
+    const header = new Uint8Array(await (await (await directory.getFileHandle('wallet.db')).getFile()).slice(0, 8).arrayBuffer());
+    return report('RESULT', { opened, header: new TextDecoder().decode(header) });
+  }
   const wallet = await sdk.createWalletClient(location.origin, {
-    network, storage: { kind: 'browser-opfs', name: config.storage },
+    network, storage,
     transportOptions: { timeoutMs: 30_000, fetch: fetchHook },
     confirmations: { trusted: 1, untrusted: 1, allowZeroConfirmationShielding: false },
     ...(config.recovery ? { recovery: config.recovery } : {}),

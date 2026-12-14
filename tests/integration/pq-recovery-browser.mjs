@@ -9,7 +9,11 @@
 //   3. after the attempt commit, before the relay saw any byte (automatic recovery sends nothing)
 //   4. after the server accepted the transaction, before the SDK saw the reply
 //
-// ZAKURAD=... PQ_SIGNER=... node tests/integration/pq-recovery-browser.mjs
+// PQ_BROWSER_ENCRYPTED=1 runs the same points on an encrypted OPFS wallet (one 32-byte key on
+// every reopen), then checks that a wrong key and no key are refused and that a further
+// reopen with the key still holds every operation.
+//
+// ZAKURAD=... PQ_SIGNER=... [PQ_BROWSER_ENCRYPTED=1] node tests/integration/pq-recovery-browser.mjs
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -24,7 +28,8 @@ const ZAKURAD = process.env.ZAKURAD, SIGNER = process.env.PQ_SIGNER;
 assert.ok(ZAKURAD && SIGNER, 'Set ZAKURAD and PQ_SIGNER');
 const root = resolve(import.meta.dirname, '../..');
 assert.ok(existsSync(join(root, 'dist/src/index.js')), 'run npm run build first');
-const id = `pq-browser-${Date.now().toString(36)}`;
+const ENCRYPTED = process.env.PQ_BROWSER_ENCRYPTED === '1';
+const id = `pq-browser-${ENCRYPTED ? 'enc-' : ''}${Date.now().toString(36)}`;
 const dir = resolve(process.env.EVIDENCE_DIR ?? '.cache/pq-recovery-browser', id);
 const profile = `${dir}/firefox-profile`;
 mkdirSync(profile, { recursive: true });
@@ -104,7 +109,8 @@ try {
   }
   stack.useLight(light);
   await stack.tipSync();
-  const protocolless = { identity: id, genesisHash: stack.genesisHash, parameters: PARAMETERS, storage: 'pq-recovery', phrase: PHRASE };
+  const protocolless = { identity: id, genesisHash: stack.genesisHash, parameters: PARAMETERS, storage: 'pq-recovery', phrase: PHRASE,
+    ...(ENCRYPTED ? { encryptionKey: '07'.repeat(32) } : {}) };
 
   /** One Firefox process on the persistent profile; `loads` page loads; SIGKILL at a KILLME. */
   let browsers = 0;
@@ -265,6 +271,22 @@ try {
     assert.equal(observed.done.txid, txid5);
     return { attempts: found.steps[0].attempts, explicit: explicit.state.steps[0].attempts, mined: observed.done };
   });
+  if (ENCRYPTED) {
+    await step('6. encrypted OPFS: a wrong key and no key are refused; another reopen with the key keeps every operation', async () => {
+      const before = (await browser({ ...protocolless, action: 'inspect' })).result;
+      const wrong = (await browser({ ...protocolless, action: 'refused', encryptionKey: '08'.repeat(32) })).result;
+      const none = (await browser({ ...protocolless, action: 'refused', encryptionKey: undefined })).result;
+      assert.deepEqual([wrong.opened, none.opened], ['STORAGE_KEY_MISMATCH', 'STORAGE_KEY_MISMATCH']);
+      assert.equal(wrong.header, 'ZJSWENC1', 'the OPFS database is encrypted at rest');
+      const after = await browser({ ...protocolless, action: 'inspect' }, { loads: 2 });
+      for (const load of after.loads) {
+        assert.deepEqual(load.operations, before.operations, 'every operation survives the refused openings');
+        assert.deepEqual(load.balance, before.balance);
+      }
+      assert.equal(before.operations.length, 3);
+      return { refused: [wrong.opened, none.opened], header: wrong.header, operations: before.operations.length, balance: before.balance };
+    });
+  }
 } catch (e) {
   if (!steps.some(s => s.message === e.message)) {
     steps.push({ label: 'harness', outcome: 'FAIL', message: e.stack });
@@ -274,7 +296,7 @@ try {
   grpc?.close();
   server?.close();
   await stack.stop();
-  writeFileSync(`${dir}/results.json`, J({ id, browser: 'firefox-headless', relayed: relayed.length, steps }) + '\n');
+  writeFileSync(`${dir}/results.json`, J({ id, browser: 'firefox-headless', encrypted: ENCRYPTED, relayed: relayed.length, steps }) + '\n');
   console.log(`Evidence: ${dir}/results.json`);
   process.exit(steps.length && steps.every(s => s.outcome === 'PASS') ? 0 : 1);
 }
