@@ -211,12 +211,7 @@ impl PqIndex for Replay {
         let request = Request::Taddr(filter.address, start, end);
         let id = request.id();
         let answers = self.list(request)?;
-        let answers = Answers(
-            answers
-                .iter()
-                .map(raw_transaction)
-                .collect(),
-        );
+        let answers = Answers(answers.iter().map(raw_transaction).collect());
         self.history = Some(id);
         Ok(answers)
     }
@@ -645,7 +640,8 @@ mod tests {
         use zcash_client_sqlite::{WalletDb, wallet::init::WalletMigrator};
         use zcash_primitives::block::BlockHash;
 
-        const PHRASE: &str = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+        const PHRASE: &str =
+            "legal winner thank year wave sausage worth useful legal winner thank yellow";
         let params = crate::Document::parse(
             br#"{"encoding":"regtest","Overwinter":1,"Sapling":1,"Blossom":1,"Heartwood":1,"Canopy":1,"Nu5":1,"Nu6":1,"Nu6_1":1,"Nu6_2":1,"Nu6_3":1,"Nu7":1,"Nu8":5}"#,
         )
@@ -985,7 +981,11 @@ mod tests {
         )
         .unwrap();
         let rewound = read(&mut db, account, ConfirmationsPolicy::default()).unwrap();
-        assert_eq!(rewound, json!({"balance": null, "history": []}), "{rewound}");
+        assert_eq!(
+            rewound,
+            json!({"balance": null, "history": []}),
+            "{rewound}"
+        );
         let rescanned = sync_all(&mut db);
         assert_eq!(rescanned["status"], "complete", "{rescanned}");
         assert_eq!(rescanned["history"], first["history"]);

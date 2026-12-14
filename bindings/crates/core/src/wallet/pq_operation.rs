@@ -158,7 +158,9 @@ where
     // is. `pq.expired` says why; `pq.recoverable` whether a rewind could still revive it
     // (the engine keeps the row until its cleanup).
     let unsigned = state["steps"][0]["txid"].is_null();
-    let lapsed = summary.as_ref().is_none_or(|s| s.hold_active == Some(false));
+    let lapsed = summary
+        .as_ref()
+        .is_none_or(|s| s.hold_active == Some(false));
     let expired = unsigned && lapsed && state["phase"] != "abandoned";
     if expired {
         state["phase"] = json!("abandoned");
@@ -172,7 +174,9 @@ where
     {
         state["lockExpiryHeight"] = json!(
             expiry
-                .saturating_add(zcash_client_sqlite::wallet::pq_transparent::PQ_TRANSPARENT_SETTLEMENT_DEPTH)
+                .saturating_add(
+                    zcash_client_sqlite::wallet::pq_transparent::PQ_TRANSPARENT_SETTLEMENT_DEPTH
+                )
                 .min(u64::from(u32::MAX))
         );
     }
@@ -241,7 +245,10 @@ fn projection(ext: &ExtensionTransaction<'_>, operation: &[u8]) -> Result<Value>
         };
         let mut outputs = vec![json!({"kind":"payment","accountId":null,"pool":pool,
             "address":review["recipient"]["address"],"amount":review["recipientValue"],"memo":null})];
-        if review["change"]["amount"].as_str().is_some_and(|a| a != "0") {
+        if review["change"]["amount"]
+            .as_str()
+            .is_some_and(|a| a != "0")
+        {
             outputs.push(json!({"kind":"change","accountId":review["accountId"],
                 "pool":review["change"]["pool"],"address":null,"amount":review["change"]["amount"],"memo":null}));
         }
@@ -300,7 +307,6 @@ fn classify(
         (true, false, false) => "bonsai-bonsai",
     })
 }
-
 
 /// Associates every engine PQ payment the journal does not know with a kind-1 operation,
 /// before the wallet is exposed (#459 Stage 2). One transaction per engine page, so memory
@@ -932,7 +938,10 @@ fn sign_bonsai(generation: u32, input: &Value, seed: &SecretVec<u8>) -> Result<V
 /// reply after a lost response returns the committed result without proving again; a
 /// different reply never replaces it.
 fn import(active: &mut super::Active, input: &Value) -> Result<Value> {
-    fields(input, &["operationId", "pczt", "proposalId", "reviewCommitment"])?;
+    fields(
+        input,
+        &["operationId", "pczt", "proposalId", "reviewCommitment"],
+    )?;
     let (operation, raw) = operation_id(input)?;
     let text = string(input, "pczt")?;
     if text.len() > 8 << 20 {
@@ -1351,7 +1360,8 @@ pub(super) fn legacy(
             // An exported request is released only on the caller's own confirmation, as
             // `operations.abandon` requires (#455 I12).
             let confirmed = flag(v, "confirmNoExternalSignature")?;
-            let input = json!({ "operationId": operation, "confirmNoExternalSignature": confirmed });
+            let input =
+                json!({ "operationId": operation, "confirmNoExternalSignature": confirmed });
             with_active(generation, |active| cancel(active, &input))?;
             json!({ "cancelled": true })
         }

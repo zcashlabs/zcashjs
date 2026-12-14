@@ -1168,7 +1168,9 @@ fn payment_real_journal(g: u32, path: &str, plan: &Value, finalized: &Value) {
     early["monotonicElapsedMs"] = Value::Null;
     early["wallTimeMs"] = json!(1101);
     assert!(
-        payment(g, "payment_attempt_begin", early).unwrap().is_null(),
+        payment(g, "payment_attempt_begin", early)
+            .unwrap()
+            .is_null(),
         "the persisted schedule still defers a reopened session"
     );
     begin["monotonicElapsedMs"] = Value::Null;
@@ -1239,7 +1241,9 @@ fn payment_real_journal(g: u32, path: &str, plan: &Value, finalized: &Value) {
         );
         // A displaced inclusion block is still never complete.
         let hash: Vec<u8> = conn
-            .query_row("SELECT hash FROM blocks WHERE height=40000", [], |r| r.get(0))
+            .query_row("SELECT hash FROM blocks WHERE height=40000", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         conn.execute("UPDATE blocks SET hash=zeroblob(32) WHERE height=40000", [])
             .unwrap();
@@ -1247,7 +1251,8 @@ fn payment_real_journal(g: u32, path: &str, plan: &Value, finalized: &Value) {
         assert_eq!(displaced["state"]["phase"], "observing", "{displaced}");
         conn.execute("UPDATE blocks SET hash=?1 WHERE height=40000", [hash])
             .unwrap();
-        conn.execute("DELETE FROM blocks WHERE height=40001", []).unwrap();
+        conn.execute("DELETE FROM blocks WHERE height=40001", [])
+            .unwrap();
         conn.execute("DELETE FROM scan_queue", []).unwrap();
         for (start, end, priority) in queue {
             conn.execute(
@@ -2090,22 +2095,34 @@ fn extend_chain(path: &str, fork: &str, tip: u32) {
 /// past expiry (never `expiry.reached`), so a wait for 3 confirmations succeeds at expiry
 /// plus one. An unmined or displaced one still reaches expiry. Shared by ordinary and PQ
 /// operations (one journal).
-pub(super) fn mined_payment_waits_past_expiry(path: &str, operation: &str, network: &str, params: &[u8]) {
+pub(super) fn mined_payment_waits_past_expiry(
+    path: &str,
+    operation: &str,
+    network: &str,
+    params: &[u8],
+) {
     let fork = format!("{path}-mined-expiry");
     let g = crate::wallet::initialize_path(path, network, params, &[3; 32]).unwrap();
     let state = payment(g, "payment_get", json!({"operationId":operation})).unwrap();
     crate::wallet::storage_close(g).unwrap();
     let txid = state["state"]["steps"][0]["txid"].clone();
     assert!(txid.is_string(), "{state}");
-    let expiry = state["state"]["steps"][0]["expiry"]["height"].as_u64().unwrap() as u32;
+    let expiry = state["state"]["steps"][0]["expiry"]["height"]
+        .as_u64()
+        .unwrap() as u32;
     let observe = |tip: u32, inclusion: Value| {
         extend_chain(path, &fork, tip);
         let g = crate::wallet::initialize_path(&fork, network, params, &[3; 32]).unwrap();
         let mined = !inclusion.is_null();
-        let out = payment(g,"payment_observe",json!({"operationId":operation,"stepIndex":0,"wallTimeMs":5000000+tip,
+        let out = payment(
+            g,
+            "payment_observe",
+            json!({"operationId":operation,"stepIndex":0,"wallTimeMs":5000000+tip,
             "observation":{"sourceId":"fixture","observedAt":"2026-12-13T00:00:00.000Z","txid":txid,
             "state":if mined{"mined"}else{"notSeen"},"inclusion":inclusion,
-            "tip":{"height":tip,"hash":"08".repeat(32)},"priorInclusion":null}})).unwrap();
+            "tip":{"height":tip,"hash":"08".repeat(32)},"priorInclusion":null}}),
+        )
+        .unwrap();
         crate::wallet::storage_close(g).unwrap();
         out["state"]["steps"][0].clone()
     };
@@ -2137,13 +2154,17 @@ fn account_remove_retires_lapsed_ordinary_operation_with_artifact() {
     invoke(g, "pczt_build", request(&plan)).unwrap();
     let state = payment(g, "payment_get", json!({"operationId":operation})).unwrap();
     let account = state["state"]["accountIds"][0].clone();
-    let expiry = state["state"]["steps"][0]["expiry"]["height"].as_u64().unwrap() as u32;
+    let expiry = state["state"]["steps"][0]["expiry"]["height"]
+        .as_u64()
+        .unwrap() as u32;
     crate::wallet::storage_close(g).unwrap();
-    let window = zcash_client_sqlite::wallet::pq_transparent::PQ_TRANSPARENT_SETTLEMENT_DEPTH as u32;
+    let window =
+        zcash_client_sqlite::wallet::pq_transparent::PQ_TRANSPARENT_SETTLEMENT_DEPTH as u32;
     let remove_at = |tip: u32| {
         let fork = format!("{path}-lapse-{tip}");
         extend_chain(&path, &fork, tip);
-        let g = crate::wallet::initialize_path(&fork, "zcash-js-network/1", PARAMS, &[3; 32]).unwrap();
+        let g =
+            crate::wallet::initialize_path(&fork, "zcash-js-network/1", PARAMS, &[3; 32]).unwrap();
         let out = crate::wallet::account_lifecycle::account_lifecycle_call(
             g,
             "account_remove",
@@ -2154,7 +2175,10 @@ fn account_remove_retires_lapsed_ordinary_operation_with_artifact() {
         out
     };
     // Expired but inside the rewind window: a rewind could still revive the signed spend.
-    assert_eq!(remove_at(expiry + window - 1).unwrap_err(), "OPERATION_PENDING");
+    assert_eq!(
+        remove_at(expiry + window - 1).unwrap_err(),
+        "OPERATION_PENDING"
+    );
     // Past the window, by the wallet's own tip: removable.
     remove_at(expiry + window).unwrap();
 }
@@ -2171,16 +2195,30 @@ fn pczt_resume_latest_stored_artifact_after_reopen() {
     let latest = invoke(g, "pczt_get_artifact", json!({"operationId":operation})).unwrap();
     assert_eq!(latest["artifactId"], built["artifactId"]);
     let conn = rusqlite::Connection::open(&path).unwrap();
-    let tables = ["ext_wallet_pczt", "ext_wallet_pczt_artifacts", "ext_wallet_revision"];
+    let tables = [
+        "ext_wallet_pczt",
+        "ext_wallet_pczt_artifacts",
+        "ext_wallet_revision",
+    ];
     let before = policy_rows(&conn, &tables);
     let bytes = hex::decode(latest["bytes"].as_str().unwrap()).unwrap();
     let resumed: Value = serde_json::from_str(
-        &crate::wallet::pczt_build::pczt_import_call(g, operation.as_str().unwrap(), &bytes, 4194304).unwrap(),
+        &crate::wallet::pczt_build::pczt_import_call(
+            g,
+            operation.as_str().unwrap(),
+            &bytes,
+            4194304,
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(resumed["artifactId"], latest["artifactId"]);
     assert_eq!(resumed["outputs"], built["outputs"]);
-    assert_eq!(policy_rows(&conn, &tables), before, "resuming writes nothing");
+    assert_eq!(
+        policy_rows(&conn, &tables),
+        before,
+        "resuming writes nothing"
+    );
     drop(conn);
     crate::wallet::storage_close(g).unwrap();
 }

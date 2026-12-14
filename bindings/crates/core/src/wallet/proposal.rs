@@ -757,7 +757,10 @@ pub(super) fn intent_identity(
     }
     Ok(Some((
         digest(b"zakura-wallet-idempotency-key/1", &[key.as_bytes()]),
-        digest(b"zakura-wallet-intent/1", &[parameters, genesis, intent.as_bytes()]),
+        digest(
+            b"zakura-wallet-intent/1",
+            &[parameters, genesis, intent.as_bytes()],
+        ),
     )))
 }
 

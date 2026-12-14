@@ -70,7 +70,9 @@ pub(super) fn lapsed(state: &Value, next: Option<u32>) -> bool {
     locks
         && !steps.is_empty()
         && steps.iter().all(|step| {
-            step["inclusion"]["confirmations"].as_u64().is_some_and(|n| n > 0)
+            step["inclusion"]["confirmations"]
+                .as_u64()
+                .is_some_and(|n| n > 0)
                 || step["expiry"]["height"]
                     .as_u64()
                     .is_some_and(|h| h != 0 && h.saturating_add(window) < next)
@@ -372,7 +374,11 @@ pub(super) fn state<D: ChainView>(
             .is_empty();
         let row=ext.query_row("SELECT CASE WHEN length(observation)<=8192 THEN observation END,observation_sequence,json_object('automaticAttempts',automatic_count,'maxAttempts',max_attempts,'nextEligibleAt',next_eligible) FROM ext_wallet_submission WHERE operation=?1 AND step=?2",params![raw,index],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).optional()?;
         // Retry eligibility is observable (#455): the persisted count, limit and schedule.
-        let retry = row.as_ref().map(|(_, _, retry)| parse(retry)).transpose()?.unwrap_or(Value::Null);
+        let retry = row
+            .as_ref()
+            .map(|(_, _, retry)| parse(retry))
+            .transpose()?
+            .unwrap_or(Value::Null);
         sequences.push(
             row.as_ref()
                 .map(|(_, n, _)| n.to_string())
@@ -804,9 +810,16 @@ pub(super) fn begin<D: ChainView>(
     if let Some(bytes) = finalized["bytes"].as_str() {
         let signed = hex::decode(bytes)
             .ok()
-            .and_then(|b| b.get(8..12).map(|h| u32::from_le_bytes([h[0], h[1], h[2], h[3]])))
+            .and_then(|b| {
+                b.get(8..12)
+                    .map(|h| u32::from_le_bytes([h[0], h[1], h[2], h[3]]))
+            })
             .ok_or(Failure("STORAGE_ERROR".into()))?;
-        if u64::from(signed) != plan["branchId"].as_u64().ok_or(Failure("STORAGE_ERROR".into()))? {
+        if u64::from(signed)
+            != plan["branchId"]
+                .as_u64()
+                .ok_or(Failure("STORAGE_ERROR".into()))?
+        {
             return Err("PAYMENT_BLOCKED".into());
         }
     }
