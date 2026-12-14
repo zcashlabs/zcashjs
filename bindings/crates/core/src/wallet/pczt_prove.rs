@@ -49,11 +49,10 @@ fn prove(value: pczt::Pczt, spend: &[u8], output: &[u8]) -> Result<pczt::Pczt> {
             .map_err(|_| Failure::from("ROLE_PRECONDITION"))?;
     }
     if role.requires_ironwood_proof() {
-        let key =
-            orchard::circuit::ProvingKey::build(orchard::circuit::OrchardCircuitVersion::PostNu6_3)
-                .map_err(|_| Failure::from("ROLE_PRECONDITION"))?;
+        // The one process-wide key, never a transient second copy (#459).
+        let key = super::pq_send::ironwood_proving_key()?;
         role = role
-            .create_ironwood_proof(&key)
+            .create_ironwood_proof(key)
             .map_err(|_| Failure::from("ROLE_PRECONDITION"))?;
     }
     Ok(role.finish())

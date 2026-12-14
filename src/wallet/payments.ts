@@ -33,6 +33,10 @@ import { composedOperation, operation } from '../clients/light-chain-reads.js';
 import { networkBinding } from '../network.js';
 import { PaymentSource, isPendingObservation } from './payment-source.js';
 import { WalletProposals } from './proposals.js';
+import type { BonsaiIndexFetch } from './bonsai-send.js';
+import { pqStoredProposal } from './pq-payments.js';
+/** Rounds of index reads PQ broadcast admission may ask for before giving up (#459). */
+const PQ_ADMISSION_ROUNDS = 8;
 const id = (value: unknown): string => {
   if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) throw invalidArgument();
   return value;
@@ -82,6 +86,32 @@ const partial = (code: ErrorInfo['code'], state: PaymentState) => failure(
 );
 const observationAborted = () => failure('ABORTED', 'observation', 'none', 'Payment observation aborted.');
 
+/** A PQ broadcast reply as an attempt: undefined while admission still needs index reads. */
+function pqAttempt(reply: unknown): PaymentAttempt | null | undefined {
+  if (reply === null) return null;
+  const value = reply as { status?: unknown; attemptId?: unknown; txid?: unknown; bytes?: unknown };
+  if (value?.status === 'needs') return undefined;
+  if (value?.status !== 'ready' || typeof value.attemptId !== 'string' || typeof value.txid !== 'string'
+    || !(value.bytes instanceof Uint8Array)) throw protocol();
+  return { attemptId: value.attemptId, txid: value.txid as PaymentAttempt['txid'], bytes: value.bytes };
+}
+
+/**
+ * Evidence that a step's bytes reached a broadcaster: an attempt completed by the SDK after
+ * its broadcaster call. Reconciliation marks an attempt the process never completed
+ * `INTERRUPTED`, whether or not its bytes left: that is not evidence of a dispatch.
+ */
+function dispatched(step: NativePayment['state']['steps'][number]): boolean {
+  return step.attempts.some(attempt => attempt.outcome !== 'started' && attempt.diagnosticCode !== 'INTERRUPTED');
+}
+
+/** The step's current observation is the mined inclusion the journal records. */
+function minedCoherently(step: PaymentState['steps'][number]): boolean {
+  const hash = step.inclusion?.blockHash;
+  return !!step.txid && !!hash && step.observation?.state === 'mined'
+    && step.observation.inclusion?.blockHash === hash && step.observation.inclusion.height === step.inclusion!.height;
+}
+
 /** Single-step payment lifecycle on the existing native journal and caller-owned clients. */
 export class WalletPayments {
   private readonly light: PaymentSource | undefined;
@@ -105,6 +135,7 @@ export class WalletPayments {
       'network' | 'light' | 'broadcaster' | 'storage' | 'observation' | 'recovery'
     > & { runtime: import('../types.js').RuntimeOptions },
     private readonly refreshForSubmission?: (signal: AbortSignal) => Promise<void>,
+    private readonly pqIndex?: BonsaiIndexFetch,
   ) {
     networkBinding(options.network);
     this.durability = options.storage.kind === 'memory' ? 'ephemeral' : 'durable';
@@ -123,6 +154,7 @@ export class WalletPayments {
         get: args => this.get(args),
         list: args => this.list(args),
         resume: args => this.resume(args),
+        proposal: args => pqStoredProposal(this.wallet.session, args),
       } satisfies OperationsApi,
     );
   }
@@ -255,14 +287,66 @@ export class WalletPayments {
     });
   }
 
-  private abandon(args: { operationId: string } & Op): Promise<PaymentState> {
-    const input = snapshot(args, ['operationId', 'signal']),
+  private abandon(args: { operationId: string; confirmNoExternalSignature?: boolean } & Op): Promise<PaymentState> {
+    const input = snapshot(args, ['operationId', 'confirmNoExternalSignature', 'signal']),
       operationId = id(input.operationId);
+    const confirm = input.confirmNoExternalSignature;
+    if (confirm !== undefined && typeof confirm !== 'boolean') throw invalidArgument();
     return this.run(input.signal, async (signal) => {
-      const value = await this.wallet.session.payments.abandon({ operationId, signal });
+      // A PQ operation is cancelled through the engine, which releases its reservation (#459).
+      const cancel = async () => {
+        const value = await this.wallet.session.pq.cancel({
+          operationId, ...(confirm === undefined ? {} : { confirmNoExternalSignature: confirm }), signal,
+        });
+        if (value.state.operationId !== operationId || value.state.phase !== 'abandoned') throw protocol();
+        return this.project(value);
+      };
+      if (confirm !== undefined) {
+        const current = await this.requirePayment(operationId, signal);
+        if (!current.state.pq) throw invalidArgument();
+        return cancel();
+      }
+      let value: NativePayment;
+      try {
+        value = await this.wallet.session.payments.abandon({ operationId, signal });
+      } catch (error) {
+        if (!isZcashError(error) || error.code !== 'ROLE_PRECONDITION'
+          || !(await this.read(operationId, signal))?.state.pq) throw error;
+        return cancel();
+      }
       if (value.state.operationId !== operationId || value.state.phase !== 'abandoned') throw protocol();
       return this.project(value);
     });
+  }
+
+  /**
+   * Starts a submission attempt. A PQ operation's attempt starts only through the engine's
+   * broadcast admission (#459), which reads the light server's index first: the requests it
+   * names are fetched and the call repeated with every answer until it admits the exact
+   * signed bytes or declines. Nothing is recorded until every check passes.
+   */
+  private async beginAttempt(
+    value: NativePayment, args: PaymentAttemptInput, signal: AbortSignal,
+  ): Promise<PaymentAttempt | null> {
+    if (!value.state.pq) return this.wallet.session.payments.begin({ ...args, signal });
+    if (!this.pqIndex) {
+      throw failure('OBSERVATION_UNAVAILABLE', 'submission', 'configure',
+        'PQ broadcast admission needs a light client.');
+    }
+    const replies: Record<string, unknown> = {};
+    for (let round = 0; round < PQ_ADMISSION_ROUNDS; round++) {
+      const reply = await this.wallet.session.pq.broadcast({ ...args, replies: JSON.stringify(replies), signal });
+      const attempt = pqAttempt(reply);
+      if (attempt !== undefined) return attempt;
+      const requests = (reply as { requests?: unknown }).requests;
+      if (!Array.isArray(requests) || !requests.length) throw protocol();
+      for (const request of requests as Record<string, unknown>[]) {
+        const key = request?.id;
+        if (typeof key !== 'string' || Object.hasOwn(replies, key)) throw protocol(); // answered yet asked again
+        replies[key] = await this.pqIndex(request, { signal });
+      }
+    }
+    throw failure('RESOURCE_LIMIT', 'submission', 'sync', 'PQ broadcast admission did not converge.');
   }
 
   private async requirePayment(operationId: string, signal?: AbortSignal) {
@@ -535,6 +619,10 @@ export class WalletPayments {
     automatic: boolean,
     origin: 'broadcast' | 'send' | 'shield',
   ): Promise<NativePayment> {
+    // Automatic recovery only re-sends what was handed to a broadcaster before (#459): an
+    // attempt the SDK finished after its broadcaster call. An attempt interrupted between its
+    // commit and the call carries no such evidence, so it waits for explicit submission.
+    if (automatic && !dispatched(value.state.steps[index]!)) return value;
     if (!automatic && this.refreshForSubmission) {
       value = await this.prepareSubmission(value, index, signal);
       const step = value.state.steps[index]!;
@@ -564,11 +652,11 @@ export class WalletPayments {
     try {
       if (!this.starts.has(key)) remember = this.wallet.session.reserveWorking(512, async () => { });
       try {
-        attempt = await this.wallet.session.payments.begin({ ...args, signal });
+        attempt = await this.beginAttempt(value, args, signal);
       } catch (error) {
         const receipt = error && typeof error === 'object' ? this.wallet.session.completion(error) : undefined;
         if (receipt?.completion === 'committed' && receipt.value !== undefined) {
-          attempt = receipt.value as PaymentAttempt | null;
+          attempt = value.state.pq ? pqAttempt(receipt.value) ?? null : receipt.value as PaymentAttempt | null;
         } else {
           if (isZcashError(error)
             && [
@@ -596,10 +684,15 @@ export class WalletPayments {
         outcome: 'unknown',
         wallTimeMs: Date.now(),
       };
+      // Whether the bytes were handed to the broadcaster. An attempt that never got there
+      // (the caller aborted while it committed) is recorded as reconciliation records an
+      // interrupted start, never as a dispatch automatic recovery could retry (#459 B3).
+      let invoked = false;
       try {
         if (!signal.aborted) {
           const pending = operation(signal);
           try {
+            invoked = true;
             const reply = await pending.wait(
               this.broadcaster!.broadcast(attempt.bytes, attempt.txid, sourceId, pending.signal),
             );
@@ -614,6 +707,7 @@ export class WalletPayments {
           }
         }
       } catch { /* A durable attempt-start without a valid completion remains unknown. */ }
+      if (!invoked) result = { ...result, outcome: 'unknown', diagnosticCode: 'INTERRUPTED' };
       const finished = await this.wallet.session.payments.finish({ ...result, wallTimeMs: Date.now() });
       if (signal.aborted) {
         const error = partial('ABORTED', this.project(finished));
@@ -739,7 +833,12 @@ export class WalletPayments {
           ) as unknown as NonEmpty<ConfirmedTransaction>;
           return { operationId, transactions, snapshot: last };
         }
-        if (last.steps.some(step => step.expiry.reached === true)) throw partial('TRANSACTION_EXPIRED', last);
+        // Expiry ends the wait only for a step that is not coherently mined: a transaction
+        // mined before its expiry height keeps gaining confirmations past it (#459). A
+        // displaced inclusion is no longer mined, so expiry applies to it again.
+        if (last.steps.some(step => step.expiry.reached === true && !minedCoherently(step))) {
+          throw partial('TRANSACTION_EXPIRED', last);
+        }
         if (last.steps.some(step => step.blockedBy.length)) throw partial('PAYMENT_BLOCKED', last);
         if (last.steps.some(step => step.attempts.at(-1)?.outcome === 'rejected')) {
           throw partial('SUBMISSION_REJECTED', last);
