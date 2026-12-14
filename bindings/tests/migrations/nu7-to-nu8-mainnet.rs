@@ -644,3 +644,72 @@ fn mainnet_keyed_retries_find_operations_from_both_predecessors() {
     );
     crate::wallet::storage_close(g).unwrap();
 }
+
+// Writes dormant mainnet wallets for the JS endpoint test
+// (tests/wallet/dormant-upgrade-sync.test.js) under DORMANT_FIXTURE_DIR, alongside the
+// testnet ones `generate_dormant_upgrade_fixtures` writes: one directory per case holding
+// `wallet.db`, and `<case>.json` describing it. Each was closed at 3,655,000 under one of the
+// two mainnet predecessors with a payment settling before activation.
+#[test]
+#[ignore = "writes fixtures for tests/wallet/dormant-upgrade-sync.test.js"]
+fn generate_mainnet_dormant_upgrade_fixtures() {
+    let out = std::path::PathBuf::from(std::env::var("DORMANT_FIXTURE_DIR").unwrap());
+    let tip = H - 30_000;
+    for (name, stored, finalized, v1) in [
+        (
+            "mainnet-unscheduled-finalized",
+            &PREDECESSORS[1],
+            true,
+            false,
+        ),
+        (
+            "mainnet-unscheduled-unsigned-v1",
+            &PREDECESSORS[1],
+            false,
+            true,
+        ),
+        ("mainnet-v2-finalized-v1", &PREDECESSORS[0], true, true),
+        ("mainnet-v2-unsigned", &PREDECESSORS[0], false, false),
+    ] {
+        let (w, g, plan) = if finalized {
+            let (w, g, plan, _) = finalized_submission_on(stored, tip);
+            (w, g, plan)
+        } else {
+            let (w, g) = funded_at(stored, u64::from(tip));
+            let plan = w.propose(g, "ironwood");
+            w.build(g, &plan);
+            (w, g, plan)
+        };
+        let state = payment(g, &plan).unwrap();
+        let expiry = state["state"]["steps"][0]["expiry"]["height"].clone();
+        let transactions = if finalized {
+            serde_json::from_str::<Value>(
+                &crate::wallet::pczt_finalize::finalized_get(
+                    g,
+                    plan["operationId"].as_str().unwrap(),
+                )
+                .unwrap(),
+            )
+            .unwrap()["transactions"]
+                .clone()
+        } else {
+            json!([])
+        };
+        crate::wallet::storage_close(g).unwrap();
+        crate::wallet::signer::signer_release(w.token).unwrap();
+        if v1 {
+            to_v1(&w.path);
+        }
+        let dir = out.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&w.path, dir.join("wallet.db")).unwrap();
+        std::fs::write(
+            out.join(format!("{name}.json")),
+            json!({"network":"mainnet","stored":stored.bytes,"accountId":w.account,
+                "operationId":plan["operationId"],"expiry":expiry,"phase":state["state"]["phase"],
+                "transactions":transactions,"tip":w.tip})
+            .to_string(),
+        )
+        .unwrap();
+    }
+}

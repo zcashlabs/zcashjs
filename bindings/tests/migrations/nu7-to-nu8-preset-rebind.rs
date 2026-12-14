@@ -236,7 +236,7 @@ pub(super) struct Funded {
     pub(super) token: u32,
     // The scanned tip for an endpoint fixture: its point, the note commitment trees after it
     // (hex, as a light server's TreeState carries them) and its encoded chain metadata.
-    tip: Value,
+    pub(super) tip: Value,
 }
 
 fn funded_testnet() -> (Funded, u32) {
