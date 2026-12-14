@@ -141,7 +141,8 @@ test('describeRound takes voteEndTime in future Unix seconds; attestRound takes 
 
 test('resolveAnchor refuses a light client on another network before reading anything (#455 I13)', async () => {
   for (const [label, client, network] of [['mainnet light, testnet round', lightOn(MAINNET), 'testnet'],
-    ['testnet light, mainnet round', lightOn(TESTNET), 'mainnet'], ['custom light, mainnet round', lightOn('11'.repeat(32)), 'mainnet']]) {
+    ['testnet light, mainnet round', lightOn(TESTNET), 'mainnet'], ['custom light, mainnet round', lightOn('11'.repeat(32)), 'mainnet'],
+    ['custom light, testnet round', lightOn('11'.repeat(32)), 'testnet'], ['testnet light, regtest round', lightOn(TESTNET), 'regtest']]) {
     const calls = [];
     let fetched = false, read = false;
     const fetch = async url => { fetched = true; return fetchRoot({ ...root, zcash_network: network === 'mainnet' ? 'main' : 'test' })(url); };
@@ -150,4 +151,10 @@ test('resolveAnchor refuses a light client on another network before reading any
       .resolveAnchor({ pir: 'https://pir.example', light: watched, network }), { code: 'NETWORK_MISMATCH' }, label);
     assert.deepEqual([fetched, read, calls], [false, false, []], label);
   }
+});
+
+test('resolveAnchor takes a custom-network light client for a regtest round only (#455 I13)', async () => {
+  const anchor = await createRoundBuilder({ engine: engine([]), fetch: fetchRoot(root) })
+    .resolveAnchor({ pir: 'https://pir.example', light: lightOn('11'.repeat(32)), network: 'regtest' });
+  assert.equal(anchor.snapshotHeight, root.height);
 });
