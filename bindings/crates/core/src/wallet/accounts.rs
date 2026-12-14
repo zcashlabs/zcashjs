@@ -139,7 +139,7 @@ pub(super) fn bonsai_account(v: &Value) -> Result<AccountUuid> {
         .map_err(|_| Failure::from("INVALID_ARGUMENT"))
 }
 
-fn id(v: &Value) -> Result<AccountUuid> {
+pub(super) fn id(v: &Value) -> Result<AccountUuid> {
     let text = string(v, "accountId")?;
     let uuid = uuid::Uuid::parse_str(text).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
     if uuid.to_string() != text {

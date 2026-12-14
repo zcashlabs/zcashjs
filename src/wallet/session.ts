@@ -218,7 +218,7 @@ export class WalletSession {
         }
         if (operation === 'account_import_mnemonic_signer' || operation === 'account_create_mnemonic_signer'
           || operation === 'account_restore_mnemonic_signer' || operation === 'address_bonsai'
-          || operation === 'bonsai_sign') {
+          || operation === 'bonsai_sign' || operation === 'pq_sign_bonsai') {
           const { mnemonic, passphrase, ...input } = args as MnemonicAccountInput;
           // Native runtimes answer asynchronously; await so rejections are recorded below.
           return await this.owner.call(

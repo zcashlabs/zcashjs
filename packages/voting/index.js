@@ -517,15 +517,15 @@ const GENESIS = {
   '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38': 'testnet',
 };
 /**
- * Refuses `network` for a wallet on another chain (#211): mainnet and testnet wallets are known by
- * their genesis block, and any other (custom) network is never mainnet.
+ * Refuses `network` for a wallet (or light client) on another chain (#211, #455 I13): mainnet and
+ * testnet are known by their genesis block, and any other (custom) network is only ever regtest.
  */
-function checkNetwork(wallet, network) {
+function checkNetwork(wallet, network, what = 'wallet', option = 'options.network') {
   const genesis = wallet.network?.genesisHash;
-  if (typeof genesis !== 'string') throw invalid('wallet has no network: pass the WalletClient voting runs on.');
+  if (typeof genesis !== 'string') throw invalid(`${what} has no network: pass the ${what === 'wallet' ? 'WalletClient voting runs on' : 'zcash.js light client'}.`);
   const walletNetwork = GENESIS[genesis];
-  if (walletNetwork ? walletNetwork !== network : network === 'mainnet') {
-    throw failure('NETWORK_MISMATCH', `options.network is ${network}, but the wallet is on `
+  if ((walletNetwork ?? 'regtest') !== network) {
+    throw failure('NETWORK_MISMATCH', `${option} is ${network}, but the ${what} is on `
       + `${walletNetwork ?? 'a custom network'}.`);
   }
 }
@@ -1136,6 +1136,8 @@ export function createRoundBuilder(options) {
       if (typeof pir !== 'string' || !/^https?:\/\//.test(pir)) throw invalid('pir must be an http(s) URL.');
       if (!networks[network]) throw invalid('network must be mainnet, testnet or regtest.');
       if (typeof light?.getTreeState !== 'function') throw invalid('light must be a light client.');
+      // The tree state and the PIR snapshot must come from the round's own chain (#455 I13).
+      checkNetwork(light, network, 'light client', 'network');
       const url = `${pir.replace(/\/+$/, '')}/root`;
       // A native engine fetches it itself unless a fetch was passed, as createVoting does (#371).
       const native = options?.fetch === undefined
@@ -1157,6 +1159,9 @@ export function createRoundBuilder(options) {
         || ![2048, 4096].includes(layout.poly_len)) throw failure('PROTOCOL_MISMATCH', 'The PIR fleet advertises no valid layout.');
       const state = await light.getTreeState({ height: root.height, ...(signal ? { signal } : {}) });
       const anchor = json(await call('voting_round_anchor', [state.encoded]));
+      // The PIR root (pir-types RootInfo) names no block hash, so beyond network and height the
+      // snapshot's history cannot be checked here: a light client on a reorged or forked chain of
+      // the same network and height yields a blockhash/ncRoot the PIR nullifier set never saw.
       if (anchor.height !== root.height) throw failure('PROTOCOL_MISMATCH', 'Tree state is for another height.');
       return Object.freeze({ snapshotHeight: root.height, snapshotBlockhash: anchor.snapshotBlockhash,
         ncRoot: anchor.ncRoot, nullifierImtRoot: root.circuit_root, pirLayout: root.pir_layout });
