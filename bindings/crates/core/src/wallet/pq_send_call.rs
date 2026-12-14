@@ -161,6 +161,13 @@ fn ironwood_destination<C: std::borrow::BorrowMut<Connection>>(
     use zcash_client_backend::data_api::{Account, WalletRead};
     use zcash_keys::address::Address;
     let receiver = match Address::decode(params, to) {
+        // Address-wide constraints still bind once a receiver is extracted; upstream refuses
+        // expiry for ordinary and PQ recipients, so this fallback does too (#455 B9).
+        Some(Address::Unified(ua))
+            if ua.expiry_height().is_some() || ua.expiry_time().is_some() =>
+        {
+            return Err("INVALID_ADDRESS".into());
+        }
         Some(Address::Unified(ua)) => ua.orchard().copied(),
         Some(_) => None,
         None => return Err("INVALID_ADDRESS".into()),
@@ -705,9 +712,35 @@ mod tests {
                 .0,
                 "UNSUPPORTED_POOL"
             );
+            // B9 (#453): an address-wide expiry still binds after a receiver is chosen, as
+            // upstream enforces for ordinary and PQ recipients; an expiring Ironwood address
+            // is refused before anything is reserved.
+            for (height, time) in [
+                (Some(1_000_000u32.into()), None),
+                (None, Some(4_000_000_000u64)),
+            ] {
+                let expiring =
+                    UnifiedAddress::from_receivers(Some(orchard), None, None, height, time)
+                        .unwrap()
+                        .encode_revision(&net, zcash_address::unified::Revision::R2)
+                        .unwrap();
+                assert_eq!(
+                    execute(
+                        &mut db,
+                        "propose",
+                        &json!({"accountId": account_id, "to": expiring, "amount": "1500000"}),
+                        None,
+                    )
+                    .unwrap_err()
+                    .0,
+                    "INVALID_ADDRESS"
+                );
+            }
         }
 
         // Propose: upstream selects and reserves the discovered coin; PCZT v3 for regtest.
+        // The wallet's only coin is still selectable, so neither expiring address above
+        // reserved it (#455 B9).
         let p = execute(&mut db, "propose", &propose, None).unwrap();
         let id = p["paymentId"].as_str().unwrap().to_owned();
         let request = hex::decode(p["pczt"].as_str().unwrap()).unwrap();

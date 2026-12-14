@@ -31,6 +31,11 @@
   separately; they are alternatives, never added. Bonsai coverage that
   is absent or `'incomplete'` is `null` (unknown), never 0. Docs only; no API change.
 
+### Restore, discovery and destination fixes (#455)
+- A Bonsai payment to a unified address carrying an expiry height or time fails
+  `INVALID_ADDRESS` before any coin is reserved, on the legacy `wallet.bonsai.propose`
+  path as on `propose({ funding: 'bonsai' })`.
+
 ### One payment lifecycle for Bonsai and Ironwood (#459)
 - `propose` and `send` take explicit `funding` (`'policy'`, `'ironwood'` or `'bonsai'`)
   with `allowBonsaiRecipient` / `allowTransparentRecipient`. Omitted or `'policy'` is the
