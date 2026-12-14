@@ -980,7 +980,9 @@ export class WalletPayments {
       if (receipt && receipt.completion !== 'none') throw error;
       if (isZcashError(error) && ['storage', 'runtime'].includes(error.stage)) throw error;
       // A submission that started meanwhile owns the operation: not a network failure.
-      if (isZcashError(error) && error.code === 'STORAGE_BUSY' && error.stage === 'submission') return { observed, error: null };
+      if (isZcashError(error) && error.code === 'STORAGE_BUSY' && error.stage === 'submission') {
+        return { observed, error: null };
+      }
       const known = isZcashError(error)
         ? error
         : failure('TRANSPORT_ERROR', 'observation', 'configure', 'Payment endpoint is unavailable.');
