@@ -96,6 +96,7 @@ export type {
   PqSigned,
   PqOperationFacts,
   PqExecuteOptions,
+  SubmissionOptions,
   BonsaiReceiveState,
   WalletBonsaiApi,
   BonsaiProposeArgs,

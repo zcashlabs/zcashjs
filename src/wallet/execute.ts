@@ -1,7 +1,7 @@
 import type { Proposal, WalletClient, Signer, PqProposal, BonsaiPhraseSigner, PendingPayment } from '../types.js';
 import type { openWalletRuntime } from '../runtime/wallet.js';
 import type { walletAccounts } from './accounts.js';
-import type { WalletPayments } from './payments.js';
+import { submissionSender, type WalletPayments } from './payments.js';
 import { WalletProposals, proposalBinding, pcztArtifactBinding } from './proposals.js';
 import { memorySignerAuthority } from './memory-signer.js';
 import { walletSign, canAuthorize } from './sign.js';
@@ -113,10 +113,11 @@ export function walletExecute(
   ) {
     const input = snapshot(args, kind === 'send'
       ? ['proposal', 'accountId', 'to', 'amount', 'memo', 'payments', 'idempotencyKey', 'maxFee', 'signer', 'signal',
-          'funding', 'allowBonsaiRecipient', 'allowTransparentRecipient', 'bonsaiSigner']
+          'funding', 'allowBonsaiRecipient', 'allowTransparentRecipient', 'bonsaiSigner', 'bonsai']
       : ['accountId', 'fromAddresses', 'toPool', 'threshold', 'idempotencyKey', 'maxFee', 'signer', 'signal']) as
       unknown as Record<string, unknown> & { signer?: Signer; signal?: AbortSignal; bonsaiSigner?: BonsaiPhraseSigner };
-    const { signer, signal, bonsaiSigner, ...intent } = input,
+    const { signer, signal, bonsaiSigner, bonsai, ...intent } = input,
+      sender = submissionSender(bonsai),
       pending = operation(signal);
     let proposal: Proposal | PqProposal | undefined;
     try {
@@ -129,13 +130,19 @@ export function walletExecute(
           if (Object.keys(intent).some(key => key !== 'proposal')) throw invalidArgument();
           proposal = await pqBinding(wallet.session, intent.proposal as PqProposal, pending.signal);
         } else {
+          if (sender !== undefined && (intent.funding !== 'bonsai' || intent.accountId !== sender)) {
+            throw invalidArgument();
+          }
           proposal = await propose({ ...intent, signal: pending.signal }) as PqProposal;
+        }
+        if (sender !== undefined && (proposal.funding !== 'bonsai' || proposal.accountIds[0] !== sender)) {
+          throw invalidArgument();
         }
         await ensurePqSigned(proposal, signer, bonsaiSigner, pending.signal);
         pending.check();
-        return await payments.dispatch({ operationId: proposal.operationId, origin: 'send', signal: pending.signal });
+        return await payments.dispatch({ operationId: proposal.operationId, origin: 'send', sender, signal: pending.signal });
       }
-      if (bonsaiSigner !== undefined) throw invalidArgument();
+      if (bonsaiSigner !== undefined || sender !== undefined) throw invalidArgument();
       if ('proposal' in intent) {
         if (Object.keys(intent).some(key => key !== 'proposal')) throw invalidArgument();
         proposalBinding(intent.proposal as Proposal, wallet.session);
