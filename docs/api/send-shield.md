@@ -108,6 +108,25 @@ zatoshis for a single Bonsai input on the current engine), so a receipt smaller 
 cannot be spent back at all. The example sends 1,000,000 zatoshis; check the fee in the
 review before approving.
 
+The quoted fee is the fee the signed transaction states: v7 transactions carry their fee
+explicitly, and the engine prices them with the standard fee rule of its pinned
+Zcash libraries, without a flat override. Zakura nodes (v1.10.0) accept transactions at a
+lower minimum: 400 zatoshis per logical action with two grace actions, counting one action
+per 800 bytes of each Bonsai input's signature data. So the quotes overpay relay and block
+minimums rather than risk refusal:
+
+| Route | Quoted fee | Zakura actions | Zakura minimum |
+| --- | ---: | ---: | ---: |
+| Ironwood → Bonsai, with change or sending the maximum | 20,000 | 4 | 1,600 |
+| Bonsai → Bonsai, one input with change | 250,000 | 10 | 4,000 |
+| Bonsai → Bonsai, two inputs, sending the maximum | 495,000 | 20 | 8,000 |
+| Bonsai → Ironwood, one input | 260,000 | 12 | 4,800 |
+
+`maxFee` bounds the quote: a limit below it fails `FEE_LIMIT_EXCEEDED`, and a limit equal
+to it does not change it. The wallet does not check Bonsai dust or the transaction size
+limit before signing, and it does not check that an externally signed Bonsai PCZT is in
+canonical form; a node refuses such a transaction at submission.
+
 The example retries transient failures during discovery and proposal creation with
 the same idempotency key. It calls `send` once. If submission fails, inspect the
 [retained operation](operations.md#recover-a-signed-bonsai-spend) before acting.

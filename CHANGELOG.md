@@ -1,5 +1,49 @@
 # Changelog
 
+## 2.0.1 — 2026-12-14
+
+All 12 packages share version 2.0.1 (the native runtime is `1.4.0-zcashjs-2.0.1`). Install
+matching versions of every `@zcashlabs` package you use.
+
+### Mainnet NU8 (#482)
+- **NU8 activates on mainnet at height 3685000** (branch ID `0x42e13092`), matching Zakura
+  v1.10.0. The built-in mainnet preset now carries `Nu8: 3685000`; at height 3684999 the
+  next transaction is still NU7 (`0x77190ad9`). `getConsensusContext`, the WASM engine and
+  the native runtime agree on both sides of the boundary, and the light-client handshake
+  refuses a server whose branch ID, chain name, Sapling height or genesis disagree.
+- **Every mainnet wallet must move to 2.0.1 before activation**, ordinary Ironwood ones
+  included: 2.0.0 builds NU7 transactions, which nodes refuse from height 3685000.
+- **Both earlier mainnet presets rebind directly** to the scheduled preset on first open:
+  the `zcash-js-network/2` preset and the 2.0.0 `/3` preset with `Nu8: null`. Account
+  birthdays are rewritten with it, and IDs, reviews, consent, signed bytes, attempts and
+  reservations are kept. The rebind refuses an unused proposal, signed bytes with a zero
+  expiry height, unfinished work for a target at or above 3685000, and a wallet with
+  old-rule blocks at or above activation. Signed bytes that expire before activation stay
+  submittable while the next block is NU7; they are never signed again, and bytes whose
+  window crosses activation are never dispatched. A rebound wallet opened with an earlier
+  preset fails `NETWORK_MISMATCH`, so back up a wallet directory first if you may need to
+  downgrade.
+- **Offline abandonment from 2.0.0 mainnet wallets**: an unsigned or exported operation
+  built for the NU8 boundary can be retired with `confirmNoExternalSignature: true`,
+  without a network, before the rebind.
+- **Keyed retries survive successive rebinds**: `propose` with an `idempotencyKey` used
+  under either earlier preset returns the original operation, and a changed request still
+  fails `IDEMPOTENCY_CONFLICT`.
+- **Fees unchanged**: PQ quotes are the fees the signed v7 transactions state, priced by
+  the pinned libraries' standard fee rule. Zakura v1.10.0 accepts each quoted route
+  (see [Send and shield](docs/api/send-shield.md)). The Zcash library pins are unchanged
+  (Common 7.0.0-alpha.8 at `c5019da0`, `zpq-blake2-160` 0.4.0-rc.2, wallet libraries
+  `4ccc4a0f`); their transaction encoding, signature hash and txid match Common 7.0.0-rc.1
+  and Bonsai 0.4.0-rc.3 apart from the mainnet NU8 height, which the preset supplies.
+
+### Signed Bonsai spends (#481)
+- A signed Bonsai → Bonsai or Bonsai → Ironwood step that native admission refuses with
+  `SYNC_REQUIRED`, because the sender's discovery still covers an earlier block, can now be
+  dispatched: pass `bonsai: { accounts: [senderId], discovery: 'public' }` to `send` or
+  `broadcast` to permit one discovery pass for that funding account, after which the SDK
+  repeats admission once. Without it the step stays ready, with its reservations and no
+  attempt. See [Recover a signed Bonsai spend](docs/api/operations.md#recover-a-signed-bonsai-spend).
+
 ## 2.0.0 — 2026-12-14
 
 All 12 packages share version 2.0.0:
