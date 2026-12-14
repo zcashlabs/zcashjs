@@ -301,10 +301,8 @@ export class WalletPayments {
         if (value.state.operationId !== operationId || value.state.phase !== 'abandoned') throw protocol();
         return this.project(value);
       };
-      if (confirm !== undefined) {
-        const current = await this.requirePayment(operationId, signal);
-        if (current.state.pq) return cancel();
-      }
+      // An ordinary operation takes the confirmation natively; a PQ one refuses
+      // payment_abandon (ROLE_PRECONDITION) and is cancelled through the engine.
       let value: NativePayment;
       try {
         value = await this.wallet.session.payments.abandon({
