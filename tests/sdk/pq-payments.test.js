@@ -346,8 +346,14 @@ test('deprecated wallet.bonsai sends map onto the journal: operation ids use the
   await assert.rejects(wallet.bonsai.importPczt({paymentId:op,pczt:pcztHeader(2),funding:[]}),{code:'UNSUPPORTED_VERSION'});
   const exported=await wallet.bonsai.exportPczt({paymentId:op});
   assert.deepEqual(exported,{paymentId:op,pczt:pcztHeader(3),funding:[txid]});
+  // The exported request is released only on the caller's own confirmation (#455 I12).
   assert.deepEqual(await wallet.bonsai.cancel({paymentId:op}),{cancelled:true});
-  assert.equal(calls.find(c=>c.command==='pq_cancel').args.confirmNoExternalSignature,true);
+  assert.equal(calls.filter(c=>c.command==='pq_cancel').at(-1).args.confirmNoExternalSignature,false);
+  assert.deepEqual(await wallet.bonsai.cancel({paymentId:op,confirmNoExternalSignature:true}),{cancelled:true});
+  assert.equal(calls.filter(c=>c.command==='pq_cancel').at(-1).args.confirmNoExternalSignature,true);
+  const cancels=count('pq_cancel');
+  await assert.rejects(wallet.bonsai.cancel({paymentId:op,confirmNoExternalSignature:'yes'}),{code:'INVALID_ARGUMENT'});
+  assert.equal(count('pq_cancel'),cancels);
   await assert.rejects(wallet.bonsai.sign({paymentId:op,funding:'x',mnemonic}),{code:'INVALID_ARGUMENT'});
   assert.equal(count('bonsai_propose')+count('bonsai_sign')+count('bonsai_export')+count('bonsai_import')+count('bonsai_cancel'),0);
 });

@@ -11,8 +11,8 @@ import { txId } from '../primitives.js';
 import { requirePqTransparentSupport } from '../clients/light-server-observation.js';
 import { lightBonsaiSource } from './bonsai-receive.js';
 import type {
-  BonsaiBroadcast, BonsaiImportArgs, BonsaiPayment, BonsaiPaymentArgs, BonsaiPcztExport, BonsaiProposeArgs,
-  BonsaiSignArgs, BonsaiSigned, BroadcastReport, LightClient, Op, PublicClient, TxId,
+  BonsaiBroadcast, BonsaiCancelArgs, BonsaiImportArgs, BonsaiPayment, BonsaiPaymentArgs, BonsaiPcztExport,
+  BonsaiProposeArgs, BonsaiSignArgs, BonsaiSigned, BroadcastReport, LightClient, Op, PublicClient, TxId,
 } from '../types.js';
 import type { NativeBonsaiPayment } from './session.js';
 
@@ -24,7 +24,7 @@ export interface BonsaiSendSession {
   export(args: { paymentId: string } & Op): Promise<{ paymentId: string; pczt: string; funding: string[] }>;
   import(args: { paymentId: string; pczt: string; funding: string[] } & Op):
   Promise<{ paymentId: string; status: 'signed' }>;
-  cancel(args: { paymentId: string } & Op): Promise<{ cancelled: boolean }>;
+  cancel(args: { paymentId: string; confirmNoExternalSignature: boolean } & Op): Promise<{ cancelled: boolean }>;
   broadcast(args: { paymentId: string; replies: string } & Op): Promise<Record<string, unknown>>;
 }
 
@@ -197,8 +197,10 @@ export function bonsaiSend(
       const raw = await funding(txids(args.funding), op(signal));
       return signed(await session.import({ paymentId: id, pczt, funding: raw, ...op(signal) }));
     },
-    async cancel(args: BonsaiPaymentArgs, signal?: AbortSignal): Promise<{ readonly cancelled: boolean }> {
-      const r = await session.cancel({ paymentId: paymentId(args.paymentId), ...op(signal) });
+    async cancel(args: BonsaiCancelArgs, signal?: AbortSignal): Promise<{ readonly cancelled: boolean }> {
+      const confirmNoExternalSignature = args.confirmNoExternalSignature === true;
+      const id = paymentId(args.paymentId);
+      const r = await session.cancel({ paymentId: id, confirmNoExternalSignature, ...op(signal) });
       return Object.freeze({ cancelled: r.cancelled === true });
     },
     /**

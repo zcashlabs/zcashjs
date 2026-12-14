@@ -818,9 +818,24 @@ fn pq_operation_legacy_payment_joins_the_journal() {
         state["state"]["pq"]["engine"]["signed"], false,
         "the engine and the journal agree"
     );
-    // A legacy cancel records the abandonment.
+    // A legacy cancel of a request that may have left the wallet (unknown exposure) needs
+    // the caller's own confirmation, as `pq_cancel` does (#455 I12); then it records the
+    // abandonment.
     assert_eq!(
-        legacy(g, "cancel", json!({"paymentId":unsigned})).unwrap()["cancelled"],
+        legacy(g, "cancel", json!({"paymentId":unsigned})).unwrap_err(),
+        "CONFIRMATION_REQUIRED"
+    );
+    assert_ne!(
+        pay(g, "payment_get", json!({"operationId":op})).unwrap()["state"]["phase"],
+        "abandoned"
+    );
+    assert_eq!(
+        legacy(
+            g,
+            "cancel",
+            json!({"paymentId":unsigned,"confirmNoExternalSignature":true})
+        )
+        .unwrap()["cancelled"],
         true
     );
     assert_eq!(

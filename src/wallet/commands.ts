@@ -118,7 +118,7 @@ export interface NativeWalletCalls {
   bonsai_sign(args: BonsaiSignInput): { paymentId: string; status: 'signed' };
   bonsai_export(args: { paymentId: string }): { paymentId: string; pczt: string; funding: string[] };
   bonsai_import(args: { paymentId: string; pczt: string; funding: string[] }): { paymentId: string; status: 'signed' };
-  bonsai_cancel(args: { paymentId: string }): { cancelled: boolean };
+  bonsai_cancel(args: { paymentId: string; confirmNoExternalSignature: boolean }): { cancelled: boolean };
   /** One checked-broadcast round over host-fetched answers (`replies` is JSON object text). */
   bonsai_broadcast(args: { paymentId: string; replies: string }): Record<string, unknown>;
   /** PQ v7 operations on the one journal (#459); byte fields travel as hex. */

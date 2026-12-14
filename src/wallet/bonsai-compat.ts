@@ -7,8 +7,8 @@
 // keeps the old native commands, which Rust maps onto the journal for associated payments.
 import { failure, invalidArgument } from '../errors.js';
 import type {
-  BonsaiBroadcast, BonsaiImportArgs, BonsaiPayment, BonsaiPaymentArgs, BonsaiPcztExport, BonsaiProposeArgs,
-  BonsaiSignArgs, BonsaiSigned, Op, PaymentState, PqProposal, PqSendIntent, TxId,
+  BonsaiBroadcast, BonsaiCancelArgs, BonsaiImportArgs, BonsaiPayment, BonsaiPaymentArgs, BonsaiPcztExport,
+  BonsaiProposeArgs, BonsaiSignArgs, BonsaiSigned, Op, PaymentState, PqProposal, PqSendIntent, TxId,
 } from '../types.js';
 import { txId } from '../primitives.js';
 import type { bonsaiSend } from './bonsai-send.js';
@@ -88,13 +88,15 @@ export function bonsaiCompat(deps: {
       return Object.freeze({ paymentId: args.paymentId, status: 'signed' });
     },
     /**
-     * @deprecated wallet.operations.abandon({ operationId, confirmNoExternalSignature: true }).
-     * Calling it is the caller's explicit release, as it always was.
+     * @deprecated wallet.operations.abandon({ operationId, confirmNoExternalSignature }).
+     * An exported request is released only on the caller's own confirmation (#455 I12).
      */
-    async cancel(args: BonsaiPaymentArgs, signal?: AbortSignal): Promise<{ readonly cancelled: boolean }> {
+    async cancel(args: BonsaiCancelArgs, signal?: AbortSignal): Promise<{ readonly cancelled: boolean }> {
+      const confirm = args.confirmNoExternalSignature;
+      if (confirm !== undefined && typeof confirm !== 'boolean') throw invalidArgument();
       if (!isOperationId(args.paymentId)) return legacy.cancel(args, signal);
       const value = await session.pq.cancel({
-        operationId: args.paymentId, confirmNoExternalSignature: true, ...op(signal),
+        operationId: args.paymentId, confirmNoExternalSignature: confirm === true, ...op(signal),
       });
       return Object.freeze({ cancelled: value.state.phase === 'abandoned' });
     },

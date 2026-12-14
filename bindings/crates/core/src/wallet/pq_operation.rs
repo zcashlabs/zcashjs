@@ -1344,10 +1344,11 @@ pub(super) fn legacy(
             json!({ "paymentId": id, "pczt": out["pczt"], "funding": out["funding"] })
         }
         "cancel" => {
-            fields(v, &["paymentId"])?;
-            // The legacy command has no confirmation step: calling it is the caller's
-            // explicit release, as it always was.
-            let input = json!({ "operationId": operation, "confirmNoExternalSignature": true });
+            fields(v, &["paymentId", "confirmNoExternalSignature"])?;
+            // An exported request is released only on the caller's own confirmation, as
+            // `operations.abandon` requires (#455 I12).
+            let confirmed = flag(v, "confirmNoExternalSignature")?;
+            let input = json!({ "operationId": operation, "confirmNoExternalSignature": confirmed });
             with_active(generation, |active| cancel(active, &input))?;
             json!({ "cancelled": true })
         }

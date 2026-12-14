@@ -604,7 +604,7 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
       sign: (args: BonsaiSignInput & Op) => call('bonsai_sign', args),
       export: (args: { paymentId: string } & Op) => call('bonsai_export', args),
       import: (args: { paymentId: string; pczt: string; funding: string[] } & Op) => call('bonsai_import', args),
-      cancel: (args: { paymentId: string } & Op) => call('bonsai_cancel', args),
+      cancel: (args: { paymentId: string; confirmNoExternalSignature: boolean } & Op) => call('bonsai_cancel', args),
       broadcast: (args: { paymentId: string; replies: string } & Op) => call('bonsai_broadcast', args),
     },
     // PQ v7 operations on the one journal (#459).
