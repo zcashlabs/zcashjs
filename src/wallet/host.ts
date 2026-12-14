@@ -491,7 +491,8 @@ export function attachWalletWorker(port: MessagePort, destroy: () => Promise<voi
     },
     fused: { send: (args: NativeFusedInput & Op) => call('fused_send', args) },
     payments: {
-      abandon: (args: { operationId: string; confirmNoExternalSignature?: boolean } & Op) => call('payment_abandon', args),
+      abandon: (args: { operationId: string; confirmNoExternalSignature?: boolean } & Op) =>
+        call('payment_abandon', args),
       start(operationId: string) {
         if (stopped || closing) throw closedError();
         if (submissions.has(operationId)) {
