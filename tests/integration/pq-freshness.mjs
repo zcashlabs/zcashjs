@@ -27,7 +27,8 @@ import { execFile, spawn } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import http2 from 'node:http2';
 import { createServer } from 'node:net';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { inspect, promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -36,7 +37,7 @@ const port = () => new Promise(r => { const s = createServer().listen(0, '127.0.
 
 // Loopback gRPC (h2c) fault proxy. `fault` is read per stream; counts are per gRPC method.
 function grpcProxy(upstream) {
-  const counts = {}, state = { fault: null, before: null };
+  const counts = {}, state = { fault: null, before: null, trace: null };
   let session;
   const up = () => (session && !session.closed && !session.destroyed) ? session
     : (session = http2.connect(upstream).on('error', () => {}));
@@ -45,6 +46,7 @@ function grpcProxy(upstream) {
     stream.on('error', () => {});
     const method = String(headers[':path']).split('/').pop();
     counts[method] = (counts[method] ?? 0) + 1;
+    state.trace?.push(method);
     const fault = state.fault?.method === method ? state.fault : null;
     if (fault?.once) state.fault = null;
     try { if (state.before) await state.before(method); }
@@ -144,7 +146,7 @@ assert.ok(ZAKURAD && SIGNER, 'Set ZAKURAD and PQ_SIGNER (see tests/integration/R
 const IMAGE = process.env.ZTREAMER_IMAGE
   ?? 'ghcr.io/zcashlabs/ztreamer@sha256:8dcd7d4517e664bc3333a3fa05a88bede06682987f2e39c65bf13f120e322711';
 const DOCKER = ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o',
-  `UserKnownHostsFile=${process.env.SSH_KNOWN_HOSTS ?? '/home/jack/nu8-ssh-known'}`, 'localhost', 'docker'];
+  `UserKnownHostsFile=${process.env.SSH_KNOWN_HOSTS ?? join(homedir(), 'nu8-ssh-known')}`, 'localhost', 'docker'];
 const MINER = 'tmLPctKo9j49rtCSKpwEBpLBeykiTGomGQs'; // P2PKH of secret key 1, as upstream's regtest test
 const NU8 = 120;
 const id = `pq-fresh-${Date.now().toString(36)}`;
@@ -312,7 +314,14 @@ try {
     { route: 'bonsai-bonsai', to: rBonsai.address, extra: { allowBonsaiRecipient: true } },
   ];
   const consent = { accounts: [s.id], discovery: 'public' };
-  const discoveryTip = async () => (await walletS.bonsai.read({ accountId: s.id })).balance.tipHeight;
+  // Discovery tip, or null while discovery no longer covers the wallet tip (stale: the engine
+  // withholds the stored balance then). Only a discovery pass makes it cover a new tip.
+  const discoveryTip = async () => (await walletS.bonsai.read({ accountId: s.id })).balance?.tipHeight ?? null;
+  // Sender discovery passes, counted on the wire: discovery is the only GetTaddressTransactions
+  // caller for this transparent-free sender; `perPass` is calibrated from an explicit pass.
+  const taddr = () => proxy.counts.GetTaddressTransactions ?? 0;
+  let perPass;
+  const passes = n => { assert.ok(perPass > 0, 'calibrated'); assert.equal(n % perPass, 0, `${n} reads / ${perPass}`); return n / perPass; };
   const propose = (r, key) => walletS.propose({ accountId: s.id, to: r.to, amount: 300_000n, funding: 'bonsai',
     idempotencyKey: `${id}-${r.route}-${key}`, ...r.extra });
   // Propose and sign at a fully discovered tip; nothing is submitted.
@@ -325,19 +334,36 @@ try {
     assert.equal(st.steps[0].attempts.length, 0);
     return { operationId: p.operationId, txid: st.steps[0].txid, sha: st.steps[0].exactBytesSha256 };
   }
+  await step('calibrate: one explicit sender discovery pass on the wire; ordinary sync does none', async () => {
+    await mine(1);
+    let t = taddr();
+    await walletS.sync();
+    const ordinary = taddr() - t;
+    assert.equal(ordinary, 0, 'ordinary sync must not read GetTaddressTransactions for counting to hold');
+    t = taddr();
+    const r = await walletS.bonsai.sync({ accountId: s.id });
+    perPass = taddr() - t;
+    assert.ok(perPass > 0, `a discovery pass reads the index (${perPass})`);
+    await mine(1); await walletS.sync();
+    t = taddr();
+    await walletS.bonsai.sync({ accountId: s.id });
+    assert.equal(taddr() - t, perPass, 'a pass costs the same reads at every one-block advance');
+    return { perPass, ordinary, status: r.status };
+  });
   const inMempool = async txid => (await rpc('getrawmempool', [])).includes(txid);
   const reserved = []; // operations left ready with their coins locked
 
   for (const r of ROUTES) {
     await step(`${r.route}: stable tip dispatches exactly once with no sender refresh`, async () => {
       await sync(walletS, [s.id]);
-      const tip0 = await discoveryTip(), sent0 = sends();
+      const tip0 = await discoveryTip(), sent0 = sends(), t0 = taddr();
       const payment = await walletS.send({ accountId: s.id, to: r.to, amount: 300_000n, funding: 'bonsai',
         bonsaiSigner: { mnemonic: phrase('s') }, bonsai: consent, ...r.extra });
       const st = await payment.snapshot();
       assert.equal(st.steps[0].attempts.length, 1, J(st.steps[0].attempts));
       assert.equal(sends() - sent0, 1);
-      assert.equal(await discoveryTip(), tip0, 'no refresh at a stable tip');
+      assert.equal(passes(taddr() - t0), 0, 'no refresh at a stable tip');
+      assert.equal(await discoveryTip(), tip0);
       assert.ok(await inMempool(st.steps[0].txid));
       const done = await untilConfirmed(payment, walletS);
       return { txid: done.transactions[0].txid, discoveryTip: tip0, dispatches: sends() - sent0 };
@@ -347,45 +373,73 @@ try {
       const op = await signed(r, 'advance');
       const tip0 = await discoveryTip();
       const chain = await mine(1);
-      const sent0 = sends(), taddr0 = proxy.counts.GetTaddressTransactions ?? 0;
+      const sent0 = sends(), t0 = taddr();
       // Without consent: refused before any attempt, no discovery.
       const refused = await code(walletS.broadcast({ operationId: op.operationId }));
       assert.equal(refused, 'SYNC_REQUIRED');
-      assert.equal(await discoveryTip(), tip0);
+      assert.equal(passes(taddr() - t0), 0, 'no discovery without consent');
+      assert.equal(await discoveryTip(), null, 'sender discovery is stale');
       assert.equal(sends(), sent0);
+      const t1 = taddr();
       const phase = (await walletS.broadcast({ operationId: op.operationId, bonsai: consent })).phase;
       const st = await walletS.operations.get({ operationId: op.operationId });
       assert.equal(st.steps[0].attempts.length, 1);
       assert.equal(sends() - sent0, 1);
-      assert.equal(await discoveryTip(), chain, 'one refresh to the new tip');
+      const refreshes = passes(taddr() - t1);
+      assert.equal(refreshes, 1, 'exactly one sender refresh');
+      assert.equal(await discoveryTip(), chain, 'the refresh covers the new tip');
       assert.equal(st.steps[0].txid, op.txid); assert.equal(st.steps[0].exactBytesSha256, op.sha);
       assert.ok(await inMempool(op.txid));
       await untilConfirmed(await walletS.operations.resume({ operationId: op.operationId }), walletS);
-      return { phase, refused, discoveryTip: [tip0, chain], dispatches: 1,
-        taddrReads: (proxy.counts.GetTaddressTransactions ?? 0) - taddr0 };
+      return { phase, refused, discoveryTip: [tip0, chain], dispatches: 1, refreshes };
     });
 
     await step(`${r.route}: repeated movement stops with SYNC_REQUIRED, zero attempts, operation and locks retained`, async () => {
       const op = await signed(r, 'moving');
       await mine(1);
-      const sent0 = sends(), chain0 = await chainTip();
-      let moved = 0;
-      proxy.state.before = async m => { if (m === 'GetAddressUtxos') { moved++; await mine(1); } };
-      let e;
-      try { e = await walletS.broadcast({ operationId: op.operationId, bonsai: consent }).then(() => null, x => x); }
-      finally { proxy.state.before = null; }
-      assert.equal(e?.code, 'SYNC_REQUIRED', `${e?.code} ${e?.message}`);
-      assert.equal(e.operationId, op.operationId, 'actionable: names the retained operation');
-      const st = await walletS.operations.get({ operationId: op.operationId });
-      assert.equal(st.phase, 'ready'); assert.equal(st.steps[0].attempts.length, 0);
-      assert.equal(st.steps[0].txid, op.txid); assert.equal(st.steps[0].exactBytesSha256, op.sha);
-      assert.equal(sends(), sent0, 'nothing dispatched');
-      assert.ok(moved >= 2, `tip moved after the refresh too (${moved})`);
+      const sent0 = sends();
+      // Each case is driven only by the proxy hook; the trace is kept as evidence.
+      const attempt = async hook => {
+        proxy.state.trace = [];
+        proxy.state.before = hook;
+        const t0 = taddr();
+        let e;
+        try { e = await walletS.broadcast({ operationId: op.operationId, bonsai: consent }).then(() => null, x => x); }
+        finally { proxy.state.before = null; }
+        const trace = proxy.state.trace; proxy.state.trace = null;
+        console.log('movement case', J({ code: e?.code, message: e?.message, sends: sends() - sent0, taddr: taddr() - t0, trace }));
+        assert.equal(e?.code, 'SYNC_REQUIRED', `${e?.code} ${e?.message}`);
+        assert.equal(e.operationId, op.operationId, 'actionable: names the retained operation');
+        const st = await walletS.operations.get({ operationId: op.operationId });
+        assert.equal(st.phase, 'ready'); assert.equal(st.steps[0].attempts.length, 0);
+        assert.equal(st.steps[0].txid, op.txid); assert.equal(st.steps[0].exactBytesSha256, op.sha);
+        assert.equal(sends(), sent0, 'nothing dispatched');
+        return { message: e.message, recovery: e.recovery, refreshes: passes(taddr() - t0), trace };
+      };
+      // (a) The tip moves before every index read: the ordinary preparation stability guard
+      // stops it, before native admission, so a refresh may not even be reached.
+      let movedA = 0;
+      const a = await attempt(async m => { if (m === 'GetAddressUtxos') { movedA++; proxy.state.trace.push(`mined:${await mine(1)}`); } });
+      assert.ok(movedA >= 2, `moved ${movedA}`);
+      assert.ok(a.refreshes <= 1, 'bounded refresh');
+      // (b) Stale at admission, and the tip moves again right after the one refresh pass:
+      // exactly one refresh, then a stop with no second discovery and no attempt.
+      await mine(1);
+      let afterRefresh = false, movedB = 0;
+      const b = await attempt(async m => {
+        if (m === 'GetTaddressTransactions') afterRefresh = true;
+        // Post-refresh admission re-reads the funding transaction, not the UTXO set.
+        else if (m === 'GetTransaction' && afterRefresh && !movedB) { movedB++; proxy.state.trace.push(`mined:${await mine(1)}`); }
+      });
+      assert.equal(movedB, 1, 'the tip moved after the refresh');
+      assert.equal(b.refreshes, 1, 'bounded: one refresh, then stop');
+      // The stored balance is withheld while stale; cover the tip again (no dispatch) to read locks.
+      await sync(walletS, [s.id]);
       const bal = (await walletS.bonsai.read({ accountId: s.id })).balance;
       assert.ok(bal.locked > 0n, `locks intact ${J(bal)}`);
+      assert.equal((await walletS.operations.get({ operationId: op.operationId })).steps[0].attempts.length, 0);
       reserved.push(op);
-      return { code: e.code, recovery: e.recovery, message: e.message, moved, chain: [chain0, await chainTip()],
-        phase: st.phase, locked: bal.locked };
+      return { continuous: { ...a, moved: movedA }, afterRefresh: { ...b, moved: movedB }, locked: bal.locked };
     });
 
     await step(`${r.route}: signerless persistent reopen, stale: fresh consent required, identical bytes dispatched once`, async () => {
@@ -396,26 +450,30 @@ try {
       assert.equal(reopened.steps[0].txid, op.txid); assert.equal(reopened.steps[0].exactBytesSha256, op.sha);
       const tip0 = await discoveryTip();
       const chain = await mine(1);
-      const sent0 = sends();
+      const sent0 = sends(), t0 = taddr();
       const refused = await walletS.broadcast({ operationId: op.operationId }).then(() => null, x => x);
       assert.equal(refused?.code, 'SYNC_REQUIRED');
-      assert.equal(await discoveryTip(), tip0, 'no discovery without consent');
+      assert.equal(passes(taddr() - t0), 0, 'no discovery without consent');
+      assert.equal(await discoveryTip(), null, 'stale after reopen and advance');
+      const t1 = taddr();
       assert.equal((await walletS.operations.get({ operationId: op.operationId })).steps[0].attempts.length, 0);
       await walletS.broadcast({ operationId: op.operationId, bonsai: consent });
       const st = await walletS.operations.get({ operationId: op.operationId });
       assert.equal(st.steps[0].attempts.length, 1); assert.equal(sends() - sent0, 1);
       assert.equal(st.steps[0].txid, op.txid); assert.equal(st.steps[0].exactBytesSha256, op.sha);
+      assert.equal(passes(taddr() - t1), 1, 'one refresh with fresh consent');
       assert.equal(await discoveryTip(), chain);
       const raw = await rpc('getrawtransaction', [op.txid, 0]);
       const { createHash } = await import('node:crypto');
       const sha = createHash('sha256').update(Buffer.from(raw, 'hex')).digest('hex');
+      assert.equal(sha, op.sha, 'the node holds the identical bytes');
       await untilConfirmed(await walletS.operations.resume({ operationId: op.operationId }), walletS);
       return { txid: op.txid, sha: op.sha, nodeBytesSha256: sha, refused: refused.code, discoveryTip: [tip0, chain] };
     });
 
     await step(`${r.route}: lost broadcast reply leaves one unknown attempt, no inline resubmission`, async () => {
       const op = await signed(r, 'lost');
-      const tip0 = await discoveryTip(), sent0 = sends();
+      const tip0 = await discoveryTip(), sent0 = sends(), t0 = taddr();
       proxy.state.fault = { method: 'SendTransaction', kind: 'lose-reply', once: true };
       const first = await walletS.broadcast({ operationId: op.operationId, bonsai: consent })
         .then(v => v.phase, x => `${x.code}`);
@@ -423,7 +481,7 @@ try {
       const st = await walletS.operations.get({ operationId: op.operationId });
       assert.deepEqual(st.steps[0].attempts.map(a => a.outcome), ['unknown'], J(st.steps[0].attempts));
       assert.equal(sends() - sent0, 1, 'one dispatch, no inline retry');
-      assert.equal(await discoveryTip(), tip0);
+      assert.equal(passes(taddr() - t0), 0); assert.equal(await discoveryTip(), tip0);
       const pooled = await inMempool(op.txid);
       await untilConfirmed(await walletS.operations.resume({ operationId: op.operationId }), walletS);
       return { first, attempts: st.steps[0].attempts.map(a => a.outcome), inMempool: pooled };
@@ -438,18 +496,18 @@ try {
     const one = await walletS.operations.get({ operationId: op.operationId });
     assert.equal(one.steps[0].attempts.length, 1);
     assert.equal(await inMempool(op.txid), false);
-    const tip0 = await discoveryTip();
     await mine(1);
+    const t0 = taddr();
     const again = await walletS.broadcast({ operationId: op.operationId, bonsai: consent })
       .then(v => v.phase, x => x.code);
-    assert.equal(await discoveryTip(), tip0, 'an attempted step never refreshes the sender');
+    assert.equal(passes(taddr() - t0), 0, 'an attempted step never refreshes the sender');
     const st = await walletS.operations.get({ operationId: op.operationId });
     return { again, attempts: st.steps[0].attempts.map(a => a.outcome), txid: op.txid };
   });
 
   await step('Ironwood funding: consent is refused and never refreshes the sender', async () => {
     await sync(walletB);
-    const tip0 = await discoveryTip(), sent0 = sends();
+    const tip0 = await discoveryTip(), sent0 = sends(), t0 = taddr();
     const viaSend = await code(walletB.send({ accountId: b.id, to: sBonsai.address, amount: 100_000n, funding: 'ironwood',
       allowBonsaiRecipient: true, bonsai: { accounts: [b.id], discovery: 'public' } }));
     assert.equal(viaSend, 'INVALID_ARGUMENT');
@@ -457,7 +515,7 @@ try {
       allowBonsaiRecipient: true });
     const viaBroadcast = await code(walletB.broadcast({ operationId: p.operationId, bonsai: { accounts: [b.id], discovery: 'public' } }));
     assert.equal(viaBroadcast, 'INVALID_ARGUMENT');
-    assert.equal(sends(), sent0); assert.equal(await discoveryTip(), tip0);
+    assert.equal(sends(), sent0); assert.equal(passes(taddr() - t0), 0); assert.equal(await discoveryTip(), tip0);
     return { viaSend, viaBroadcast };
   });
 
