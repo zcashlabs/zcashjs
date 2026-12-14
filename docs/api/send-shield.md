@@ -61,7 +61,8 @@ re-sign, or retry a network submission. After three unsuccessful refreshes,
 continued tip movement returns `SYNC_REQUIRED`; recover the same operation.
 Any `SYNC_REQUIRED` from this refresh, including a scan that does not reach its
 target, carries `operationId` and `paymentState` for the retained operation: its
-steps already have a `txid` and no submission `attempts`. The transaction is signed
+steps already have a `txid`, and the refresh added no new submission attempt (earlier
+attempts remain if this was an explicit retry). The transaction is signed
 but was not submitted, and its inputs stay locked. Do not treat it as unsent or
 create a replacement; sync, then call `wallet.broadcast({ operationId })`.
 Automatic startup recovery does not initiate this scan refresh.
@@ -169,7 +170,11 @@ After a reopen, `operations.list` shows the operation (its `pq` field) and
 `operations.proposal({ operationId })` rebuilds its `PqProposal` from the wallet's committed
 review, ready for `send({ proposal })`; no idempotency key or app-saved copy is needed. An
 operation with no reviewed proposal (restricted, or from an earlier version) fails
-`ROLE_PRECONDITION`: it can only be cancelled.
+`ROLE_PRECONDITION`: it can never be authorized. If it is still unsigned, it can only be
+cancelled. A payment an earlier version already signed is shown with its `txid` and keeps its
+explicit broadcast path (cancelling it fails `ALREADY_SIGNED`): `wallet.broadcast({ operationId })`
+for its operation id, or `wallet.bonsai.broadcast({ paymentId })` for its legacy payment UUID.
+Both submit the same stored bytes through the shared journal.
 
 Bonsai value is opt-in and never part of the ordinary totals. `getBalance({ accountId,
 bonsai: true })` adds `bonsai`: the stored Bonsai balance with `coverage: 'complete'`, or
@@ -198,8 +203,9 @@ methods act on that operation (`cancel` confirms the release, `broadcast` uses t
 journal). A legacy payment UUID from an earlier version keeps the old commands, except
 `broadcast`: once the wallet has associated that payment with an operation, it submits
 through the shared journal too. Unknown
-operation ids fail `OPERATION_NOT_FOUND` rather than `NOT_FOUND`, and `sign` no longer
-fetches the `funding` transactions (the wallet retains them). `wallet.bonsai.sync` and
+operation ids fail `OPERATION_NOT_FOUND` rather than `NOT_FOUND`, and for an operation id `sign`
+no longer fetches the `funding` transactions (the wallet retains them); a legacy payment UUID
+still fetches them over the light client. `wallet.bonsai.sync` and
 `read` are unchanged; prefer `sync({ bonsai })` and `getBalance({ bonsai: true })`.
 `addresses.bonsai` is unchanged.
 

@@ -728,7 +728,8 @@ export interface BonsaiImportArgs extends BonsaiPaymentArgs {
   readonly pczt: Uint8Array; // the signer's PCZT v3 reply
   readonly funding: readonly TxId[];
 }
-/** A signed, verified payment; submit it with `wallet.broadcast({ operationId })`. */
+/** A signed, verified payment. Submit it with `wallet.broadcast({ operationId })` for an operation
+ * id, or `wallet.bonsai.broadcast({ paymentId })` for a legacy payment UUID. */
 export interface BonsaiSigned { readonly paymentId: string; readonly status: 'signed' }
 export interface WalletAddressesApi {
   /** Issues a Bonsai address; SYNC_REQUIRED for restored/imported accounts (see docs). */
