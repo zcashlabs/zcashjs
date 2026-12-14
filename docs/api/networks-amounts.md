@@ -88,6 +88,13 @@ retains any payment operation that is neither abandoned nor mined: its proposal,
 review and consent are bound to the old document's exact bytes. In every refused case
 the wallet stays bound to, and fully usable with, the version-2 document; finish
 (until mined) or abandon pending payments under it, then open with the new preset.
+`operations.abandon` also accepts retained work that can never mine: a signed or
+submitted transaction whose every unmined step expired more than the rewind window
+(1000 blocks) below the wallet's synced tip, and an unsigned, unsent PCZT built for a
+height the new preset makes NU8 (testnet 4726000 or later), which additionally needs
+`confirmNoExternalSignature: true` because a copy may have been signed elsewhere.
+Its PCZT, signed bytes and attempt history stay recorded; after the upgrade such an
+abandoned PCZT is reported without inspection, as it no longer parses under NU8.
 Because the rebind runs in the open transaction, an interrupted or refused upgrade
 leaves the wallet unchanged and can simply be retried.
 
