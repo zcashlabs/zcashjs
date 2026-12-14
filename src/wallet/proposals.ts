@@ -252,10 +252,17 @@ export class WalletProposals {
       }
       authority.checkWallet(wallet);
       release = this.session.pczt.startProof();
-      const prepared = await this.sapling(pending.signal);
-      working = prepared.release;
+      // Sapling parameters are loaded only for a plan that builds a Sapling bundle; native
+      // execution checks the same condition and proves Ironwood-only plans without them (#455).
+      let assets: { spend: Uint8Array; output: Uint8Array } = { spend: new Uint8Array(), output: new Uint8Array() };
+      if (input.proposal.steps.some(step =>
+        step.inputs.some(i => i.pool === 'sapling') || step.outputs.some(o => o.pool === 'sapling'))) {
+        const prepared = await this.sapling(pending.signal);
+        working = prepared.release;
+        assets = prepared.assets;
+      }
       pending.check();
-      return await authority.execute(wallet, { ...binding, ...prepared.assets, signal: pending.signal });
+      return await authority.execute(wallet, { ...binding, ...assets, signal: pending.signal });
     } finally {
       working?.();
       release?.();
