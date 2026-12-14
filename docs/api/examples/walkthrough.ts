@@ -98,15 +98,16 @@ try {
   // Display balance/history privately; unavailable amounts are different from zero.
   if (balance.amounts === null || !balance.scan.scanComplete) throw new Error('Balance is not ready');
   // Spendable per funding source (queries.md), one payment each: never add them together.
-  // Policy funding: each spend pool's spendable funds; here Sapling and Ironwood. Transparent
-  // would count only with transparent: 'allow-owned', regular UTXOs only. From NU8 a payment to
-  // a Sapling receiver can use only the Sapling figure (ZIP 219).
+  // From NU8 an ordinary payment is funded from Sapling alone or from Ironwood plus regular
+  // transparent (only with transparent: 'allow-owned'; never coinbase), not both. A Sapling
+  // receiver can use only the Sapling figure (ZIP 219). This policy spends Sapling and Ironwood.
   const { amounts } = balance;
-  let spendable = 0n;
-  for (const pool of appTransactionPolicy.spendPools) {
-    if (pool !== 'transparent') spendable += amounts[pool].spendable;
-    else if (appTransactionPolicy.transparent === 'allow-owned') spendable += amounts.transparent.regular.spendable;
-  }
+  const pools = appTransactionPolicy.spendPools;
+  const sapling = pools.includes('sapling') ? amounts.sapling.spendable : 0n;
+  const ironwoodTransparent = (pools.includes('ironwood') ? amounts.ironwood.spendable : 0n)
+    + (pools.includes('transparent') && appTransactionPolicy.transparent === 'allow-owned'
+      ? amounts.transparent.regular.spendable : 0n);
+  const spendable = sapling > ironwoodTransparent ? sapling : ironwoodTransparent; // largest one payment
   // Bonsai coins are outside amounts.total; incomplete coverage is unknown, not zero.
   const bonsaiSpendable = balance.bonsai?.coverage === 'complete' ? formatZec(balance.bonsai.spendable) : null;
   showBalance(formatZec(amounts.total), formatZec(spendable), amounts.unsupportedLegacy !== null, bonsaiSpendable);

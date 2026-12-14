@@ -1138,8 +1138,9 @@ export interface WalletBalance {
   /** `null`: accounting unavailable, not zero. Excludes Bonsai funds. */
   readonly amounts: null | {
     /** Every pool held, including funds no send can use: holdings, not a spendable figure.
-     * Per-pool `spendable` amounts belong to different funding sources and recipients
-     * (policy `spendPools`; Sapling-only for Sapling receivers from NU8, ZIP 219); see queries.md. */
+     * Excludes uneconomic value; `observedTotal` includes it. Per-pool `spendable` amounts are
+     * not additive: from NU8 one payment uses Sapling alone or Ironwood plus regular
+     * transparent, and a Sapling receiver only Sapling (ZIP 219); see queries.md. */
     readonly total: bigint;
     readonly uneconomic: bigint;
     readonly observedTotal: bigint;

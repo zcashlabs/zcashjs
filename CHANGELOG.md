@@ -4,9 +4,10 @@
 
 ### Spendable balance per funding source (#455)
 - The documented spendable calculation (`docs/api/queries.md`, walkthrough) no longer
-  presents one summed figure: `spendableBySource` reports policy funding, policy funding to
-  a Sapling receiver from NU8 (ZIP 219, Sapling inputs only), `funding: 'ironwood'` and
-  `funding: 'bonsai'` separately; they are alternatives, never added. Bonsai coverage that
+  presents one summed figure: from NU8 `spendableBySource` reports policy funding from
+  Sapling alone (also the only funding for a Sapling receiver, ZIP 219), policy funding from
+  Ironwood plus regular transparent, `funding: 'ironwood'` and `funding: 'bonsai'`
+  separately; they are alternatives, never added. Bonsai coverage that
   is absent or `'incomplete'` is `null` (unknown), never 0. Docs only; no API change.
 
 ### One payment lifecycle for Bonsai and Ironwood (#459)
