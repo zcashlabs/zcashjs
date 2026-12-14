@@ -85,7 +85,9 @@ the wallet already stores blocks at or above the newly added activation height
 (testnet 4726000), since those were scanned under the old rules; restore such a wallet
 into a new database. And it is refused, before anything changes, while the wallet
 retains any payment operation that is neither abandoned nor mined: its proposal,
-review and consent are bound to the old document's exact bytes. In every refused case
+review and consent are bound to the old document's exact bytes. The one exception is
+a finalized payment whose settlement window reaches NU8 activation, described below;
+this holds for wallets whose operation storage predates version 2 as well. In every refused case
 the wallet stays bound to, and fully usable with, the version-2 document; finish
 (until mined) or abandon pending payments under it, then open with the new preset.
 `operations.abandon` also accepts retained work that can never mine: a signed or
