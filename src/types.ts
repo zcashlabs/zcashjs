@@ -1132,9 +1132,14 @@ export interface BalanceBuckets {
 export interface WalletBalance {
   readonly accountId: AccountId;
   readonly scan: ScanState;
-  /** Present only when requested with `bonsai: true` (#459); a local read, no server request. */
+  /** Present only when requested with `bonsai: true` (#459); a local read, no server request.
+   * Absent or `coverage: 'incomplete'` means unknown, never zero. Spendable only with `funding: 'bonsai'`. */
   readonly bonsai?: BonsaiBalanceCoverage;
+  /** `null`: accounting unavailable, not zero. Excludes Bonsai funds. */
   readonly amounts: null | {
+    /** Every pool held, including funds no send can use: holdings, not a spendable figure.
+     * Per-pool `spendable` amounts belong to different funding sources and recipients
+     * (policy `spendPools`; Sapling-only for Sapling receivers from NU8, ZIP 219); see queries.md. */
     readonly total: bigint;
     readonly uneconomic: bigint;
     readonly observedTotal: bigint;
