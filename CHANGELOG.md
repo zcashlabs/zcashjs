@@ -27,8 +27,15 @@ matching versions of every `@zcashlabs` package you use.
   built for the NU8 boundary can be retired with `confirmNoExternalSignature: true`,
   without a network, before the rebind.
 - **Keyed retries survive successive rebinds**: `propose` with an `idempotencyKey` used
-  under either earlier preset returns the original operation, and a changed request still
-  fails `IDEMPOTENCY_CONFLICT`.
+  under either earlier preset returns the original operation and review, and a changed
+  request still fails `IDEMPOTENCY_CONFLICT`.
+- **Pre-upgrade operations keep their review and consent, and are never extended**: an
+  operation stored before the rebind keeps its `reviewCommitment` and reviewed branch, and
+  its submission consent still authorizes recovery of its signed bytes through the same
+  endpoint. Signing, proving, exporting, building, importing or finalizing its PCZT, and the
+  native `send`, fail `STALE_PROPOSAL`, so retained pre-activation work never reaches a
+  signer after the upgrade; it resolves when mined or lapsed. The record is a new optional
+  table that only a rebind with stored operations creates.
 - **Fees unchanged**: PQ quotes are the fees the signed v7 transactions state, priced by
   the pinned libraries' standard fee rule. Zakura v1.10.0 accepts each quoted route
   (see [Send and shield](docs/api/send-shield.md)). The Zcash library pins are unchanged

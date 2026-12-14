@@ -146,12 +146,19 @@ before then, since a stored PCZT may have been signed elsewhere). Admitted signe
 bytes are never submitted at a height whose consensus branch differs from the one
 they were signed for, nor after their expiry: bytes signed before activation for a
 height below it may still be submitted, unchanged, until the next block is NU8. Nothing
-is rebuilt or re-signed. Unfinished work bound to the old
-document is not extended under the new one. An unsigned PCZT for a height the new
+is rebuilt or re-signed. The rebind records which document each stored operation was
+reviewed under, and the operation keeps that review: the same operation ID, proposal,
+`reviewCommitment` and reviewed branch (NU7 for bytes signed for a height the new preset
+makes NU8). Work reviewed under the earlier document is never extended under the new one:
+signing, proving or exporting its PCZT, building or importing one, finalizing it, and the
+native `send` all fail with `STALE_PROPOSAL` before reaching a signer. Its signed bytes stay
+submittable under the rules above, and submission consent given before the upgrade still
+authorizes their recovery through the same endpoint. An unsigned PCZT for a height the new
 preset makes NU8 is still refused; abandon it under the earlier document as above.
 An identical keyed retry finds an operation committed under any earlier built-in
-document of the wallet, including both mainnet predecessors; a different intent still
-conflicts.
+document of the wallet, including both mainnet predecessors, and returns its original
+review; a different intent still conflicts. For a mainnet wallet that 2.0.0 already
+rebound once, operations from before that first rebind keep the review 2.0.0 gave them.
 Because the rebind runs in the open transaction, an interrupted or refused upgrade
 leaves the wallet unchanged and can simply be retried.
 
