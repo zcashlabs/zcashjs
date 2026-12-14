@@ -132,12 +132,12 @@ const messages: Partial<Record<ErrorInfo['code'], string>> = {
   ASSET_UNAVAILABLE: 'A required proving asset could not be loaded; check its configured location and availability.',
   ASSET_INTEGRITY: 'A proving asset failed validation; replace it with the expected verified asset.',
   PROOF_FAILED: 'Proof generation or verification failed; check the transaction and proving configuration.',
-  BONSAI_SEND_REQUIRED:
-    'The recipient accepts only Bonsai (post-quantum transparent) payments; send with wallet.bonsai.propose.',
+  BONSAI_SEND_REQUIRED: 'The recipient accepts only Bonsai (post-quantum transparent) payments; '
+    + 'propose with explicit funding and allowBonsaiRecipient.',
   NOT_FOUND: 'No saved Bonsai payment has this id; propose a new payment.',
   ALREADY_SIGNED: 'This Bonsai payment is already signed; it cannot be signed again or cancelled.',
   INPUT_UNAVAILABLE:
-    'A Bonsai input is spent, immature or held elsewhere; sync with wallet.bonsai.sync and propose again.',
+    'A Bonsai input is spent, immature or held elsewhere; sync with the bonsai option and propose again.',
   SIGNATURE_INVALID: 'The signed PCZT does not verify for this payment; sign the exported request again.',
   CHANGE_UNAVAILABLE:
     'No change key for this payment; provision Bonsai keys with addresses.bonsai, or send the full amount.',

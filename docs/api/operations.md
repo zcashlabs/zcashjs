@@ -26,7 +26,7 @@ export async function resumePayment(wallet: WalletClient, operationId: string) {
 }
 ```
 
-`resume` rehydrates behavior; it does not sign or broadcast. Inspect the snapshot before deciding whether to wait, request authorization, or explicitly broadcast retained bytes. An operation ID identifies recorded work, not permission to create a different transaction.
+`resume` rehydrates behavior; it does not sign or broadcast. To continue an ordinary external-signing handoff after a reopen, `operations.artifact({ operationId })` returns the latest stored PCZT artifact (including every reply imported so far) for `pczt.export({ pczt })`; it fails `ROLE_PRECONDITION` when nothing was built. A PQ operation uses `operations.proposal({ operationId })` instead ([Bonsai payments](send-shield.md#bonsai-payments)). Inspect the snapshot before deciding whether to wait, request authorization, or explicitly broadcast retained bytes. An operation ID identifies recorded work, not permission to create a different transaction.
 
 ## Choose startup network behavior
 
@@ -52,7 +52,18 @@ export const recovery: RecoveryPolicy = {
 };
 ```
 
-Automatic recovery does not grant first-dispatch consent, resume unfinished signing/proving, or turn an unbuilt proposal into a payment. Local recovery failure rejects opening. A failed or incomplete network pass can leave a usable local wallet; inspect `wallet.recovery.lastError` and its deferred-operation count.
+Retry eligibility is persisted per step and shown in `steps[].retry`: `automaticAttempts`, the adopted `maxAttempts`, and `nextEligibleAt` (ISO time, `null` before any start). A step whose `nextEligibleAt` is in the future, or whose attempts are used up, is deferred, not failed. The interval is measured from the persisted last start by the wall clock, so a step that became eligible while the wallet was closed is retried at open; within one session the monotonic clock must also have advanced by `minIntervalMs` since the step's last start. To reconsider deferred work later, after reconnecting from an offline open or once `nextEligibleAt` passes, call `wallet.operations.recover()`: the same bounded pass as at open (local reconciliation, one observation pass within `timeoutMs`, then policy-limited retry). The network steps run only under an online policy: with a configured offline policy, `recover()` stays local even after reconnecting. Concurrent calls share one pass; the returned report replaces nothing in `wallet.recovery`, which stays the startup summary.
+
+```ts
+import type { WalletClient } from '@zcashlabs/zcash.js';
+
+export async function reconsiderRecovery(wallet: WalletClient) {
+  const report = await wallet.operations.recover();
+  return report.deferredOperations === 0 && report.lastError === null;
+}
+```
+
+Automatic recovery does not grant first-dispatch consent, resume unfinished signing/proving, or turn an unbuilt proposal into a payment. "Previously dispatched" means an attempt the SDK completed after its broadcaster call. An attempt the process never completed, or that was aborted before the broadcaster call, is reconciled as `unknown` with `diagnosticCode: 'INTERRUPTED'`; that is not evidence of a dispatch, so neither open nor `recover()` retries it. Submit it explicitly with `wallet.broadcast({ operationId })` after review. This applies to PQ operations as well as ordinary ones. Local recovery failure rejects opening. A failed or incomplete network pass can leave a usable local wallet; inspect `wallet.recovery.lastError` and its deferred-operation count.
 
 ## Unknown submission and cancellation
 
@@ -66,6 +77,8 @@ still lags. The last coherent state is retained. Caller cancellation, wallet
 closure and the `wait()` timeout remain effective; without a timeout, waiting
 can continue until cancelled. Malformed evidence, source identity changes and
 stable conflicting hashes still fail. No broadcast occurs in this polling path.
+
+`operations.abandon({ operationId })` is the only cancellation. For an ordinary operation it retires an unbuilt proposal and releases its input locks; once a signing artifact or finalized transaction exists it rejects, and the inputs stay locked until the expiry described below. A PQ operation can be abandoned until it is signed (`ALREADY_SIGNED` after that); if its signing request was exported, an external signature may exist, so it also needs `confirmNoExternalSignature: true`.
 
 `pending.events()` observes changing state. `pending.wait({ confirmations, timeoutMs, signal })` observes every required step. Aborting or timing out a wait does not cancel a transaction, erase its attempts, or release its locks.
 

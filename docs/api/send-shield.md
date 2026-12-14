@@ -61,7 +61,8 @@ re-sign, or retry a network submission. After three unsuccessful refreshes,
 continued tip movement returns `SYNC_REQUIRED`; recover the same operation.
 Any `SYNC_REQUIRED` from this refresh, including a scan that does not reach its
 target, carries `operationId` and `paymentState` for the retained operation: its
-steps already have a `txid` and no submission `attempts`. The transaction is signed
+steps already have a `txid`, and the refresh added no new submission attempt (earlier
+attempts remain if this was an explicit retry). The transaction is signed
 but was not submitted, and its inputs stay locked. Do not treat it as unsent or
 create a replacement; sync, then call `wallet.broadcast({ operationId })`.
 Automatic startup recovery does not initiate this scan refresh.
@@ -77,81 +78,142 @@ For interactive approval, use [reviewed proposals](proposals.md) so the user app
 
 ## Bonsai payments
 
-From NU8, coins received at a [Bonsai address](receive-addresses.md#bonsai-post-quantum-transparent-addresses)
-(ZIP 333 post-quantum transparent) are spent with `wallet.bonsai`, not `propose`. A
-recipient that accepts only Bonsai payments makes `propose` fail with
-`BONSAI_SEND_REQUIRED`. Run `wallet.bonsai.sync` first: a payment spends coins at the tip
-discovery last completed, and a stale tip fails `SYNC_REQUIRED`.
+From NU8, post-quantum (v7) payments go through the same `propose`, `send`, `broadcast`,
+`operations` and recovery as every other payment (#459). Nothing is inferred: an ordinary
+payment stays an ordinary v6 payment unless you pass explicit `funding`.
 
-`wallet.bonsai.propose` selects coins, reserves them and saves a PCZT v3 signing request.
-`to` may be a Bonsai address, a transparent address, or a unified address with an Ironwood
-receiver (including the account's own): an Ironwood recipient is paid in the Ironwood pool,
-encrypted to the account's outgoing viewing key. A recipient whose only shielded receiver is
-Sapling fails `UNSUPPORTED_POOL`. Coins are spendable under the wallet's `confirmations`
-policy, as for `getBalance` and `propose`. A PQ signer signs only the Bonsai inputs: for an
-Ironwood recipient the SDK finalizes and proves the Ironwood bundle itself when `sign` or
-`importPczt` stores the reply, which takes a few seconds the first time (the proving key is
-built once per process).
-`sign` signs that saved request (never a caller-supplied one) with the account's phrase,
-used for this call only, then verifies and stores the signed payment. The SDK fetches the
-`funding` transactions over the wallet's light client.
+| `funding` | Inputs | Recipients |
+| --- | --- | --- |
+| omitted or `'policy'` | the configured `transactionPolicy` (v6) | ordinary addresses |
+| `'ironwood'` | the account's Ironwood notes | a Bonsai receiver, with `allowBonsaiRecipient: true` |
+| `'bonsai'` | the account's discovered Bonsai coins | an Ironwood receiver; a Bonsai one with `allowBonsaiRecipient`; a legacy transparent one with `allowTransparentRecipient` |
+
+The wallet's Rust engine resolves the receiver from the full address (an address with an
+expiry is refused first), selects and reserves inputs, and records the operation in one
+transaction. A missing consent fails `INVALID_ARGUMENT` with `detail`
+`RECIPIENT_CONSENT_REQUIRED`; `funding: 'ironwood'` to an ordinary address fails
+`UNSUPPORTED_POOL` with `detail` `UNSUPPORTED_ROUTE` (omit `funding` instead). PQ payments
+have one recipient and no memo. The review shows the selected receiver and its visibility:
+Bonsai and transparent receivers are publicly visible on chain.
+
+### Ironwood → Bonsai → Ironwood
 
 ```ts
-import type { AccountRecord, WalletClient } from '@zcashlabs/zcash.js';
+import type { AccountRecord, MemorySigner, WalletClient } from '@zcashlabs/zcash.js';
 
-export async function sendBonsai(
-  wallet: WalletClient, account: AccountRecord, to: string, amount: bigint, mnemonic: Uint8Array,
+// Alice pays Bob's Bonsai-only address from her Ironwood notes. Her memory signer signs
+// in Rust; the request, which carries her full viewing key, never leaves the wallet.
+export async function payBonsai(
+  wallet: WalletClient, alice: AccountRecord, signer: MemorySigner, bobBonsai: string, invoiceId: string,
 ) {
-  const payment = await wallet.bonsai.propose({ accountId: account.id, to, amount });
-  console.log(`send ${payment.recipientValue}, fee ${payment.fee}, change ${payment.changeValue}`);
-  try {
-    return await wallet.bonsai.sign({ paymentId: payment.paymentId, funding: payment.funding, mnemonic });
-  } catch (error) {
-    // An unsigned payment keeps its coins reserved until cancelled.
-    await wallet.bonsai.cancel({ paymentId: payment.paymentId });
-    throw error;
-  }
+  const proposal = await wallet.propose({
+    accountId: alice.id, to: bobBonsai, amount: 100_000n,
+    funding: 'ironwood', allowBonsaiRecipient: true, idempotencyKey: invoiceId,
+  });
+  console.log(`${proposal.recipient.receiver} (${proposal.recipient.visibility}): `
+    + `${proposal.recipientValue}, fee ${proposal.totalFee}`);
+  const payment = await wallet.send({ proposal, signer });
+  return payment.wait({ confirmations: 3 });
 }
 
-// An external signer gets the saved request and returns its signed PCZT v3.
+// Bob discovers the receipt (an explicit, per-account public index query), then spends it
+// back to an Ironwood address with his phrase, used for this call only.
+export async function spendBack(
+  wallet: WalletClient, bob: AccountRecord, ironwood: string, mnemonic: Uint8Array,
+) {
+  const status = await wallet.sync({ bonsai: { accounts: [bob.id], discovery: 'public' } });
+  const coverage = status.bonsai?.find(entry => entry.accountId === bob.id);
+  if (coverage?.status !== 'complete') throw Error('provision Bonsai keys with addresses.bonsai first');
+  const payment = await wallet.send({
+    accountId: bob.id, to: ironwood, amount: 'max', funding: 'bonsai', bonsaiSigner: { mnemonic },
+  });
+  return payment.wait({ confirmations: 3 });
+}
+```
+
+`send` signs only an unsigned operation, once, and never re-signs. Ironwood funding needs a
+[memory signer](accounts-signers.md) (passed or attached); any other signer fails
+`METHOD_NOT_SUPPORTED` with `detail` `EXTERNAL_SIGNING_UNSUPPORTED` before anything is
+disclosed. Bonsai funding signs with `bonsaiSigner`, or externally:
+
+```ts
+import type { PqProposal, WalletClient } from '@zcashlabs/zcash.js';
+
 export async function signElsewhere(
-  wallet: WalletClient, paymentId: string, signer: (pczt: Uint8Array) => Promise<Uint8Array>,
+  wallet: WalletClient, proposal: PqProposal, signer: (pczt: Uint8Array) => Promise<Uint8Array>,
 ) {
-  const { pczt, funding } = await wallet.bonsai.exportPczt({ paymentId });
-  return wallet.bonsai.importPczt({ paymentId, pczt: await signer(pczt), funding });
+  // The exposure is recorded before the request is returned.
+  const request = await wallet.pczt.export({ proposal });
+  await wallet.pczt.import({ operationId: proposal.operationId, bytes: await signer(request.bytes), kind: 'pq' });
+  return wallet.broadcast({ operationId: proposal.operationId });
 }
 ```
 
-`importPczt` accepts only a reply that combines with the payment this wallet saved: a PCZT
-of another version fails `UNSUPPORTED_VERSION` (v2 and v4 are other formats), and one built
-for another wallet or chain, or altered, fails `NETWORK_MISMATCH` before anything is stored.
+Export, signing and import are bound to the reviewed proposal (`proposalId` and
+`reviewCommitment`): a request or reply for another review fails `PCZT_ASSOCIATION_MISMATCH`.
+Import accepts only a PCZT v3 reply that combines with the request the wallet saved;
+replaying the same reply returns the stored result. Submission uses the shared journal:
+the attempt is recorded before any byte leaves the wallet, the engine re-checks discovery
+and funding against the light server's index (which must report `pqTransparentSupport`),
+and only the exact stored bytes are sent. A configured `rebroadcast` [recovery policy](operations.md#choose-startup-network-behavior) can resend those same bytes for a previously dispatched PQ step, never for an `INTERRUPTED` attempt. `operations.list`, `get`, `resume`, `wait` and
+startup recovery show PQ operations with a `pq` field (route, funding, exposure).
 
-`wallet.bonsai.broadcast({ paymentId })` submits a signed payment. Before anything is
-sent, upstream checks the account's discovery and the payment's funding against the light
-server's current block (the server must report `pqTransparentSupport`); only then are the
-exact stored signed bytes passed to `broadcastTransaction` on the configured `broadcaster`,
-or the light client. It resolves with `outcome` `acknowledged` or `unknown`; a rejection
-fails `SUBMISSION_REJECTED`. The SDK does not re-submit on its own: after a transport
-failure or an `unknown` outcome, call `broadcast` again, which submits the same bytes (a
-mined copy also passes the checks).
+`operations.abandon({ operationId })` cancels an unsigned PQ operation and releases its
+reservation. A request that was exported (or predates this version) may already carry an
+external signature, so it also needs `confirmNoExternalSignature: true` (else
+`INVALID_ARGUMENT`, `detail` `CONFIRMATION_REQUIRED`). A signed payment fails
+`ALREADY_SIGNED`. Separately, a Bonsai-funded operation whose funding
+transaction the wallet lacks fails `SYNC_REQUIRED` with `detail` `FUNDING_EVIDENCE_REQUIRED`:
+run Bonsai discovery again.
 
-```ts
-import type { WalletClient } from '@zcashlabs/zcash.js';
+After a reopen, `operations.list` shows the operation (its `pq` field) and
+`operations.proposal({ operationId })` rebuilds its `PqProposal` from the wallet's committed
+review, ready for `send({ proposal })`; no idempotency key or app-saved copy is needed. An
+operation with no reviewed proposal (restricted, or from an earlier version) fails
+`ROLE_PRECONDITION`: it can never be authorized. If it is still unsigned, it can only be
+cancelled. A payment an earlier version already signed is shown with its `txid` and keeps its
+explicit broadcast path (cancelling it fails `ALREADY_SIGNED`): `wallet.broadcast({ operationId })`
+for its operation id, or `wallet.bonsai.broadcast({ paymentId })` for its legacy payment UUID.
+Both submit the same stored bytes through the shared journal.
 
-export async function submitBonsai(wallet: WalletClient, paymentId: string) {
-  const { txid, outcome } = await wallet.bonsai.broadcast({ paymentId });
-  console.log(`${txid}: ${outcome}`);
-}
-```
+Bonsai value is opt-in and never part of the ordinary totals. `getBalance({ accountId,
+bonsai: true })` adds `bonsai`: the stored Bonsai balance with `coverage: 'complete'`, or
+`coverage: 'incomplete'` when no discovery has completed at the current state. It is never
+reported as zero, and it is not added to `amounts.total` or any pool in `amounts`: add it
+yourself if your app shows one total. Without `bonsai: true` the result is unchanged.
 
-Errors: `BONSAI_SEND_REQUIRED`, `UNSUPPORTED_POOL` (a Sapling-only recipient),
-`NOT_FOUND` (unknown payment), `ALREADY_SIGNED`,
-`INPUT_UNAVAILABLE` (an input is spent, immature or held: sync and propose again),
-`SIGNATURE_INVALID`, `SIGNER_MISMATCH` (the phrase or signer owns none of the inputs),
-`CHANGE_UNAVAILABLE` (no change key: provision with `addresses.bonsai`, or send `'max'`),
-`INVALID_PCZT`, `UNSUPPORTED_VERSION`, `NOT_FINALIZED`, `INSUFFICIENT_FUNDS`,
-`SYNC_REQUIRED` (the server's block or the account changed: sync and broadcast again),
-`METHOD_NOT_SUPPORTED` and `SUBMISSION_REJECTED`. See [Errors](errors-lifecycle.md).
+`getHistory({ accountId, bonsai: true })` adds `bonsai` to the first page (no `cursor`): the
+same coverage, and per transaction the Bonsai value `received` and `spent`, with `pool:
+'bonsai'`. `items` and their amounts never include Bonsai value, so nothing is counted twice;
+a transaction in both lists (an Ironwood payment to your own Bonsai address, or a Bonsai
+spend with Ironwood change) is marked `inOrdinaryHistory`. A spend-only entry has
+`minedHeight: null`, since discovery records which transaction spent a coin but not where.
+`bonsai.sent` lists the account's post-quantum payments from the wallet's journal (newest
+first, at most 1000 operations; `sentTruncated` says when there were more): operation id,
+txid, phase, route, funding, the reviewed recipient, value and fee. A mined height and the
+confirmed value are not recorded for PQ payments: use `operations.get` for inclusion.
+
+### Compatibility: `wallet.bonsai`
+
+`wallet.bonsai.propose`, `sign`, `exportPczt`, `importPczt`, `cancel` and `broadcast` are
+deprecated and kept as a thin shim over the operations above. `propose` creates a
+Bonsai-funded operation with the consent it always implied (Bonsai and transparent
+receivers), exports its request, and returns the operation id as `paymentId`; the other
+methods act on that operation (`cancel` confirms the release, `broadcast` uses the shared
+journal). A legacy payment UUID from an earlier version keeps the old commands, except
+`broadcast`: once the wallet has associated that payment with an operation, it submits
+through the shared journal too. Unknown
+operation ids fail `OPERATION_NOT_FOUND` rather than `NOT_FOUND`, and for an operation id `sign`
+no longer fetches the `funding` transactions (the wallet retains them); a legacy payment UUID
+still fetches them over the light client. `wallet.bonsai.sync` and
+`read` are unchanged; prefer `sync({ bonsai })` and `getBalance({ bonsai: true })`.
+`addresses.bonsai` is unchanged.
+
+Errors: `BONSAI_SEND_REQUIRED` (an ordinary proposal to a Bonsai-only recipient),
+`UNSUPPORTED_POOL`, `INVALID_ARGUMENT`, `ALREADY_SIGNED`, `SIGNER_MISMATCH`,
+`CHANGE_UNAVAILABLE`, `INVALID_PCZT`, `UNSUPPORTED_VERSION`, `INSUFFICIENT_FUNDS`,
+`TRANSACTION_EXPIRED`, `SYNC_REQUIRED`, `METHOD_NOT_SUPPORTED`, `ROLE_PRECONDITION` and
+`SUBMISSION_REJECTED`. See [Errors](errors-lifecycle.md).
 
 ## Shield transparent funds
 
