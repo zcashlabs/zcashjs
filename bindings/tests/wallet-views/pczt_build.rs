@@ -954,6 +954,43 @@ fn payment_migration_enumerates_unfinalized_and_preserves_identity() {
     );
     let first = payment(g, "payment_list", json!({"afterSequence":"0","limit":200})).unwrap();
     assert_eq!(first["items"].as_array().unwrap().len(), 200);
+    // Newest first (#455): the same window from its top, paged by lowering highWater.
+    let newest = payment(
+        g,
+        "payment_list",
+        json!({"afterSequence":"0","limit":200,"newestFirst":true}),
+    )
+    .unwrap();
+    let top: Vec<i64> = newest["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["sequence"].as_str().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(top.len(), 200);
+    assert_eq!(top[0].to_string(), newest["highWater"].as_str().unwrap());
+    assert!(top.windows(2).all(|w| w[0] == w[1] + 1));
+    let below = payment(
+        g,
+        "payment_list",
+        json!({"afterSequence":"0","highWater":(top[199] - 1).to_string(),"limit":200,"newestFirst":true}),
+    )
+    .unwrap();
+    let rest: Vec<&str> = below["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["sequence"].as_str().unwrap())
+        .collect();
+    assert_eq!(rest, ["5", "4", "3", "2", "1"]);
+    assert!(
+        payment(
+            g,
+            "payment_list",
+            json!({"afterSequence":"0","limit":1,"newestFirst":"yes"}),
+        )
+        .is_err()
+    );
     for row in first["items"].as_array().unwrap() {
         payment(
             g,

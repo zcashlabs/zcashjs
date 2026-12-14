@@ -1213,7 +1213,7 @@ export interface HistoryPage {
  * Bonsai value movements per transaction, from the stored discovery (never a query). Kept
  * apart from `items`, whose amounts never include Bonsai value, so nothing is counted twice:
  * a transaction in both (an Ironwood -> Bonsai send to yourself, or a Bonsai spend with
- * Ironwood change) is marked `inOrdinaryHistory`.
+ * Ironwood change) is marked `inOrdinaryHistory`, checked against every ordinary page.
  */
 export interface BonsaiHistoryEntry {
   readonly txid: TxId;
@@ -1243,7 +1243,7 @@ export interface PqSentEntry {
 }
 interface BonsaiHistorySent {
   readonly sent: readonly PqSentEntry[];
-  /** True when the journal held more PQ operations than one page reads (1000). */
+  /** True when older journal operations exist than the newest 1000 this reads (#455). */
   readonly sentTruncated: boolean;
 }
 export type BonsaiHistoryCoverage

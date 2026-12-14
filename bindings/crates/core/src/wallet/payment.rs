@@ -526,7 +526,14 @@ fn list(ext: &ExtensionTransaction<'_>, input: &Value) -> Result<Value> {
     } else {
         None
     };
-    let rows:String=ext.query_row("SELECT json_group_array(json_object('sequence',CAST(sequence AS TEXT),'operationId',lower(hex(operation)))) FROM (SELECT sequence,operation FROM ext_wallet_proposals WHERE sequence>?1 AND sequence<=?2 AND (?3 IS NULL OR account=?3) ORDER BY sequence LIMIT ?4)",params![after,high,account,limit],|r|r.get(0))?;
+    // `newestFirst` reads the same (afterSequence, highWater] window from its top, so a
+    // newest-first reader pages by lowering highWater below the last sequence it saw (#455).
+    let newest = match input.get("newestFirst") {
+        None => false,
+        Some(v) => v.as_bool().ok_or(Failure("INVALID_ARGUMENT".into()))?,
+    };
+    let order = if newest { "DESC" } else { "ASC" };
+    let rows:String=ext.query_row(&format!("SELECT json_group_array(json_object('sequence',CAST(sequence AS TEXT),'operationId',lower(hex(operation)))) FROM (SELECT sequence,operation FROM ext_wallet_proposals WHERE sequence>?1 AND sequence<=?2 AND (?3 IS NULL OR account=?3) ORDER BY sequence {order} LIMIT ?4)"),params![after,high,account,limit],|r|r.get(0))?;
     let position: i64 = ext.query_row(
         "SELECT position FROM ext_wallet_submission_meta WHERE id=1",
         [],
@@ -832,7 +839,7 @@ pub fn payment_call(
         let input:Value=serde_json::from_str(input).map_err(|_|Failure("INVALID_ARGUMENT".into()))?;
         fields(&input,match command{
             "payment_get"|"payment_abandon"=>&["operationId"][..],
-            "payment_list"=>&["afterSequence","highWater","limit","accountId"],
+            "payment_list"=>&["afterSequence","highWater","limit","accountId","newestFirst"],
             "payment_recovery_position"=>&["afterSequence"],
             "payment_reconcile"=>&["operationId","wallTimeMs","policy"],
             "payment_observe"=>&["operationId","stepIndex","observation","wallTimeMs"],

@@ -27,7 +27,7 @@ import type {
   PqProposal,
 } from './types.js';
 import { clearStorageKey, openWalletRuntime, runtimeOptions, walletStorage } from './runtime/wallet.js';
-import type { WalletStorage } from './types.js';
+import type { TxId, WalletStorage } from './types.js';
 import { nativeTransport, reactNative } from './runtime/platform.js';
 import { networkBinding } from './network.js';
 import { createLightClient, lightClientBinding, lightPqAddressReads } from './light.js';
@@ -524,8 +524,17 @@ export async function createWalletClient(
         const stored = await readBonsaiReceive(async () => JSON.stringify(await runtimeOwner.session.bonsai.read({
           accountId: input.accountId, confirmations, ...(input.signal ? { signal: input.signal } : {}),
         })), String(input.accountId));
-        const ordinary = new Set(page.items.map(item => item.txid as string));
-        const { sent, sentTruncated } = await pqSent(runtimeOwner.session, String(input.accountId), ordinary,
+        // In the account's ordinary history on any page, not just this one (#455): a local read.
+        const onPage = new Set(page.items.map(item => item.txid as string));
+        const inOrdinary = async (txid: string) => onPage.has(txid)
+          || !!(await runtimeOwner.session.getTransaction({
+            txid: txid as TxId, ...(input.signal ? { signal: input.signal } : {}),
+          }))?.accounts.some(entry => entry.accountId === input.accountId);
+        const ordinary = new Set<string>();
+        for (const txid of new Set(stored.history.flatMap(r => r.spentBy === null ? [r.txid] : [r.txid, r.spentBy]))) {
+          if (await inOrdinary(txid)) ordinary.add(txid);
+        }
+        const { sent, sentTruncated } = await pqSent(runtimeOwner.session, String(input.accountId), inOrdinary,
           input.signal as AbortSignal | undefined);
         const journal = { sent: Object.freeze(sent), sentTruncated };
         return Object.freeze({

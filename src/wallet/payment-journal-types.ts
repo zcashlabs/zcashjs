@@ -31,6 +31,8 @@ export interface PaymentInventoryInput {
   readonly highWater?: string;
   readonly limit: number;
   readonly accountId?: string;
+  /** Reads the (afterSequence, highWater] window from its newest entry down (#455). */
+  readonly newestFirst?: boolean;
 }
 export interface PaymentInventory {
   readonly revision: string;
