@@ -13,6 +13,7 @@ import { publicClientBinding } from '../public.js';
 import { snapshot, ownBytes, dataField } from '../clients/owned-plumbing.js';
 import { operation } from '../clients/light-chain-reads.js';
 import { failure, invalidArgument } from '../errors.js';
+import { isGrpcOutOfRange } from '../clients/grpc-status.js';
 import { delay } from '../abort.js';
 import { blockHash, txId } from '../primitives.js';
 import { initialize } from '../runtime/lightwire-capsule.mjs';
@@ -245,8 +246,16 @@ export class PaymentSource {
       let inclusion: TransactionObservation['inclusion'] = null;
       if (evidence.claimed) {
         pending.check();
-        const claimed = evidence.claimed,
+        const claimed = evidence.claimed;
+        let p;
+        try {
           p = await pending.wait(this.tree(claimed.height, pending.signal));
+        } catch (error) {
+          // The source reported the inclusion before indexing its block: a lagging read,
+          // like an inclusion ahead of the tip, so wait for a coherent later observation.
+          if (isGrpcOutOfRange(error)) throw changedObservation();
+          throw error;
+        }
         if (p.sourceId !== source) throw protocol();
         if (p.height > tip.height || (p.height === tip.height && p.hash !== tip.hash)
           || (claimed.blockHash !== null && claimed.blockHash !== p.hash)) {

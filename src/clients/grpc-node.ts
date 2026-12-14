@@ -3,7 +3,7 @@ import { types } from 'node:util';
 import { Client, Metadata, connectivityState, credentials, status } from '@grpc/grpc-js';
 import type { CustomLightTransport, LightUnaryMethod, LightStreamMethod, ZcashError } from '../types.js';
 import { failure, invalidArgument, isZcashError } from '../errors.js';
-import { isGrpcNotFound, recordNotFound } from './grpc-status.js';
+import { isGrpcNotFound, recordNotFound, recordOutOfRange } from './grpc-status.js';
 import { anySignal, releaseSignal } from '../abort.js';
 import { grpcNodeKeepalive, isCalmOrigin, markCalmOrigin } from './grpc-node-keepalive.js';
 
@@ -63,7 +63,8 @@ function normalize(error: unknown, wireStatus = false): ZcashError {
   if (code === status.RESOURCE_EXHAUSTED) return limit();
   const result = failure(code === status.UNIMPLEMENTED ? 'METHOD_NOT_SUPPORTED' : 'TRANSPORT_ERROR',
     'transport', 'configure', 'gRPC request failed.', wireStatus && code === status.UNAVAILABLE);
-  return wireStatus && code === status.NOT_FOUND ? recordNotFound(result) : result;
+  if (wireStatus && code === status.NOT_FOUND) return recordNotFound(result);
+  return wireStatus && code === status.OUT_OF_RANGE ? recordOutOfRange(result) : result;
 }
 
 // grpc-js reports a call that a GOAWAY with an error code ended as if the server had reset
