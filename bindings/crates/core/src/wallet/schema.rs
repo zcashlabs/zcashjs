@@ -61,6 +61,14 @@ pub(super) fn successor_nu8(bytes: &[u8], genesis: &[u8]) -> Option<u32> {
         .map(u32::from)
 }
 
+/// The exact older built-in preset that `bytes` (for this genesis) is the rebind successor of.
+pub(super) fn predecessor(bytes: &[u8], genesis: &[u8]) -> Option<&'static [u8]> {
+    PRESET_REBINDS
+        .iter()
+        .find(|(g, _, to)| to.as_bytes() == bytes && internal_genesis(g) == genesis)
+        .map(|(_, from, _)| from.as_bytes())
+}
+
 /// Explicit preset rebind on open: when the stored marker holds exactly an older built-in
 /// preset for this exact genesis, and the caller opens with exactly its successor, rewrite
 /// the marker inside the caller's open transaction (validation then runs on the new bytes,
