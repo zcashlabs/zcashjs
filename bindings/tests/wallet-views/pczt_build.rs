@@ -1120,7 +1120,21 @@ fn payment_real_journal(g: u32, path: &str, plan: &Value, finalized: &Value) {
             .is_null(),
         "wall clock jump cannot bypass monotonic interval"
     );
-    begin["monotonicElapsedMs"] = json!(100);
+    // I4 (#455): eligibility is observable, and the first start in a reopened session
+    // (no monotonic reading yet) follows the persisted wall-clock schedule alone.
+    let shown = payment(g, "payment_get", json!({"operationId":operation})).unwrap();
+    assert_eq!(
+        shown["state"]["steps"][0]["retry"],
+        json!({"automaticAttempts":0,"maxAttempts":2,"nextEligibleAt":1102})
+    );
+    let mut early = begin.clone();
+    early["monotonicElapsedMs"] = Value::Null;
+    early["wallTimeMs"] = json!(1101);
+    assert!(
+        payment(g, "payment_attempt_begin", early).unwrap().is_null(),
+        "the persisted schedule still defers a reopened session"
+    );
+    begin["monotonicElapsedMs"] = Value::Null;
     let mut foreign = begin.clone();
     foreign["routeBinding"] = json!("02".repeat(32));
     assert!(

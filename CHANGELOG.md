@@ -7,6 +7,11 @@
   signing artifact or signed bytes but never reached the chain: once the wallet's synced
   tip passes each unmined step's expiry by the 1000-block rewind window and its input
   locks lapse, the account can be removed.
+- Configured `rebroadcast` now retries an eligible previously dispatched step at open: the
+  persisted wall-clock schedule decides the first start in a session, instead of requiring
+  `minIntervalMs` to elapse since open. `operations.recover()` runs a later bounded recovery
+  pass (for example after an offline open), and `steps[].retry` shows each step's attempt
+  count, limit and `nextEligibleAt`. Retries still only resend the stored exact bytes.
 
 ### One payment lifecycle for Bonsai and Ironwood (#459)
 - `propose` and `send` take explicit `funding` (`'policy'`, `'ironwood'` or `'bonsai'`)

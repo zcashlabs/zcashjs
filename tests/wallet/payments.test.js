@@ -53,7 +53,7 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
       if(args.mode==='automatic'&&!(control.automaticEligible&&step.attempts.length))return null;
       // payment.rs: an automatic begin needs a finished attempt that reconcile did not mark INTERRUPTED.
       if(args.mode==='automatic'&&control.automaticEligible==='engine'&&!step.attempts.some(a=>a.outcome!=='started'&&a.diagnosticCode!=='INTERRUPTED'))return null;
-      if(args.mode==='automatic')control.automaticBegins=(control.automaticBegins??0)+1;
+      if(args.mode==='automatic'){control.automaticBegins=(control.automaticBegins??0)+1;(control.elapsed??=[]).push(args.monotonicElapsedMs);}
       assert.equal(args.observationSequence,row.observationSequences[step.index]);
       for(const parent of step.dependsOn)assert.equal(row.state.steps[parent].observation.state,'mempool','child requires a new parent observation, not its broadcast acknowledgment');
       assert.equal(step.attempts.some(attempt=>attempt.outcome==='started'),false);
@@ -71,7 +71,7 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
   const client={network,async getTreeState({height}){control.requests++;const block=height===0?network.genesisHash:hash;return {network,point:{height,hash:block},sapling:null,ironwood:null,encoded:concat(scalar(2,height),bytesField(3,new TextEncoder().encode(block))),sourceId:'source',observedAt:new Date().toISOString()};},
     async getTip(){control.requests++;return {height:control.sourceHeight,hash,sourceId:'source',observedAt:new Date().toISOString()};},
     async getTransaction(){throw Error('not used');},
-    async getTransactionStatus({txid}){control.reads++;control.visited?.push(txid);if(control.stalled){control.started?.();return new Promise(()=>{});}if(control.catchUpAfter && control.reads > control.catchUpAfter)control.sourceHeight=21;return {txid,state:control.mined?'mined':control.seen.has(txid)?'mempool':'notSeen',inclusion:control.mined?{height:control.minedHeight??19,blockHash:control.blockHash??hash,confirmations:999}:null,tip:null,priorInclusion:control.prior??null,sourceId:'source',observedAt:new Date().toISOString()};},
+    async getTransactionStatus({txid}){if(control.offline)throw Object.assign(Error('offline'),{code:'TRANSPORT_ERROR'});control.reads++;control.visited?.push(txid);if(control.stalled){control.started?.();return new Promise(()=>{});}if(control.catchUpAfter && control.reads > control.catchUpAfter)control.sourceHeight=21;return {txid,state:control.mined?'mined':control.seen.has(txid)?'mempool':'notSeen',inclusion:control.mined?{height:control.minedHeight??19,blockHash:control.blockHash??hash,confirmations:999}:null,tip:null,priorInclusion:control.prior??null,sourceId:'source',observedAt:new Date().toISOString()};},
     async broadcastTransaction({bytes}){const index=bytes[0]-1;assert.deepEqual([...bytes],[index+1,2,3]);control.dispatches++;control.order.push(index);control.seen.add(stepTxid(index));control.started?.();if(delayed)return new Promise(resolve=>{control.reply=resolve;});return {txid:stepTxid(index),outcome:'acknowledged',diagnosticCode:null,sourceId:'source',observedAt:new Date().toISOString()};}};
   const wallet={session,close:()=>session.close()};
   const options={network,storage:{kind:'memory'},runtime:{maxQueuedJobs:8},observation:{pollIntervalMs:5,maxBufferedUpdates:buffer},recovery:online?{mode:'online',timeoutMs:recoveryTimeoutMs,...(retry?{rebroadcast:retry}:{})}:{mode:'offline'},...(light?{light:client}:{}),broadcaster:client};
@@ -487,3 +487,31 @@ test('a caller abort while the attempt commits is never recorded as a dispatch (
   assert.equal(reopened.control.dispatches, 1);
   assert.deepEqual(reopened.control.order, [0], 'identical bytes');
 });
+
+test('a later recovery pass retries eligible previously dispatched bytes after an offline open (#455 I4)', async t => {
+  const retry = { mode: 'previously-dispatched', maxAttempts: 3, minIntervalMs: 60_000 };
+  const sent = setup(t, { online: true, retry, recoveryTimeoutMs: 5000 });
+  sent.journal[0].state.steps[0].attempts.push({ attemptId: '0:1', outcome: 'unknown', sourceId: 'source',
+    startedAt: 1, completedAt: 2, diagnosticCode: null });
+  sent.control.automaticEligible = 'engine';
+  sent.control.offline = true;
+  const opened = await sent.payments.recover();
+  assert.equal(opened.observation, 'incomplete', 'the network was unavailable at open');
+  assert.equal(opened.deferredOperations, 1);
+  assert.equal(sent.control.dispatches, 0);
+  // Reconnected: an explicit later pass reconsiders the deferred work.
+  sent.control.offline = false;
+  const later = await sent.payments.operations.recover();
+  assert.equal(later.observation, 'complete', JSON.stringify([later, sent.control.automaticBegins, sent.control.dispatches]));
+  assert.equal(sent.control.automaticBegins, 1);
+  // The first automatic start this session leaves the interval to the persisted schedule:
+  // no time since open is required.
+  assert.deepEqual(sent.control.elapsed, [null]);
+  assert.equal(sent.control.dispatches, 1);
+  assert.deepEqual(sent.control.order, [0], 'the same stored bytes');
+  // Concurrent passes share one run.
+  const [a, b] = [sent.payments.operations.recover(), sent.payments.operations.recover()];
+  assert.equal(a, b);
+  await a;
+});
+

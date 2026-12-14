@@ -346,13 +346,15 @@ pub(super) fn state<D: ChainView>(
             .as_array()
             .ok_or(Failure("STORAGE_ERROR".into()))?
             .is_empty();
-        let row=ext.query_row("SELECT CASE WHEN length(observation)<=8192 THEN observation END,observation_sequence FROM ext_wallet_submission WHERE operation=?1 AND step=?2",params![raw,index],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,i64>(1)?))).optional()?;
+        let row=ext.query_row("SELECT CASE WHEN length(observation)<=8192 THEN observation END,observation_sequence,json_object('automaticAttempts',automatic_count,'maxAttempts',max_attempts,'nextEligibleAt',next_eligible) FROM ext_wallet_submission WHERE operation=?1 AND step=?2",params![raw,index],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?))).optional()?;
+        // Retry eligibility is observable (#455): the persisted count, limit and schedule.
+        let retry = row.as_ref().map(|(_, _, retry)| parse(retry)).transpose()?.unwrap_or(Value::Null);
         sequences.push(
             row.as_ref()
-                .map(|(_, n)| n.to_string())
+                .map(|(_, n, _)| n.to_string())
                 .unwrap_or_else(|| "0".into()),
         );
-        let (observation, known) = if let Some((observation, n)) = row {
+        let (observation, known) = if let Some((observation, n, _)) = row {
             position = position.max(n);
             checked_observation(
                 db,
@@ -403,7 +405,7 @@ pub(super) fn state<D: ChainView>(
             .cloned()
             .collect::<Vec<_>>();
         eligible.push(parent_ready);
-        steps.push(json!({"index":index,"dependsOn":step["dependsOn"],"txid":if stored{finalized["txid"].clone()}else{Value::Null},"exactBytesSha256":if stored{finalized["exactBytesSha256"].clone()}else{Value::Null},"attempts":history,"inclusion":inclusion,"observation":observation,"expiry":{"height":if expiry==0{Value::Null}else{json!(expiry)},"reached":reached,"confirmedUnminedAt":null},"blockedBy":blocked}));
+        steps.push(json!({"index":index,"dependsOn":step["dependsOn"],"txid":if stored{finalized["txid"].clone()}else{Value::Null},"exactBytesSha256":if stored{finalized["exactBytesSha256"].clone()}else{Value::Null},"attempts":history,"inclusion":inclusion,"observation":observation,"expiry":{"height":if expiry==0{Value::Null}else{json!(expiry)},"reached":reached,"confirmedUnminedAt":null},"blockedBy":blocked,"retry":retry}));
     }
     let complete_bytes = finalized["transactions"]
         .as_array()
@@ -579,7 +581,13 @@ pub(super) fn begin<D: ChainView>(
     let index = step(input)?;
     let raw = id(operation)?;
     let wall = wall_time(input)?;
-    let elapsed = number(input, "monotonicElapsedMs")?;
+    // Null before the step's first start in this host session: the persisted wall-clock
+    // schedule alone then decides (#455). Within a session the monotonic clock must also
+    // have advanced by the interval since that session's last start.
+    let elapsed = match input.get("monotonicElapsedMs") {
+        Some(Value::Null) => None,
+        _ => Some(number(input, "monotonicElapsedMs")?),
+    };
     let mode = string(input, "mode")?;
     if mode != "explicit" && mode != "automatic" {
         return Err("INVALID_ARGUMENT".into());
@@ -680,6 +688,7 @@ pub(super) fn begin<D: ChainView>(
         |r| r.get(0),
     )?;
     if automatic {
+        let interval = interval.ok_or(Failure("STORAGE_ERROR".into()))?;
         let consent = consent
             .map(|s| parse(&s))
             .transpose()?
@@ -695,7 +704,7 @@ pub(super) fn begin<D: ChainView>(
             || next.is_none()
             || wall < last.unwrap()
             || wall < next.unwrap()
-            || elapsed < interval.ok_or(Failure("STORAGE_ERROR".into()))?
+            || elapsed.is_some_and(|e| e < interval)
         {
             return Ok(Value::Null);
         }

@@ -2,7 +2,13 @@ import type { PaymentState, TransactionObservation, TxId } from '../types.js';
 
 export type NativePaymentState = Omit<PaymentState, 'durability' | 'steps'>
   & {
-    readonly steps: readonly (Omit<PaymentState['steps'][number], 'attempts'> & {
+    readonly steps: readonly (Omit<PaymentState['steps'][number], 'attempts' | 'retry'> & {
+      /** Absent from rows written before #455 projections; milliseconds since the epoch. */
+      readonly retry?: {
+        readonly automaticAttempts: number;
+        readonly maxAttempts: number | null;
+        readonly nextEligibleAt: number | null;
+      } | null;
       readonly attempts: readonly (Omit<
         PaymentState['steps'][number]['attempts'][number],
         'startedAt' | 'completedAt'
@@ -46,7 +52,7 @@ export interface PaymentAttemptInput {
   readonly mode: 'explicit' | 'automatic';
   readonly origin?: 'broadcast' | 'send' | 'shield';
   readonly wallTimeMs: number;
-  readonly monotonicElapsedMs: number;
+  readonly monotonicElapsedMs: number | null;
   readonly observationSequence: string;
   readonly policy?: { readonly maxAttempts: number; readonly minIntervalMs: number };
 }

@@ -121,7 +121,6 @@ export class WalletPayments {
   private readonly stopped = new OwnAbortController();
   private readonly active = new Set<Promise<unknown>>();
   private readonly starts = new Map<string, { at: number; release: () => void }>();
-  private readonly opened = performance.now();
   private closing: Promise<void> | undefined;
   private recoveryRun: Promise<RecoveryReport> | undefined;
   private ready = false;
@@ -155,6 +154,7 @@ export class WalletPayments {
         list: args => this.list(args),
         resume: args => this.resume(args),
         proposal: args => pqStoredProposal(this.wallet.session, args),
+        recover: args => this.reconsider(args),
       } satisfies OperationsApi,
     );
   }
@@ -239,6 +239,13 @@ export class WalletPayments {
         dependsOn: [...step.dependsOn],
         blockedBy: [...step.blockedBy],
         expiry: { ...step.expiry },
+        retry: step.retry
+          ? {
+              automaticAttempts: step.retry.automaticAttempts,
+              maxAttempts: step.retry.maxAttempts,
+              nextEligibleAt: step.retry.nextEligibleAt === null ? null : iso(step.retry.nextEligibleAt),
+            }
+          : null,
         inclusion: step.inclusion ? { ...step.inclusion } : null,
         observation: step.observation ? structuredClone(step.observation) : null,
         attempts: step.attempts.map(
@@ -639,7 +646,9 @@ export class WalletPayments {
       mode: automatic ? 'automatic' : 'explicit',
       ...(automatic ? {} : { origin }),
       wallTimeMs: Date.now(),
-      monotonicElapsedMs: Math.floor(performance.now() - (this.starts.get(key)?.at ?? this.opened)),
+      // Monotonic time since this session's last start of the step; null before its first
+      // start this session, when the persisted wall-clock schedule alone decides (#455).
+      monotonicElapsedMs: this.starts.has(key) ? Math.floor(performance.now() - this.starts.get(key)!.at) : null,
       observationSequence: value.observationSequences[index]!,
       ...(automatic && policy
         ? {
@@ -980,10 +989,12 @@ export class WalletPayments {
     }
   }
 
+  /** Startup recovery, and later bounded passes after it (#455): concurrent callers share one
+   * pass; a settled pass lets the next call reconsider deferred and newly eligible work. */
   recover(args: Op = {}): Promise<RecoveryReport> {
     const input = snapshot(args, ['signal']);
     if (this.recoveryRun) return this.recoveryRun;
-    return this.recoveryRun = this.run(input.signal, async (signal) => {
+    const run: Promise<RecoveryReport> = this.recoveryRun = this.run(input.signal, async (signal) => {
       const captured = await this.page({ afterSequence: '0', limit: 200, signal });
       const { operations, candidates } = await this.recoverLocal(captured, signal);
       const { observed, lastError } = this.policy.mode === 'online' && candidates
@@ -999,7 +1010,16 @@ export class WalletPayments {
         observation: this.policy.mode === 'offline' ? 'offline' : deferred ? 'incomplete' : 'complete',
         lastError,
       } satisfies RecoveryReport);
-    }, true);
+    }, true).finally(() => {
+      if (this.recoveryRun === run) this.recoveryRun = undefined;
+    });
+    return run;
+  }
+
+  /** A later recovery pass once startup recovery completed; never at startup (#455). */
+  private reconsider(args: Op = {}): Promise<RecoveryReport> {
+    this.check();
+    return this.recover(args);
   }
 
   close(): Promise<void> {

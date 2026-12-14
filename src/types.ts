@@ -1062,6 +1062,14 @@ export interface PaymentState {
       readonly confirmedUnminedAt: number | null;
     };
     readonly blockedBy: readonly number[];
+    /** Automatic retry of this step's stored bytes (#455); null before any policy or start.
+     * Deferred while `nextEligibleAt` is in the future or `automaticAttempts` reached
+     * `maxAttempts`; see operations.md. */
+    readonly retry: {
+      readonly automaticAttempts: number;
+      readonly maxAttempts: number | null;
+      readonly nextEligibleAt: string | null;
+    } | null;
   }[];
 
 }
@@ -1107,6 +1115,14 @@ export interface OperationsApi {
    * ROLE_PRECONDITION when the operation has none (restricted, or predates this version).
    */
   proposal(args: { operationId: string } & Op): Promise<PqProposal>;
+  /**
+   * A later recovery pass (#455), as at open: local reconciliation, then under an online
+   * policy one observation pass bounded by `timeoutMs`, with policy-limited retry of
+   * previously dispatched exact bytes when `rebroadcast` is configured. Call it after
+   * reconnecting or when a deferred retry is due (`steps[].retry.nextEligibleAt`).
+   * Concurrent calls share one pass. Never first-dispatches, rebuilds or re-signs.
+   */
+  recover(args?: Op): Promise<RecoveryReport>;
 }
 export interface OperationPage {
   readonly items: readonly PaymentState[];
