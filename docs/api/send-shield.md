@@ -154,15 +154,16 @@ Import accepts only a PCZT v3 reply that combines with the request the wallet sa
 replaying the same reply returns the stored result. Submission uses the shared journal:
 the attempt is recorded before any byte leaves the wallet, the engine re-checks discovery
 and funding against the light server's index (which must report `pqTransparentSupport`),
-and only the exact stored bytes are sent. `operations.list`, `get`, `resume`, `wait` and
+and only the exact stored bytes are sent. A configured `rebroadcast` [recovery policy](operations.md#choose-startup-network-behavior) can resend those same bytes for a previously dispatched PQ step, never for an `INTERRUPTED` attempt. `operations.list`, `get`, `resume`, `wait` and
 startup recovery show PQ operations with a `pq` field (route, funding, exposure).
 
 `operations.abandon({ operationId })` cancels an unsigned PQ operation and releases its
 reservation. A request that was exported (or predates this version) may already carry an
 external signature, so it also needs `confirmNoExternalSignature: true` (else
 `INVALID_ARGUMENT`, `detail` `CONFIRMATION_REQUIRED`). A signed payment fails
-`ALREADY_SIGNED`. A missing funding transaction fails `SYNC_REQUIRED` with `detail`
-`FUNDING_EVIDENCE_REQUIRED`: run Bonsai discovery again.
+`ALREADY_SIGNED`. Separately, a Bonsai-funded operation whose funding
+transaction the wallet lacks fails `SYNC_REQUIRED` with `detail` `FUNDING_EVIDENCE_REQUIRED`:
+run Bonsai discovery again.
 
 After a reopen, `operations.list` shows the operation (its `pq` field) and
 `operations.proposal({ operationId })` rebuilds its `PqProposal` from the wallet's committed

@@ -679,8 +679,10 @@ export interface WalletBonsaiApi {
   /**
    * Submits a signed payment. Upstream first checks discovery and funding against the
    * light server's current block, then the exact stored signed bytes go to
-   * `broadcastTransaction`. Nothing is re-submitted automatically; calling again after a
-   * transport failure or an `unknown` outcome is safe and submits the same bytes.
+   * `broadcastTransaction`, through the shared journal for an operation id. Only a
+   * configured `rebroadcast` recovery policy resends automatically, and only identical bytes
+   * of a previously dispatched attempt; calling again after a transport failure or an
+   * `unknown` outcome is safe and submits the same bytes.
    */
   broadcast(args: BonsaiPaymentArgs): Promise<BonsaiBroadcast>;
 }
@@ -716,7 +718,8 @@ export interface BonsaiPcztExport {
   readonly funding: readonly TxId[];
 }
 export interface BonsaiSignArgs extends BonsaiPaymentArgs {
-  /** The `funding` txids from `propose`; the SDK fetches them over the light client. */
+  /** The `funding` txids from `propose`: checked, not fetched, for an operation id (the wallet
+   * retains them); fetched over the light client only for a legacy payment UUID. */
   readonly funding: readonly TxId[];
   readonly mnemonic: SecretInput; // for this call only; never stored
   readonly passphrase?: SecretInput; // omitted = empty BIP39 passphrase
@@ -725,7 +728,7 @@ export interface BonsaiImportArgs extends BonsaiPaymentArgs {
   readonly pczt: Uint8Array; // the signer's PCZT v3 reply
   readonly funding: readonly TxId[];
 }
-/** A signed, verified payment. Broadcast is not yet available (see send-shield.md). */
+/** A signed, verified payment; submit it with `wallet.broadcast({ operationId })`. */
 export interface BonsaiSigned { readonly paymentId: string; readonly status: 'signed' }
 export interface WalletAddressesApi {
   /** Issues a Bonsai address; SYNC_REQUIRED for restored/imported accounts (see docs). */
