@@ -16,6 +16,9 @@
   balance with `coverage`, never counted in `amounts.total`; `getHistory({ bonsai: true })`
   adds Bonsai movements per transaction on the first page, apart from `items`, and the
   account's PQ payments from the journal (`bonsai.sent`).
+- `bonsai.sent` is newest first over the newest 1000 journal operations (it previously
+  read the oldest 1000 and could omit the newest payments), and `inOrdinaryHistory`
+  checks the account's whole ordinary history, not only the first page (#455).
 - `operations.proposal({ operationId })` rebuilds a PQ operation's `PqProposal` from its
   stored review, so a reopened wallet can `send` it without an idempotency key.
 - PQ export, signing and import are bound to the review (`PqProposal.proposalId`); a

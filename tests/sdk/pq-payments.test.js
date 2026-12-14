@@ -105,6 +105,15 @@ async function harness(t,{policy=true,light=false,lightMethods={},script}={}) {
   const count=command=>calls.filter(c=>c.command===command).length;
   return {wallet,calls,count,secrets};
 }
+// The engine's journal reader (payment.rs list): the (afterSequence, highWater] window of
+// operation ids (sequence s holds ids[s-1]), oldest first unless newestFirst.
+function journal(ids,args) {
+  const high=args.highWater===undefined?ids.length:Number(args.highWater);
+  const seqs=[];for(let s=Number(args.afterSequence)+1;s<=high;s++)seqs.push(s);
+  if(args.newestFirst)seqs.reverse();
+  return {revision:'1',highWater:String(high),observationPosition:'0',
+    items:seqs.slice(0,args.limit).map(s=>({sequence:String(s),operationId:ids[s-1]}))};
+}
 function reexec(t) {
   if(mock.module)return false;
   execFileSync(process.execPath,['--experimental-test-module-mocks','--test-name-pattern',t.name,import.meta.filename],{stdio:'pipe',env:{...process.env,NODE_TEST_CONTEXT:''}});
@@ -374,8 +383,8 @@ test('getHistory adds Bonsai movements only when asked, apart from the ordinary 
   const {wallet,count}=await harness(t,{script(command,args){
     if(command==='wallet_history')return page;
     // The journal: one PQ payment (whose txid is the ordinary entry) and one ordinary operation.
-    if(command==='payment_list'&&history)return {revision:'1',highWater:'2',observationPosition:'0',
-      items:[{sequence:'1',operationId:op},{sequence:'2',operationId:other}]};
+    if(command==='payment_list'&&history)return journal([op,other],args);
+    if(command==='wallet_transaction')return null;
     if(command==='pq_get'&&history)return args.operationId===op
       ?{review:review('ironwood'),payment:{...state(true),state:{...state(true).state,steps:[{...state(true).state.steps[0],txid:spend}]}}}:null;
     if(command==='bonsai_read'){assert.deepEqual({...args},{accountId,confirmations});return {balance:stored,history:stored?[
@@ -399,6 +408,42 @@ test('getHistory adds Bonsai movements only when asked, apart from the ordinary 
   assert.equal('bonsai' in await wallet.getHistory({accountId,bonsai:true,cursor:'c1'}),false,'later pages carry no Bonsai section');
   assert.equal(count('bonsai_read'),reads);
   await assert.rejects(wallet.getHistory({accountId,bonsai:'yes'}),{code:'INVALID_ARGUMENT'});
+});
+
+test('getHistory lists the newest PQ payments first across a journal of more than 1000 operations',async t=>{
+  if(reexec(t))return;
+  const n=1205,ids=Array.from({length:n},(_,i)=>(i+1).toString(16).padStart(64,'0'));
+  const tx=id=>'f'+id.slice(1);
+  const page={items:[],nextCursor:'c1',scan:{revision:'r1',tipHeight:10,fullyScannedHeight:10,maxScannedHeight:10,scanComplete:true},historyComplete:'unknown'};
+  const elsewhere={accountId,txid:tx(ids[n-1]),balanceDelta:-5000n,totalReceived:0n,totalSpent:5000n,fee:1000n,minedHeight:9,transactionIndex:1,
+    blockTime:null,expiryHeight:null,expiredAtMaxScannedHeight:null,isShielding:false,poolCrossing:true,pools:['ironwood'],unsupportedLegacy:null};
+  let history=false; // startup recovery sees an empty journal
+  const {wallet,calls}=await harness(t,{script(command,args){
+    if(command==='wallet_history')return page;
+    if(command==='payment_list'&&history)return journal(ids,args);
+    if(command==='bonsai_read')return {balance:null,history:[]};
+    if(command==='pq_get'){const s={...state(true).state,operationId:args.operationId,
+      steps:[{...state(true).state.steps[0],txid:tx(args.operationId)}]};
+      return {review:{...review('ironwood'),operationId:args.operationId},payment:{...state(true),state:s}};}
+    // The newest payment is in the account's ordinary history on a later page; the next
+    // one only in another account's.
+    if(command==='wallet_transaction'){
+      if(args.txid===tx(ids[n-1]))return {txid:args.txid,raw:null,accounts:[elsewhere],outputs:[],scan:page.scan};
+      if(args.txid===tx(ids[n-2]))return {txid:args.txid,raw:null,accounts:[{...elsewhere,accountId:'00000000-0000-4000-8000-000000000002'}],outputs:[],scan:page.scan};
+      return null;
+    }
+  }});
+  history=true;
+  const {sent,sentTruncated}=(await wallet.getHistory({accountId,bonsai:true})).bonsai;
+  assert.equal(sentTruncated,true);
+  assert.equal(sent.length,1000);
+  assert.deepEqual(sent.map(e=>e.operationId),ids.slice(n-1000).reverse(),'the newest 1000, newest first, none twice');
+  assert.equal(sent[0].inOrdinaryHistory,true,'ordinary history beyond the first page counts');
+  assert.equal(sent[1].inOrdinaryHistory,false,'another account\'s history does not');
+  const lists=calls.filter(c=>c.command==='payment_list'&&c.args.newestFirst!==undefined).map(c=>c.args);
+  assert.equal(lists.length,5,'five pages of 200 reach the bound');
+  assert.ok(lists.every(a=>a.accountId===accountId&&a.newestFirst===true));
+  assert.ok(lists.slice(1).every(a=>a.highWater!==undefined),'later pages read strictly below the last');
 });
 
 test('a legacy Bonsai payment id backfilled into a PQ operation submits through the journal, not the old path',async t=>{

@@ -69,4 +69,6 @@ export async function history(wallet: WalletClient, account: AccountRecord) {
 
 The default page size is 50; the maximum is 200. Cursors are opaque. If a changing database invalidates a cursor, restart the listing after `CURSOR_STALE` rather than editing the token.
 
+`getHistory({ accountId, bonsai: true })` adds a `bonsai` section to the first page only (no `cursor`); it reads stored data and never starts Bonsai discovery. `bonsai.sent` lists the account's post-quantum payments from the payment journal, newest first. It reads the newest 1000 journal operations, ordinary and PQ alike, so the newest payments are always present; `sentTruncated: true` means older operations were not read, and `operations.list` pages the whole journal. `inOrdinaryHistory` (on `bonsai.sent` and `bonsai.items`) is true when the transaction appears in the account's ordinary history on any page, not just the first, so never add its amounts to `items` again.
+
 `wallet.getTransaction({ txid })` reads a wallet-wide transaction. `listNotes({ accountId, pool })` and `listUtxos({ accountId })` inspect inventory; `spendState: 'unspent'` is an inventory filter, not a complete spendability check. Proposal selection applies the actual spending policy.

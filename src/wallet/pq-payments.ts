@@ -375,33 +375,44 @@ export function routePropose(
 
 const SENT_OPERATIONS = 1000;
 /**
- * The account's PQ payments from the one journal, newest first. Reads at most
- * SENT_OPERATIONS journal entries; the engine has no reader for a PQ payment's mined
- * height, confirmed value or fee, so those come from operations.get or not at all.
+ * The account's PQ payments from the one journal, newest first. Reads the newest
+ * SENT_OPERATIONS journal entries (ordinary and PQ alike) under one high-water mark, so
+ * the newest operations are never the ones left out; the engine has no reader for a PQ
+ * payment's mined height, confirmed value or fee, so those come from operations.get or
+ * not at all. `inOrdinary` says whether a txid is in the account's ordinary history on
+ * any page, so a payment is never counted twice.
  */
 export async function pqSent(
-  session: Session, accountId: string, ordinary: ReadonlySet<string>, signal?: AbortSignal,
+  session: Session, accountId: string, inOrdinary: (txid: string) => Promise<boolean>,
+  signal?: AbortSignal,
 ): Promise<{ sent: PqSentEntry[]; sentTruncated: boolean }> {
   const op = signal ? { signal } : {};
   const ids: string[] = [];
-  let after = '0',
-    highWater: string | undefined,
+  let highWater: string | undefined,
     truncated = false;
   for (;;) {
     const page = await session.payments.list({
-      afterSequence: after, limit: 200, accountId, ...(highWater ? { highWater } : {}), ...op,
+      afterSequence: '0', limit: 200, accountId, newestFirst: true,
+      ...(highWater ? { highWater } : {}), ...op,
     });
-    highWater ??= page.highWater;
-    for (const item of page.items) ids.push(item.operationId);
-    if (page.items.length < 200) break;
+    if (highWater !== undefined && page.highWater !== highWater) throw protocol();
+    // Each page sits strictly below the last: newest first, nothing read twice.
+    let previous = amount(page.highWater) + 1n;
+    for (const item of page.items) {
+      const next = amount(item.sequence);
+      if (next === 0n || next >= previous) throw protocol();
+      previous = next;
+      ids.push(item.operationId);
+    }
+    if (page.items.length < 200 || previous === 1n) break;
     if (ids.length >= SENT_OPERATIONS) {
       truncated = true;
       break;
     }
-    after = page.items.at(-1)!.sequence;
+    highWater = (previous - 1n).toString();
   }
   const sent: PqSentEntry[] = [];
-  for (const id of ids.reverse()) {
+  for (const id of ids) {
     const stored = await session.pq.get({ operationId: id, ...op });
     if (!stored) continue;
     const { review, payment } = stored;
@@ -424,7 +435,7 @@ export async function pqSent(
         : null,
       recipientValue: reviewed && review.recipientValue !== undefined ? amount(review.recipientValue) : null,
       totalFee: reviewed && review.fee !== undefined ? amount(review.fee) : null,
-      inOrdinaryHistory: txid !== null && ordinary.has(txid),
+      inOrdinaryHistory: txid !== null && await inOrdinary(txid),
     }));
   }
   return { sent, sentTruncated: truncated };
