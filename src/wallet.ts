@@ -482,7 +482,7 @@ export async function createWalletClient(
         list: call(paymentOwner.operations.list, true),
         resume: call(paymentOwner.operations.resume),
         proposal: call(paymentOwner.operations.proposal),
-        recover: call(paymentOwner.operations.recover),
+        recover: call(paymentOwner.operations.recover, true),
         artifact: call(paymentOwner.operations.artifact),
       }),
       propose: call(propose as (args: Op) => Promise<unknown>) as WalletClient['propose'],
