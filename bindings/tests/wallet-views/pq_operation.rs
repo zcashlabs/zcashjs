@@ -1450,4 +1450,47 @@ fn fused_ironwood_only_send_needs_no_sapling_assets() {
     assert!(tx.sapling_bundle().is_none());
     assert!(tx.ironwood_bundle().is_some_and(|b| !b.actions().is_empty()));
     crate::wallet::storage_close(g).unwrap();
+
+/// #455 I10: a Bonsai-funded proposal takes discovery's account precondition, so an account
+/// that cannot hold PQ keys is unsupported, never told to run the sync that refuses it.
+#[test]
+fn pq_operation_bonsai_funding_refuses_an_account_without_pq_keys() {
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let path = format!("{root}/pq-op-viewing-{}.db", uuid::Uuid::new_v4());
+    let (g, _, _) = funded(&path);
+    let params = nu8_params();
+    let p = crate::Document::parse(&params).unwrap();
+    let key = UnifiedSpendingKey::from_seed(&p, &[9; 32], zip32::AccountId::ZERO)
+        .unwrap()
+        .to_unified_full_viewing_key();
+    let state = TreeState {
+        network: "regtest".into(),
+        height: 39998,
+        hash: "07".repeat(32),
+        time: 1,
+        sapling_tree: "000000".into(),
+        orchard_tree: "000000".into(),
+        ironwood_tree: "000000".into(),
+    };
+    let birthday = json!({"parameters":hex::encode(&params),"genesis":"03".repeat(32),"firstScanHeight":39999,
+        "priorTreeState":hex::encode(state.encode_to_vec()),"source":"checkpoint"});
+    let viewing = call(
+        g,
+        "account_import",
+        json!({"viewingKey":key.encode(&p).unwrap(),"birthday":birthday}),
+    )
+    .unwrap();
+    let confirmations = json!({"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false});
+    assert_eq!(
+        pq(
+            g,
+            "pq_propose",
+            json!({"revision":revision(g),"accountId":viewing["id"],"to":bonsai_address(),
+            "amount":"1000","funding":"bonsai","allowBonsaiRecipient":true,"confirmations":confirmations}),
+        )
+        .unwrap_err(),
+        "SIGNER_CAPABILITY_MISMATCH"
+    );
+    crate::wallet::storage_close(g).unwrap();
+    std::fs::remove_file(&path).ok();
 }

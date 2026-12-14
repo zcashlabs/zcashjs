@@ -568,6 +568,9 @@ fn propose(active: &mut super::Active, input: &Value, lookup: bool) -> Result<Va
                     PqSenderDiscovery::IronwoodOnly,
                 )
             } else {
+                // The precondition discovery takes: an account with no PQ keys is
+                // unsupported, never told to run the sync that refuses it (#455 I10).
+                super::pq_history::bonsai_capable(db, account)?;
                 let tip = bonsai_tip.clone().ok_or(Failure::from("SYNC_REQUIRED"))?;
                 db.propose_pq_transparent_spend_in_tx(
                     account,

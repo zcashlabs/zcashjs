@@ -55,7 +55,7 @@ test('every PQ operation failure has a public code and keeps its tag (#459)', ()
     RECIPIENT_CONSENT_REQUIRED: ['INVALID_ARGUMENT', 'correct-input'],
     CONFIRMATION_REQUIRED: ['INVALID_ARGUMENT', 'correct-input'],
     UNSUPPORTED_ROUTE: ['UNSUPPORTED_POOL', 'correct-input'],
-    EXTERNAL_SIGNING_UNSUPPORTED: ['METHOD_NOT_SUPPORTED', 'correct-input'],
+    EXTERNAL_SIGNING_UNSUPPORTED: ['METHOD_NOT_SUPPORTED', 'configure'],
     FUNDING_EVIDENCE_REQUIRED: ['SYNC_REQUIRED', 'sync'],
   };
   for (const [tag, [code, recovery]] of Object.entries(expected)) {
