@@ -313,7 +313,11 @@ pub(super) fn rebind_blocked(
         });
         let signed = expiring && expiries.len() == plan.steps.len();
         let mut used = false;
-        for table in ["ext_wallet_pczt", "ext_wallet_pczt_artifacts", "ext_wallet_attempts"] {
+        for table in [
+            "ext_wallet_pczt",
+            "ext_wallet_pczt_artifacts",
+            "ext_wallet_attempts",
+        ] {
             if exists(table)? {
                 used |= conn.query_row(
                     &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE operation=?1)"),
