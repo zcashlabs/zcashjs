@@ -36,10 +36,12 @@ const MAIN_GENESIS: &str = "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000
 const TEST_GENESIS: &str = "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38";
 const MAIN_V2: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405}"#;
 const TEST_V2: &str = r#"{"encoding":"test","Overwinter":207500,"Sapling":280000,"Blossom":584000,"Heartwood":903800,"Canopy":1028500,"Nu5":1842420,"Nu6":2976000,"Nu6_1":3536500,"Nu6_2":4052000,"Nu6_3":4134000,"Nu7":4465026}"#;
-const MAIN_V3: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405,"Nu8":null}"#;
+const MAIN_V3_UNSCHEDULED: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405,"Nu8":null}"#;
+const MAIN_V3: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405,"Nu8":3685000}"#;
 const TEST_V3: &str = r#"{"encoding":"test","Overwinter":207500,"Sapling":280000,"Blossom":584000,"Heartwood":903800,"Canopy":1028500,"Nu5":1842420,"Nu6":2976000,"Nu6_1":3536500,"Nu6_2":4052000,"Nu6_3":4134000,"Nu7":4465026,"Nu8":4726000}"#;
-const PRESET_REBINDS: [(&str, &str, &str); 2] = [
+const PRESET_REBINDS: [(&str, &str, &str); 3] = [
     (MAIN_GENESIS, MAIN_V2, MAIN_V3),
+    (MAIN_GENESIS, MAIN_V3_UNSCHEDULED, MAIN_V3),
     (TEST_GENESIS, TEST_V2, TEST_V3),
 ];
 
@@ -61,11 +63,14 @@ pub(super) fn successor_nu8(bytes: &[u8], genesis: &[u8]) -> Option<u32> {
         .map(u32::from)
 }
 
-/// The exact older built-in preset that `bytes` (for this genesis) is the rebind successor of.
-pub(super) fn predecessor(bytes: &[u8], genesis: &[u8]) -> Option<&'static [u8]> {
+/// A retained operation can predate more than one preset upgrade.
+pub(super) fn predecessors<'a>(
+    bytes: &'a [u8],
+    genesis: &'a [u8],
+) -> impl Iterator<Item = &'static [u8]> + 'a {
     PRESET_REBINDS
         .iter()
-        .find(|(g, _, to)| to.as_bytes() == bytes && internal_genesis(g) == genesis)
+        .filter(move |(g, _, to)| to.as_bytes() == bytes && internal_genesis(g) == genesis)
         .map(|(_, from, _)| from.as_bytes())
 }
 
@@ -86,12 +91,10 @@ pub(super) fn rebind_preset(
     bytes: &[u8],
     genesis: &[u8],
 ) -> Result<bool, String> {
-    let Some((_, from, to)) = PRESET_REBINDS
-        .iter()
-        .find(|(g, _, to)| to.as_bytes() == bytes && internal_genesis(g) == genesis)
-    else {
+    let mut candidates = predecessors(bytes, genesis).peekable();
+    if candidates.peek().is_none() {
         return Ok(false);
-    };
+    }
     let marker: Option<String> = conn
         .query_row(
             "SELECT sql FROM sqlite_schema WHERE type='table' AND name='ext_wallet_storage'",
@@ -114,11 +117,13 @@ pub(super) fn rebind_preset(
     let Some((1, parameters, stored_genesis)) = stored else {
         return Ok(false);
     };
-    if parameters != from.as_bytes() || stored_genesis != genesis {
+    if stored_genesis != genesis || !candidates.any(|from| from == parameters) {
         return Ok(false);
     }
-    let old = super::super::Document::parse(from.as_bytes()).map_err(|_| MISMATCH)?;
-    let new = super::super::Document::parse(to.as_bytes()).map_err(|_| MISMATCH)?;
+    let from = parameters.as_slice();
+    let to = bytes;
+    let old = super::super::Document::parse(from).map_err(|_| MISMATCH)?;
+    let new = super::super::Document::parse(to).map_err(|_| MISMATCH)?;
     let blocks: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='blocks')",
@@ -183,8 +188,8 @@ pub(super) fn rebind_preset(
             }
             let mut rebound = birthday.clone();
             rebound["parameters"] = to_hex.clone().into();
-            crate::birthday::validate(birthday, from.as_bytes(), genesis, &old)
-                .and_then(|_| crate::birthday::validate(&rebound, to.as_bytes(), genesis, &new))
+            crate::birthday::validate(birthday, from, genesis, &old)
+                .and_then(|_| crate::birthday::validate(&rebound, to, genesis, &new))
                 .map_err(|_| "NETWORK_MISMATCH")?;
             let changed = conn
                 .execute(

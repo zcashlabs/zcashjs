@@ -10,7 +10,11 @@ fn prepared(post_zip212: bool) -> (String, u32, Value) {
     (path, g, plan)
 }
 pub(super) fn scan_fixture(with_signer: bool, internal: bool) -> Value {
-    let p = crate::Document::parse(PARAMS).unwrap();
+    scan_fixture_for(PARAMS, with_signer, internal)
+}
+
+pub(super) fn scan_fixture_for(parameters: &[u8], with_signer: bool, internal: bool) -> Value {
+    let p = crate::Document::parse(parameters).unwrap();
     let mut import = fixture(10);
     let key = if with_signer {
         let seed = bip39::Mnemonic::parse(WORDS).unwrap().to_seed("");

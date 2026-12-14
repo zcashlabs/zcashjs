@@ -2,7 +2,7 @@
 // zcash-js-network/3 preset of the same genesis through an explicit, one-way marker
 // rebind. Unrelated schedules, other genesis hashes and reopening with the old bytes
 // afterwards still fail NETWORK_MISMATCH.
-const MAIN_V2: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405}"#;
+pub(super) const MAIN_V2: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405}"#;
 const TEST_V2: &str = r#"{"encoding":"test","Overwinter":207500,"Sapling":280000,"Blossom":584000,"Heartwood":903800,"Canopy":1028500,"Nu5":1842420,"Nu6":2976000,"Nu6_1":3536500,"Nu6_2":4052000,"Nu6_3":4134000,"Nu7":4465026}"#;
 
 fn genesis(display: &str) -> Vec<u8> {
@@ -11,7 +11,7 @@ fn genesis(display: &str) -> Vec<u8> {
     bytes
 }
 
-fn crosses(v2: &str, nu8: &str, display_genesis: &str) {
+fn crosses(v2: &str, nu8: &str, display_genesis: &str, old: &str, format: &str) {
     let v3 = v2.replace('}', &format!(",\"Nu8\":{nu8}}}"));
     let genesis = genesis(display_genesis);
     let root = std::env::var("WALLET_TEST_ROOT").unwrap();
@@ -20,8 +20,8 @@ fn crosses(v2: &str, nu8: &str, display_genesis: &str) {
         crate::wallet::initialize_path(&path, format, bytes.as_bytes(), genesis)
     };
 
-    // Phase 1: a wallet created under the /2 preset.
-    let g = open("zcash-js-network/2", v2, &genesis).unwrap();
+    // Phase 1: a wallet created under an earlier preset.
+    let g = open(format, old, &genesis).unwrap();
     crate::wallet::storage_close(g).unwrap();
 
     // Phase 2: rebind is refused for another genesis or an unrelated schedule, and a
@@ -39,8 +39,8 @@ fn crosses(v2: &str, nu8: &str, display_genesis: &str) {
         open("zcash-js-network/3", &unrelated, &genesis).unwrap_err(),
         "NETWORK_MISMATCH"
     );
-    let g = open("zcash-js-network/2", v2, &genesis).unwrap();
-    assert_eq!(crate::wallet::storage_binding(g).unwrap(), v2.as_bytes());
+    let g = open(format, old, &genesis).unwrap();
+    assert_eq!(crate::wallet::storage_binding(g).unwrap(), old.as_bytes());
     crate::wallet::storage_close(g).unwrap();
 
     // Phase 3: the exact /3 preset rebinds, and stays bound across reopen.
@@ -51,18 +51,24 @@ fn crosses(v2: &str, nu8: &str, display_genesis: &str) {
     }
 
     // Phase 4: the rebind is one-way.
-    assert_eq!(
-        open("zcash-js-network/2", v2, &genesis).unwrap_err(),
-        "NETWORK_MISMATCH"
-    );
+    assert_eq!(open(format, old, &genesis).unwrap_err(), "NETWORK_MISMATCH");
 }
 
 #[test]
-fn mainnet_v2_preset_wallet_reopens_under_v3_preset() {
+fn mainnet_wallet_reopens_from_both_earlier_presets() {
     crosses(
         MAIN_V2,
-        "null",
-        "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08",
+        "3685000",
+        MAIN_GENESIS,
+        MAIN_V2,
+        "zcash-js-network/2",
+    );
+    crosses(
+        MAIN_V2,
+        "3685000",
+        MAIN_GENESIS,
+        &v3(MAIN_V2, "null"),
+        "zcash-js-network/3",
     );
 }
 
@@ -71,14 +77,17 @@ fn testnet_v2_preset_wallet_reopens_under_v3_preset() {
     crosses(
         TEST_V2,
         "4726000",
-        "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38",
+        TEST_GENESIS,
+        TEST_V2,
+        "zcash-js-network/2",
     );
 }
 
 use serde_json::{Value, json};
 
 const TEST_GENESIS: &str = "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38";
-const MAIN_GENESIS: &str = "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08";
+pub(super) const MAIN_GENESIS: &str =
+    "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08";
 const WORDS: &[u8] = b"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const NU7_BRANCH_ID: u32 = 0x7719_0ad9;
 
@@ -124,21 +133,27 @@ fn stored_birthday_parameters(path: &str) -> Vec<String> {
         .collect()
 }
 
-// Accounts onboarded under the /2 preset keep onboarding working after the rebind: every
+// Accounts onboarded under an earlier preset keep onboarding working after the rebind: every
 // later onboarding revalidates each stored birthday against the bound document (#454 B1).
-fn onboards_after_rebind(v2: &str, nu8: &str, display_genesis: &str, network: &str, first: u32) {
-    let v3 = v3(v2, nu8);
+fn onboards_after_rebind(
+    old: &str,
+    format: &str,
+    v3: String,
+    display_genesis: &str,
+    network: &str,
+    first: u32,
+) {
     let genesis = genesis(display_genesis);
     let root = std::env::var("WALLET_TEST_ROOT").unwrap();
     let path = format!("{root}/nu8-rebind-onboard-{}.db", uuid::Uuid::new_v4());
     let open = |bytes: &str, format: &str| {
         crate::wallet::initialize_path(&path, format, bytes.as_bytes(), &genesis)
     };
-    let g = open(v2, "zcash-js-network/2").unwrap();
+    let g = open(old, format).unwrap();
     let first_account = super::call(
         g,
         "account_import",
-        json!({"viewingKey":viewing_key(v2, 10),"birthday":checkpoint(v2, display_genesis, network, first)}),
+        json!({"viewingKey":viewing_key(old, 10),"birthday":checkpoint(old, display_genesis, network, first)}),
     )
     .unwrap();
     crate::wallet::storage_close(g).unwrap();
@@ -165,12 +180,31 @@ fn onboards_after_rebind(v2: &str, nu8: &str, display_genesis: &str, network: &s
 
 #[test]
 fn testnet_v2_preset_accounts_onboard_after_rebind() {
-    onboards_after_rebind(TEST_V2, "4726000", TEST_GENESIS, "test", 4_200_000);
+    onboards_after_rebind(
+        TEST_V2,
+        "zcash-js-network/2",
+        v3(TEST_V2, "4726000"),
+        TEST_GENESIS,
+        "test",
+        4_200_000,
+    );
 }
 
 #[test]
-fn mainnet_v2_preset_accounts_onboard_after_rebind() {
-    onboards_after_rebind(MAIN_V2, "null", MAIN_GENESIS, "main", 3_500_000);
+fn mainnet_preset_accounts_onboard_after_rebind() {
+    for (old, format) in [
+        (MAIN_V2.to_owned(), "zcash-js-network/2"),
+        (v3(MAIN_V2, "null"), "zcash-js-network/3"),
+    ] {
+        onboards_after_rebind(
+            &old,
+            format,
+            v3(MAIN_V2, "3685000"),
+            MAIN_GENESIS,
+            "main",
+            3_500_000,
+        );
+    }
 }
 
 // A stored birthday that is not exactly the old preset (here: tampered parameters) is never

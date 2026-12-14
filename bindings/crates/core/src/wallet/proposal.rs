@@ -673,15 +673,15 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                 canonical_policy,max_fee.map(|v|u64::from(v).to_string())]).to_string();
             let identity=intent_identity(input,&parameters,&genesis,&intent)?;
             // A key that names a post-quantum operation is never an ordinary replay.
-            let replay=match replayed(ext,identity.as_ref(),false) {
-                // A wallet rebound from a built-in preset (#455): the exact same intent stored
-                // under the predecessor document still names its retained operation.
-                Err(e) if e.0=="IDEMPOTENCY_CONFLICT" => match super::schema::predecessor(&parameters,&genesis) {
-                    Some(old)=>replayed(ext,intent_identity(input,old,&genesis,&intent)?.as_ref(),false).map_err(|_|e)?,
-                    None=>return Err(e),
-                },
-                other=>other?,
-            };
+            let mut replay = replayed(ext, identity.as_ref(), false);
+            for old in super::schema::predecessors(&parameters, &genesis) {
+                if !matches!(&replay, Err(e) if e.0 == "IDEMPOTENCY_CONFLICT") {
+                    break;
+                }
+                let previous = intent_identity(input, old, &genesis, &intent)?;
+                replay = replayed(ext, previous.as_ref(), false);
+            }
+            let replay = replay?;
             if let Some(id)=replay {
                 // The intent digest covers the account, so the stored one is the caller's.
                 return load_active(ext,&id)?.bound_review(ext,&p,&parameters,&hex::encode(id));

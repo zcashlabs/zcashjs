@@ -1,4 +1,4 @@
-// An identical keyed retry after the explicit /2 -> /3 preset rebind finds the retained
+// An identical keyed retry after a preset upgrade finds the retained
 // operation instead of IDEMPOTENCY_CONFLICT; a changed intent still conflicts (#455).
 // Fixture helpers mirror nu7-to-nu8-preset-rebind.rs (kept private there).
 use serde_json::{Value, json};
@@ -19,24 +19,22 @@ struct Funded {
     token: u32,
 }
 
-fn funded_testnet_at(tip: u64) -> (Funded, u32) {
+fn funded_at(tip: u64, old: &str, format: &str, display: &str, network: &str) -> (Funded, u32) {
     use prost::Message;
     use zcash_client_backend::proto::compact_formats::CompactBlock;
     use zcash_client_backend::proto::service::TreeState;
     let shift: u64 = tip - 40_000;
-    let genesis = genesis(TEST_GENESIS);
+    let genesis = genesis(display);
     let root = std::env::var("WALLET_TEST_ROOT").unwrap();
     let path = format!("{root}/nu8-rebind-ops-{}.db", uuid::Uuid::new_v4());
-    let g =
-        crate::wallet::initialize_path(&path, "zcash-js-network/2", TEST_V2.as_bytes(), &genesis)
-            .unwrap();
-    let mut fixture = super::pczt_build::scan_fixture(true, false);
+    let g = crate::wallet::initialize_path(&path, format, old.as_bytes(), &genesis).unwrap();
+    let mut fixture = super::pczt_build::scan_fixture_for(old.as_bytes(), true, false);
     let tree = TreeState::decode(
         &hex::decode(fixture["batches"][0]["priorTreeState"].as_str().unwrap()).unwrap()[..],
     )
     .unwrap();
     let tree = TreeState {
-        network: "test".into(),
+        network: network.into(),
         height: tree.height + shift,
         ..tree
     };
@@ -49,7 +47,7 @@ fn funded_testnet_at(tip: u64) -> (Funded, u32) {
     }
     fixture["target"]["height"] = json!(tip);
     let mut birthday = fixture["import"]["birthday"].clone();
-    birthday["parameters"] = json!(hex::encode(TEST_V2));
+    birthday["parameters"] = json!(hex::encode(old));
     birthday["genesis"] = json!(hex::encode(&genesis));
     birthday["firstScanHeight"] = json!(tip - 1);
     birthday["priorTreeState"] = fixture["batches"][0]["priorTreeState"].clone();
@@ -120,12 +118,36 @@ fn finalized_bytes(g: u32, id: &str) -> Value {
         .collect()
 }
 
-// A keyed, finalized payment at 4,725,999 (target 4,726,000: NU7 under /2, NU8 under /3),
-// rebound, then retried with the same key.
 #[test]
 fn keyed_retry_after_rebind_returns_the_original_operation() {
-    let tip = 4_725_999u32;
-    let (w, g) = funded_testnet_at(u64::from(tip));
+    let scheduled = TEST_V2.replace('}', ",\"Nu8\":4726000}");
+    retry_after_rebind(
+        TEST_V2,
+        "zcash-js-network/2",
+        TEST_GENESIS,
+        "test",
+        4_725_999,
+        &scheduled,
+    );
+}
+
+#[test]
+fn mainnet_keyed_retry_from_either_preset_keeps_signed_bytes() {
+    use super::nu7_to_nu8_preset_rebind::{MAIN_GENESIS, MAIN_V2};
+
+    let scheduled = MAIN_V2.replace('}', ",\"Nu8\":3685000}");
+    let unscheduled = MAIN_V2.replace('}', ",\"Nu8\":null}");
+    for (old, format) in [
+        (MAIN_V2, "zcash-js-network/2"),
+        (unscheduled.as_str(), "zcash-js-network/3"),
+    ] {
+        retry_after_rebind(old, format, MAIN_GENESIS, "main", 3_684_999, &scheduled);
+    }
+}
+
+// Sign an ordinary payment targeting activation under the old schedule and retry it after rebind.
+fn retry_after_rebind(old: &str, format: &str, display: &str, network: &str, tip: u32, v3: &str) {
+    let (w, g) = funded_at(u64::from(tip), old, format, display, network);
     let to = super::call(
         g,
         "address_next",
@@ -152,8 +174,8 @@ fn keyed_retry_after_rebind_returns_the_original_operation() {
     .unwrap();
     let signed = crate::wallet::signer::signer_authorize(
         w.token,
-        TEST_V2.as_bytes(),
-        &genesis(TEST_GENESIS),
+        old.as_bytes(),
+        &genesis(display),
         plan["targetHeight"].as_u64().unwrap() as u32,
         plan["branchId"].as_u64().unwrap() as u32,
         &hex::decode(original["bytes"].as_str().unwrap()).unwrap(),
@@ -219,8 +241,7 @@ fn keyed_retry_after_rebind_returns_the_original_operation() {
     let signed = finalized_bytes(g, id);
     crate::wallet::storage_close(g).unwrap();
     crate::wallet::signer::signer_release(w.token).unwrap();
-    let v3 = TEST_V2.replace('}', ",\"Nu8\":4726000}");
-    let genesis = genesis(TEST_GENESIS);
+    let genesis = genesis(display);
     let g = crate::wallet::initialize_path(&w.path, "zcash-js-network/3", v3.as_bytes(), &genesis)
         .unwrap();
     assert_eq!(crate::wallet::storage_binding(g).unwrap(), v3.as_bytes());

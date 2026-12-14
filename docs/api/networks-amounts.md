@@ -12,8 +12,8 @@ const testnet = await defineNetwork('testnet');
 ```
 
 The package includes genesis hashes and activation schedules through NU8:
-NU7 at mainnet 3543405 and testnet 4465026, NU8 at testnet 4726000. Mainnet NU8 is
-not scheduled yet, so the mainnet preset sets `Nu8: null` (inactive). Presets are
+NU7 at mainnet 3543405 and testnet 4465026, NU8 at [mainnet 3685000](https://github.com/zakura-core/zakura/releases/tag/v1.10.0)
+and testnet 4726000. Presets are
 version-3 parameter documents.
 Upgrades through NU6.3 match the bundled `zcash_protocol` 0.10.6; NU7 uses the
 deployed activation heights, which that crate still leaves unset. Presets are release-pinned, not

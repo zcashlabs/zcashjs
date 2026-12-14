@@ -33,8 +33,8 @@ export function networkPreset(name: BuiltinNetwork): NetworkDefinition {
           Nu6_2: 3364600,
           Nu6_3: 3428143,
           Nu7: 3543405,
-          // Not yet scheduled on mainnet; never invent a height here.
-          Nu8: null,
+          // Zakura v1.10.0 schedules mainnet NU8.
+          Nu8: 3685000,
         }
       : {
           encoding: 'test',
