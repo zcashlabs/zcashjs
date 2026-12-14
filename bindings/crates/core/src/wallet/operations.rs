@@ -380,15 +380,14 @@ pub(super) fn reviewed_under(
     if !exists {
         return Ok(None);
     }
-    Ok(ext
-        .query_row(
-            "SELECT CASE WHEN length(parameters)<=4096 THEN parameters END FROM ext_wallet_rebound WHERE operation=?1",
-            [operation],
-            |r| r.get::<_, Option<Vec<u8>>>(0),
-        )
-        .optional()?
-        .map(|bytes| bytes.ok_or(super::accounts::Failure::from("STORAGE_ERROR")))
-        .transpose()?)
+    ext.query_row(
+        "SELECT CASE WHEN length(parameters)<=4096 THEN parameters END FROM ext_wallet_rebound WHERE operation=?1",
+        [operation],
+        |r| r.get::<_, Option<Vec<u8>>>(0),
+    )
+    .optional()?
+    .map(|bytes| bytes.ok_or(super::accounts::Failure::from("STORAGE_ERROR")))
+    .transpose()
 }
 
 /// [`reviewed_under`] parsed, with its bytes.

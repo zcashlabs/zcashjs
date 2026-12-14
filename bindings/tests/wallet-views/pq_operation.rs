@@ -150,7 +150,6 @@ fn scan_one_more(g: u32, prior: &TreeState) {
                 sapling_commitment_tree_size: prior.sapling_tree().unwrap().size() as u32,
                 orchard_commitment_tree_size: prior.orchard_tree().unwrap().size() as u32,
                 ironwood_commitment_tree_size: prior.ironwood_tree().unwrap().size() as u32,
-                ..Default::default()
             },
         ),
         ..Default::default()
