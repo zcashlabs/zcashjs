@@ -24,7 +24,8 @@ import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { inspect, promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createLightClient, createWalletClient, defineNetwork, encodeNetworkParameters } from '@zcashlabs/zcash.js';
+import { accountIndex, createLightClient, createWalletClient, defineNetwork, encodeNetworkParameters, resolveBirthday,
+  viewing } from '@zcashlabs/zcash.js';
 
 const exec = promisify(execFile);
 const ZAKURAD = process.env.ZAKURAD, SIGNER = process.env.PQ_SIGNER;
@@ -338,6 +339,100 @@ try {
     return { txid: back, bonsaiAfter: c2.bonsai[0], balance: balance.bonsai, bonsaiHistory: merged.bonsai,
       operations: ops.items.map(o => [o.operationId, o.phase, o.pq?.route]) };
   });
+  // #455 P2: C's phrase restored from its birthday in a new wallet D, a rewind past D's own
+  // receipt and spend, and accounts discovery cannot serve.
+  let walletD, d, dBonsai;
+  await step('D: restore C\'s paid phrase from its birthday; provision, discover its history, then issue', async () => {
+    walletD = await openWallet(persistent('d'));
+    await sync(walletD);
+    const birthday = await resolveBirthday({ light, firstScanHeight: c.birthdayHeight });
+    const restored = await walletD.accounts.import({ mnemonic: phrase('c'), accountIndex: accountIndex(0), birthday });
+    d = restored.account;
+    await restored.signer.dispose();
+    await sync(walletD);
+    // A restored phrase may have used Bonsai keys: no address before discovery.
+    const early = await walletD.addresses.bonsai({ accountId: d.id, mnemonic: phrase('c') }).then(() => null, e => e.code);
+    assert.equal(early, 'SYNC_REQUIRED');
+    let status = await sync(walletD, [d.id]);
+    const provisioned = [];
+    for (let i = 0; status.bonsai[0].status === 'provision-required'; i++) {
+      assert.ok(i < 8, 'provisioning converges');
+      provisioned.push((await walletD.bonsai.provision({ accountId: d.id, mnemonic: phrase('c') })).provisioned);
+      status = await sync(walletD, [d.id]);
+    }
+    assert.equal(status.bonsai[0].status, 'complete', J(status.bonsai));
+    const read = await walletD.bonsai.read({ accountId: d.id });
+    const receipt = read.history.find(r => r.value === 300_000n);
+    assert.ok(receipt && receipt.spentBy !== null, `C's receipt and its spend back are found: ${J(read.history)}`);
+    dBonsai = await walletD.addresses.bonsai({ accountId: d.id, mnemonic: phrase('c'), pqOnly: true });
+    assert.notEqual(dBonsai.address, cBonsai.address, 'the used key is never handed out again');
+    return { early, provisioned, history: read.history, address: dBonsai };
+  });
+  await step('B -> D (restored), then D spends it back with funding: \'bonsai\'', async () => {
+    await sync(walletB);
+    const proposal = await walletB.propose({ accountId: b.id, to: dBonsai.address, amount: 200_000n, funding: 'ironwood',
+      allowBonsaiRecipient: true });
+    const signer = await walletB.accounts.restoreSigner({ accountId: b.id, mnemonic: phrase('b') });
+    let toD;
+    try { toD = (await untilConfirmed(await walletB.send({ proposal, signer }), walletB)).transactions[0].txid; }
+    finally { await signer.dispose(); }
+    for (let i = 0; i < 3; i++) await mine(1);
+    const found = await sync(walletD, [d.id]);
+    assert.equal(found.bonsai[0].status, 'complete', J(found.bonsai));
+    assert.equal(found.bonsai[0].balance.total, 200_000n);
+    const payment = await walletD.send({ accountId: d.id, to: bIronwood.address, amount: 'max', funding: 'bonsai',
+      bonsaiSigner: { mnemonic: phrase('c') } });
+    const spent = (await untilConfirmed(payment, walletD)).transactions[0].txid;
+    for (let i = 0; i < 2; i++) await mine(1);
+    const after = await sync(walletD, [d.id]);
+    assert.equal(after.bonsai[0].balance.total, 0n, J(after.bonsai));
+    return { toD, spent, bonsai: after.bonsai[0] };
+  });
+  await step('D: rewind below its receipt and spend; stale facts disappear; the rescan restores them', async () => {
+    const before = await walletD.bonsai.read({ accountId: d.id });
+    const receipt = before.history.find(r => r.value === 200_000n);
+    assert.ok(receipt?.spentBy, J(before.history));
+    await walletD.rewind({ height: receipt.minedHeight - 1 });
+    const read = await walletD.bonsai.read({ accountId: d.id });
+    assert.deepEqual(read, { balance: null, history: [] }, J(read));
+    const balance = await walletD.getBalance({ accountId: d.id, bonsai: true });
+    assert.equal(balance.bonsai.coverage, 'incomplete');
+    const history = await walletD.getHistory({ accountId: d.id, bonsai: true });
+    assert.equal(history.bonsai.coverage, 'incomplete');
+    const status = await sync(walletD, [d.id]);
+    assert.equal(status.bonsai[0].status, 'complete', J(status.bonsai));
+    const again = await walletD.bonsai.read({ accountId: d.id });
+    assert.deepEqual(again.history, before.history);
+    return { rewoundTo: receipt.minedHeight - 1, read, coverage: balance.bonsai.coverage, rescanned: status.bonsai[0] };
+  });
+  await step('D: discovery refuses an unknown and a viewing-key account; the wallet stays usable', async () => {
+    const unknown = await walletD.bonsai.sync({ accountId: '00000000-0000-4000-8000-000000000000' })
+      .then(() => null, e => e.code);
+    assert.equal(unknown, 'ACCOUNT_NOT_FOUND');
+    const signer = await walletD.accounts.restoreSigner({ accountId: d.id, mnemonic: phrase('c') });
+    let ufvk;
+    try {
+      const descriptor = await signer.getAccount({ network, selector: { kind: 'derived', accountIndex: accountIndex(1) } });
+      try {
+        ufvk = await viewing.export({ account: descriptor, format: 'ufvk', acknowledge: 'discloses-viewing-authority' });
+      } finally { await descriptor.viewing.dispose(); }
+    } finally { await signer.dispose(); }
+    const birthday = await resolveBirthday({ light, firstScanHeight: (await light.getTip()).height });
+    const view = await walletD.accounts.import({ viewingKey: ufvk, birthday, viewOnly: true });
+    const refused = [];
+    for (const run of [() => walletD.bonsai.sync({ accountId: view.id }), () => walletD.bonsai.read({ accountId: view.id }),
+      () => walletD.getBalance({ accountId: view.id, bonsai: true })]) {
+      refused.push(await run().then(() => null, e => e.code));
+    }
+    assert.deepEqual(refused, ['SIGNER_CAPABILITY_MISMATCH', 'SIGNER_CAPABILITY_MISMATCH', 'SIGNER_CAPABILITY_MISMATCH']);
+    const status = await sync(walletD, [d.id]);
+    assert.equal(status.bonsai[0].status, 'complete');
+    const balance = await walletD.getBalance({ accountId: d.id, bonsai: true });
+    assert.equal(balance.bonsai.coverage, 'complete');
+    await close(walletD);
+    return { unknown, refused, coverage: balance.bonsai.coverage };
+  });
+
   // Ordinary v6 after PQ: run last and recorded on their own (they are not part of the round trip).
   await step('A: Bonsai -> own Ironwood (\'max\')', async () => {
     await sync(walletA, [a.id]);
