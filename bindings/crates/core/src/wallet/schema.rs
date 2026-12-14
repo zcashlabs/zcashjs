@@ -68,8 +68,8 @@ pub(super) fn successor_nu8(bytes: &[u8], genesis: &[u8]) -> Option<u32> {
 /// schedules still fail NETWORK_MISMATCH in `validate`. Refused when the wallet already
 /// holds blocks at or above an appended activation: those were scanned under the old rules.
 /// Also refused, before any mutation, while a retained operation is unresolved (#459),
-/// except finalized work whose settlement window reaches the successor's NU8 activation (#455):
-/// its intent, review and consent bind the old bytes (see operations::rebind_blocked).
+/// except retained work only the successor can settle (#455): signed bytes for every step,
+/// or unfinished work targeting a height below activation. Its intent, review and consent bind the old bytes (see operations::rebind_blocked).
 /// Resolved operations are not rewritten or re-signed; their byte-exact checks fail closed.
 /// Account birthdays embed the document bytes: each must be exactly the old preset and is
 /// rewritten to the successor in the same transaction; any other birthday refuses (#455).

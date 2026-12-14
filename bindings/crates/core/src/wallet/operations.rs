@@ -279,15 +279,23 @@ pub(super) fn rebind_blocked(
             }
             continue;
         }
-        // Signed bytes for every step whose settlement window (expiry plus the rewind window
-        // payment::lapsed uses) reaches the successor's NU8 activation could never lapse
-        // under the predecessor, which no wallet syncs past activation (#455 B2). Such work
-        // is admitted unresolved: nothing is rebuilt or re-signed, its bytes are read as
-        // signed, and it resolves under the successor when mined, lapsed or abandoned.
+        // Unresolved ordinary work is admitted unresolved when the successor can settle it
+        // and the predecessor may not (#455 B2, first-release finding 1): no wallet syncs past
+        // activation under the predecessor, so a dormant wallet's stale tip can never lapse it.
+        // Nothing is rebuilt or re-signed; it resolves under the successor when mined, lapsed
+        // by the successor's own chain (payment::lapsed) or then abandoned. Two shapes qualify:
+        // - signed bytes with a nonzero expiry for every step, whatever the window: they read
+        //   as signed, and submission refuses them at any height whose branch differs from
+        //   the signed one (or past their expiry), so obsolete bytes never go out;
+        // - unfinished retained work (a PCZT, partial bytes, attempts) targeting a height
+        //   below activation: its branch is the same under both documents, it stays bound to
+        //   the old bytes (so it is never extended under the successor), and it lapses there.
+        // Unused proposals stay refused (abandonable offline under the predecessor), as does
+        // unfinished work targeting a height the successor makes NU8 (the confirmed
+        // abandonment rule in payment.rs covers it under the predecessor).
         let Some(activation) = successor_nu8 else {
             return Ok(true);
         };
-        let window = zcash_client_sqlite::wallet::pq_transparent::PQ_TRANSPARENT_SETTLEMENT_DEPTH;
         let mut statement = conn.prepare(
             // Retained ordinary bytes in either table shape: v1 has no `source` column (every row
             // is ordinary), and a v2 engine-owned row has no bytes.
@@ -297,14 +305,25 @@ pub(super) fn rebind_blocked(
             .query_map([&operation], |r| r.get::<_, Option<Vec<u8>>>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         // A v5+ header: version, group, branch, lock time, then the expiry height.
-        let crosses = expiries.len() == plan.steps.len()
-            && expiries.iter().all(|bytes| {
-                bytes.as_ref().and_then(|b| b.get(16..20)).is_some_and(|h| {
-                    let expiry = u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
-                    expiry != 0 && u64::from(expiry) + window >= u64::from(activation)
-                })
-            });
-        if !crosses {
+        let expiring = expiries.iter().all(|bytes| {
+            bytes
+                .as_ref()
+                .and_then(|b| b.get(16..20))
+                .is_some_and(|h| h != [0; 4])
+        });
+        let signed = expiring && expiries.len() == plan.steps.len();
+        let mut used = false;
+        for table in ["ext_wallet_pczt", "ext_wallet_pczt_artifacts", "ext_wallet_attempts"] {
+            if exists(table)? {
+                used |= conn.query_row(
+                    &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE operation=?1)"),
+                    [&operation],
+                    |r| r.get::<_, bool>(0),
+                )?;
+            }
+        }
+        let unfinished = used && expiring && plan.min_target_height < activation;
+        if !signed && !unfinished {
             return Ok(true);
         }
     }
