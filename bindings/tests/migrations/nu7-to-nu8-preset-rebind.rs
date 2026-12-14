@@ -730,7 +730,7 @@ fn sync_tip(path: &str, from: u32, tip: u32) {
 // /2 (no /2 wallet syncs past activation). Its signed bytes are retained, so the rebind
 // admits it unresolved (#455 B2): under /3 it reconciles, keeps its bytes and attempt
 // history, still cannot be abandoned, and lapses once /3 syncs past expiry + window.
-fn finalized_payment_crosses_activation(tip: u32) {
+fn finalized_payment_crosses_activation(tip: u32, v1: bool) {
     let (w, g, plan, finalized) = finalized_submission(tip);
     let id = plan["operationId"].as_str().unwrap().to_string();
     let expiry = payment(g, &plan).unwrap()["state"]["steps"][0]["expiry"]["height"]
@@ -760,6 +760,11 @@ fn finalized_payment_crosses_activation(tip: u32) {
     );
     crate::wallet::storage_close(g).unwrap();
     crate::wallet::signer::signer_release(w.token).unwrap();
+    if v1 {
+        // A predecessor wallet still holding the v1 operation tables: the rebind preflight
+        // runs before the operation upgrade.
+        super::operations::to_v1(&rusqlite::Connection::open(&w.path).unwrap());
+    }
     let v3 = v3(TEST_V2, "4726000");
     let genesis = genesis(TEST_GENESIS);
     let g = crate::wallet::initialize_path(&w.path, "zcash-js-network/3", v3.as_bytes(), &genesis)
@@ -851,12 +856,23 @@ fn finalized_payment_crosses_activation(tip: u32) {
 // Target 4,725,501: the same consensus branch under both documents.
 #[test]
 fn rebind_admits_finalized_payment_whose_window_crosses_activation() {
-    finalized_payment_crosses_activation(4_725_500);
+    finalized_payment_crosses_activation(4_725_500, false);
 }
 
 // Target 4,726,000: NU7 bytes at a height /3 makes NU8. They read as signed under /3 and
 // are never submitted there.
 #[test]
 fn rebind_admits_finalized_nu7_bytes_at_the_activation_height() {
-    finalized_payment_crosses_activation(4_725_999);
+    finalized_payment_crosses_activation(4_725_999, false);
+}
+
+// Both boundary targets from a predecessor wallet with v1 operation tables (#455 B2).
+#[test]
+fn rebind_admits_finalized_payment_whose_window_crosses_activation_from_v1_tables() {
+    finalized_payment_crosses_activation(4_725_500, true);
+}
+
+#[test]
+fn rebind_admits_finalized_nu7_bytes_at_the_activation_height_from_v1_tables() {
+    finalized_payment_crosses_activation(4_725_999, true);
 }

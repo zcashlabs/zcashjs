@@ -289,7 +289,9 @@ pub(super) fn rebind_blocked(
         };
         let window = zcash_client_sqlite::wallet::pq_transparent::PQ_TRANSPARENT_SETTLEMENT_DEPTH;
         let mut statement = conn.prepare(
-            "SELECT CASE WHEN length(bytes)<=4194304 THEN bytes END FROM ext_wallet_finalized WHERE operation=?1 AND source=0",
+            // Retained ordinary bytes in either table shape: v1 has no `source` column (every row
+            // is ordinary), and a v2 engine-owned row has no bytes.
+            "SELECT CASE WHEN length(bytes)<=4194304 THEN bytes END FROM ext_wallet_finalized WHERE operation=?1 AND bytes IS NOT NULL",
         )?;
         let expiries = statement
             .query_map([&operation], |r| r.get::<_, Option<Vec<u8>>>(0))?
