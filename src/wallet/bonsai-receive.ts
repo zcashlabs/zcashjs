@@ -28,7 +28,7 @@ export interface BonsaiIndexSource {
 export type { BonsaiBalance, BonsaiReceipt };
 export type BonsaiSync
   = | { readonly status: 'complete'; readonly balance: BonsaiBalance; readonly history: readonly BonsaiReceipt[] }
-  /** Keys `start..end` must be provisioned from the phrase first (`addresses.bonsai`). */
+  /** Keys `start..end` must be provisioned from the phrase first (`bonsai.provision`). */
     | { readonly status: 'provision'; readonly start: number; readonly end: number };
 
 type NativeRequest
