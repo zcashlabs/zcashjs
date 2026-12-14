@@ -637,12 +637,27 @@ fn mainnet_keyed_retries_find_operations_from_both_predecessors() {
         })
         .unwrap();
     assert_eq!(count, 2, "no replacement operation");
-    // A fresh key under the scheduled preset proposes NU8.
-    assert_eq!(
-        keyed(&w, g, "upgrade-3", &to).unwrap()["branchId"],
-        NU8_BRANCH_ID
-    );
+    // A fresh key under the scheduled preset proposes NU8, bound to the current schedule.
+    let fresh = keyed(&w, g, "upgrade-3", &to).unwrap();
+    assert_eq!(fresh["branchId"], NU8_BRANCH_ID);
+    assert!(fresh.get("reviewedUnder").is_none(), "{fresh}");
     crate::wallet::storage_close(g).unwrap();
+}
+
+/// A keyed replay of an operation reviewed before the rebind names the exact predecessor it was
+/// reviewed under (the host validates its branch against that schedule); otherwise it is the
+/// original review unchanged.
+fn rebound_review(mut replay: Value, stored: &Stored) -> Value {
+    let reviewed = replay
+        .as_object_mut()
+        .unwrap()
+        .remove("reviewedUnder")
+        .expect("reviewedUnder");
+    assert_eq!(
+        reviewed,
+        json!({"parametersFormat": stored.format, "parameters": stored.bytes})
+    );
+    replay
 }
 
 fn proving() -> (Vec<u8>, Vec<u8>) {
@@ -784,7 +799,8 @@ fn mainnet_retained_pre_activation_pczt_is_never_signed_after_rebind() {
                 }
                 assert_eq!(outcomes[0].1.as_ref().unwrap_err(), "STALE_PROPOSAL");
                 assert_eq!(
-                    replay, plan,
+                    rebound_review(replay, stored),
+                    plan,
                     "tip {tip}: keyed retry keeps the original review"
                 );
                 assert_ne!(payment(g, &plan).unwrap()["state"]["phase"], "abandoned");
@@ -864,7 +880,7 @@ fn keyed_signed_payment_keeps_review_and_consent(stored: &Stored, v1: bool, tip:
     for reopen in 0..2 {
         let g = open_v3(&w.path).unwrap();
         assert_eq!(
-            keyed(&w, g, "signed", &to).unwrap(),
+            rebound_review(keyed(&w, g, "signed", &to).unwrap(), stored),
             plan,
             "reopen {reopen}: id, proposal, commitment and branch kept"
         );
@@ -1021,5 +1037,65 @@ fn generate_mainnet_dormant_upgrade_fixtures() {
             .to_string(),
         )
         .unwrap();
+    }
+}
+
+// Writes keyed mainnet wallets for the public SDK test tests/wallet/rebound-keyed-send.test.js
+// under KEYED_FIXTURE_DIR: one directory per case holding `wallet.db`, and `<case>.json`
+// with the account, recipient, idempotency key and original review. Each wallet is closed
+// under one of the two mainnet predecessors (v1 or v2 operation tables) holding one keyed
+// payment: `held`, an unsigned PCZT built at H-2 for H-1; or `crossing`, signed bytes
+// submitted at H-1 for H. The keyed policy is `keyed`'s, which the SDK test configures.
+#[test]
+#[ignore = "writes fixtures for tests/wallet/rebound-keyed-send.test.js"]
+fn generate_mainnet_keyed_upgrade_fixtures() {
+    let out = std::path::PathBuf::from(std::env::var("KEYED_FIXTURE_DIR").unwrap());
+    for (index, stored) in PREDECESSORS.iter().enumerate() {
+        for v1 in [false, true] {
+            for crossing in [false, true] {
+                let tip = if crossing { H - 1 } else { H - 2 };
+                let (w, g) = funded_at(stored, u64::from(tip));
+                let to = super::call(
+                    g,
+                    "address_next",
+                    json!({"accountId":w.account,"request":{"format":"transparent"}}),
+                )
+                .unwrap()["address"]
+                    .clone();
+                let key = if crossing { "crossing" } else { "held" };
+                let plan = keyed(&w, g, key, &to).unwrap();
+                let id = plan["operationId"].as_str().unwrap().to_string();
+                let signed = if crossing {
+                    finalize_and_submit(&w, g, stored, &plan, tip);
+                    signed_bytes(g, &id)
+                } else {
+                    w.build(g, &plan);
+                    vec![]
+                };
+                crate::wallet::storage_close(g).unwrap();
+                crate::wallet::signer::signer_release(w.token).unwrap();
+                if v1 {
+                    to_v1(&w.path);
+                }
+                let name = format!(
+                    "{}-{}-{}",
+                    ["v2", "unscheduled"][index],
+                    if v1 { "v1" } else { "v2tables" },
+                    key
+                );
+                let dir = out.join(&name);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::copy(&w.path, dir.join("wallet.db")).unwrap();
+                std::fs::write(
+                    out.join(format!("{name}.json")),
+                    json!({"stored":stored.bytes,"format":stored.format,"accountId":w.account,
+                        "to":to,"amount":"10000","idempotencyKey":key,"plan":plan,
+                        "signed":signed,"rows":retained_rows(&w.path, &plan["operationId"]),
+                        "tip":tip})
+                    .to_string(),
+                )
+                .unwrap();
+            }
+        }
     }
 }

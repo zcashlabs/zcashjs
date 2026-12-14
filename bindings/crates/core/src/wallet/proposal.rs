@@ -164,13 +164,16 @@ impl Stored {
             &self.policy,
             &self.revision,
         )?;
-        Ok(bind_review(
-            review,
-            &self.encoded,
-            parameters,
-            &genesis,
-            &self.policy,
-        ))
+        let mut review = bind_review(review, &self.encoded, parameters, &genesis, &self.policy);
+        // The host validates the reviewed branch against the schedule it was reviewed under,
+        // which only this operation's own rebind record names (#482).
+        if let Some((bytes, _)) = &reviewed {
+            review["reviewedUnder"] = json!({
+                "parametersFormat": super::schema::preset_format(bytes),
+                "parameters": std::str::from_utf8(bytes).map_err(|_| Failure::from("STORAGE_ERROR"))?,
+            });
+        }
+        Ok(review)
     }
 }
 
