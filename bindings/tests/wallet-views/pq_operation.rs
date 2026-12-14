@@ -1450,6 +1450,7 @@ fn fused_ironwood_only_send_needs_no_sapling_assets() {
     assert!(tx.sapling_bundle().is_none());
     assert!(tx.ironwood_bundle().is_some_and(|b| !b.actions().is_empty()));
     crate::wallet::storage_close(g).unwrap();
+}
 
 /// #455 I10: a Bonsai-funded proposal takes discovery's account precondition, so an account
 /// that cannot hold PQ keys is unsupported, never told to run the sync that refuses it.
