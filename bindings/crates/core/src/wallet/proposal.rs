@@ -675,10 +675,14 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
             // A key that names a post-quantum operation is never an ordinary replay.
             let replay=match replayed(ext,identity.as_ref(),false) {
                 // A wallet rebound from a built-in preset (#455): the exact same intent stored
-                // under the predecessor document still names its retained operation.
-                Err(e) if e.0=="IDEMPOTENCY_CONFLICT" => match super::schema::predecessor(&parameters,&genesis) {
-                    Some(old)=>replayed(ext,intent_identity(input,old,&genesis,&intent)?.as_ref(),false).map_err(|_|e)?,
-                    None=>return Err(e),
+                // under a predecessor document still names its retained operation. A mainnet
+                // wallet may hold keys from both predecessors (#482): try each.
+                Err(e) if e.0=="IDEMPOTENCY_CONFLICT" => {
+                    let mut found=None;
+                    for old in super::schema::predecessors(&parameters,&genesis) {
+                        if let Ok(Some(id))=replayed(ext,intent_identity(input,old,&genesis,&intent)?.as_ref(),false) {found=Some(id);break;}
+                    }
+                    Some(found.ok_or(e)?)
                 },
                 other=>other?,
             };

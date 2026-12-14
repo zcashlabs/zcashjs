@@ -5,6 +5,9 @@ import { failure } from './errors.js';
 // Activation schedules: locked zcash_protocol 0.10.6, consensus.rs Main/TestNetwork, through
 // NU6.3. NU7 heights are the deployed ones (ZIP 259), which 0.10.6 still lists as unset:
 // mainnet block 3543405 and testnet block 4465026 are the first with branch 0x77190ad9.
+// NU8 (branch 0x42e13092): testnet 4726000, and mainnet 3685000 as scheduled by Zakura
+// v1.10.0 (Common 7.0.0-rc.1). The Rust wallet admits these exact bytes as the successor of
+// earlier built-in presets (bindings/crates/core/src/wallet/schema.rs); change both together.
 // Genesis hashes: zcash/zcash src/chainparams.cpp CMainParams/CTestNetParams.
 // Update with the bundled native protocol; never learn consensus rules from an endpoint.
 export function networkPreset(name: BuiltinNetwork): NetworkDefinition {
@@ -33,8 +36,7 @@ export function networkPreset(name: BuiltinNetwork): NetworkDefinition {
           Nu6_2: 3364600,
           Nu6_3: 3428143,
           Nu7: 3543405,
-          // Not yet scheduled on mainnet; never invent a height here.
-          Nu8: null,
+          Nu8: 3685000,
         }
       : {
           encoding: 'test',

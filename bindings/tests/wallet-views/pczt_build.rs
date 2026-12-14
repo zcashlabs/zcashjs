@@ -10,7 +10,12 @@ fn prepared(post_zip212: bool) -> (String, u32, Value) {
     (path, g, plan)
 }
 pub(super) fn scan_fixture(with_signer: bool, internal: bool) -> Value {
-    let p = crate::Document::parse(PARAMS).unwrap();
+    scan_fixture_with(PARAMS, with_signer, internal)
+}
+/// [`scan_fixture`] with its notes sent to the signer's account derived under `params`
+/// (mainnet and testnet use different coin types), for network upgrade scenarios.
+pub(super) fn scan_fixture_with(params: &[u8], with_signer: bool, internal: bool) -> Value {
+    let p = crate::Document::parse(params).unwrap();
     let mut import = fixture(10);
     let key = if with_signer {
         let seed = bip39::Mnemonic::parse(WORDS).unwrap().to_seed("");
