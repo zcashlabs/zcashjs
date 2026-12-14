@@ -134,7 +134,8 @@ pub(super) fn rebind_preset(
     }
     // Preflight before any mutation: retained operations bound to the stored bytes keep
     // the wallet on them until each is resolved (abandoned or mined) (#459 I4).
-    if super::operations::rebind_blocked(conn, new.activation_height(NetworkUpgrade::Nu8).map(u32::from)).map_err(|_| MISMATCH)? {
+    let successor = new.activation_height(NetworkUpgrade::Nu8).map(u32::from);
+    if super::operations::rebind_blocked(conn, successor).map_err(|_| MISMATCH)? {
         return Err("NETWORK_MISMATCH".into());
     }
     let table = |name: &str| -> Result<bool, String> {

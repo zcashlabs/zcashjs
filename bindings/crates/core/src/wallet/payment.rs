@@ -773,13 +773,16 @@ pub(super) fn begin<D: ChainView>(
     {
         return Err("PAYMENT_BLOCKED".into());
     }
-    // Bytes signed for the predecessor's branch never go out at a successor NU8 height.
-    let signed = hex::decode(finalized["bytes"].as_str().ok_or(Failure("STORAGE_ERROR".into()))?)
-        .ok()
-        .and_then(|b| b.get(8..12).map(|h| u32::from_le_bytes([h[0], h[1], h[2], h[3]])))
-        .ok_or(Failure("STORAGE_ERROR".into()))?;
-    if u64::from(signed) != plan["branchId"].as_u64().ok_or(Failure("STORAGE_ERROR".into()))? {
-        return Err("PAYMENT_BLOCKED".into());
+    // Ordinary bytes signed for the predecessor's branch never go out at a successor NU8
+    // height (#455 B2). PQ steps carry no retained bytes; the engine admits those.
+    if let Some(bytes) = finalized["bytes"].as_str() {
+        let signed = hex::decode(bytes)
+            .ok()
+            .and_then(|b| b.get(8..12).map(|h| u32::from_le_bytes([h[0], h[1], h[2], h[3]])))
+            .ok_or(Failure("STORAGE_ERROR".into()))?;
+        if u64::from(signed) != plan["branchId"].as_u64().ok_or(Failure("STORAGE_ERROR".into()))? {
+            return Err("PAYMENT_BLOCKED".into());
+        }
     }
     for parent in selected["dependsOn"]
         .as_array()
