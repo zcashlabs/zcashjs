@@ -10,6 +10,72 @@ use zcash_client_backend::{
     wallet::OvkPolicy,
 };
 
+/// Whether any step of `plan` spends, pays or returns change in Sapling. Upstream builds (and
+/// pads) a Sapling bundle only then, so otherwise no Sapling proof is ever requested.
+fn uses_sapling<F, N>(plan: &zcash_client_backend::proposal::Proposal<F, N>) -> bool {
+    use zcash_protocol::{PoolType, ShieldedPool::Sapling};
+    plan.steps().iter().any(|step| {
+        step.shielded_inputs().is_some_and(|inputs| {
+            inputs
+                .notes()
+                .iter()
+                .any(|note| note.note().pool() == Sapling)
+        }) || step
+            .payment_pools()
+            .values()
+            .any(|pool| *pool == PoolType::Shielded(Sapling))
+            || step
+                .balance()
+                .proposed_change()
+                .iter()
+                .any(|change| change.output_pool() == PoolType::Shielded(Sapling))
+    })
+}
+
+/// Sapling prover for a plan that [`uses_sapling`] reports Sapling-free: it is never asked
+/// for a proof, and a spend circuit request is refused rather than proven.
+struct NoSapling;
+impl sapling::prover::SpendProver for NoSapling {
+    type Proof = ();
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_circuit(
+        _: sapling::ProofGenerationKey,
+        _: sapling::Diversifier,
+        _: sapling::Rseed,
+        _: sapling::value::NoteValue,
+        _: jubjub::Fr,
+        _: sapling::value::ValueCommitTrapdoor,
+        _: bls12_381::Scalar,
+        _: sapling::MerklePath,
+    ) -> Option<sapling::circuit::Spend> {
+        None
+    }
+    fn create_proof<R: rand_core::Rng>(&self, _: sapling::circuit::Spend, _: &mut R) {
+        unreachable!("a Sapling-free plan requested a Sapling spend proof")
+    }
+    fn encode_proof(_: ()) -> sapling::bundle::GrothProofBytes {
+        unreachable!("a Sapling-free plan requested a Sapling spend proof")
+    }
+}
+impl sapling::prover::OutputProver for NoSapling {
+    type Proof = ();
+    fn prepare_circuit(
+        _: &sapling::keys::EphemeralSecretKey,
+        _: sapling::PaymentAddress,
+        _: jubjub::Fr,
+        _: sapling::value::NoteValue,
+        _: sapling::value::ValueCommitTrapdoor,
+    ) -> sapling::circuit::Output {
+        unreachable!("a Sapling-free plan requested a Sapling output proof")
+    }
+    fn create_proof<R: rand_core::Rng>(&self, _: sapling::circuit::Output, _: &mut R) {
+        unreachable!("a Sapling-free plan requested a Sapling output proof")
+    }
+    fn encode_proof(_: ()) -> sapling::bundle::GrothProofBytes {
+        unreachable!("a Sapling-free plan requested a Sapling output proof")
+    }
+}
+
 // One argument per field of the fused-send wire call.
 #[allow(clippy::too_many_arguments)]
 pub fn fused_send_call(
@@ -64,9 +130,15 @@ pub fn fused_send_call(
                 if db.get_account_for_ufvk(&ufvk)?.is_none_or(|a|a.id()!=account_id){return Err("ACCOUNT_KEY_MISMATCH".into());}
                 let plan=wire.try_into_standard_proposal(&p,db).map_err(|_|Failure::from("STALE_PROPOSAL"))?;
                 let expiry=review["expiryHeight"].as_u64().ok_or(Failure::from("STORAGE_ERROR"))? as u32;
-                let (spend,output)=super::pczt_prove::sapling_parameters(spend,output)?;
                 let keys=SpendingKeys::from_unified_spending_key(key.clone());
-                let ids=create_proposed_transactions::<_,_,std::convert::Infallible,_,std::convert::Infallible,_>(db,&p,&spend,&output,&keys,OvkPolicy::Sender,&plan,Some(expiry.into())).map_err(super::accounts::build_failure)?;
+                // Sapling parameters are needed only when a step builds a Sapling bundle; an
+                // Ironwood-only payment no longer requires them (#455 B8).
+                let ids=if uses_sapling(&plan) {
+                    let (spend,output)=super::pczt_prove::sapling_parameters(spend,output)?;
+                    create_proposed_transactions::<_,_,std::convert::Infallible,_,std::convert::Infallible,_>(db,&p,&spend,&output,&keys,OvkPolicy::Sender,&plan,Some(expiry.into()))
+                } else {
+                    create_proposed_transactions::<_,_,std::convert::Infallible,_,std::convert::Infallible,_>(db,&p,&NoSapling,&NoSapling,&keys,OvkPolicy::Sender,&plan,Some(expiry.into()))
+                }.map_err(super::accounts::build_failure)?;
                 let mut transactions=vec![];let mut size=0usize;
                 for (step,txid) in ids.iter().enumerate(){
                     let tx=db.get_transaction(*txid)?.ok_or(Failure::from("STORAGE_ERROR"))?;let mut bytes=vec![];tx.write(&mut bytes).map_err(|_|Failure::from("STORAGE_ERROR"))?;

@@ -1393,3 +1393,46 @@ fn pq_operation_interrupted_start_needs_explicit_submission() {
     crate::wallet::storage_close(g).unwrap();
     std::fs::remove_file(&path).ok();
 }
+
+/// #455 B8: an ordinary Ironwood-only payment executes through the fused memory signer with
+/// no Sapling proving assets at all, while a Sapling-spending plan still demands them.
+#[test]
+fn fused_ironwood_only_send_needs_no_sapling_assets() {
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let path = format!("{root}/fused-ironwood-no-sapling.sqlite");
+    let _ = std::fs::remove_file(&path);
+    let (g, account, token) = funded(&path);
+    let to = call(g,"address_next",json!({"accountId":account,"request":{"format":"unified","transparent":"omit","sapling":"omit","ironwood":"require"}})).unwrap();
+    let propose = |pool: &str| -> Value {
+        let input = json!({"revision":revision(g),"accountId":account,"payments":[{"to":to["address"],"amount":"10000"}],
+            "policy":{"spendPools":[pool],"transparent":"disallow","changePool":"ironwood","feeRule":"zip317-standard","confirmations":{"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false},"expiry":{"kind":"offset","blocks":40},"lockExpiryBlocks":20}});
+        serde_json::from_str(&crate::wallet::proposal::proposal_call(g, "proposal_create", &input.to_string()).unwrap()).unwrap()
+    };
+    let send = |plan: &Value| {
+        crate::wallet::fused_send::fused_send_call(
+            g,
+            plan["operationId"].as_str().unwrap(),
+            plan["proposalId"].as_str().unwrap(),
+            plan["reviewCommitment"].as_str().unwrap(),
+            token,
+            &[],
+            &[],
+            4194304,
+        )
+    };
+    // Sapling work still requires the parameters: refused before anything is built.
+    let sapling = propose("sapling");
+    assert_eq!(send(&sapling).unwrap_err(), "PROVING_MATERIAL_REQUIRED");
+    pay(g, "payment_abandon", json!({"operationId":sapling["operationId"]})).unwrap();
+    let ironwood = propose("ironwood");
+    let result: Value = serde_json::from_str(&send(&ironwood).unwrap()).unwrap();
+    let txs = result["transactions"].as_array().unwrap();
+    assert_eq!(txs.len(), 1);
+    let bytes = hex::decode(txs[0]["bytes"].as_str().unwrap()).unwrap();
+    let p = crate::Document::parse(&nu8_params()).unwrap();
+    let branch = zcash_protocol::consensus::BranchId::for_height(&p, 40001.into());
+    let tx = zcash_primitives::transaction::Transaction::read(&bytes[..], branch).unwrap();
+    assert!(tx.sapling_bundle().is_none());
+    assert!(tx.ironwood_bundle().is_some_and(|b| !b.actions().is_empty()));
+    crate::wallet::storage_close(g).unwrap();
+}

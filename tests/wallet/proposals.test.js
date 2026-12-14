@@ -215,3 +215,19 @@ test('proposal export preserves a completed build if later export observes cance
   await assert.rejects(api.export({proposal,signal:controller.signal}),error=>error.code==='ABORTED'
     &&session.completion(error).completion==='committed'&&session.completion(error).value.artifactId==='06'.repeat(32));
 });
+test('fused execution loads Sapling assets only for a plan that builds a Sapling bundle (#455 B8)',async t=>{
+  const ironwood=()=>{const r=review();r.steps=r.steps.map(s=>({...s,inputs:s.inputs.map(i=>({...i,pool:'ironwood'})),outputs:s.outputs.map(o=>({...o,pool:'ironwood'}))}));return r;};
+  for(const [label,plan,sapling] of [['ironwood',ironwood,false],['sapling',review,true]]) {
+    const {session,api}=setup(t,op=>op==='proposal_list'?{highWater:'1',items:[]}:plan());
+    const proposal=await api.create(args());
+    let seen;
+    const authority={checkWallet(){},async execute(_w,input){seen=input;return 'built';}};
+    if(sapling) {
+      await assert.rejects(api.execute({session},authority,{proposal}),{code:'PROVING_MATERIAL_REQUIRED'},label);
+      assert.equal(seen,undefined,label);
+    } else {
+      assert.equal(await api.execute({session},authority,{proposal}),'built',label);
+      assert.equal(seen.spend.byteLength,0,label);assert.equal(seen.output.byteLength,0,label);
+    }
+  }
+});
