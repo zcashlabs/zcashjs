@@ -2,7 +2,7 @@
 
 ## 2.0.0 — 2026-12-14
 
-First stable release after 1.0.0-rc.2. All 12 packages are released together at 2.0.0:
+All 12 packages share version 2.0.0:
 `@zcashlabs/zcash.js`, `-sapling-params` (new), `-voting`, `-voting-engine` (new),
 `-native`, `-native-android`, `-native-ios`, `-native-symbols`, `-native-voting` (new),
 `-native-voting-android`, `-native-voting-ios` and `-native-voting-symbols`. Install
@@ -10,8 +10,8 @@ matching versions of every `@zcashlabs` package you use.
 
 ### Upgrading from 1.0.0-rc.x
 - **NU8 is scheduled on testnet only.** Testnet activates NU8 at height 4726000; mainnet
-  presets carry `Nu8: null` until NU8 is scheduled there. Bonsai and Ironwood payments are
-  therefore testnet-only in this release.
+  presets carry `Nu8: null` until NU8 is scheduled there. Payments involving Bonsai
+  require NU8; ordinary Ironwood payments do not.
 - **One-way storage upgrade.** The first open upgrades the wallet's operation storage and
   rebinds wallets stored under the previous built-in preset to the version-3 preset.
   Earlier versions then fail with `MIGRATION_REQUIRED`; back up a wallet directory first if
