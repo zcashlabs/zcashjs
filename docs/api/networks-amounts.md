@@ -95,6 +95,12 @@ height the new preset makes NU8 (testnet 4726000 or later), which additionally n
 `confirmNoExternalSignature: true` because a copy may have been signed elsewhere.
 Its PCZT, signed bytes and attempt history stay recorded; after the upgrade such an
 abandoned PCZT is reported without inspection, as it no longer parses under NU8.
+A finalized payment whose expiry plus the rewind window reaches the new preset's NU8
+activation could never lapse under the version-2 document, which cannot sync past
+activation. The upgrade therefore admits it unresolved, with its exact signed bytes and
+attempt history: open with the new preset, sync, and once the synced tip passes its
+expiry by the rewind window abandon it (or it completes if mined). Bytes signed for NU7
+at a height the new preset makes NU8 are read as signed and never submitted again.
 Because the rebind runs in the open transaction, an interrupted or refused upgrade
 leaves the wallet unchanged and can simply be retried.
 

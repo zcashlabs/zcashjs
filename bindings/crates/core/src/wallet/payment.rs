@@ -328,9 +328,16 @@ pub(super) fn state<D: ChainView>(
                 let inspection = parse(&pczt.inspect().map_err(Failure)?)?;
                 json!({"artifactId":artifact,"proofsComplete":inspection["proofsComplete"],"authorizationComplete":inspection["authorizationComplete"]})
             }
-            // An abandoned PCZT built for the predecessor preset's branch no longer parses
-            // under its successor (#455 B2); its bytes stay retained, uninspected.
-            Err(_) if abandoned(ext, &raw)? => json!({"artifactId":artifact}),
+            // A PCZT built for the predecessor preset's branch no longer parses under its
+            // successor (#455 B2). Abandoned, or superseded by retained signed bytes for every
+            // step, it stays retained, uninspected.
+            Err(_)
+                if abandoned(ext, &raw)?
+                    || finalized["transactions"].as_array().map(Vec::len)
+                        == review["steps"].as_array().map(Vec::len) =>
+            {
+                json!({"artifactId":artifact})
+            }
             Err(e) => return Err(Failure(e)),
         }
     } else {
@@ -764,6 +771,14 @@ pub(super) fn begin<D: ChainView>(
             .as_u64()
             .ok_or(Failure("STORAGE_ERROR".into()))?
     {
+        return Err("PAYMENT_BLOCKED".into());
+    }
+    // Bytes signed for the predecessor's branch never go out at a successor NU8 height.
+    let signed = hex::decode(finalized["bytes"].as_str().ok_or(Failure("STORAGE_ERROR".into()))?)
+        .ok()
+        .and_then(|b| b.get(8..12).map(|h| u32::from_le_bytes([h[0], h[1], h[2], h[3]])))
+        .ok_or(Failure("STORAGE_ERROR".into()))?;
+    if u64::from(signed) != plan["branchId"].as_u64().ok_or(Failure("STORAGE_ERROR".into()))? {
         return Err("PAYMENT_BLOCKED".into());
     }
     for parent in selected["dependsOn"]

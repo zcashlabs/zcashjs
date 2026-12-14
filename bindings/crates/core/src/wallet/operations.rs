@@ -238,7 +238,10 @@ pub(super) fn create_v1(conn: &Connection, name: &str) -> Result<(), String> {
 /// every step. Its intent digest, review commitment and submission consent all cover the
 /// stored parameters, so rebinding first would turn a replay into `IDEMPOTENCY_CONFLICT`
 /// and void its consent. Read-only; works on v1 and v2 storage.
-pub(super) fn rebind_blocked(conn: &Connection) -> rusqlite::Result<bool> {
+pub(super) fn rebind_blocked(
+    conn: &Connection,
+    successor_nu8: Option<u32>,
+) -> rusqlite::Result<bool> {
     let exists = |name: &str| -> rusqlite::Result<bool> { Ok(table_sql(conn, name)?.is_some()) };
     if !exists("ext_wallet_proposals")? {
         return Ok(false);
@@ -270,7 +273,36 @@ pub(super) fn rebind_blocked(conn: &Connection) -> rusqlite::Result<bool> {
             [&operation],
             |r| r.get(0),
         )?;
-        if plan.steps.is_empty() || mined != plan.steps.len() as i64 {
+        if plan.steps.is_empty() || mined == plan.steps.len() as i64 {
+            if plan.steps.is_empty() {
+                return Ok(true);
+            }
+            continue;
+        }
+        // Signed bytes for every step whose settlement window (expiry plus the rewind window
+        // payment::lapsed uses) reaches the successor's NU8 activation could never lapse
+        // under the predecessor, which no wallet syncs past activation (#455 B2). Such work
+        // is admitted unresolved: nothing is rebuilt or re-signed, its bytes are read as
+        // signed, and it resolves under the successor when mined, lapsed or abandoned.
+        let Some(activation) = successor_nu8 else {
+            return Ok(true);
+        };
+        let window = zcash_client_sqlite::wallet::pq_transparent::PQ_TRANSPARENT_SETTLEMENT_DEPTH;
+        let mut statement = conn.prepare(
+            "SELECT CASE WHEN length(bytes)<=4194304 THEN bytes END FROM ext_wallet_finalized WHERE operation=?1 AND source=0",
+        )?;
+        let expiries = statement
+            .query_map([&operation], |r| r.get::<_, Option<Vec<u8>>>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // A v5+ header: version, group, branch, lock time, then the expiry height.
+        let crosses = expiries.len() == plan.steps.len()
+            && expiries.iter().all(|bytes| {
+                bytes.as_ref().and_then(|b| b.get(16..20)).is_some_and(|h| {
+                    let expiry = u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
+                    expiry != 0 && u64::from(expiry) + window >= u64::from(activation)
+                })
+            });
+        if !crosses {
             return Ok(true);
         }
     }
