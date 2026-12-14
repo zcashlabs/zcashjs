@@ -1088,7 +1088,11 @@ export interface PageArgs {
 }
 export interface OperationsApi {
   /** Atomically retire an unbuilt proposal and release only its input locks.
-   * Local/offline and idempotent; any retained artifact or finalized transaction rejects.
+   * Local/offline and idempotent; any retained artifact or finalized transaction rejects,
+   * except work that can never mine (#455): one lapsed past every step's expiry by the
+   * rewind window on the wallet's own chain, or an unsent PCZT built under a previous
+   * built-in preset for a height its successor makes NU8, which also needs
+   * `confirmNoExternalSignature: true`. Retained bytes and attempts are kept.
    * The retained operation and idempotency key cannot be reused to execute a spend.
    */
   abandon(args: { operationId: string } & Op): Promise<PaymentState>;

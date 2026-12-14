@@ -303,12 +303,13 @@ export class WalletPayments {
       };
       if (confirm !== undefined) {
         const current = await this.requirePayment(operationId, signal);
-        if (!current.state.pq) throw invalidArgument();
-        return cancel();
+        if (current.state.pq) return cancel();
       }
       let value: NativePayment;
       try {
-        value = await this.wallet.session.payments.abandon({ operationId, signal });
+        value = await this.wallet.session.payments.abandon({
+          operationId, ...(confirm === undefined ? {} : { confirmNoExternalSignature: confirm }), signal,
+        });
       } catch (error) {
         if (!isZcashError(error) || error.code !== 'ROLE_PRECONDITION'
           || !(await this.read(operationId, signal))?.state.pq) throw error;
