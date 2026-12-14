@@ -100,9 +100,12 @@ abandoned PCZT is reported without inspection, as it no longer parses under NU8.
 A version-2 wallet cannot sync past NU8 activation, so a wallet that was closed
 before its own tip passed a payment's settlement window can no longer resolve that
 payment under the version-2 document. The upgrade therefore admits, unresolved, a
-payment with signed bytes for every step (whatever its expiry), and unfinished
-retained work (an unsigned PCZT or partial signing) built for a height below
-activation, which has the same consensus branch under both documents. The exact
+payment with signed bytes for every step, each with a nonzero expiry height (however
+far before activation its settlement window ends), and unfinished retained work (an
+unsigned PCZT or partial signing) built for a height below activation, which has the
+same consensus branch under both documents. Signed bytes with expiry height 0 are not
+admitted. An unsigned PCZT is admitted without checking its expiry; if that expiry is
+0 it never lapses, so after the upgrade it can only be resolved by being mined. The exact
 signed bytes, PCZTs, attempt history and input reservations are kept. Open with the
 new preset and sync: the payment completes if mined, and once the synced tip passes
 its expiry by the rewind window it can be abandoned (no confirmation is accepted
