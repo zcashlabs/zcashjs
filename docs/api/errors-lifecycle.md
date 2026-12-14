@@ -42,7 +42,7 @@ text in `cause`. See [Coin-holder voting](voting.md#errors) for its codes.
 | `ASSET_INTEGRITY` | A proving parameter file has the wrong size or digest and was not used: download it again. If a fresh download from the same host or package fails this way, use another one; retrying it does not help |
 | `STORAGE_BUSY` | Another connection or owner holds a lock for a moment: retry (`retryable`). If it persists, release the other owner |
 | `TRANSPORT_ERROR` | A server or network outage: retry (`retryable` when it comes from the wallet engine); check the endpoint if it persists. On React Native's native gRPC, `detail` names the cause (see below) |
-| `ACCOUNT_BUSY` | Let the account's unresolved payment complete, or abandon it, then remove the account |
+| `ACCOUNT_BUSY` | Let the account's unresolved payment complete, abandon it, or (once signed or built) sync past its expiry plus the rewind window, then remove the account |
 | `RESOURCE_LIMIT` | Reduce concurrent work or adjust the relevant configured budget |
 | `CURSOR_STALE` | For pagination, restart from its first page; during sync, retry a fresh sync after reducing concurrent mutations |
 | `OBSERVATION_UNAVAILABLE` | Follow the recovery action; finite calls may exhaust coherent-read retries. Wallet payment events/wait keep polling through narrowly classified tip lag until cancellation or timeout |
@@ -195,7 +195,10 @@ from a backup or rebuild the wallet from its seed. `MIGRATION_REQUIRED` means th
 intact wallet was written by a newer schema, or that a forward migration failed; see
 [upgrading](upgrading.md#wallet-database-across-sdk-versions).
 `accounts.remove` reports `ACCOUNT_BUSY` while a payment for the account is neither
-complete (every step mined) nor abandoned.
+complete (every step mined) nor abandoned. A payment that keeps a signing artifact or
+signed bytes but never reached the chain stops blocking once the wallet's synced tip
+passes each unmined step's expiry by the rewind window (1000 blocks, as for PQ
+reservations) and its input locks have lapsed.
 `INVALID_AUTHORIZATION` and `REVIEW_MISMATCH` remain reserved for
 compatibility and are not currently emitted by the bundled runtime.
 

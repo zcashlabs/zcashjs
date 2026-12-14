@@ -52,6 +52,30 @@ pub(super) fn abandoned(ext: &ExtensionTransaction<'_>, operation: &[u8]) -> Res
         |r| r.get(0),
     )?)
 }
+/// Whether an ordinary operation's retained work has lapsed by the wallet's own chain: every
+/// step not mined has a nonzero expiry the wallet's next block passes by the rewind window
+/// (the same settlement window as PQ reservations), and its input locks have expired. A
+/// stored artifact may have been signed and sent elsewhere, so only the authoritative tip
+/// retires it, never a caller observation of non-inclusion (#455).
+pub(super) fn lapsed(state: &Value, next: Option<u32>) -> bool {
+    let Some(next) = next.map(u64::from) else {
+        return false;
+    };
+    let window = zcash_client_sqlite::wallet::pq_transparent::PQ_TRANSPARENT_SETTLEMENT_DEPTH;
+    let state = &state["state"];
+    let locks = state["lockExpiryHeight"].as_u64().is_none_or(|h| h < next);
+    let Some(steps) = state["steps"].as_array() else {
+        return false;
+    };
+    locks
+        && !steps.is_empty()
+        && steps.iter().all(|step| {
+            step["inclusion"]["confirmations"].as_u64().is_some_and(|n| n > 0)
+                || step["expiry"]["height"]
+                    .as_u64()
+                    .is_some_and(|h| h != 0 && h.saturating_add(window) < next)
+        })
+}
 pub(super) fn require_active(ext: &ExtensionTransaction<'_>, operation: &[u8]) -> Result<()> {
     if abandoned(ext, operation)? {
         return Err("ROLE_PRECONDITION".into());

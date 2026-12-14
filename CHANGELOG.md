@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Ordinary payment restart parity (#455)
+- `accounts.remove` no longer stays blocked forever by an ordinary payment that kept a
+  signing artifact or signed bytes but never reached the chain: once the wallet's synced
+  tip passes each unmined step's expiry by the 1000-block rewind window and its input
+  locks lapse, the account can be removed.
+
 ### One payment lifecycle for Bonsai and Ironwood (#459)
 - `propose` and `send` take explicit `funding` (`'policy'`, `'ironwood'` or `'bonsai'`)
   with `allowBonsaiRecipient` / `allowTransparentRecipient`. Omitted or `'policy'` is the

@@ -2031,3 +2031,35 @@ pub(super) fn mined_payment_waits_past_expiry(path: &str, operation: &str, netwo
     assert_eq!(step["expiry"]["reached"], false);
     std::fs::remove_file(&fork).ok();
 }
+
+/// I3 (#455): an ordinary operation retaining an artifact that never reaches the chain stops
+/// blocking account removal once the wallet's own tip passes its expiry by the rewind window
+/// and its input locks lapse; before then it still blocks.
+#[test]
+fn account_remove_retires_lapsed_ordinary_operation_with_artifact() {
+    let (path, g, plan) = prepared(true);
+    let operation = plan["operationId"].clone();
+    invoke(g, "pczt_build", request(&plan)).unwrap();
+    let state = payment(g, "payment_get", json!({"operationId":operation})).unwrap();
+    let account = state["state"]["accountIds"][0].clone();
+    let expiry = state["state"]["steps"][0]["expiry"]["height"].as_u64().unwrap() as u32;
+    crate::wallet::storage_close(g).unwrap();
+    let window = zcash_client_sqlite::wallet::pq_transparent::PQ_TRANSPARENT_SETTLEMENT_DEPTH as u32;
+    let remove_at = |tip: u32| {
+        let fork = format!("{path}-lapse-{tip}");
+        extend_chain(&path, &fork, tip);
+        let g = crate::wallet::initialize_path(&fork, "zcash-js-network/1", PARAMS, &[3; 32]).unwrap();
+        let out = crate::wallet::account_lifecycle::account_lifecycle_call(
+            g,
+            "account_remove",
+            &json!({"accountId":account,"acknowledge":"deletes-local-history"}).to_string(),
+        );
+        crate::wallet::storage_close(g).unwrap();
+        std::fs::remove_file(&fork).ok();
+        out
+    };
+    // Expired but inside the rewind window: a rewind could still revive the signed spend.
+    assert_eq!(remove_at(expiry + window - 1).unwrap_err(), "OPERATION_PENDING");
+    // Past the window, by the wallet's own tip: removable.
+    remove_at(expiry + window).unwrap();
+}
