@@ -1,0 +1,16 @@
+# Opt-in check (#482): runs finalized post-quantum transactions from the SDK's native engine
+# through Zakura v1.10.0's own mempool ZIP 317 policy. Not part of the bindings workspace or
+# the SDK build; see README.md.
+[package]
+name = "zakura-fee-check"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+zakura-chain = { git = "https://github.com/zakura-core/zakura", tag = "v1.10.0" }
+serde_json = "1"
+hex = "0.4"
+
+[workspace]
