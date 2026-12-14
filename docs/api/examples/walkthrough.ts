@@ -16,7 +16,10 @@ declare const recipient: string;
 declare const amountInput: string; // decimal ZEC from the payment form, e.g. "0.00125"
 // Private application UI. spendableZec is what a send can use now; legacyOrchard means part of
 // the total is legacy Orchard, which this SDK can never spend: warn on it.
-declare function showBalance(totalZec: string, spendableZec: string, legacyOrchard: boolean): void;
+// bonsaiSpendableZec null: Bonsai coverage unavailable; show "unknown", never 0.
+declare function showBalance(
+  totalZec: string, spendableZec: string, legacyOrchard: boolean, bonsaiSpendableZec: string | null,
+): void;
 declare function review(proposal: Proposal): Promise<boolean>;
 declare function showOperation(state: PaymentState): void;
 declare function showRecovery(code: ErrorCode, state: PaymentState | undefined): void;
@@ -90,19 +93,24 @@ try {
   // Display issued.address privately in the receive UI. Sync does not fund this account.
   // Sending requires a separate incoming payment; this specification supplies none.
   await wallet.sync();
-  const balance = await wallet.getBalance({ accountId });
+  const balance = await wallet.getBalance({ accountId, bonsai: true });
   const history = await wallet.getHistory({ accountId, limit: 50 });
   // Display balance/history privately; unavailable amounts are different from zero.
   if (balance.amounts === null || !balance.scan.scanComplete) throw new Error('Balance is not ready');
-  // Spendable under the policy: each spend pool's spendable funds (queries.md); here Sapling and
-  // Ironwood. Transparent would count only with transparent: 'allow-owned', regular UTXOs only.
+  // Spendable per funding source (queries.md), one payment each: never add them together.
+  // From NU8 an ordinary payment is funded from Sapling alone or from Ironwood plus regular
+  // transparent (only with transparent: 'allow-owned'; never coinbase), not both. A Sapling
+  // receiver can use only the Sapling figure (ZIP 219). This policy spends Sapling and Ironwood.
   const { amounts } = balance;
-  let spendable = 0n;
-  for (const pool of appTransactionPolicy.spendPools) {
-    if (pool !== 'transparent') spendable += amounts[pool].spendable;
-    else if (appTransactionPolicy.transparent === 'allow-owned') spendable += amounts.transparent.regular.spendable;
-  }
-  showBalance(formatZec(amounts.total), formatZec(spendable), amounts.unsupportedLegacy !== null);
+  const pools = appTransactionPolicy.spendPools;
+  const sapling = pools.includes('sapling') ? amounts.sapling.spendable : 0n;
+  const ironwoodTransparent = (pools.includes('ironwood') ? amounts.ironwood.spendable : 0n)
+    + (pools.includes('transparent') && appTransactionPolicy.transparent === 'allow-owned'
+      ? amounts.transparent.regular.spendable : 0n);
+  const spendable = sapling > ironwoodTransparent ? sapling : ironwoodTransparent; // largest one payment
+  // Bonsai coins are outside amounts.total; incomplete coverage is unknown, not zero.
+  const bonsaiSpendable = balance.bonsai?.coverage === 'complete' ? formatZec(balance.bonsai.spendable) : null;
+  showBalance(formatZec(amounts.total), formatZec(spendable), amounts.unsupportedLegacy !== null, bonsaiSpendable);
   // Rust proposal selection determines sufficient funds and eligibility.
   // #endregion receive
 
