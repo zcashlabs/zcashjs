@@ -83,7 +83,6 @@ fn funded_testnet_at(tip: u64) -> (Funded, u32) {
     (wallet, g)
 }
 
-
 fn keyed(w: &Funded, g: u32, key: &str, to: &Value, amount: &str) -> Result<Value, String> {
     let state: Value =
         serde_json::from_str(&crate::wallet::sync::sync_call(g, "scan_state", "{}").unwrap())
@@ -110,7 +109,14 @@ fn finalized_bytes(g: u32, id: &str) -> Value {
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| json!([t["operationId"], t["txid"], t["bytes"], t["exactBytesSha256"]]))
+        .map(|t| {
+            json!([
+                t["operationId"],
+                t["txid"],
+                t["bytes"],
+                t["exactBytesSha256"]
+            ])
+        })
         .collect()
 }
 
@@ -210,7 +216,7 @@ fn keyed_retry_after_rebind_returns_the_original_operation() {
         "routeBinding":"01".repeat(32),"mode":"explicit","origin":"broadcast","wallTimeMs":1000,
         "monotonicElapsedMs":1000,"observationSequence":observed["observationSequence"],"maximum":2097152}),
     );
-    let signed = finalized_bytes(g, &id);
+    let signed = finalized_bytes(g, id);
     crate::wallet::storage_close(g).unwrap();
     crate::wallet::signer::signer_release(w.token).unwrap();
     let v3 = TEST_V2.replace('}', ",\"Nu8\":4726000}");
@@ -221,7 +227,7 @@ fn keyed_retry_after_rebind_returns_the_original_operation() {
     // The identical keyed retry names the retained operation, txid and signed bytes.
     let retry = keyed(&w, g, "retry-1", &to, "10000").unwrap();
     assert_eq!(retry["operationId"], plan["operationId"], "{retry}");
-    let after = finalized_bytes(g, &id);
+    let after = finalized_bytes(g, id);
     // The facade's pre-execution lookup (propose-intent.ts) takes the same path.
     let state: Value =
         serde_json::from_str(&crate::wallet::sync::sync_call(g, "scan_state", "{}").unwrap())
@@ -270,7 +276,9 @@ fn keyed_retry_after_rebind_returns_the_original_operation() {
     // No replacement operation was created.
     let conn = rusqlite::Connection::open(&w.path).unwrap();
     let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM ext_wallet_proposals", [], |r| r.get(0))
+        .query_row("SELECT COUNT(*) FROM ext_wallet_proposals", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(count, 1);
     // NU7 bytes are never submitted at a height /3 makes NU8.
