@@ -42,10 +42,18 @@ use super::accounts::{Failure, Result, bonsai_account, fields, height};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Request {
     Info,
-    Block(u64),
+    /// A block by height. A read made after a receiver-history read names that read
+    /// (`after`), so the engine's check that the chain did not change during the history
+    /// read gets an answer the host fetched after the history, never the answer of the
+    /// check made before it (#459).
+    Block(u64, Option<String>),
     Range(u64, u64),
     Taddr(String, u64, u64),
-    Latest,
+    /// The `n`th latest-tip read of one call (from 1; the first keeps the id `latest`). Each read is its own request, so a
+    /// check that compares two tips (broadcast admission reads one before and one after
+    /// validating) gets two observations the host fetched at different times, never the
+    /// same answer twice (#459).
+    Latest(u32),
     Utxos(Vec<String>),
     /// A transaction by txid, hex in protocol byte order.
     Tx(String),
@@ -55,10 +63,12 @@ impl Request {
     fn id(&self) -> String {
         match self {
             Request::Info => "info".into(),
-            Request::Block(h) => format!("block:{h}"),
+            Request::Block(h, None) => format!("block:{h}"),
+            Request::Block(h, Some(after)) => format!("block:{h}:after:{after}"),
             Request::Range(s, e) => format!("range:{s}:{e}"),
             Request::Taddr(a, s, e) => format!("taddr:{a}:{s}:{e}"),
-            Request::Latest => "latest".into(),
+            Request::Latest(1) => "latest".into(),
+            Request::Latest(n) => format!("latest:{n}"),
             Request::Utxos(a) => format!("utxos:{}", a.join(",")),
             Request::Tx(t) => format!("tx:{t}"),
         }
@@ -68,14 +78,14 @@ impl Request {
         let id = self.id();
         match self {
             Request::Info => json!({ "id": id, "method": "getLightdInfo" }),
-            Request::Block(h) => json!({ "id": id, "method": "getBlock", "height": h }),
+            Request::Block(h, _) => json!({ "id": id, "method": "getBlock", "height": h }),
             Request::Range(s, e) => {
                 json!({ "id": id, "method": "getBlockRange", "start": s, "end": e })
             }
             Request::Taddr(a, s, e) => json!({
                 "id": id, "method": "getTaddressTransactions", "address": a, "start": s, "end": e
             }),
-            Request::Latest => json!({ "id": id, "method": "getLatestBlock" }),
+            Request::Latest(_) => json!({ "id": id, "method": "getLatestBlock" }),
             Request::Utxos(a) => json!({ "id": id, "method": "getAddressUtxos", "addresses": a }),
             Request::Tx(t) => json!({ "id": id, "method": "getTransaction", "txid": t }),
         }
@@ -87,6 +97,9 @@ impl Request {
 pub(super) struct Replay {
     replies: Rc<HashMap<String, Value>>,
     pub(super) misses: Rc<RefCell<Vec<Request>>>,
+    latest: u32,
+    /// The id of this call's last receiver-history read, if any.
+    history: Option<String>,
 }
 
 impl Replay {
@@ -94,6 +107,8 @@ impl Replay {
         Self {
             replies: Rc::new(replies),
             misses: Rc::default(),
+            latest: 0,
+            history: None,
         }
     }
 }
@@ -168,7 +183,7 @@ impl PqIndex for Replay {
     }
 
     async fn block(&mut self, height: u64) -> std::result::Result<CompactBlock, Status> {
-        block(self.answer(Request::Block(height))?)
+        block(self.answer(Request::Block(height, self.history.clone()))?)
     }
 
     async fn block_range(
@@ -191,16 +206,26 @@ impl PqIndex for Replay {
         let range = filter.range.ok_or_else(|| bad("range"))?;
         let start = range.start.ok_or_else(|| bad("start"))?.height;
         let end = range.end.ok_or_else(|| bad("end"))?.height;
-        Ok(Answers(
-            self.list(Request::Taddr(filter.address, start, end))?
+        let request = Request::Taddr(filter.address, start, end);
+        let id = request.id();
+        let answers = self.list(request)?;
+        let answers = Answers(
+            answers
                 .iter()
                 .map(raw_transaction)
                 .collect(),
-        ))
+        );
+        self.history = Some(id);
+        Ok(answers)
     }
 
     async fn latest_block(&mut self) -> std::result::Result<BlockId, Status> {
-        let v = self.answer(Request::Latest)?;
+        // A bounded transcript: no upstream check reads the tip more than a few times.
+        if self.latest >= 16 {
+            return Err(bad("latest"));
+        }
+        self.latest += 1;
+        let v = self.answer(Request::Latest(self.latest))?;
         Ok(BlockId {
             height: number(v, "height")?,
             hash: bytes(v, "hash")?,
@@ -498,6 +523,8 @@ mod tests {
         Replay {
             replies: Rc::new(replies),
             misses: Rc::default(),
+            latest: 0,
+            history: None,
         }
     }
 
