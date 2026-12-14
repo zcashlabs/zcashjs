@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "publishConfig": {
     "access": "public",
-    "tag": "next",
+    "tag": "latest",
     "registry": "https://registry.npmjs.org/"
   },
   "description": "Native Zakura core for @zcashlabs/zcash.js on React Native, for iOS and Android. For one platform, install @zcashlabs/zcash.js-native-android or -native-ios instead.",

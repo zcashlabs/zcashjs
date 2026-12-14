@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "publishConfig": {
     "access": "public",
-    "tag": "next",
+    "tag": "latest",
     "registry": "https://registry.npmjs.org/"
   },
   "description": "The Android build of @zcashlabs/zcash.js-native-voting (the native Zakura core with shielded voting, for @zcashlabs/zcash.js-voting on React Native), without the iOS libraries.",

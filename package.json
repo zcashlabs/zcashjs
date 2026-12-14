@@ -9,7 +9,7 @@
   "homepage": "https://github.com/zcashlabs/zcashjs#readme",
   "publishConfig": {
     "access": "public",
-    "tag": "next",
+    "tag": "latest",
     "registry": "https://registry.npmjs.org/"
   },
   "engines": {

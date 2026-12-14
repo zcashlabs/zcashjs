@@ -99,7 +99,7 @@ test('a companion peer pin on another SDK version is refused', () => {
     refused('packages/react-native-voting', native => { native.version = '0.0.0'; }, /packages\/react-native-voting version/);
     refused('packages/react-native-voting', native => { native.peerDependencies['@zcashlabs/zcash.js'] = '0.0.0'; },
       /packages\/react-native-voting peer pin on @zcashlabs\/zcash.js/);
-    refused('packages/react-native-voting', native => { native.publishConfig.tag = 'latest'; }, /react-native-voting publishConfig/);
+    refused('packages/react-native-voting', native => { native.publishConfig.tag = 'next'; }, /react-native-voting publishConfig/);
     // The voting build is the same package but for its name: files, codegen, peers and prepack.
     refused('packages/react-native-voting', native => { native.files.pop(); }, /must match packages\/react-native/);
     refused('packages/react-native-voting', native => { native.codegenConfig.name = 'Other'; }, /must match packages\/react-native/);

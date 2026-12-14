@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "publishConfig": {
     "access": "public",
-    "tag": "next",
+    "tag": "latest",
     "registry": "https://registry.npmjs.org/"
   },
   "description": "Shielded coin-holder voting for @zcashlabs/zcash.js, over Valar Group's zcash_voting (React Native, Node and browsers).",

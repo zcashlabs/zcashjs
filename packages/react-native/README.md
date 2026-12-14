@@ -32,16 +32,16 @@ This package is experimental.
 Install from the `next` tag. A wallet app on both platforms:
 
 ```sh
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
+npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-native
 ```
 
 An app that also votes (with `@zcashlabs/zcash.js-voting`):
 
 ```sh
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native-voting@next @zcashlabs/zcash.js-voting@next
+npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-native-voting @zcashlabs/zcash.js-voting
 ```
 
-For one platform, install its package instead, for example `@zcashlabs/zcash.js-native-android@next`. After
+For one platform, install its package instead, for example `@zcashlabs/zcash.js-native-android`. After
 changing which native package the app has, rebuild the native app.
 
 The packages share one version, and this package pins `@zcashlabs/zcash.js` to its exact version. A bare

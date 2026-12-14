@@ -13,7 +13,7 @@ package, so an app bundle carries no `engine.wasm`.
 Do not install it yourself: `@zcashlabs/zcash.js-voting` depends on it at its own exact version.
 
 ```sh
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next
+npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-voting
 ```
 
 ## Use

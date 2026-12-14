@@ -22,9 +22,9 @@ and pin each other's exact version:
 
 ```sh
 # Node and browsers
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-voting@next
+npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-voting
 # React Native
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native-voting@next @zcashlabs/zcash.js-voting@next
+npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-native-voting @zcashlabs/zcash.js-voting
 ```
 
 On React Native, `@zcashlabs/zcash.js-native-voting` (the voting build of the native core) replaces

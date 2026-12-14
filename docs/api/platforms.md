@@ -196,7 +196,7 @@ Install the SDK and one native package. The app imports the SDK, `@zcashlabs/zca
 from the native package only `noBackupDirectory()` (see storage below):
 
 ```sh
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
+npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-native
 ```
 
 Use the `next` tag for both: a bare `@zcashlabs/zcash.js` resolves an older version
@@ -1230,7 +1230,7 @@ What the app itself logs, and what a crash reporter it adds collects, is up to t
 
 ## Current limits
 
-The package is an experimental prerelease. Endpoint factories default to mainnet, but require an explicit provider endpoint (see [wallet defaults](wallet-runtime.md#defaults)). It has no managed artifact hosting, persistent secret vault, database backup API, remote proving integration, or concrete hardware signer integration. Node filesystem, OPFS and React Native storage can be [encrypted at rest](wallet-runtime.md#encrypt-storage-at-rest) with an application-supplied key; memory storage is not encrypted.
+The package is experimental. Endpoint factories default to mainnet, but require an explicit provider endpoint (see [wallet defaults](wallet-runtime.md#defaults)). It has no managed artifact hosting, persistent secret vault, database backup API, remote proving integration, or concrete hardware signer integration. Node filesystem, OPFS and React Native storage can be [encrypted at rest](wallet-runtime.md#encrypt-storage-at-rest) with an application-supplied key; memory storage is not encrypted.
 
 The current persistent Node adapter is Linux-specific and uses the operating
 system's `flock` utility for crash-safe ownership. macOS and Windows persistent

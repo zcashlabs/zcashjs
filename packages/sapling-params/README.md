@@ -17,7 +17,7 @@ The package and the SDK share one version, install from the `next` tag, and the 
 the SDK's exact version:
 
 ```sh
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-sapling-params@next
+npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-sapling-params
 ```
 
 ## Use

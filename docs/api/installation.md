@@ -5,11 +5,10 @@
 Use Node **22.23.4+, 24.22.1+ or 26.12.1+**: the first versions on each line with the fix for the Brotli decoder flaw CVE-2026-111497, which is reachable through `fetch()` and `node:zlib`. The package's `engines` field is `>=22.3.0`, what the code itself needs, so that React Native apps built under any Node are not refused. The React Native native packages declare the same `engines`. On Node below the security floor the SDK runs but emits a `ZCASHJS_NODE_SECURITY` process warning; upgrade Node when you see it. CI tests all three lines. The repository pins 22.23.4 in `.nvmrc` for development.
 
 ```sh
-npm install @zcashlabs/zcash.js@next
+npm install @zcashlabs/zcash.js
 ```
 
-Prereleases are on the `next` npm tag. A bare `npm install @zcashlabs/zcash.js`
-resolves the `latest` tag, an older release without React Native or voting support.
+Stable releases are on the `latest` npm tag, which a bare install resolves.
 
 The package includes TypeScript declarations, the wallet engine and workers. You do
 not need a separate runtime package or Rust toolchain. The Sapling proving parameters
@@ -18,7 +17,7 @@ Sapling proof, checked against pinned SHA-256s. For offline or air-gapped machin
 install them as a package too:
 
 ```sh
-npm install @zcashlabs/zcash.js-sapling-params@next
+npm install @zcashlabs/zcash.js-sapling-params
 ```
 
 and pass `proving: packagedProving(saplingParams)`. See
@@ -83,7 +82,7 @@ storage requirements and current limitations.
 Install the SDK and a native package, then import the SDK as usual:
 
 ```sh
-npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
+npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-native
 cd ios && pod install   # bare React Native; Expo: add the plugin and run a development build
 ```
 

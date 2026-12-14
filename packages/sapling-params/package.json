@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "publishConfig": {
     "access": "public",
-    "tag": "next",
+    "tag": "latest",
     "registry": "https://registry.npmjs.org/"
   },
   "description": "The Sapling proving parameters for @zcashlabs/zcash.js, with their SHA-256s, for offline and air-gapped wallets (Node and browsers).",

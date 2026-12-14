@@ -29,9 +29,9 @@ main().catch(console.error);
 Install from the `next` tag; the companion packages share the SDK's version:
 
 ```sh
-npm install @zcashlabs/zcash.js@next
-# React Native: npm install @zcashlabs/zcash.js@next @zcashlabs/zcash.js-native@next
-# Voting: add @zcashlabs/zcash.js-voting@next
+npm install @zcashlabs/zcash.js
+# React Native: npm install @zcashlabs/zcash.js @zcashlabs/zcash.js-native
+# Voting: add @zcashlabs/zcash.js-voting
 ```
 
 The same import works in Node, browser and React Native applications (React Native
