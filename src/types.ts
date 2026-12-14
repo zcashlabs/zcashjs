@@ -1243,7 +1243,8 @@ export interface PqSentEntry {
 }
 interface BonsaiHistorySent {
   readonly sent: readonly PqSentEntry[];
-  /** True when older journal operations exist than the newest 1000 this reads (#455). */
+  /** True when reading stopped at the newest 1000 journal operations (ordinary and PQ):
+   * conservative, older operations may or may not exist (#455). */
   readonly sentTruncated: boolean;
 }
 export type BonsaiHistoryCoverage

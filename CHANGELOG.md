@@ -48,6 +48,8 @@
 - `bonsai.sent` is newest first over the newest 1000 journal operations (it previously
   read the oldest 1000 and could omit the newest payments), and `inOrdinaryHistory`
   checks the account's whole ordinary history, not only the first page (#455).
+- The shared binding facade admits `payment_list`'s `newestFirst`; `getHistory({ bonsai: true })`
+  no longer fails `INVALID_ARGUMENT` before reaching the engine (#455).
 - `operations.proposal({ operationId })` rebuilds a PQ operation's `PqProposal` from its
   stored review, so a reopened wallet can `send` it without an idempotency key.
 - PQ export, signing and import are bound to the review (`PqProposal.proposalId`); a
