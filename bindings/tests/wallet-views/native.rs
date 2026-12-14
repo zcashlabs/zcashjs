@@ -8,10 +8,10 @@ mod creation;
 mod nu6_to_nu7;
 #[path = "../migrations/nu7-to-nu8.rs"]
 mod nu7_to_nu8;
-#[path = "../migrations/nu7-to-nu8-preset-rebind.rs"]
-mod nu7_to_nu8_preset_rebind;
 #[path = "../migrations/nu7-to-nu8-keyed-retry.rs"]
 mod nu7_to_nu8_keyed_retry;
+#[path = "../migrations/nu7-to-nu8-preset-rebind.rs"]
+mod nu7_to_nu8_preset_rebind;
 #[path = "operations.rs"]
 mod operations;
 #[path = "pczt_build.rs"]
