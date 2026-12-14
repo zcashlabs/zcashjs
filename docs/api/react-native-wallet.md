@@ -297,6 +297,22 @@ export interface InFlight {
 /** Another module that uses the open wallet, such as voting: told after each open and before each close. */
 export interface WalletUser { opened(wallet: WalletClient): void; closing(): Promise<void> }
 
+/**
+ * Runs `read` again, at most 3 times in all, while it fails with an error the SDK marks
+ * `retryable` (STORAGE_BUSY "Wallet changed during the status read", when the module's own
+ * watchSync writes meanwhile), or CURSOR_STALE: a listing that met such a write starts over.
+ * `again` can refuse a retry. Any other error, or the third failure, passes through.
+ */
+async function retrying<T>(read: () => Promise<T>, again: (error: unknown) => boolean = () => true): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await read(); } catch (error) {
+      const transient = isZcashError(error) && (error.retryable || error.code === 'CURSOR_STALE');
+      if (!transient || attempt === 3 || !again(error)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 250 * attempt));
+    }
+  }
+}
+
 /** The payment's operation when the error leaves it signed: a step with a txid has finalized
  * bytes, which may have reached the network or may still be dispatched. An unread state counts too. */
 function signedOperation(error: unknown) {
@@ -441,13 +457,16 @@ export class MobileWallet {
    * one set aside): its stored sends were another wallet's, and are cleared as `lost`.
    */
   private async unfinished(wallet: WalletClient, account: AccountRecord | undefined): Promise<InFlight> {
-    const operations: PaymentState[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await wallet.operations.list({ limit: 200, ...(cursor ? { cursor } : {}) });
-      operations.push(...page.items);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor);
+    const operations = await retrying(async () => {   // a stale cursor restarts the whole listing
+      const all: PaymentState[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await wallet.operations.list({ limit: 200, ...(cursor ? { cursor } : {}) });
+        all.push(...page.items);
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor);
+      return all;
+    });
     const done = (operation: PaymentState) => operation.phase === 'complete' || operation.phase === 'abandoned';
     const finished = new Set(operations.filter(done).map(operation => operation.operationId));
     const sends: PendingSend[] = [], lost: PendingSend[] = [];
@@ -613,7 +632,8 @@ export class MobileWallet {
   async balance() {
     const wallet = this.opened();
     if (!this.account) throw Error('The wallet has no account');
-    const { amounts } = await wallet.getBalance({ accountId: this.account.id });
+    const accountId = this.account.id;
+    const { amounts } = await retrying(() => wallet.getBalance({ accountId }));
     if (amounts === null) return null;
     return {
       total: formatZec(amounts.total),
@@ -649,7 +669,11 @@ export class MobileWallet {
     let dispatched: string | undefined;    // the operationId once wallet.send has returned
     try {
       await this.signing(wallet, account);
-      const pending = await wallet.send({ accountId: account.id, to, amount: parseZec(zec), idempotencyKey: requestId, signal });
+      // Retried with the same requestId only while nothing is signed: the wallet then finds the
+      // recorded proposal by its idempotencyKey, so a retry continues it and never signs twice.
+      const pending = await retrying(
+        () => wallet.send({ accountId: account.id, to, amount: parseZec(zec), idempotencyKey: requestId, signal }),
+        error => !signal.aborted && signedOperation(error) === undefined);
       const operationId = dispatched = pending.operationId;
       // Lets the next open drop the stored send once its operation is complete. A hint only.
       await this.storeSends(stored => { stored[requestId] = { requestId, to, zec, operationId }; })
@@ -664,7 +688,8 @@ export class MobileWallet {
       // A proposal recorded under this requestId by an earlier run (killed before signing) that
       // the wallet can no longer build: retrying never finishes it. Read it: never signed means review.
       if (code === 'STALE_PROPOSAL' && dispatched === undefined && isZcashError(error) && error.operationId) {
-        const state = await wallet.operations.get({ operationId: error.operationId }).catch(() => undefined);
+        const operationId = error.operationId;
+        const state = await retrying(() => wallet.operations.get({ operationId })).catch(() => undefined);
         if (state?.phase === 'proposed' && state.steps.every(step => step.txid === null)) {
           return { kind: 'review-required', operationId: error.operationId };
         }
@@ -846,6 +871,13 @@ retrying, call `wallet.operations.resume({ operationId })` (see
 `{ kind: 'failed' }` means nothing was signed, for example `INSUFFICIENT_FUNDS`. Its
 `operationId`, when present, names a recorded proposal whose inputs stay locked until
 `lockExpiryHeight`; the same `requestId` continues it.
+
+While `watchSync` runs, a read can meet its writes: the SDK then fails with an error marked
+`retryable` (`STORAGE_BUSY`, "Wallet changed during the status read"), or a listing with
+`CURSOR_STALE`. The module's `retrying` tries such a call up to three times: the open's
+operation listing (from the start), `balance`, and `wallet.send` with the **same**
+`requestId` while nothing is signed. Other errors, and a third failure, are reported as
+they are.
 
 Two results keep the send stored without being "sending":
 

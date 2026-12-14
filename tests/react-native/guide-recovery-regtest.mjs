@@ -9,6 +9,8 @@
 //      proposal on request, and the replacement completes: exactly one payment
 //   2. an IDEMPOTENCY_CONFLICT for a stored send is `needs-attention`, and the send stays stored
 //   3. killed after signing and dispatch: the same requestId finishes the same payment
+//   4. reads that meet the module's own sync writes (retryable STORAGE_BUSY, CURSOR_STALE) are
+//      retried: the open, balance and a send under one requestId, which pays once
 //
 // ZAKURAD=... PQ_SIGNER=... node tests/react-native/guide-recovery-regtest.mjs
 // GUIDE=<path to a react-native-wallet.md> runs another version of the guide (for a red run).
@@ -173,6 +175,15 @@ try {
       catch (e) { if (e.code !== 'CURSOR_STALE' || i > 20) throw e; await delay(500); }
     }
   }
+  /** The harness's own wallet calls inside a fault: again while the watcher is catching up. */
+  async function settled(call) {
+    for (let i = 0; ; i++) {
+      try { return await call(); } catch (e) {
+        if (!(e.retryable || e.code === 'SYNC_REQUIRED') || i > 10) throw e;
+        await delay(1000);
+      }
+    }
+  }
   /** Mines a block now and then until `pending` settles: the wait needs a confirmation. */
   async function mining(pending) {
     let done = false;
@@ -188,8 +199,8 @@ try {
     const killed = new Promise((r, f) => { reached = r; broke = f; });
     const app = await launch([async (wallet, input) => {
       // The real wallet.send's first step, then the process dies: nothing after it runs.
-      const proposal = await wallet.propose({ accountId: input.accountId, to: input.to, amount: input.amount,
-        idempotencyKey: input.idempotencyKey }).catch(e => { broke(e); throw e; });
+      const proposal = await settled(() => wallet.propose({ accountId: input.accountId, to: input.to, amount: input.amount,
+        idempotencyKey: input.idempotencyKey })).catch(e => { broke(e); throw e; });
       reached(proposal.operationId);
       return new Promise(() => {});
     }]);
@@ -248,7 +259,7 @@ try {
     let reached, broke;
     const killed = new Promise((r, f) => { reached = r; broke = f; });
     const first = await launch([async (wallet, input) => {
-      const pending = await wallet.send(input).catch(e => { broke(e); throw e; }); // signed and dispatched
+      const pending = await settled(() => wallet.send(input)).catch(e => { broke(e); throw e; }); // signed and dispatched
       reached(pending.operationId);
       return new Promise(() => {});                   // killed before the module saw it
     }]);
@@ -271,6 +282,32 @@ try {
     assert.deepEqual(stored(), {});
     await again.stop();
     return { signedOp, sent };
+  });
+  await step('4. a read that meets the watcher\'s writes (retryable STORAGE_BUSY, CURSOR_STALE) is retried', async () => {
+    const before = new Set((await (async () => {
+      const wallet = await createWalletClient(endpoint, { network, confirmations,
+        storage: { kind: 'node-filesystem', path: walletPath, encryptionKey: new Uint8Array(key) } });
+      try { return (await wallet.operations.list({ limit: 200 })).items; } finally { await wallet.close(); }
+    })()).map(o => o.operationId));
+    globalThis.__guideBusy = { list: 2, getBalance: 2 };
+    const app = await launch([]);                       // the open's listing fails twice, then reads
+    assert.deepEqual([app.inFlight.sends, app.inFlight.lost], [[], []]); // the open listed its operations
+    for (let i = 0; Number((await app.balance())?.spendable ?? 0) < 0.002; i++) {
+      if (i > 60) throw Error('the change never became spendable');
+      await mine(1);
+      await delay(1000);
+    }
+    const retryKey = `${id}-retry`;
+    globalThis.__guideBusy = { send: 2 };
+    const sent = await mining(app.send(ironwood, '0.001', retryKey));
+    assert.equal(sent.kind, 'confirmed', J(sent));
+    assert.deepEqual(globalThis.__guideBusy, { send: 0 }, 'every injected failure was met');
+    const added = (await operations(app)).filter(o => !before.has(o.operationId));
+    assert.deepEqual(added.map(o => o.phase), ['complete'], 'one payment');
+    assert.deepEqual(stored(), {});
+    globalThis.__guideBusy = undefined;
+    await app.stop();
+    return { sent, operations: added.map(o => [o.operationId, o.phase]) };
   });
 } catch (e) {
   if (!steps.some(s => s.message === e.message)) {
