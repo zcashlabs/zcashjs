@@ -50,7 +50,7 @@ import { copyRecord } from '../clients/owned-plumbing.js';
 import { invalidArgument } from '../errors.js';
 
 export interface NativeWalletCalls {
-  payment_abandon(args: { operationId: string }): NativePayment;
+  payment_abandon(args: { operationId: string; confirmNoExternalSignature?: boolean }): NativePayment;
   payment_get(args: { operationId: string }): NativePayment | null;
   payment_list(args: PaymentInventoryInput): PaymentInventory;
   payment_reconcile(args: PaymentReconcile): NativePayment;
