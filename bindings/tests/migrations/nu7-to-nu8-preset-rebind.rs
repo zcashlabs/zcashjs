@@ -229,6 +229,9 @@ struct Funded {
     path: String,
     account: Value,
     token: u32,
+    // The scanned tip for an endpoint fixture: its point, the note commitment trees after it
+    // (hex, as a light server's TreeState carries them) and its encoded chain metadata.
+    tip: Value,
 }
 
 fn funded_testnet() -> (Funded, u32) {
@@ -291,10 +294,50 @@ fn funded_testnet_at(tip: u64) -> (Funded, u32) {
         input["revision"] = revision;
         revision = scan("scan_ingest_batch", input)["revision"].clone();
     }
+    let tip_state = {
+        use zcash_primitives::merkle_tree::{HashSer, write_commitment_tree};
+        let mut sapling = tree.sapling_tree().unwrap();
+        let mut orchard = tree.orchard_tree().unwrap();
+        let mut ironwood = tree.ironwood_tree().unwrap();
+        let mut last = None;
+        for block in fixture["batches"][0]["blocks"].as_array().unwrap() {
+            let b =
+                CompactBlock::decode(&hex::decode(block.as_str().unwrap()).unwrap()[..]).unwrap();
+            for tx in &b.vtx {
+                for o in &tx.outputs {
+                    sapling.append(HashSer::read(&o.cmu[..]).unwrap()).unwrap();
+                }
+                for a in &tx.actions {
+                    orchard.append(HashSer::read(&a.cmx[..]).unwrap()).unwrap();
+                }
+                for a in &tx.ironwood_actions {
+                    ironwood.append(HashSer::read(&a.cmx[..]).unwrap()).unwrap();
+                }
+            }
+            last = Some(b);
+        }
+        let last = last.unwrap();
+        assert_eq!(last.height, tip);
+        let encode = |write: &dyn Fn(&mut Vec<u8>)| {
+            let mut buf = vec![];
+            write(&mut buf);
+            hex::encode(buf)
+        };
+        json!({
+            "height": tip,
+            "hash": hex::encode(&last.hash),
+            "time": last.time,
+            "saplingTree": encode(&|b| write_commitment_tree(&sapling, b).unwrap()),
+            "orchardTree": encode(&|b| write_commitment_tree(&orchard, b).unwrap()),
+            "ironwoodTree": encode(&|b| write_commitment_tree(&ironwood, b).unwrap()),
+            "chainMetadata": hex::encode(last.chain_metadata.unwrap().encode_to_vec()),
+        })
+    };
     let wallet = Funded {
         path,
         account: imported["account"]["id"].clone(),
         token: imported["signerToken"].as_u64().unwrap() as u32,
+        tip: tip_state,
     };
     (wallet, g)
 }
@@ -692,7 +735,13 @@ fn dormant_finalized_payment(v1: bool) {
     let g = open();
     assert_eq!(crate::wallet::storage_binding(g).unwrap(), v3.as_bytes());
     let accounts = super::call(g, "account_list", json!({})).unwrap();
-    assert!(accounts.as_array().unwrap().iter().any(|a| a["id"] == w.account));
+    assert!(
+        accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == w.account)
+    );
     let reconcile = |g| {
         crate::wallet::payment::payment_call(
             g,
@@ -704,22 +753,31 @@ fn dormant_finalized_payment(v1: bool) {
     reconcile(g);
     let state = payment(g, &plan).unwrap();
     assert_eq!(state["state"]["phase"], "observing", "{state}");
-    assert_eq!(state["state"]["steps"][0]["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        state["state"]["steps"][0]["attempts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(bytes(g), signed);
     assert_eq!(
         abandon(g, &plan, Some(true)).unwrap_err(),
         "ROLE_PRECONDITION"
     );
     crate::wallet::storage_close(g).unwrap();
-    // The successor syncs past activation but inside the window: the signed NU7 bytes are
-    // refused for submission, and the payment is still not abandonable.
-    sync_tip(&w.path, 4_700_000, 4_726_500.min(expiry + 999));
+    // The successor's tip passes expiry but stays inside the settlement window (which ends
+    // before activation): the signed bytes are refused for submission, and the payment is
+    // still not abandonable.
+    sync_tip(&w.path, 4_700_000, expiry + 999);
     let g = open();
     reconcile(g);
     let hash = {
         let conn = rusqlite::Connection::open(&w.path).unwrap();
         let mut h: Vec<u8> = conn
-            .query_row("SELECT hash FROM blocks WHERE height=4700000", [], |r| r.get(0))
+            .query_row("SELECT hash FROM blocks WHERE height=4700000", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         h.reverse();
         hex::encode(h)
@@ -735,7 +793,10 @@ fn dormant_finalized_payment(v1: bool) {
         "routeBinding":"01".repeat(32),"mode":"explicit","origin":"broadcast","wallTimeMs":9_000_002,
         "monotonicElapsedMs":1000,"observationSequence":observed["observationSequence"],"maximum":2097152}).to_string());
     assert!(
-        matches!(begin.as_ref().map_err(String::as_str), Err("PAYMENT_BLOCKED" | "TRANSACTION_EXPIRED" | "RECOVERY_REQUIRED")),
+        matches!(
+            begin.as_ref().map_err(String::as_str),
+            Err("PAYMENT_BLOCKED" | "TRANSACTION_EXPIRED" | "RECOVERY_REQUIRED")
+        ),
         "obsolete bytes admitted for submission: {begin:?}"
     );
     assert_eq!(
@@ -759,7 +820,10 @@ fn dormant_finalized_payment(v1: bool) {
         1
     );
     crate::wallet::storage_close(g).unwrap();
-    assert_eq!(retained_rows(&w.path, &plan["operationId"])[1..], before[1..]);
+    assert_eq!(
+        retained_rows(&w.path, &plan["operationId"])[1..],
+        before[1..]
+    );
 }
 
 #[test]
@@ -802,7 +866,13 @@ fn dormant_unfinished_artifact(v1: bool) {
     let g = open();
     assert_eq!(crate::wallet::storage_binding(g).unwrap(), v3.as_bytes());
     let accounts = super::call(g, "account_list", json!({})).unwrap();
-    assert!(accounts.as_array().unwrap().iter().any(|a| a["id"] == w.account));
+    assert!(
+        accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == w.account)
+    );
     let state = payment(g, &built).unwrap();
     assert_ne!(state["state"]["phase"], "abandoned", "{state}");
     // Bound to the old document, it is never extended under the successor.
@@ -1006,4 +1076,59 @@ fn rebind_admits_finalized_payment_whose_window_crosses_activation_from_v1_table
 #[test]
 fn rebind_admits_finalized_nu7_bytes_at_the_activation_height_from_v1_tables() {
     finalized_payment_crosses_activation(4_725_999, true);
+}
+
+// Writes the dormant /2 testnet wallets for the JS endpoint test
+// (tests/wallet/dormant-upgrade-sync.test.js) under DORMANT_FIXTURE_DIR: one directory per
+// case holding `wallet.db` (node-filesystem layout), and `<case>.json` describing it.
+#[test]
+#[ignore = "writes fixtures for tests/wallet/dormant-upgrade-sync.test.js"]
+fn generate_dormant_upgrade_fixtures() {
+    let out = std::path::PathBuf::from(std::env::var("DORMANT_FIXTURE_DIR").unwrap());
+    for (name, finalized, v1) in [
+        ("finalized", true, false),
+        ("finalized-v1", true, true),
+        ("unsigned", false, false),
+        ("unsigned-v1", false, true),
+    ] {
+        let (w, g, plan) = if finalized {
+            let (w, g, plan, _) = finalized_submission(4_700_000);
+            (w, g, plan)
+        } else {
+            let (w, g) = funded_testnet_at(4_700_000);
+            let plan = w.propose(g, "ironwood");
+            w.build(g, &plan);
+            (w, g, plan)
+        };
+        let state = payment(g, &plan).unwrap();
+        let expiry = state["state"]["steps"][0]["expiry"]["height"].clone();
+        let transactions = if finalized {
+            serde_json::from_str::<Value>(
+                &crate::wallet::pczt_finalize::finalized_get(
+                    g,
+                    plan["operationId"].as_str().unwrap(),
+                )
+                .unwrap(),
+            )
+            .unwrap()["transactions"]
+                .clone()
+        } else {
+            json!([])
+        };
+        crate::wallet::storage_close(g).unwrap();
+        crate::wallet::signer::signer_release(w.token).unwrap();
+        if v1 {
+            super::operations::to_v1(&rusqlite::Connection::open(&w.path).unwrap());
+        }
+        let dir = out.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&w.path, dir.join("wallet.db")).unwrap();
+        std::fs::write(
+            out.join(format!("{name}.json")),
+            json!({"accountId":w.account,"operationId":plan["operationId"],"expiry":expiry,
+                "phase":state["state"]["phase"],"transactions":transactions,"tip":w.tip})
+            .to_string(),
+        )
+        .unwrap();
+    }
 }
