@@ -15,6 +15,13 @@
   `SIGNER_CAPABILITY_MISMATCH`, where a viewing account used to fail `PROTOCOL_MISMATCH` and
   invalidate the runtime. Unreadable stored discovery state is `STORAGE_ERROR`; a server
   without the RPC is `METHOD_NOT_SUPPORTED`.
+- `propose({ funding: 'bonsai' })` from an account without PQ keys fails
+  `SIGNER_CAPABILITY_MISMATCH`, as discovery does, instead of `SYNC_REQUIRED`. A view-only
+  account's `funding: 'ironwood'` proposal keeps answering `INSUFFICIENT_FUNDS`, the
+  deliberate view-only convention for every spend.
+- Every `METHOD_NOT_SUPPORTED` from the wallet runtime (a light server without PQ indexing,
+  `EXTERNAL_SIGNING_UNSUPPORTED`) now has `recovery: 'configure'`, as the SDK's own
+  refusals already did; it was `correct-input`.
 - `wallet.bonsai.read` follows the same coverage as `getHistory({ bonsai: true })`: after a
   rewind it answers `{ balance: null, history: [] }` until discovery covers the tip again,
   instead of receipts whose mined height or spend came from replaced blocks.

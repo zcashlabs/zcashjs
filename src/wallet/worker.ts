@@ -151,7 +151,9 @@ export function errorInfo(error: unknown, command: WalletCommand): { error: Erro
   // A busy store is a transient lock held elsewhere: retry, nothing to reopen (#125).
   // A busy store is a lock held elsewhere; a transport error is an outage. Both pass.
   const busy = (code === 'STORAGE_BUSY' || code === 'TRANSPORT_ERROR') && !invalid;
-  const recovery: ErrorInfo['recovery'] = code === 'RESOURCE_LIMIT'
+  // An unsupported capability (server, signer route) is fixed by configuration, as the
+  // SDK's own METHOD_NOT_SUPPORTED refusals say (#455 I10).
+  const recovery: ErrorInfo['recovery'] = code === 'RESOURCE_LIMIT' || code === 'METHOD_NOT_SUPPORTED' && !invalid
     ? 'configure'
     : busy
       ? 'none'
