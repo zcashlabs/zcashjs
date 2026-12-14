@@ -12,9 +12,13 @@ const testnet = await defineNetwork('testnet');
 ```
 
 The package includes genesis hashes and activation schedules through NU8:
-NU7 at mainnet 3543405 and testnet 4465026, NU8 at testnet 4726000. Mainnet NU8 is
-not scheduled yet, so the mainnet preset sets `Nu8: null` (inactive). Presets are
-version-3 parameter documents.
+NU7 at mainnet 3543405 and testnet 4465026, NU8 (branch `0x42e13092`) at mainnet
+3685000 and testnet 4726000. The mainnet height is the one Zakura v1.10.0 schedules
+(expected around 17 December 2026, 03:15 UTC); activation follows the height, not the
+date. Presets are version-3 parameter documents. Ordinary Ironwood wallets need this
+schedule too: from 3685000, a light server correctly on NU8 reports branch `42e13092`,
+which an earlier mainnet preset refuses with `NETWORK_MISMATCH`, and transactions for
+heights from 3685000 must carry the NU8 branch.
 Upgrades through NU6.3 match the bundled `zcash_protocol` 0.10.6; NU7 uses the
 deployed activation heights, which that crate still leaves unset. Presets are release-pinned, not
 downloaded or inferred from your endpoint. Future upgrades require an updated
@@ -71,35 +75,64 @@ hash; opening that database under the new definition rejects with
 Keep the original database intact and use the account recovery flow with a new
 database when changing a custom schedule.
 
-Built-in presets are the one exception. A wallet created with the version-2 mainnet
-or testnet preset reopens under the version-3 preset of the same genesis: on open,
-the stored document is rebound once, in the open transaction, only when it is
-byte-for-byte the previous built-in preset and the new document is byte-for-byte the
-current one. The rebind is one-way (the old document then rejects with
-`NETWORK_MISMATCH`) and does not touch notes or balances. Account birthdays record the
+Built-in presets are the one exception. A wallet stored under an earlier built-in
+preset reopens under the current preset of the same genesis. There are three such
+earlier documents: the version-2 mainnet and testnet presets, and the 2.0.0 mainnet
+preset (version 3 with `Nu8: null`). Each rebinds directly to the current preset (mainnet
+NU8 3685000, testnet 4726000). On open, the stored document is rebound once, in the open
+transaction, only when it is byte-for-byte one of those documents and the new document is
+byte-for-byte the current preset. The rebind is one-way (the old document then rejects
+with `NETWORK_MISMATCH`) and does not touch notes, balances or history. Account birthdays record the
 document they were created under; in the same transaction, each one that is exactly the
-previous preset is rewritten to the new one, so adding or importing accounts keeps
-working afterwards. If any stored birthday is not exactly the previous preset, the
+stored preset is rewritten to the new one, so adding or importing accounts keeps
+working afterwards. If any stored birthday is not exactly the stored preset, the
 rebind is refused with `NETWORK_MISMATCH` and nothing changes. It is also refused if
 the wallet already stores blocks at or above the newly added activation height
-(testnet 4726000), since those were scanned under the old rules; restore such a wallet
-into a new database. And it is refused, before anything changes, while the wallet
+(mainnet 3685000, testnet 4726000), since those were scanned under the old rules; restore
+such a wallet into a new database. And it is refused, before anything changes, while the wallet
 retains any payment operation that is neither abandoned nor mined: its proposal,
 review and consent are bound to the old document's exact bytes. The exceptions are
 retained payment work only the new preset can settle, described below;
 this holds for wallets whose operation storage predates version 2 as well. In every refused case
-the wallet stays bound to, and fully usable with, the version-2 document; finish
+the wallet stays bound to, and fully usable with, its earlier document; finish
 (until mined) or abandon pending payments under it, then open with the new preset.
+Since the current SDK's presets name the new schedule, open the wallet under the earlier
+document with an explicit definition of exactly its bytes. For a wallet from 2.0.0 on
+mainnet:
+
+```ts
+import { defineNetwork, encodeNetworkParameters } from '@zcashlabs/zcash.js';
+
+// The 2.0.0 mainnet preset, byte for byte: the current schedule with NU8 inactive.
+export async function mainnetBefore201() {
+  const mainnet = await defineNetwork('mainnet');
+  return defineNetwork({
+    identity: 'zcash-mainnet-2.0.0',
+    genesisHash: mainnet.genesisHash,
+    ...encodeNetworkParameters({
+      encoding: 'main', Overwinter: 347500, Sapling: 419200, Blossom: 653600,
+      Heartwood: 903000, Canopy: 1046400, Nu5: 1687104, Nu6: 2726400, Nu6_1: 3146400,
+      Nu6_2: 3364600, Nu6_3: 3428143, Nu7: 3543405, Nu8: null,
+    }),
+  });
+}
+```
+
+For a version-2 wallet, omit the `Nu8` field (a version-2 document). Such a wallet
+cannot sync past NU8 activation, and a light server already on NU8 refuses its handshake;
+use it only to resolve its pending payments offline.
 `operations.abandon` also accepts retained work that can never mine: a signed or
 submitted transaction whose every unmined step expired more than the rewind window
 (1000 blocks) below the wallet's synced tip, and an unsigned, unsent PCZT built for a
-height the new preset makes NU8 (testnet 4726000 or later), which additionally needs
-`confirmNoExternalSignature: true` because a copy may have been signed elsewhere.
+height the new preset makes NU8 (mainnet 3685000 or later, testnet 4726000 or later),
+which additionally needs `confirmNoExternalSignature: true` because a copy may have been
+signed elsewhere. This now includes wallets stored under the 2.0.0 mainnet preset, whose
+successor schedules NU8.
 Its PCZT, signed bytes and attempt history stay recorded; after the upgrade such an
 abandoned PCZT is reported without inspection, as it no longer parses under NU8.
-A version-2 wallet cannot sync past NU8 activation, so a wallet that was closed
+A wallet under an earlier document cannot sync past NU8 activation, so a wallet that was closed
 before its own tip passed a payment's settlement window can no longer resolve that
-payment under the version-2 document. The upgrade therefore admits, unresolved, a
+payment under the earlier document. The upgrade therefore admits, unresolved, a
 payment with signed bytes for every step, each with a nonzero expiry height (however
 far before activation its settlement window ends), and unfinished retained work (an
 unsigned PCZT or partial signing) built for a height below activation, which has the
@@ -111,9 +144,14 @@ new preset and sync: the payment completes if mined, and once the synced tip pas
 its expiry by the rewind window it can be abandoned (no confirmation is accepted
 before then, since a stored PCZT may have been signed elsewhere). Admitted signed
 bytes are never submitted at a height whose consensus branch differs from the one
-they were signed for, nor after their expiry. Unfinished work bound to the old
+they were signed for, nor after their expiry: bytes signed before activation for a
+height below it may still be submitted, unchanged, until the next block is NU8. Nothing
+is rebuilt or re-signed. Unfinished work bound to the old
 document is not extended under the new one. An unsigned PCZT for a height the new
-preset makes NU8 is still refused; abandon it under version 2 as above.
+preset makes NU8 is still refused; abandon it under the earlier document as above.
+An identical keyed retry finds an operation committed under any earlier built-in
+document of the wallet, including both mainnet predecessors; a different intent still
+conflicts.
 Because the rebind runs in the open transaction, an interrupted or refused upgrade
 leaves the wallet unchanged and can simply be retried.
 
