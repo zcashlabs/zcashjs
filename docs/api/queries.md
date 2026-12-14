@@ -21,25 +21,47 @@ export async function accountOverview(wallet: WalletClient, account: AccountReco
 }
 ```
 
-A `null` amount means unavailable accounting, not zero. Pool balances distinguish spendable, locked, pending, and uneconomic amounts. A total balance is not a promise that every amount is eligible for the next proposal: see [spendable balance and legacy funds](#spendable-balance-and-legacy-funds) for the figure to send from.
+A `null` amount means unavailable accounting, not zero. Pool balances distinguish spendable, locked, pending, and uneconomic amounts. A total balance is not a promise that every amount is eligible for the next proposal: see [spendable balance and legacy funds](#spendable-balance-and-legacy-funds) for the figure each funding source can send from. Bonsai funds are outside `amounts` and reported only with `bonsai: true`.
 
 ## Spendable balance and legacy funds
 
-`amounts.total` counts every pool the account holds funds in, including pools a send cannot use. Each pool's `BalanceBuckets` splits its funds into `spendable`, `locked` (held by a pending payment), `changePendingConfirmation`, `pendingSpendability` and `uneconomic`. What a send can use now is the `spendable` amount of each pool your `transactionPolicy` spends from (`spendPools`); transparent funds count only with `transparent: 'allow-owned'`, and coinbase funds only by shielding them. The default policy spends Ironwood only, so there it is `amounts.ironwood.spendable`: Sapling and transparent funds are in `total` without being spendable by `send`.
+`amounts.total` counts every pool the account holds funds in, including pools a send cannot use. Each pool's `BalanceBuckets` splits its funds into `spendable`, `locked` (held by a pending payment), `changePendingConfirmation`, `pendingSpendability` and `uneconomic`. A balance is holdings, not one spendable number: what a payment can use depends on which `funding` source it names and, from NU8, on the recipient.
+
+- **Policy funding** (`funding` omitted or `'policy'`, an ordinary v6 payment): the `spendable` amount of each pool your `transactionPolicy` spends from (`spendPools`); transparent funds count only with `transparent: 'allow-owned'`, and coinbase funds only by shielding them. The default policy spends Ironwood only, so there it is `amounts.ironwood.spendable`: Sapling and transparent funds are in `total` without being spendable by `send`.
+- **Policy funding to a Sapling receiver from NU8**: [ZIP 219](https://zips.z.cash/zip-0219) lets Sapling outputs use only Sapling inputs (see [Sapling deposits after NU8](send-shield.md#sapling-deposits-after-nu8)), so only `amounts.sapling.spendable` counts, and only when `spendPools` includes Sapling.
+- **`funding: 'ironwood'`** (a payment to a Bonsai receiver): `amounts.ironwood.spendable` alone, whatever the policy.
+- **`funding: 'bonsai'`**: the account's discovered Bonsai coins. They are not in `amounts` or `amounts.total`; request them with `getBalance({ accountId, bonsai: true })`. `bonsai.coverage: 'incomplete'` (never synced, provisioning or rewound) or an absent `bonsai` means the amount is unknown, not zero.
+
+These figures are alternatives, one per payment: never add them together. Each is an upper bound; proposal selection decides fees, eligibility and sufficient funds.
 
 ```ts
 import type { TransactionPolicy, WalletBalance } from '@zcashlabs/zcash.js';
 
-/** What a send can use now under `policy`, in zatoshis. */
-export function spendableUnder(
-  amounts: NonNullable<WalletBalance['amounts']>, policy: Pick<TransactionPolicy, 'spendPools' | 'transparent'>,
-) {
+/** What one payment can use now, per funding source, in zatoshis. Not additive. */
+export interface SpendableBySource {
+  readonly policy: bigint; // funding omitted or 'policy'
+  readonly policyToSaplingAfterNu8: bigint; // policy funding to a Sapling receiver, from NU8 (ZIP 219)
+  readonly ironwood: bigint; // funding: 'ironwood'
+  readonly bonsai: bigint | null; // funding: 'bonsai'; null = coverage unavailable, not zero
+}
+
+/** `null` when the balance itself is unavailable. */
+export function spendableBySource(
+  balance: WalletBalance, policy: Pick<TransactionPolicy, 'spendPools' | 'transparent'>,
+): SpendableBySource | null {
+  const { amounts } = balance;
+  if (amounts === null) return null;
   let spendable = 0n;
   for (const pool of policy.spendPools) {
     if (pool !== 'transparent') spendable += amounts[pool].spendable;
     else if (policy.transparent === 'allow-owned') spendable += amounts.transparent.regular.spendable;
   }
-  return spendable;
+  return {
+    policy: spendable,
+    policyToSaplingAfterNu8: policy.spendPools.includes('sapling') ? amounts.sapling.spendable : 0n,
+    ironwood: amounts.ironwood.spendable,
+    bonsai: balance.bonsai?.coverage === 'complete' ? balance.bonsai.spendable : null,
+  };
 }
 ```
 
