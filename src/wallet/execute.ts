@@ -2,7 +2,7 @@ import type { Proposal, WalletClient, Signer, PqProposal, BonsaiPhraseSigner, Pe
 import type { openWalletRuntime } from '../runtime/wallet.js';
 import type { walletAccounts } from './accounts.js';
 import { submissionSender, type WalletPayments } from './payments.js';
-import { WalletProposals, proposalBinding, pcztArtifactBinding } from './proposals.js';
+import { WalletProposals, proposalBinding, pcztArtifactBinding, isHistoricalProposal } from './proposals.js';
 import { memorySignerAuthority } from './memory-signer.js';
 import { walletSign, canAuthorize } from './sign.js';
 import { boundedSigner } from '../signer.js';
@@ -78,6 +78,13 @@ export function walletExecute(
         'reopen',
         'Finalized operation is incomplete.',
       );
+    }
+    // An operation reviewed before a preset rebind is never signed: refuse before any signer,
+    // custom or memory, is consulted (#482). Its finalized replay above still resumes.
+    if (isHistoricalProposal(proposal, wallet.session)) {
+      throw failure('STALE_PROPOSAL', 'proposal', 'review-new-proposal',
+        'This operation was reviewed under a superseded network schedule; abandon it and propose again.',
+        false, undefined, undefined, proposal.operationId);
     }
     const signerForAccount = signer ?? accounts.attachedSigner(proposal.accountIds[0]);
     if (!signerForAccount) {

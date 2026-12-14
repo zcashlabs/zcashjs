@@ -15,6 +15,7 @@ import type { openWalletRuntime } from '../runtime/wallet.js';
 import { ProvingAssets } from './proving-assets.js';
 import { operation } from '../clients/light-chain-reads.js';
 import { networkBinding } from '../network.js';
+import { predecessorParameters } from '../network-parameters.js';
 import { failure, invalidArgument } from '../errors.js';
 import { ownBytes, snapshot } from '../clients/owned-plumbing.js';
 import { pczt } from '../pczt.js';
@@ -42,6 +43,8 @@ export interface NativeProposalReview {
   readonly expiryHeight: number;
   readonly lockExpiryHeight: number;
   readonly totalFee: bigint;
+  /** Present only for an operation recorded as reviewed before a preset rebind (#482). */
+  readonly reviewedUnder?: { readonly parametersFormat: string; readonly parameters: string };
   readonly steps: readonly (Omit<Proposal['steps'][number], 'outputs'> & {
     readonly outputs: readonly {
       readonly accountId: AccountId | null;
@@ -82,7 +85,13 @@ export interface ProposalInventory {
 type Session = Awaited<ReturnType<typeof openWalletRuntime>>['session'];
 const proposals = new WeakMap<
   Proposal,
-  Readonly<{ session: Session; operationId: string; proposalId: string; reviewCommitment: string }>
+  Readonly<{
+    session: Session;
+    operationId: string;
+    proposalId: string;
+    reviewCommitment: string;
+    historical: boolean;
+  }>
 >();
 const artifacts = new WeakMap<PcztArtifact, Readonly<{ session: Session; operationId: string; artifactId: string }>>();
 const protocol = () => failure(
@@ -108,14 +117,20 @@ export class WalletProposals {
 
   private project(value: NativeProposalReview): Proposal {
     const bound = networkBinding(this.network);
+    // A retained operation reviewed before a preset rebind carries the exact predecessor
+    // document it was reviewed under; its branch is checked against that schedule, never
+    // waived, and the proposal stays replay-only (#482).
+    const historical = value.reviewedUnder !== undefined && value.reviewedUnder !== null;
+    const reviewed = historical ? predecessorParameters(bound.definition, value.reviewedUnder) : null;
+    if (historical && reviewed === null) throw protocol();
     if (![value.operationId, value.proposalId, value.reviewCommitment].every(
       id => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id),
     )
 
     || !value.steps.length
     || bound.codec.consensusContext(
-      bound.definition.parametersFormat,
-      bound.definition.parameters.bytes,
+      reviewed === null ? bound.definition.parametersFormat : value.reviewedUnder!.parametersFormat,
+      reviewed ?? bound.definition.parameters.bytes,
       value.targetHeight,
     ).branchId !== value.branchId) throw protocol();
     const context = Object.freeze({
@@ -160,6 +175,7 @@ export class WalletProposals {
         operationId: value.operationId,
         proposalId: value.proposalId,
         reviewCommitment: value.reviewCommitment,
+        historical,
       }),
     );
     return result;
@@ -491,6 +507,12 @@ export function proposalBinding(proposal: Proposal, session: Session) {
     proposalId: value.proposalId,
     reviewCommitment: value.reviewCommitment,
   });
+}
+
+/** Reviewed under a superseded schedule before a preset rebind (#482): replay-only, never signed. */
+export function isHistoricalProposal(proposal: Proposal, session: Session) {
+  proposalBinding(proposal, session);
+  return proposals.get(proposal)!.historical;
 }
 
 /** Native retained artifact identity, never caller-visible output fields. */
