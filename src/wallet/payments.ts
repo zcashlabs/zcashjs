@@ -546,6 +546,23 @@ export class WalletPayments {
     );
   }
 
+  /** The existing submission guard, taken for recovery: null while a submission of this
+   * operation is active. With `peek`, released at once (a check, not a hold). */
+  private claim(operationId: string, peek = false): (() => void) | null {
+    let release: () => void;
+    try {
+      release = this.wallet.session.payments.start(operationId);
+    } catch (error) {
+      if (isZcashError(error) && error.code === 'STORAGE_BUSY') return null;
+      throw error;
+    }
+    if (peek) {
+      release();
+      return () => undefined;
+    }
+    return release;
+  }
+
   private async submit(
     operationId: string,
     signal: AbortSignal,
@@ -892,12 +909,22 @@ export class WalletPayments {
       page = captured;
     while (page.items.length) {
       for (const row of page.items) {
-        const value = await this.wallet.session.payments.reconcile({
-          operationId: row.operationId,
-          wallTimeMs: Date.now(),
-          ...(retry ? { policy: { maxAttempts: retry.maxAttempts, minIntervalMs: retry.minIntervalMs } } : {}),
-          signal,
-        });
+        // A submission active in this session owns its started attempt (#455): reconciling
+        // would mark it interrupted under the live broadcaster call. It is read, not touched.
+        const release = this.claim(row.operationId);
+        let value: NativePayment;
+        try {
+          value = release
+            ? await this.wallet.session.payments.reconcile({
+                operationId: row.operationId,
+                wallTimeMs: Date.now(),
+                ...(retry ? { policy: { maxAttempts: retry.maxAttempts, minIntervalMs: retry.minIntervalMs } } : {}),
+                signal,
+              })
+            : await this.requirePayment(row.operationId, signal);
+        } finally {
+          release?.();
+        }
         this.project(value);
         operations++;
         if (value.state.steps.some(step => step.txid !== null)) candidates++;
@@ -952,6 +979,8 @@ export class WalletPayments {
       // A network report must never hide a durable write failure or an uncertain commit.
       if (receipt && receipt.completion !== 'none') throw error;
       if (isZcashError(error) && ['storage', 'runtime'].includes(error.stage)) throw error;
+      // A submission that started meanwhile owns the operation: not a network failure.
+      if (isZcashError(error) && error.code === 'STORAGE_BUSY' && error.stage === 'submission') return { observed, error: null };
       const known = isZcashError(error)
         ? error
         : failure('TRANSPORT_ERROR', 'observation', 'configure', 'Payment endpoint is unavailable.');
@@ -978,7 +1007,9 @@ export class WalletPayments {
     try {
       for await (const row of this.recoveryRows(captured, signal, pending.signal)) {
         const value = await this.requirePayment(row.operationId, signal);
-        if (value.state.steps.some(step => step.txid !== null)) {
+        // An active submission observes and records its own result; recovery leaves it be.
+        const active = !this.claim(row.operationId, true);
+        if (!active && value.state.steps.some(step => step.txid !== null)) {
           const result = await this.recoverPayment(value, pending.signal);
           if (result.observed) observed++;
           lastError = result.error;

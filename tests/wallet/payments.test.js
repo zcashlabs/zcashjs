@@ -64,7 +64,9 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
     }
     if(command==='payment_attempt_finish'){
       assert.equal('txid'in args,args.outcome==='acknowledged');if(args.diagnosticCode)assert.match(args.diagnosticCode,/^[A-Z0-9_]{1,64}$/);
-      const attempt=step.attempts.find(item=>item.attemptId===args.attemptId);Object.assign(attempt,{outcome:args.outcome,completedAt:args.wallTimeMs,diagnosticCode:args.diagnosticCode??null});control.finish++;control.revision++;return current(row);
+      const attempt=step.attempts.find(item=>item.attemptId===args.attemptId);
+      // payment.rs: only a still-started attempt can be completed.
+      if(attempt.outcome!=='started')throw Object.assign(Error('PAYMENT_BLOCKED'),{commit:'none'});Object.assign(attempt,{outcome:args.outcome,completedAt:args.wallTimeMs,diagnosticCode:args.diagnosticCode??null});control.finish++;control.revision++;return current(row);
     }
     throw Error(command);
   }},channels.port2);
@@ -73,7 +75,7 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
     async getTip(){control.requests++;return {height:control.sourceHeight,hash,sourceId:'source',observedAt:new Date().toISOString()};},
     async getTransaction(){throw Error('not used');},
     async getTransactionStatus({txid}){if(control.offline)throw Object.assign(Error('offline'),{code:'TRANSPORT_ERROR'});control.reads++;control.visited?.push(txid);if(control.stalled){control.started?.();return new Promise(()=>{});}if(control.catchUpAfter && control.reads > control.catchUpAfter)control.sourceHeight=21;return {txid,state:control.mined?'mined':control.seen.has(txid)?'mempool':'notSeen',inclusion:control.mined?{height:control.minedHeight??19,blockHash:control.blockHash??hash,confirmations:999}:null,tip:null,priorInclusion:control.prior??null,sourceId:'source',observedAt:new Date().toISOString()};},
-    async broadcastTransaction({bytes}){const index=bytes[0]-1;assert.deepEqual([...bytes],[index+1,2,3]);control.dispatches++;control.order.push(index);control.seen.add(stepTxid(index));control.started?.();if(delayed)return new Promise(resolve=>{control.reply=resolve;});return {txid:stepTxid(index),outcome:'acknowledged',diagnosticCode:null,sourceId:'source',observedAt:new Date().toISOString()};}};
+    async broadcastTransaction({bytes}){const index=bytes[0]-1;assert.deepEqual([...bytes],[index+1,2,3]);control.dispatches++;control.order.push(index);control.seen.add(stepTxid(index));control.started?.();if(delayed)return new Promise((resolve,reject)=>{control.reply=resolve;control.fail=reject;});return {txid:stepTxid(index),outcome:'acknowledged',diagnosticCode:null,sourceId:'source',observedAt:new Date().toISOString()};}};
   const wallet={session,close:()=>session.close()};
   const options={network,storage:{kind:'memory'},runtime:{maxQueuedJobs:8},observation:{pollIntervalMs:5,maxBufferedUpdates:buffer},recovery:online?{mode:'online',timeoutMs:recoveryTimeoutMs,...(retry?{rebroadcast:retry}:{})}:{mode:'offline'},...(light?{light:client}:{}),broadcaster:client};
   const payments=new WalletPayments(wallet,{},options,submissionSync?async()=>{
@@ -532,4 +534,33 @@ test('operations.artifact resumes an ordinary signing handoff from the latest st
   assert.equal(imported[0].operationId, id);
   assert.deepEqual([...imported[0].bytes], [7, 8, 9], 'the stored bytes, unchanged');
   assert.equal(pending.control.calls.filter(c => /build|prove|sign|attempt/.test(c)).length, 0, 'nothing is built, proved, signed or sent');
+});
+
+test('a later recovery pass leaves an in-flight submission alone; its real result is recorded (#455 I4)', async t => {
+  for (const result of ['acknowledged', 'transport']) {
+    const { payments, control, journal } = setup(t, { delayed: true, online: true, recoveryTimeoutMs: 5000,
+      retry: { mode: 'previously-dispatched', maxAttempts: 3, minIntervalMs: 1 } });
+    await payments.recover();
+    const started = new Promise(resolve => { control.started = resolve; });
+    const sending = payments.broadcast({ operationId: operationId(1) });
+    await started;
+    const attempt = () => journal[0].state.steps[0].attempts[0];
+    assert.equal(attempt().outcome, 'started');
+    control.started = undefined;
+    const report = await payments.operations.recover();
+    assert.equal(report.local, 'complete');
+    assert.deepEqual([attempt().outcome, attempt().diagnosticCode], ['started', null], `${result}: recovery does not interrupt the live attempt`);
+    assert.equal(control.dispatches, 1, 'no duplicate dispatch');
+    if (result === 'acknowledged') {
+      control.reply({ txid: '12'.repeat(32), outcome: 'acknowledged', diagnosticCode: null, sourceId: 'source', observedAt: new Date().toISOString() });
+      await sending;
+      assert.equal(attempt().outcome, 'acknowledged');
+    } else {
+      control.fail(Object.assign(Error('reset'), { code: 'TRANSPORT_ERROR' }));
+      await sending.catch(() => {});
+      assert.equal(attempt().outcome, 'unknown', 'a genuine transport failure stays retryable evidence of dispatch');
+      assert.notEqual(attempt().diagnosticCode, 'INTERRUPTED');
+    }
+    assert.equal(control.dispatches, 1);
+  }
 });
