@@ -118,8 +118,10 @@ fn missing() -> Status {
     Status::unavailable("answer not fetched yet")
 }
 
+const HOST_ANSWER: &str = "invalid host answer";
+
 fn bad(_: impl std::fmt::Debug) -> Status {
-    Status::data_loss("invalid host answer")
+    Status::data_loss(HOST_ANSWER)
 }
 
 fn bytes(v: &Value, key: &str) -> std::result::Result<Vec<u8>, Status> {
@@ -297,19 +299,49 @@ pub(super) fn run<T>(future: impl Future<Output = T>) -> Result<T> {
     }
 }
 
+/// Maps an upstream discovery status to a runtime tag (#455 I10). An unsupported server
+/// capability, a wallet policy, a transient index state, a bad server answer and damaged
+/// local storage stay distinct: only a bad answer is `PROTOCOL_MISMATCH`, and local data
+/// upstream cannot read is `STORAGE_ERROR`, never a protocol fault.
 pub(super) fn status_failure(status: &Status) -> Failure {
     match status.code() {
         // `check_index`: the server does not index PQ receivers for this network.
         Code::FailedPrecondition if status.message().contains("PQ receiver indexing") => {
             "METHOD_NOT_SUPPORTED".into()
         }
+        Code::Unimplemented => "METHOD_NOT_SUPPORTED".into(),
         Code::FailedPrecondition => "ROLE_PRECONDITION".into(),
         // The index is behind the wallet or the chain changed during the read: sync again.
         Code::Unavailable | Code::Aborted | Code::OutOfRange | Code::NotFound => {
             "SYNC_REQUIRED".into()
         }
+        // `bad`: a host answer that does not decode is the server's fault.
+        Code::DataLoss if status.message() == HOST_ANSWER => "PROTOCOL_MISMATCH".into(),
+        // Upstream's own stored rows (a key index, a checkpoint) or its database.
+        Code::DataLoss | Code::Internal => "STORAGE_ERROR".into(),
         _ => "PROTOCOL_MISMATCH".into(),
     }
+}
+
+/// Bonsai discovery and its stored reads take the same account precondition as Bonsai
+/// address issuance: the account exists and derives from a seed. A view-only or
+/// imported-key account has no PQ keys, so it is unsupported, not damaged (#455 I10).
+pub(super) fn bonsai_capable<C, P, CL, R>(
+    db: &zcash_client_sqlite::WalletDb<C, P, CL, R>,
+    account: AccountUuid,
+) -> Result<()>
+where
+    C: std::borrow::Borrow<Connection>,
+    P: zcash_protocol::consensus::Parameters,
+{
+    use zcash_client_backend::data_api::{Account, WalletRead};
+    let record = db
+        .get_account(account)?
+        .ok_or(Failure::from("ACCOUNT_NOT_FOUND"))?;
+    if record.source().key_derivation().is_none() {
+        return Err("SIGNER_CAPABILITY_MISMATCH".into());
+    }
+    Ok(())
 }
 
 fn balance_json(b: &PqTransparentBalance) -> Value {
@@ -420,6 +452,7 @@ where
     C: std::borrow::BorrowMut<Connection>,
     P: zcash_protocol::consensus::Parameters,
 {
+    bonsai_capable(db, account)?;
     let mut index = Replay::new(replies);
     let result = run(db.sync_pq_transparent_account_with(&mut index, account, confirmations))?;
     let misses = index.misses.borrow();
@@ -453,6 +486,7 @@ where
     C: std::borrow::BorrowMut<Connection>,
     P: zcash_protocol::consensus::Parameters,
 {
+    bonsai_capable(db, account)?;
     let balance = match db.pq_transparent_balance(account, confirmations)? {
         PqTransparentBalanceStatus::Complete(b) => balance_json(&b),
         _ => Value::Null,
@@ -594,6 +628,28 @@ mod tests {
                 .unwrap()
                 .is_ok()
         );
+    }
+
+    /// #455 I10: an unsupported server, a transient index state, a bad server answer and
+    /// damaged local data are reported apart.
+    #[test]
+    fn discovery_failures_keep_their_cause() {
+        let tag = |s: Status| status_failure(&s).0;
+        assert_eq!(
+            tag(Status::failed_precondition(
+                "PQ receiver indexing unavailable for the configured network"
+            )),
+            "METHOD_NOT_SUPPORTED"
+        );
+        assert_eq!(tag(Status::unimplemented("x")), "METHOD_NOT_SUPPORTED");
+        assert_eq!(tag(Status::unavailable("x")), "SYNC_REQUIRED");
+        assert_eq!(tag(bad("x")), "PROTOCOL_MISMATCH");
+        assert_eq!(tag(Status::invalid_argument("x")), "PROTOCOL_MISMATCH");
+        assert_eq!(
+            tag(Status::data_loss("invalid stored key index")),
+            "STORAGE_ERROR"
+        );
+        assert_eq!(tag(Status::internal("disk I/O error")), "STORAGE_ERROR");
     }
 
     #[test]
@@ -790,6 +846,43 @@ mod tests {
         ] {
             assert_eq!(confirmations(&bad).unwrap_err().0, "INVALID_ARGUMENT");
         }
+
+        // #455 I10: discovery and its stored read take one account precondition, and an
+        // account that cannot hold PQ keys is unsupported, never a protocol or storage
+        // fault (it used to fail PROTOCOL_MISMATCH, which invalidates the runtime).
+        let unknown = AccountUuid::from_uuid(uuid::Uuid::nil());
+        let viewing = {
+            use zcash_client_backend::data_api::{Account, AccountPurpose};
+            let usk = zcash_keys::keys::UnifiedSpendingKey::from_seed(
+                db.params(),
+                &[7; 32],
+                zip32::AccountId::ZERO,
+            )
+            .unwrap();
+            db.import_account_ufvk(
+                "view",
+                &usk.to_unified_full_viewing_key(),
+                &birthday,
+                AccountPurpose::ViewOnly,
+                None,
+            )
+            .unwrap()
+            .id()
+        };
+        let info = HashMap::from([(
+            "info".to_owned(),
+            json!({"pqTransparentSupport": true, "chainName": "regtest"}),
+        )]);
+        for (who, tag) in [
+            (unknown, "ACCOUNT_NOT_FOUND"),
+            (viewing, "SIGNER_CAPABILITY_MISMATCH"),
+        ] {
+            let policy = ConfirmationsPolicy::default();
+            assert_eq!(sync(&mut db, who, info.clone(), policy).unwrap_err().0, tag);
+            assert_eq!(read(&mut db, who, policy).unwrap_err().0, tag);
+        }
+        // The capable account is untouched by those refusals.
+        assert_eq!(sync_all(&mut db)["status"], "complete");
         drop(db);
         std::fs::remove_file(&path).ok();
     }

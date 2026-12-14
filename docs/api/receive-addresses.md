@@ -90,6 +90,8 @@ export async function bonsaiBalance(wallet: WalletClient, account: AccountRecord
 - `METHOD_NOT_SUPPORTED`: the light server does not report `pqTransparentSupport`. The SDK checks this before sending any receiver to the server, since such a server would answer an empty history rather than an error.
 - `SYNC_REQUIRED`: the server's index is behind the wallet or the chain changed during the read; sync again.
 - `OBSERVATION_UNAVAILABLE`: the wallet has no light client.
+- `ACCOUNT_NOT_FOUND`, or `SIGNER_CAPABILITY_MISMATCH` for a viewing-key import, which has no post-quantum keys: `sync` and `read` refuse such an account alike, and the wallet stays usable.
+- `STORAGE_ERROR`: the wallet's stored discovery state cannot be read. `PROTOCOL_MISMATCH` is reserved for a light-server answer that does not decode.
 
 The server learns each receiver it is asked about, as with transparent address reads.
 

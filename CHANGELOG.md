@@ -10,6 +10,11 @@
   caller's behalf. Cancelling a request that left the wallet (every `wallet.bonsai.propose`
   exports one) needs `confirmNoExternalSignature: true`, else `INVALID_ARGUMENT` with detail
   `CONFIRMATION_REQUIRED`; an unexported draft cancels as before.
+- Bonsai discovery (`bonsai.sync`, `bonsai.read`, `sync({ bonsai })`) checks the account
+  first: an unknown account fails `ACCOUNT_NOT_FOUND` and a viewing-key account
+  `SIGNER_CAPABILITY_MISMATCH`, where a viewing account used to fail `PROTOCOL_MISMATCH` and
+  invalidate the runtime. Unreadable stored discovery state is `STORAGE_ERROR`; a server
+  without the RPC is `METHOD_NOT_SUPPORTED`.
 
 ### One payment lifecycle for Bonsai and Ironwood (#459)
 - `propose` and `send` take explicit `funding` (`'policy'`, `'ironwood'` or `'bonsai'`)
