@@ -187,6 +187,14 @@ fn with_bonsai_wallet<T>(
     generation: u32,
     f: impl FnOnce(&mut Wallet) -> accounts::Result<T>,
 ) -> accounts::Result<T> {
+    with_active(generation, |active| f(&mut active.wallet))
+}
+
+/// The open wallet of `generation`, with its parameters (#459: one lookup for every caller).
+fn with_active<T>(
+    generation: u32,
+    f: impl FnOnce(&mut Active) -> accounts::Result<T>,
+) -> accounts::Result<T> {
     DOMAIN.with(|domain| {
         let mut domain = domain.try_borrow_mut().map_err(|_| "STORAGE_BUSY")?;
         if domain.failed.is_some() {
@@ -197,10 +205,11 @@ fn with_bonsai_wallet<T>(
             .iter_mut()
             .find(|a| a.generation == generation)
             .ok_or("STALE_HANDLE")?;
-        f(&mut active.wallet)
+        f(active)
     })
 }
 
+mod operations;
 mod revision;
 mod schema;
 
@@ -355,7 +364,9 @@ fn schema(
     pczt_build::initialize(conn)?;
     pczt_import::initialize(conn)?;
     pczt_finalize::initialize(conn)?;
-    payment::initialize(conn)
+    payment::initialize(conn)?;
+    // One-way v1 -> v2 operation storage (#459), before the wallet is exposed.
+    operations::upgrade(conn)
 }
 
 fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<u32, String> {
@@ -475,6 +486,17 @@ fn initialize(path: &str, format: &str, bytes: &[u8], genesis: &[u8]) -> Result<
                 "VIEWING_SCHEMA_REQUIRED".into()
             });
         }
+        // Associate every engine PQ payment the journal does not know with an operation
+        // before the wallet is exposed (#459). Resumable: an interrupted pass continues on
+        // the next open.
+        if let Err(failure) = pq_operation::backfill(&mut wallet) {
+            drop(wallet);
+            if receipt.borrow().error.is_some() {
+                domain.failed = Some(receipt);
+                return Err("STORAGE_CLOSE_FAILED".into());
+            }
+            return Err(failure.0);
+        }
         domain.generation = generation;
         domain.active.push(Active {
             transparent_checks: Default::default(),
@@ -578,7 +600,9 @@ mod pq_send;
 pub use pq_address::pq_address_call;
 mod pq_history;
 pub use pq_history::pq_history_call;
+mod pq_operation;
 mod pq_send_call;
+pub use pq_operation::{pq_operation_call, pq_operation_sign, pq_operation_sign_bonsai};
 pub use pq_send_call::{pq_send_call, pq_send_sign};
 #[cfg(feature = "wallet-pir")]
 mod pir;
