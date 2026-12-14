@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+### Ordinary payment restart parity (#455)
+- `accounts.remove` no longer stays blocked forever by an ordinary payment that kept a
+  signing artifact or signed bytes but never reached the chain: once the wallet's synced
+  tip passes each unmined step's expiry by the 1000-block rewind window and its input
+  locks lapse, the account can be removed.
+
+### One payment lifecycle for Bonsai and Ironwood (#459)
+- `propose` and `send` take explicit `funding` (`'policy'`, `'ironwood'` or `'bonsai'`)
+  with `allowBonsaiRecipient` / `allowTransparentRecipient`. Omitted or `'policy'` is the
+  ordinary v6 payment, unchanged. PQ payments return a `PqProposal` and use the shared
+  journal: `send`, `broadcast`, `operations.*`, `wait`, `events` and startup recovery.
+- Signing: Ironwood funding with a memory signer (in Rust); Bonsai funding with
+  `bonsaiSigner`, or externally through `pczt.export({ proposal })` and
+  `pczt.import({ ..., kind: 'pq' })`. `operations.abandon` cancels a PQ operation and
+  takes `confirmNoExternalSignature` for an exported request.
+- `sync({ bonsai: { accounts, discovery: 'public' } })` runs Bonsai discovery for the named
+  accounts only and reports coverage; `getBalance({ bonsai: true })` adds the stored Bonsai
+  balance with `coverage`, never counted in `amounts.total`; `getHistory({ bonsai: true })`
+  adds Bonsai movements per transaction on the first page, apart from `items`, and the
+  account's PQ payments from the journal (`bonsai.sent`).
+- `operations.proposal({ operationId })` rebuilds a PQ operation's `PqProposal` from its
+  stored review, so a reopened wallet can `send` it without an idempotency key.
+- PQ export, signing and import are bound to the review (`PqProposal.proposalId`); a
+  mismatched request or reply fails `PCZT_ASSOCIATION_MISMATCH`.
+- New runtime tags reported in `detail`: `RECIPIENT_CONSENT_REQUIRED` and
+  `CONFIRMATION_REQUIRED` (`INVALID_ARGUMENT`), `UNSUPPORTED_ROUTE` (`UNSUPPORTED_POOL`),
+  `EXTERNAL_SIGNING_UNSUPPORTED` (`METHOD_NOT_SUPPORTED`), `FUNDING_EVIDENCE_REQUIRED`
+  (`SYNC_REQUIRED`). Wrapped send failures now keep their `detail`.
+- Deprecated: `wallet.bonsai.propose`, `sign`, `exportPczt`, `importPczt`, `cancel` and
+  `broadcast`, now a shim over the journal whose `paymentId` is the operation id (see
+  send-shield.md). `wallet.addresses.bonsai` is unchanged.
+
+### Operation storage for Bonsai and Ironwood payments (#459)
+- The first open by this version upgrades the wallet's operation storage in one
+  transaction: proposals gain an operation kind (ordinary, or post-quantum with no
+  ordinary plan), finalized transactions record whether their bytes are kept by the SDK
+  or by the wallet engine, and a new table holds post-quantum payment details. Existing
+  operations, intents, PCZTs, finalized bytes, submissions and attempts are kept byte
+  for byte. The rebuild is one transaction with bounded memory: if it is interrupted,
+  the operation tables keep their previous form and the next open upgrades them. The
+  upgrade is one-way: earlier versions fail to open an upgraded wallet with
+  `MIGRATION_REQUIRED`.
+- A wallet stored under an older built-in preset is not rebound to its successor while
+  an operation is still pending (neither abandoned nor mined in every step); it keeps
+  failing with `NETWORK_MISMATCH` until each is resolved.
+- Ordinary operation commands never read post-quantum operations: lists skip them,
+  lookups report them as not found, and account removal treats them as pending.
+
 ### NU8 network schedule (#453)
 - Network parameter documents gain version 3 (`zcash-js-network/3`), which adds `Nu8`
   after `Nu7`. Version-1 and version-2 documents parse unchanged, with identical bytes.
@@ -9,9 +57,21 @@
   `Nu8: null` until NU8 is scheduled there.
 - Wallets stored with the previous built-in mainnet or testnet preset reopen under the
   new preset through an explicit one-way rebind of the stored document. Custom schedules
-  still reject with `NETWORK_MISMATCH`. Pending proposals and PCZTs from before the
-  rebind fail closed and must be proposed again; nothing is re-signed. A testnet wallet
+  still reject with `NETWORK_MISMATCH`. Nothing is re-signed. A testnet wallet
   that already stored blocks at or above 4726000 is not rebound.
+- The preset rebind now rewrites account birthdays recorded under the previous preset in
+  the same transaction, so adding or importing accounts after the upgrade no longer fails
+  `NETWORK_MISMATCH`; a birthday bound to any other document refuses the rebind. It is
+  also refused, before any change and leaving the wallet usable under the previous preset,
+  while any payment operation is neither abandoned nor mined (except finalized work whose
+  settlement window reaches NU8 activation, below); an interrupted upgrade can
+  be retried (#455). To recover, `operations.abandon` now also accepts work that can never
+  mine: an ordinary transaction that expired unmined beyond the rewind window, and an
+  unsent PCZT built for a height the new preset makes NU8 (with
+  `confirmNoExternalSignature: true`). Retained bytes and attempts are kept. A finalized payment
+  whose settlement window reaches NU8 activation no longer blocks the upgrade: it stays
+  unresolved under the new preset until mined, lapsed or abandoned, and NU7 bytes at a
+  height the new preset makes NU8 are never resubmitted.
 
 Fixes from a fresh-eyes review of React Native and voting (#159).
 

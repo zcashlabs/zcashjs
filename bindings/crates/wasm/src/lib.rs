@@ -294,6 +294,29 @@ pub fn pq_send_call(generation: u32, op: &str, input: &str) -> Result<String> {
 
 #[cfg(feature = "wallet-storage")]
 #[wasm_bindgen]
+pub fn pq_operation_call(generation: u32, op: &str, input: &str) -> Result<String> {
+    api::pq_operation_call(generation, op, input)
+}
+
+#[cfg(feature = "wallet-storage")]
+#[wasm_bindgen]
+pub fn pq_operation_sign(generation: u32, input: &str, token: u32) -> Result<String> {
+    api::pq_operation_sign(generation, input, token)
+}
+
+#[cfg(feature = "wallet-storage")]
+#[wasm_bindgen]
+pub fn pq_operation_sign_bonsai(
+    generation: u32,
+    input: &str,
+    mnemonic: Vec<u8>,
+    passphrase: Vec<u8>,
+) -> Result<String> {
+    api::pq_operation_sign_bonsai(generation, input, mnemonic, passphrase)
+}
+
+#[cfg(feature = "wallet-storage")]
+#[wasm_bindgen]
 pub fn pq_send_sign(
     generation: u32,
     input: &str,

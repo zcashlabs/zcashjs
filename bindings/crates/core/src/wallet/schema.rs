@@ -49,14 +49,30 @@ fn internal_genesis(display: &str) -> Vec<u8> {
     bytes
 }
 
+/// The NU8 activation height of the built-in successor of `bytes` for this genesis, when
+/// `bytes` is exactly an older built-in preset whose successor schedules NU8.
+pub(super) fn successor_nu8(bytes: &[u8], genesis: &[u8]) -> Option<u32> {
+    let (_, _, to) = PRESET_REBINDS
+        .iter()
+        .find(|(g, from, _)| from.as_bytes() == bytes && internal_genesis(g) == genesis)?;
+    super::super::Document::parse(to.as_bytes())
+        .ok()?
+        .activation_height(NetworkUpgrade::Nu8)
+        .map(u32::from)
+}
+
 /// Explicit preset rebind on open: when the stored marker holds exactly an older built-in
 /// preset for this exact genesis, and the caller opens with exactly its successor, rewrite
 /// the marker inside the caller's open transaction (validation then runs on the new bytes,
 /// and any failure rolls the rewrite back). Anything else is left untouched, so unrelated
 /// schedules still fail NETWORK_MISMATCH in `validate`. Refused when the wallet already
 /// holds blocks at or above an appended activation: those were scanned under the old rules.
-/// Operations bound to the old bytes (stored proposals, PCZTs, signer handles, submission
-/// consent) are not rewritten or re-signed; their byte-exact checks fail closed.
+/// Also refused, before any mutation, while a retained operation is unresolved (#459),
+/// except retained work only the successor can settle (#455): signed bytes for every step,
+/// or unfinished work targeting a height below activation. Its intent, review and consent bind the old bytes (see operations::rebind_blocked).
+/// Resolved operations are not rewritten or re-signed; their byte-exact checks fail closed.
+/// Account birthdays embed the document bytes: each must be exactly the old preset and is
+/// rewritten to the successor in the same transaction; any other birthday refuses (#455).
 pub(super) fn rebind_preset(
     conn: &Connection,
     bytes: &[u8],
@@ -116,6 +132,62 @@ pub(super) fn rebind_preset(
         && tip >= u32::from(at)
     {
         return Err("NETWORK_MISMATCH".into());
+    }
+    // Preflight before any mutation: retained operations bound to the stored bytes keep
+    // the wallet on them until each is resolved (abandoned or mined) (#459 I4).
+    let successor = new.activation_height(NetworkUpgrade::Nu8).map(u32::from);
+    if super::operations::rebind_blocked(conn, successor).map_err(|_| MISMATCH)? {
+        return Err("NETWORK_MISMATCH".into());
+    }
+    let table = |name: &str| -> Result<bool, String> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+            [name],
+            |r| r.get(0),
+        )
+        .map_err(|_| MISMATCH.into())
+    };
+    // Account birthdays embed the bound document's exact bytes, and every later onboarding
+    // revalidates them against the bound document. Rewrite each one, in this transaction,
+    // only when it is exactly the old preset for this genesis and validates under both
+    // documents; anything else refuses the rebind. "fullScan" embeds no document.
+    if table("ext_viewing_accounts")? {
+        let (from_hex, to_hex, genesis_hex) =
+            (hex::encode(from), hex::encode(to), hex::encode(genesis));
+        let mut statement = conn
+            .prepare("SELECT rowid,metadata FROM ext_viewing_accounts")
+            .map_err(|_| MISMATCH)?;
+        let rows: Vec<(i64, String)> = statement
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .and_then(Iterator::collect)
+            .map_err(|_| MISMATCH)?;
+        for (rowid, metadata) in rows {
+            let metadata: serde_json::Value =
+                serde_json::from_str(&metadata).map_err(|_| "NETWORK_MISMATCH")?;
+            let birthday = metadata.get("birthday").ok_or("NETWORK_MISMATCH")?;
+            if birthday.as_str() == Some("fullScan") {
+                continue;
+            }
+            if birthday.get("parameters").and_then(|v| v.as_str()) != Some(from_hex.as_str())
+                || birthday.get("genesis").and_then(|v| v.as_str()) != Some(genesis_hex.as_str())
+            {
+                return Err("NETWORK_MISMATCH".into());
+            }
+            let mut rebound = birthday.clone();
+            rebound["parameters"] = to_hex.clone().into();
+            crate::birthday::validate(birthday, from.as_bytes(), genesis, &old)
+                .and_then(|_| crate::birthday::validate(&rebound, to.as_bytes(), genesis, &new))
+                .map_err(|_| "NETWORK_MISMATCH")?;
+            let changed = conn
+                .execute(
+                    "UPDATE ext_viewing_accounts SET metadata=json_set(metadata,'$.birthday.parameters',?1) WHERE rowid=?2 AND length(CAST(json_set(metadata,'$.birthday.parameters',?1) AS BLOB))<=160000",
+                    rusqlite::params![to_hex, rowid],
+                )
+                .map_err(|_| "STORAGE_INIT_FAILED")?;
+            if changed != 1 {
+                return Err("NETWORK_MISMATCH".into());
+            }
+        }
     }
     conn.execute(
         "UPDATE ext_wallet_storage SET parameters=?1 WHERE id=1",
@@ -288,13 +360,43 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             ),
         );
     }
-    if actual.contains_key(super::proposal::TABLE) {
+    // Operation storage (#459): the operation root's exact shape is the version. A v2 root
+    // requires the complete v2 operation inventory (every journal table below included),
+    // since the upgrade only commits once all of it exists; v1 keeps its historical
+    // optional tables. A file is never admitted with a mix of the two.
+    let v2 = actual
+        .get(super::proposal::TABLE)
+        .and_then(|shape| shape.2.as_deref())
+        == Some(super::operations::PROPOSALS_V2);
+    if v2 {
+        expected.insert(
+            super::operations::PQ_IMMUTABLE.into(),
+            (
+                "trigger".into(),
+                super::operations::PQ.into(),
+                Some(super::operations::PQ_IMMUTABLE_SQL.into()),
+            ),
+        );
+        for (table, sql) in [
+            (super::proposal::TABLE, super::operations::PROPOSALS_V2),
+            (super::pczt_finalize::TABLE, super::operations::FINALIZED_V2),
+            (super::operations::PQ, super::operations::PQ_SQL),
+        ] {
+            expected.insert(
+                table.into(),
+                ("table".into(), table.into(), Some(sql.into())),
+            );
+        }
+        for (index, table) in super::operations::V2_INDEXES {
+            expected.insert(index.into(), ("index".into(), table.into(), None));
+        }
+    } else if actual.contains_key(super::proposal::TABLE) {
         expected.insert(
             super::proposal::TABLE.into(),
             (
                 "table".into(),
                 super::proposal::TABLE.into(),
-                Some(super::proposal::SQL.into()),
+                Some(super::operations::PROPOSALS_V1.into()),
             ),
         );
         expected.insert(
@@ -302,7 +404,7 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             ("index".into(), super::proposal::TABLE.into(), None),
         );
     }
-    if actual.contains_key(super::pczt_import::TABLE) {
+    if v2 || actual.contains_key(super::pczt_import::TABLE) {
         expected.insert(
             super::pczt_import::TABLE.into(),
             (
@@ -316,7 +418,7 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             ("index".into(), super::pczt_import::TABLE.into(), None),
         );
     }
-    if actual.contains_key(super::pczt_build::TABLE) {
+    if v2 || actual.contains_key(super::pczt_build::TABLE) {
         expected.insert(
             super::pczt_build::TABLE.into(),
             (
@@ -330,13 +432,13 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             ("index".into(), super::pczt_build::TABLE.into(), None),
         );
     }
-    if actual.contains_key(super::pczt_finalize::TABLE) {
+    if !v2 && actual.contains_key(super::pczt_finalize::TABLE) {
         expected.insert(
             super::pczt_finalize::TABLE.into(),
             (
                 "table".into(),
                 super::pczt_finalize::TABLE.into(),
-                Some(super::pczt_finalize::SQL.into()),
+                Some(super::operations::FINALIZED_V1.into()),
             ),
         );
         expected.insert(
@@ -345,7 +447,7 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
         );
     }
     for (table, sql) in super::payment::DEFINITIONS {
-        if actual.contains_key(table) {
+        if v2 || actual.contains_key(table) {
             expected.insert(
                 table.into(),
                 ("table".into(), table.into(), Some(sql.into())),
@@ -358,7 +460,7 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             }
         }
     }
-    if actual.contains_key(super::proposal::INTENTS) {
+    if v2 || actual.contains_key(super::proposal::INTENTS) {
         expected.insert(
             super::proposal::INTENTS.into(),
             (

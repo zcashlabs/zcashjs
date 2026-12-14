@@ -244,3 +244,68 @@ test('normalizing storage keeps one key copy, cleared only by the SDK (#113)', a
   clearStorageKey(storage);
   assert.ok(storage.encryptionKey.every(b => b === 0));
 });
+
+// #455 P1: an encrypted wallet stored under the previous built-in testnet preset
+// (zcash-js-network/2) reopens with the same key under the current preset, keeps its
+// checkpoint-birthday account and onboards another, persistently.
+test('encrypted /2 testnet preset wallet upgrades to /3 and keeps onboarding', async t => {
+  if (process.platform !== 'linux') return t.skip('persistent wallet storage requires Linux');
+  t.mock.method(globalThis, 'fetch', () => { throw Error('offline'); });
+  const root = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'zcash-encrypted-rebind-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'wallet');
+  const v2 = { encoding: 'test', Overwinter: 207500, Sapling: 280000, Blossom: 584000, Heartwood: 903800,
+    Canopy: 1028500, Nu5: 1842420, Nu6: 2976000, Nu6_1: 3536500, Nu6_2: 4052000, Nu6_3: 4134000, Nu7: 4465026 };
+  const previous = await defineNetwork({ identity: 'zcash-testnet',
+    genesisHash: '05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38',
+    parametersFormat: 'zcash-js-network/2', parameters: new TextEncoder().encode(JSON.stringify(v2)) });
+  // A TreeState (protobuf) at height first - 1 with empty trees.
+  const tree = first => {
+    const text = s => [...new TextEncoder().encode(s)];
+    const varint = n => { const out = []; while (n > 127) { out.push((n & 127) | 128); n = Math.floor(n / 128); } out.push(n); return out; };
+    const field = (tag, s) => [tag, s.length, ...text(s)];
+    return Uint8Array.from([...field(0x0a, 'test'), 0x10, ...varint(first - 1), ...field(0x1a, '07'.repeat(32)),
+      0x20, 1, ...field(0x2a, '000000'), ...field(0x32, '000000'), ...field(0x3a, '000000')]);
+  };
+  const master = key();
+  const open = network => createWalletClient('https://offline.invalid', { network, recovery: { mode: 'offline' },
+    storage: { kind: 'node-filesystem', path, encryptionKey: Uint8Array.from(master) } });
+  const mnemonic = () => new TextEncoder().encode('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about');
+  const signers = [];
+  let original;
+  const before = await open(previous);
+  try {
+    const created = await before.accounts.create({ mnemonic: mnemonic(),
+      birthday: { network: previous, firstScanHeight: 4_200_000, priorTreeState: tree(4_200_000), source: 'checkpoint' } });
+    signers.push(created.signer);
+    original = created.account;
+  } finally {
+    for (const signer of signers.splice(0)) await signer.dispose();
+    await before.close();
+  }
+  for (const name of await readdir(path)) {
+    const bytes = await readFile(join(path, name));
+    assert.equal(bytes.indexOf(Buffer.from('SQLite format 3')), -1, `${name} is encrypted`);
+  }
+  const upgraded = await open('testnet');
+  let added;
+  try {
+    assert.equal(upgraded.network.identity, 'zcash-testnet');
+    assert.deepEqual((await upgraded.accounts.list()).map(a => a.id), [original.id]);
+    assert.equal((await upgraded.accounts.get({ accountId: original.id })).birthdayHeight, 4_200_000);
+    const second = await upgraded.accounts.create({ mnemonic: mnemonic(),
+      birthday: { network: upgraded.network, firstScanHeight: 4_200_001, priorTreeState: tree(4_200_001), source: 'checkpoint' } });
+    signers.push(second.signer);
+    added = second.account;
+    assert.equal(added.accountIndex, 1);
+  } finally {
+    for (const signer of signers.splice(0)) await signer.dispose();
+    await upgraded.close();
+  }
+  const reopened = await open('testnet');
+  try {
+    assert.deepEqual((await reopened.accounts.list()).map(a => a.id).sort(), [original.id, added.id].sort());
+  } finally { await reopened.close(); }
+  await assert.rejects(open('testnet').then(w => w.close()).then(() => createWalletClient('https://offline.invalid',
+    { network: 'testnet', storage: { kind: 'node-filesystem', path, encryptionKey: key() } })), { code: 'STORAGE_KEY_MISMATCH' });
+});

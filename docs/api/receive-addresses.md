@@ -68,7 +68,7 @@ export async function bonsaiAddress(wallet: WalletClient, account: AccountRecord
 
 ### Discover Bonsai receipts
 
-Bonsai receipts are not part of `getBalance` or `sync`: post-quantum outputs are found by asking the light server's address index about each provisioned Bonsai receiver. `wallet.bonsai.sync` runs that discovery over the wallet's light client and stores what it finds; `wallet.bonsai.read` answers the stored result without a server request. `spendable` follows the wallet's `confirmations` policy (`createWalletClient({ confirmations })`), as `getBalance` does.
+Bonsai receipts are not part of a plain `getBalance` or `sync`: post-quantum outputs are found by asking the light server's address index about each provisioned Bonsai receiver. `wallet.bonsai.sync` runs that discovery over the wallet's light client and stores what it finds; `wallet.bonsai.read` answers the stored result without a server request. `spendable` follows the wallet's `confirmations` policy (`createWalletClient({ confirmations })`), as `getBalance` does. The same discovery runs inside `sync({ bonsai: { accounts, discovery: 'public' } })`, and `getBalance({ accountId, bonsai: true })` adds the stored result with its coverage (#459).
 
 ```ts
 import type { WalletClient, AccountRecord } from '@zcashlabs/zcash.js';
