@@ -11,8 +11,18 @@ import * as zcash from '@zcashlabs/zcash.js';
 import { checks } from './checks';
 import { votingPackage } from './voting';
 import VotingScreen from './VotingScreen';
+import Constants from 'expo-constants';
+import QualificationScreen from './qualification/Screen';
+
+// Only a build made with ZCASH_QUALIFICATION_CONTROL (app.config.js, #455 P4) has this.
+const qualification = Constants.expoConfig?.extra?.qualification;
 
 export default function App() {
+  if (qualification) return <QualificationScreen zcash={zcash} directory={noBackupDirectory} url={qualification.control} />;
+  return <Checks />;
+}
+
+function Checks() {
   const [lines, setLines] = useState(['Running…']);
   const [result, setResult] = useState(undefined);
   useEffect(() => {
