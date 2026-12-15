@@ -65,6 +65,46 @@ export async function reconsiderRecovery(wallet: WalletClient) {
 
 Automatic recovery does not grant first-dispatch consent, resume unfinished signing/proving, or turn an unbuilt proposal into a payment. "Previously dispatched" means an attempt the SDK completed after its broadcaster call. An attempt the process never completed, or that was aborted before the broadcaster call, is reconciled as `unknown` with `diagnosticCode: 'INTERRUPTED'`; that is not evidence of a dispatch, so neither open nor `recover()` retries it. Submit it explicitly with `wallet.broadcast({ operationId })` after review. This applies to PQ operations as well as ordinary ones. Local recovery failure rejects opening. A failed or incomplete network pass can leave a usable local wallet; inspect `wallet.recovery.lastError` and its deferred-operation count.
 
+## Recover a signed Bonsai spend
+
+For Bonsai → Bonsai and Bonsai → Ironwood, the wallet scan can be current while
+the sender's Bonsai discovery still covers the previous block. Native admission
+checks coverage against the indexed tip before recording an attempt. A lagging
+index or a chain change during admission can also produce `SYNC_REQUIRED`.
+The error alone doesn't identify which check failed.
+
+On `wallet.send`, `wallet.broadcast` or `pending.broadcast`, passing
+`bonsai: { accounts: [senderId], discovery: 'public' }` permits one public
+discovery pass for that funding account on this call. This can reveal its
+receivers to the light server. After a native `SYNC_REQUIRED` with confirmed
+no commit on a ready, never-attempted step, the SDK refreshes ordinary sync,
+discovers the sender, observes again and repeats native admission once with
+fresh index reads. Only admitted stored bytes reach the broadcaster.
+Prior sync consent, recipient consent and signing authority grant no such
+permission. Omit this option for Ironwood funding. Startup recovery never
+requests public discovery.
+
+If admission still fails or discovery wasn't authorized, save `error.operationId`
+and inspect `error.paymentState` privately. For a retained signed step, keep
+the input reservations and recover as follows.
+
+1. Reopen the same persistent wallet and network without a signer. Use offline
+   startup recovery to avoid policy rebroadcast. Read
+   `wallet.operations.get({ operationId })` and match the sender, route, txid
+   and `exactBytesSha256` to the original step.
+2. With permission, run
+   `await wallet.sync({ bonsai: { accounts: [senderId], discovery: 'public' } })`.
+   Check that the scan reached its target and the sender reports complete
+   coverage. Stop if provisioning is needed or the index still lags.
+3. Read the operation again. Require the same signed step, phase `ready`,
+   unexpired at the synced tip, with no inclusion and `attempts.length === 0`.
+   Call `await wallet.broadcast({ operationId })` once. A new tip may require
+   fresh consent and another sync. If still stale, stop and inspect the journal.
+4. Observe the original txid through confirmation. If any attempt exists,
+   especially an interrupted or unknown one, reconcile and observe before
+   deciding whether to submit again. Never loop on `send` or `broadcast`,
+   create a replacement proposal, or sign again to recover this step.
+
 ## Unknown submission and cancellation
 
 A source can accept a transaction while its response is lost. `unknown` is neither success nor rejection. Continue observing the recorded transaction or explicitly retry its retained bytes after reviewing state. Creating a fresh spend can produce a duplicate payment.

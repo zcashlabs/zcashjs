@@ -90,6 +90,37 @@ export function parseNetworkParameters(input: Uint8Array, parametersFormat: stri
   });
 }
 
+/**
+ * A document an operation was reviewed under before a preset rebind (#482): it must be the
+ * current definition's exact predecessor, which differs only in leaving NU8 unscheduled
+ * (absent under /2, null under /3) where the current /3 document schedules it.
+ */
+export function predecessorParameters(
+  current: Readonly<{
+    parametersFormat: string;
+    parameters: Pick<ReturnType<typeof parseNetworkParameters>, 'encoding' | 'heights'>;
+  }>,
+  reviewed: unknown,
+): Uint8Array | null {
+  if (!reviewed || typeof reviewed !== 'object') return null;
+  const { parametersFormat, parameters } = reviewed as Record<string, unknown>;
+  if (typeof parametersFormat !== 'string' || typeof parameters !== 'string' || parameters.length > 4096
+    || !['zcash-js-network/2', 'zcash-js-network/3'].includes(parametersFormat)
+    || current.parametersFormat !== 'zcash-js-network/3') return null;
+  let old: ReturnType<typeof parseNetworkParameters>;
+  try {
+    old = parseNetworkParameters(new TextEncoder().encode(parameters), parametersFormat);
+  } catch {
+    return null;
+  }
+  const now = current.parameters;
+  const last = now.heights.length - 1;
+  if (old.encoding !== now.encoding || now.heights[last] === null
+    || (old.heights[last] ?? null) !== null
+    || now.heights.slice(0, last).some((height, i) => old.heights[i] !== height)) return null;
+  return old.bytes;
+}
+
 /** Owned registration input and exact equality key, not a host token or digest. */
 export function bindNetworkDefinition(definition: unknown) {
   if (!definition || typeof definition !== 'object'

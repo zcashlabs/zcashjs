@@ -943,6 +943,10 @@ export interface ShieldIntent {
   readonly maxFee?: bigint; // omitted = no application fee ceiling; standard fee still applies
 }
 export interface ExecuteOptions extends Op { readonly signer?: Signer } // omitted = verified attached authority
+/** Per-call public discovery consent for the single Bonsai funding account, before the first attempt. */
+export interface SubmissionOptions extends Op {
+  readonly bonsai?: BonsaiSyncOptions;
+}
 /**
  * Signing a PQ payment locally (#459). Ironwood funding: `signer` (or the attached one)
  * must be a memory signer; its spending key signs in Rust. Other signers fail
@@ -950,7 +954,9 @@ export interface ExecuteOptions extends Op { readonly signer?: Signer } // omitt
  * Bonsai funding: `bonsaiSigner` signs with the phrase, or sign externally with
  * `pczt.export` / `pczt.import` and then `broadcast`.
  */
-export interface PqExecuteOptions extends ExecuteOptions { readonly bonsaiSigner?: BonsaiPhraseSigner }
+export interface PqExecuteOptions extends ExecuteOptions, SubmissionOptions {
+  readonly bonsaiSigner?: BonsaiPhraseSigner;
+}
 export interface ReviewedInput {
   readonly accountId: AccountId;
   readonly pool: Pool;
@@ -1113,7 +1119,7 @@ export interface PendingPayment {
   events(args?: Op): AsyncIterable<PaymentState>;
   /** Explicit submission consent; reconcile then dispatch immutable bytes, parents first.
    * Records consent provenance for policy-approved later exact-byte retry; operations.md. */
-  broadcast(args?: Op): Promise<PaymentState>;
+  broadcast(args?: SubmissionOptions): Promise<PaymentState>;
   /** All required steps must have checked inclusion; reorg normally continues observation.
    * Timeout/abort retains latest state, never cancels a transaction or releases locks.
    */
@@ -1429,7 +1435,7 @@ export interface WalletClient {
   finalize(args: { pczt: PcztArtifact } & Op): Promise<PendingPayment>; // verify/store/outbox, no network
   /** Explicit submission consent for this operation; exact-byte/route binding as pending.broadcast. */
 
-  broadcast(args: { operationId: string } & Op): Promise<PaymentState>;
+  broadcast(args: { operationId: string } & SubmissionOptions): Promise<PaymentState>;
 
   getBalance(args: { accountId: AccountId; bonsai?: boolean } & Op): Promise<WalletBalance>;
 

@@ -60,6 +60,16 @@ for (const [format, doc] of [['zcash-js-network/1', params], ['zcash-js-network/
   for (const height of [0, 9, 10, 19, 20, 59, 60, 99, 100, 109, 110, 0xffffffff]) same(`branch ${format} ${height}`, b => b.consensus_branch(format, doc, height));
 }
 same('branch invalid document', b => b.consensus_branch('zcash-js-network/1', enc('{}'), 1));
+// The built-in mainnet presets across NU8 at 3,685,000 (#482): both runtimes derive NU7 at
+// H-1 and NU8 from H under the scheduled preset, and NU7 throughout under the 2.0.0 preset.
+const mainnet = '{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405';
+for (const [nu8, expected] of [['3685000', [0x77190ad9, 0x42e13092, 0x42e13092]], ['null', [0x77190ad9, 0x77190ad9, 0x77190ad9]]]) {
+  const doc = enc(`${mainnet},"Nu8":${nu8}}`);
+  [3684999, 3685000, 3685001].forEach((height, i) => {
+    const branch = same(`branch mainnet Nu8=${nu8} ${height}`, b => b.consensus_branch('zcash-js-network/3', doc, height));
+    if (branch.ok !== expected[i]) failures.push({ label: `mainnet Nu8=${nu8} ${height}`, expected: expected[i], wasm: branch });
+  });
+}
 for (const vector of JSON.parse(readFileSync(join(root, 'tests/transaction-vectors.json'), 'utf8'))) {
   const bytes = Buffer.from(vector.hex, 'hex');
   same(`txid ${vector.name}`, b => b.transaction_id(bytes, vector.branch));

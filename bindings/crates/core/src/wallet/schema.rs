@@ -28,18 +28,24 @@ const METADATA: &str = "CREATE TABLE schemer_migrations(id blob PRIMARY KEY)";
 type Shape = (String, String, Option<String>);
 const MISMATCH: &str = "SCHEMA_MISMATCH";
 
-// Built-in preset schedules that an open may explicitly rebind, one step at a time:
-// (genesis in internal byte order, exact stored bytes, exact replacement bytes). Each
-// replacement only appends upgrades the stored schedule did not name, so every height the
-// wallet has already scanned keeps its consensus branch. Entries never chain implicitly.
+// Built-in preset schedules that an open may explicitly rebind, directly to the current
+// preset: (genesis in internal byte order, exact stored bytes, exact replacement bytes).
+// Each replacement only appends or schedules an upgrade the stored schedule left inactive
+// (NU8), so every height the wallet has already scanned keeps its consensus branch. Every
+// stored document appears once, and no replacement is itself rebound: entries never chain.
+// The replacements are the exact bytes of src/network-presets.ts (#482 checks both).
 const MAIN_GENESIS: &str = "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08";
 const TEST_GENESIS: &str = "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38";
 const MAIN_V2: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405}"#;
 const TEST_V2: &str = r#"{"encoding":"test","Overwinter":207500,"Sapling":280000,"Blossom":584000,"Heartwood":903800,"Canopy":1028500,"Nu5":1842420,"Nu6":2976000,"Nu6_1":3536500,"Nu6_2":4052000,"Nu6_3":4134000,"Nu7":4465026}"#;
-const MAIN_V3: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405,"Nu8":null}"#;
+/// The 2.0.0 mainnet preset, before NU8 was scheduled there.
+const MAIN_V3_UNSCHEDULED: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405,"Nu8":null}"#;
+/// Mainnet NU8 at 3,685,000 (Zakura v1.10.0, Common 7.0.0-rc.1).
+const MAIN_V3: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405,"Nu8":3685000}"#;
 const TEST_V3: &str = r#"{"encoding":"test","Overwinter":207500,"Sapling":280000,"Blossom":584000,"Heartwood":903800,"Canopy":1028500,"Nu5":1842420,"Nu6":2976000,"Nu6_1":3536500,"Nu6_2":4052000,"Nu6_3":4134000,"Nu7":4465026,"Nu8":4726000}"#;
-const PRESET_REBINDS: [(&str, &str, &str); 2] = [
+const PRESET_REBINDS: [(&str, &str, &str); 3] = [
     (MAIN_GENESIS, MAIN_V2, MAIN_V3),
+    (MAIN_GENESIS, MAIN_V3_UNSCHEDULED, MAIN_V3),
     (TEST_GENESIS, TEST_V2, TEST_V3),
 ];
 
@@ -47,6 +53,17 @@ fn internal_genesis(display: &str) -> Vec<u8> {
     let mut bytes = hex::decode(display).expect("static genesis");
     bytes.reverse();
     bytes
+}
+
+/// The rebind entry for exactly these stored bytes and replacement, for this genesis.
+fn rebind_entry(
+    stored: &[u8],
+    replacement: &[u8],
+    genesis: &[u8],
+) -> Option<&'static (&'static str, &'static str, &'static str)> {
+    PRESET_REBINDS.iter().find(|(g, from, to)| {
+        from.as_bytes() == stored && to.as_bytes() == replacement && internal_genesis(g) == genesis
+    })
 }
 
 /// The NU8 activation height of the built-in successor of `bytes` for this genesis, when
@@ -61,16 +78,44 @@ pub(super) fn successor_nu8(bytes: &[u8], genesis: &[u8]) -> Option<u32> {
         .map(u32::from)
 }
 
-/// The exact older built-in preset that `bytes` (for this genesis) is the rebind successor of.
-pub(super) fn predecessor(bytes: &[u8], genesis: &[u8]) -> Option<&'static [u8]> {
-    PRESET_REBINDS
-        .iter()
-        .find(|(g, _, to)| to.as_bytes() == bytes && internal_genesis(g) == genesis)
-        .map(|(_, from, _)| from.as_bytes())
+/// The parameters format of an exact built-in preset: the version-2 presets have no NU8
+/// field. Only recorded predecessors reach this (see `operations::REBOUND`).
+pub(super) fn preset_format(bytes: &[u8]) -> &'static str {
+    if [MAIN_V2, TEST_V2].iter().any(|v| v.as_bytes() == bytes) {
+        "zcash-js-network/2"
+    } else {
+        "zcash-js-network/3"
+    }
+}
+
+/// Rebinds earlier releases performed and this one no longer offers (2.0.0: mainnet /2 to
+/// the unscheduled /3). Wallets they produced keep idempotency keys committed under the
+/// document they replaced, so keyed retries still look there; opens never take them.
+const RETIRED_REBINDS: [(&str, &str, &str); 1] = [(MAIN_GENESIS, MAIN_V2, MAIN_V3_UNSCHEDULED)];
+
+/// Every exact older built-in preset that `bytes` (for this genesis) descends from by
+/// rebinds, current or retired, in table order without repeats. A mainnet wallet may have
+/// committed keyed operations under either predecessor (#482).
+pub(super) fn predecessors(bytes: &[u8], genesis: &[u8]) -> impl Iterator<Item = &'static [u8]> {
+    let mut found: Vec<&'static [u8]> = vec![];
+    let mut frontier = vec![bytes.to_vec()];
+    while let Some(current) = frontier.pop() {
+        for (g, from, to) in PRESET_REBINDS.iter().chain(RETIRED_REBINDS.iter()) {
+            if to.as_bytes() == current
+                && internal_genesis(g) == genesis
+                && !found.contains(&from.as_bytes())
+            {
+                found.push(from.as_bytes());
+                frontier.push(from.as_bytes().to_vec());
+            }
+        }
+    }
+    found.into_iter()
 }
 
 /// Explicit preset rebind on open: when the stored marker holds exactly an older built-in
-/// preset for this exact genesis, and the caller opens with exactly its successor, rewrite
+/// preset for this exact genesis (any of them, #482), and the caller opens with exactly its
+/// successor, rewrite
 /// the marker inside the caller's open transaction (validation then runs on the new bytes,
 /// and any failure rolls the rewrite back). Anything else is left untouched, so unrelated
 /// schedules still fail NETWORK_MISMATCH in `validate`. Refused when the wallet already
@@ -86,12 +131,12 @@ pub(super) fn rebind_preset(
     bytes: &[u8],
     genesis: &[u8],
 ) -> Result<bool, String> {
-    let Some((_, from, to)) = PRESET_REBINDS
+    if !PRESET_REBINDS
         .iter()
-        .find(|(g, _, to)| to.as_bytes() == bytes && internal_genesis(g) == genesis)
-    else {
+        .any(|(g, _, to)| to.as_bytes() == bytes && internal_genesis(g) == genesis)
+    {
         return Ok(false);
-    };
+    }
     let marker: Option<String> = conn
         .query_row(
             "SELECT sql FROM sqlite_schema WHERE type='table' AND name='ext_wallet_storage'",
@@ -114,9 +159,12 @@ pub(super) fn rebind_preset(
     let Some((1, parameters, stored_genesis)) = stored else {
         return Ok(false);
     };
-    if parameters != from.as_bytes() || stored_genesis != genesis {
+    // The entry for exactly the stored predecessor (#482: mainnet has two).
+    let Some((_, from, to)) =
+        rebind_entry(&parameters, bytes, genesis).filter(|_| stored_genesis == genesis)
+    else {
         return Ok(false);
-    }
+    };
     let old = super::super::Document::parse(from.as_bytes()).map_err(|_| MISMATCH)?;
     let new = super::super::Document::parse(to.as_bytes()).map_err(|_| MISMATCH)?;
     let blocks: bool = conn
@@ -197,6 +245,10 @@ pub(super) fn rebind_preset(
             }
         }
     }
+    // Every operation stored now was reviewed under the old document: record it, so its
+    // review, intent and consent keep those exact bytes and its work is never extended under
+    // the new one (#482).
+    super::operations::record_rebound(conn, from.as_bytes()).map_err(|_| "STORAGE_INIT_FAILED")?;
     conn.execute(
         "UPDATE ext_wallet_storage SET parameters=?1 WHERE id=1",
         [bytes],
@@ -484,6 +536,20 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
             );
         }
     }
+    if actual.contains_key(super::operations::REBOUND) {
+        expected.insert(
+            super::operations::REBOUND.into(),
+            (
+                "table".into(),
+                super::operations::REBOUND.into(),
+                Some(super::operations::REBOUND_SQL.into()),
+            ),
+        );
+        expected.insert(
+            format!("sqlite_autoindex_{}_1", super::operations::REBOUND),
+            ("index".into(), super::operations::REBOUND.into(), None),
+        );
+    }
     // Exact producer text preserves literals and SQLite's indirect rewrites.
     // No view is prepared: legitimate intermediate views can be unselectable.
     if actual != expected {
@@ -495,5 +561,93 @@ pub(super) fn validate(conn: &Connection, bytes: &[u8], genesis: &[u8]) -> Resul
     if actual.contains_key(super::revision::TABLE) {
         super::revision::validate(conn).map_err(|_| MISMATCH.to_string())?;
     }
+    // Recorded review documents are exact built-in predecessors of the bound one.
+    if actual.contains_key(super::operations::REBOUND) {
+        let mut statement = conn
+            .prepare("SELECT DISTINCT parameters FROM ext_wallet_rebound")
+            .map_err(|_| MISMATCH)?;
+        let recorded = statement
+            .query_map([], |r| r.get::<_, Vec<u8>>(0))
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+            .map_err(|_| MISMATCH)?;
+        if recorded
+            .iter()
+            .any(|old| !predecessors(&parameters, genesis).any(|p| p == old.as_slice()))
+        {
+            return Err(MISMATCH.into());
+        }
+    }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Rebinds are direct and unambiguous (#482): each stored document has one successor, no
+    // successor is rebound again, and a successor only schedules NU8, which its predecessor
+    // left inactive.
+    #[test]
+    fn preset_rebinds_are_direct_and_only_schedule_nu8() {
+        let upgrades = [
+            NetworkUpgrade::Overwinter,
+            NetworkUpgrade::Sapling,
+            NetworkUpgrade::Blossom,
+            NetworkUpgrade::Heartwood,
+            NetworkUpgrade::Canopy,
+            NetworkUpgrade::Nu5,
+            NetworkUpgrade::Nu6,
+            NetworkUpgrade::Nu6_1,
+            NetworkUpgrade::Nu6_2,
+            NetworkUpgrade::Nu6_3,
+            NetworkUpgrade::Nu7,
+        ];
+        for (i, (genesis, from, to)) in PRESET_REBINDS.iter().enumerate() {
+            let genesis = internal_genesis(genesis);
+            assert!(
+                PRESET_REBINDS
+                    .iter()
+                    .enumerate()
+                    .all(|(j, (g, f, _))| j == i || f != from || internal_genesis(g) != genesis)
+            );
+            assert!(PRESET_REBINDS.iter().all(|(_, f, _)| f != to));
+            let old = crate::Document::parse(from.as_bytes()).unwrap();
+            let new = crate::Document::parse(to.as_bytes()).unwrap();
+            for upgrade in upgrades {
+                assert_eq!(
+                    old.activation_height(upgrade),
+                    new.activation_height(upgrade)
+                );
+            }
+            assert_eq!(old.activation_height(NetworkUpgrade::Nu8), None);
+            let at = new.activation_height(NetworkUpgrade::Nu8).map(u32::from);
+            assert!(at.is_some());
+            assert_eq!(successor_nu8(from.as_bytes(), &genesis), at);
+            assert!(predecessors(to.as_bytes(), &genesis).any(|p| p == from.as_bytes()));
+        }
+        // A retired rebind is never offered on open.
+        for (g, from, to) in RETIRED_REBINDS {
+            assert!(rebind_entry(from.as_bytes(), to.as_bytes(), &internal_genesis(g)).is_none());
+        }
+        let main = internal_genesis(MAIN_GENESIS);
+        assert_eq!(successor_nu8(MAIN_V2.as_bytes(), &main), Some(3_685_000));
+        assert_eq!(
+            successor_nu8(MAIN_V3_UNSCHEDULED.as_bytes(), &main),
+            Some(3_685_000)
+        );
+        assert_eq!(successor_nu8(MAIN_V3.as_bytes(), &main), None);
+        assert_eq!(
+            predecessors(MAIN_V3.as_bytes(), &main).collect::<Vec<_>>(),
+            [MAIN_V2.as_bytes(), MAIN_V3_UNSCHEDULED.as_bytes()]
+        );
+        assert_eq!(
+            predecessors(MAIN_V3_UNSCHEDULED.as_bytes(), &main).collect::<Vec<_>>(),
+            [MAIN_V2.as_bytes()]
+        );
+        assert_eq!(predecessors(MAIN_V2.as_bytes(), &main).count(), 0);
+        assert_eq!(
+            predecessors(MAIN_V3.as_bytes(), &internal_genesis(TEST_GENESIS)).count(),
+            0
+        );
+    }
 }

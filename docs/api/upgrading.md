@@ -43,8 +43,8 @@ module.exports = ({ config }) => ({
 ```
 
 Name the package your app installs (`@zcashlabs/zcash.js-native-voting/package.json`, for
-example). With app version `1.4.0` and SDK `2.0.0`, the runtime version is
-`1.4.0-zcashjs-2.0.0`. A build made after an SDK upgrade gets a new runtime version,
+example). With app version `1.4.0` and SDK `2.0.1`, the runtime version is
+`1.4.0-zcashjs-2.0.1`. A build made after an SDK upgrade gets a new runtime version,
 and bundles made for it never reach older binaries.
 
 Expo's fingerprint policy works too, without a config file:
@@ -138,6 +138,15 @@ it up to date:
   interrupted, the operation tables keep their previous form and the next open runs it
   again (other steps of that open may already have committed). It cannot be undone, so
   an earlier SDK version then fails to open the wallet with `MIGRATION_REQUIRED`.
+- **Mainnet NU8 schedule (2.0.1).** The schema does not change, but the first open of a
+  mainnet wallet by 2.0.1 rebinds it from the earlier built-in preset to the one that
+  schedules NU8 at 3685000 (see
+  [preset rebinds](networks-amounts.md#define-the-network-once)). After that,
+  2.0.0 fails to open it with `NETWORK_MISMATCH`, not `MIGRATION_REQUIRED`; the recovery
+  below applies the same way. A pending payment can refuse the rebind; the wallet then
+  stays on its earlier preset until that payment is mined or abandoned. Devices need 2.0.1
+  before mainnet reaches height 3685000: from then on, an app on 2.0.0 cannot complete a
+  handshake with a light server on NU8 or build a valid transaction.
 - **Damage.** A truncated or overwritten file fails with `STORAGE_ERROR` instead (see
   [errors](errors-lifecycle.md)).
 

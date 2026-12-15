@@ -14,6 +14,8 @@ import type {
 
 import type {
   ErrorInfo,
+  SubmissionOptions,
+  BonsaiSyncResult,
   ObservationOptions,
   OperationsApi,
   PendingPayment,
@@ -113,6 +115,16 @@ function minedCoherently(step: PaymentState['steps'][number]): boolean {
     && step.observation.inclusion?.blockHash === hash && step.observation.inclusion.height === step.inclusion!.height;
 }
 
+// Copy the named sender before any asynchronous proposal, signing or journal work.
+export function submissionSender(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  const { accounts, discovery } = snapshot(value, ['accounts', 'discovery']);
+  if (discovery !== 'public' || !Array.isArray(accounts) || accounts.length !== 1) throw invalidArgument();
+  const sender: unknown = Object.getOwnPropertyDescriptor(accounts, '0')?.value;
+  if (typeof sender !== 'string' || !sender.length || sender.length > 128) throw invalidArgument();
+  return sender;
+}
+
 /** Single-step payment lifecycle on the existing native journal and caller-owned clients. */
 export class WalletPayments {
   private readonly light: PaymentSource | undefined;
@@ -136,6 +148,7 @@ export class WalletPayments {
     > & { runtime: import('../types.js').RuntimeOptions },
     private readonly refreshForSubmission?: (signal: AbortSignal) => Promise<void>,
     private readonly pqIndex?: BonsaiIndexFetch,
+    private readonly discoverSender?: (id: string, signal: AbortSignal) => Promise<BonsaiSyncResult>,
   ) {
     networkBinding(options.network);
     this.durability = options.storage.kind === 'memory' ? 'ephemeral' : 'durable';
@@ -474,7 +487,7 @@ export class WalletPayments {
         return value;
       },
       events: (args = {}) => this.events(operationId, args),
-      broadcast: (args = {}) => this.broadcast({ operationId, ...snapshot(args, ['signal']) }),
+      broadcast: (args = {}) => this.broadcast({ operationId, ...snapshot(args, ['signal', 'bonsai']) }),
       wait: (args = {}) => this.wait(operationId, args),
     });
   }
@@ -523,23 +536,26 @@ export class WalletPayments {
     }
   }
 
-  broadcast(args: { operationId: string } & Op): Promise<PaymentState> {
-    const input = snapshot(args, ['operationId', 'signal']),
+  broadcast(args: { operationId: string } & SubmissionOptions): Promise<PaymentState> {
+    const input = snapshot(args, ['operationId', 'signal', 'bonsai']),
+      sender = submissionSender(input.bonsai),
       operationId = id(input.operationId);
     return this.run(
       input.signal,
-      async signal => this.project(await this.submit(operationId, signal, false)),
+      async signal => this.project(await this.submit(operationId, signal, false, undefined, 'broadcast', sender)),
     );
   }
 
-  dispatch(args: { operationId: string; origin: 'send' | 'shield' } & Op): Promise<PendingPayment> {
-    const input = snapshot(args, ['operationId', 'origin', 'signal']),
+  dispatch(
+    args: { operationId: string; origin: 'send' | 'shield'; sender?: string | undefined } & Op,
+  ): Promise<PendingPayment> {
+    const input = snapshot(args, ['operationId', 'origin', 'signal', 'sender']),
       operationId = id(input.operationId);
     if (!['send', 'shield'].includes(input.origin)) throw invalidArgument();
     return this.run(
       input.signal,
       async (signal) => {
-        await this.submit(operationId, signal, false, undefined, input.origin);
+        await this.submit(operationId, signal, false, undefined, input.origin, input.sender);
         return this.handle(operationId);
       },
     );
@@ -568,6 +584,7 @@ export class WalletPayments {
     automatic: boolean,
     observed?: NativePayment,
     origin: 'broadcast' | 'send' | 'shield' = 'broadcast',
+    sender?: string,
   ): Promise<NativePayment> {
     const release = this.wallet.session.payments.start(operationId);
     let working: (() => void) | undefined;
@@ -576,7 +593,7 @@ export class WalletPayments {
         16 * Math.min(this.wallet.session.pczt.maximum, 2 * 1024 * 1024),
         async () => { },
       );
-      return await this.submitLocked(operationId, signal, automatic, observed, origin);
+      return await this.submitLocked(operationId, signal, automatic, observed, origin, sender);
     } finally {
       working?.();
       release();
@@ -589,9 +606,12 @@ export class WalletPayments {
     automatic: boolean,
     observed: NativePayment | undefined,
     origin: 'broadcast' | 'send' | 'shield',
+    sender?: string,
   ): Promise<NativePayment> {
     const current = observed
       ?? await this.wallet.session.payments.reconcile({ operationId, wallTimeMs: Date.now(), signal });
+    if (sender !== undefined && (current.state.pq?.funding !== 'bonsai'
+      || current.state.accountIds.length !== 1 || current.state.accountIds[0] !== sender)) throw invalidArgument();
     if (current.state.phase === 'abandoned') throw partial('ROLE_PRECONDITION', this.project(current));
     if (!this.broadcaster) {
       throw failure(
@@ -603,14 +623,14 @@ export class WalletPayments {
     }
     let value = observed ?? await this.observe(current, this.light ?? this.broadcaster, signal);
     const sourceId = await this.broadcaster.verify(signal),
-      routeBinding = await this.broadcaster.route();
+      routeBinding = await this.broadcaster.route(current.reviewedUnder);
     if (signal.aborted) throw failure('ABORTED', 'submission', 'none', 'Submission aborted.');
     this.project(value);
     if (!value.state.steps.length
       || value.state.steps.some(step => step.txid === null)) throw partial('NOT_FINALIZED', this.project(value));
     for (const step of value.state.steps) {
       if (step.inclusion?.confirmations && step.observation?.state === 'mined') continue;
-      value = await this.submitStep(value, step.index, sourceId, routeBinding, signal, automatic, origin);
+      value = await this.submitStep(value, step.index, sourceId, routeBinding, signal, automatic, origin, sender);
       if (value.state.steps.some(
         child => child.dependsOn.includes(step.index),
       )) {
@@ -652,6 +672,32 @@ export class WalletPayments {
     }
   }
 
+  private async refreshSender(
+    value: NativePayment, index: number, sender: string | undefined, signal: AbortSignal,
+  ): Promise<NativePayment> {
+    const operationId = value.state.operationId;
+    const stale = (message = 'Sync the wallet and refresh public Bonsai discovery for the sender. '
+      + 'Check index freshness and the retained operation before broadcasting.') =>
+      failure('SYNC_REQUIRED', 'submission', 'sync', message, false, undefined, this.project(value), operationId);
+    if (!sender || !this.discoverSender || !this.refreshForSubmission || !this.light
+      || value.state.phase !== 'ready' || value.state.steps[index]!.attempts.length) throw stale();
+    try {
+      await this.refreshForSubmission(signal);
+      const coverage = await this.discoverSender(sender, signal);
+      if (coverage.status !== 'complete') {
+        throw stale('Bonsai discovery requires provisioning sender keys before submission.');
+      }
+      value = await this.observeStep(value, index, this.light, signal);
+    } catch (cause) {
+      if (!isZcashError(cause) || cause.operationId) throw cause;
+      if (cause.code === 'SYNC_REQUIRED') throw stale();
+      throw failure(cause.code, cause.stage, cause.recovery, cause.message, cause.retryable,
+        cause.syncStatus, this.project(value), operationId, cause.detail);
+    }
+    if (value.state.phase !== 'ready' || value.state.steps[index]!.attempts.length) throw stale();
+    return value;
+  }
+
   private async submitStep(
     value: NativePayment,
     index: number,
@@ -660,6 +706,7 @@ export class WalletPayments {
     signal: AbortSignal,
     automatic: boolean,
     origin: 'broadcast' | 'send' | 'shield',
+    sender?: string,
   ): Promise<NativePayment> {
     // Automatic recovery only re-sends what was handed to a broadcaster before (#459): an
     // attempt the SDK finished after its broadcaster call. An attempt interrupted between its
@@ -702,6 +749,14 @@ export class WalletPayments {
         if (receipt?.completion === 'committed' && receipt.value !== undefined) {
           attempt = value.state.pq ? pqAttempt(receipt.value) ?? null : receipt.value as PaymentAttempt | null;
         } else {
+          // Native admission is atomic. Only a confirmed refusal before the first
+          // attempt permits one new discovery pass and a fresh set of index replies.
+          if (!automatic && value.state.pq?.funding === 'bonsai' && isZcashError(error)
+            && error.code === 'SYNC_REQUIRED' && error.stage === 'submission' && receipt?.completion === 'none') {
+            value = await this.refreshSender(value, index, sender, signal);
+            // Consume consent. Re-run ordinary preparation and native admission under the same guard.
+            return this.submitStep(value, index, sourceId, routeBinding, signal, false, origin);
+          }
           if (isZcashError(error)
             && [
               'PAYMENT_BLOCKED',

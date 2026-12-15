@@ -466,3 +466,64 @@ test('a legacy Bonsai payment id backfilled into a PQ operation submits through 
   assert.equal(calls.some(c=>c.command==='bonsai_broadcast'),false,'the legacy checked broadcast is not used');
   assert.ok(calls.some(c=>c.command==='payment_reconcile'&&c.args.operationId===op),'the journal reads the operation');
 });
+
+test('signed PQ send uses only per-call sender consent and never retries a lost broadcast reply',async t=>{
+  if(reexec(t))return;
+  const {scalar,bytesField,concat}=await import('../clients/light-chain-reads-fixtures.js');
+  const hash='34'.repeat(32),source={sourceId:'source',observedAt:new Date().toISOString()};
+  const retained=state(true);
+  const step=retained.state.steps[0];
+  let covered=false;
+  const dispatched=[];
+  const {wallet,count}=await harness(t,{light:true,lightMethods:{
+    getServerInfo(){return {pqTransparentSupport:true,chainName:'regtest'};},
+    getTip(){return {...source,height:10,hash};},
+    getTransaction(){return null;},
+    getTreeState({height}){
+      const block=height===0?this.network.genesisHash:hash;
+      return {...source,network:this.network,point:{height,hash:block},sapling:null,ironwood:null,
+        encoded:concat(scalar(2,height),bytesField(3,new TextEncoder().encode(block)))};
+    },
+    broadcastTransaction({bytes}){
+      dispatched.push([...bytes]);
+      throw Error('lost reply');
+    },
+  },script(command,args){
+    if(command==='pq_propose')return review('bonsai');
+    if(command==='pq_get')return {review:review('bonsai'),payment:retained};
+    if(command==='payment_get'||command==='payment_reconcile')return retained;
+    if(command==='scan_block_hash')return {revision:'r1',point:{height:10,hash}};
+    if(command==='scan_plan')return {revision:'r1',ranges:[]};
+    if(command==='scan_complete')return {};
+    if(command==='payment_observe'){step.observation=args.observation;return retained;}
+    if(command==='bonsai_sync'){
+      assert.equal(args.accountId,accountId);
+      covered=true;
+      return {status:'complete',history:[],balance:{tipHeight:10,tipHash:hash,spendable:'0',locked:'5000',pending:'0',total:'5000'}};
+    }
+    if(command==='pq_broadcast'){
+      if(!covered)throw Object.assign(Error('SYNC_REQUIRED'),{commit:'none'});
+      step.attempts.push({attemptId:'0:1',outcome:'started',sourceId:'source',startedAt:args.wallTimeMs,completedAt:null,diagnosticCode:null});
+      retained.state.phase='observing';
+      return {status:'ready',attemptId:'0:1',bytes:new Uint8Array([1,2,3]),txid};
+    }
+    if(command==='payment_attempt_finish'){
+      Object.assign(step.attempts[0],{outcome:args.outcome,completedAt:args.wallTimeMs});
+      return retained;
+    }
+  }});
+  const proposal=await wallet.propose({accountId,to:'utest1iron',amount:5000n,funding:'bonsai'});
+  for(const accounts of [[other],[accountId,other]]){
+    await assert.rejects(wallet.send({proposal,bonsai:{accounts,discovery:'public'}}),{code:'INVALID_ARGUMENT'});
+  }
+  await assert.rejects(wallet.send({proposal}),e=>e.code==='SYNC_REQUIRED'&&e.operationId===op&&e.paymentState.phase==='ready');
+  assert.equal(count('bonsai_sync'),0);
+  const pending=await wallet.send({proposal,bonsai:{accounts:[accountId],discovery:'public'}});
+  assert.equal(pending.operationId,op);
+  assert.deepEqual(dispatched,[[1,2,3]]);
+  assert.deepEqual(step.attempts.map(a=>a.outcome),['unknown']);
+  assert.equal(count('bonsai_sync'),1);
+  assert.equal(count('pq_broadcast'),3);
+  assert.equal(count('pq_propose'),1);
+  assert.equal(count('pq_sign_bonsai'),0);
+});

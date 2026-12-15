@@ -17,7 +17,7 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
   const journal=reopened??Array.from({length:count},(_,index)=>({sequence:String(index+1),observationSequence:'0',state:{operationId:operationId(index+1),revision:'1',accountIds:['account'],lockExpiryHeight:40021,phase:finalized?'ready':'proposed',missing:finalized?[]:['artifact','finalizedBytes'],steps:[{index:0,dependsOn:[],txid:finalized?txid:null,exactBytesSha256:finalized?'56'.repeat(32):null,attempts:[],inclusion:null,observation:null,expiry:{height:0,reached:false,confirmedUnminedAt:null},blockedBy:[]}]}}));
   const stepTxid=index=>(0x12+index).toString(16).repeat(32);
   if(!reopened)for(const row of journal){row.state.steps=Array.from({length:steps},(_,index)=>({...structuredClone(row.state.steps[0]),index,dependsOn:index?[index-1]:[],txid:finalized?stepTxid(index):null}));row.observationSequences=Array(steps).fill('0');}
-  if(pq&&!reopened)for(const row of journal)row.state.pq={route:'bonsai-ironwood',funding:'bonsai',exposure:'none',restricted:false,routeKnown:true,expired:false,recoverable:false,engine:{present:true}};
+  if(pq&&!reopened)for(const row of journal)row.state.pq={route:pq.route??'bonsai-ironwood',funding:pq.funding??'bonsai',exposure:'none',restricted:false,routeKnown:true,expired:false,recoverable:false,engine:{present:true}};
   const control={revision:1,calls:[],requests:0,dispatches:0,finish:0,position:'0',closed:0,reads:0,mined:false,stalled:false,started:null,reply:null};
   control.seen=new Set();control.order=[];control.policies=[];
   control.scannedHeight=19;control.sourceHeight=20;control.refreshes=0;
@@ -43,6 +43,9 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
       const replies=JSON.parse(args.replies);control.pqRounds=[...(control.pqRounds??[]),replies];
       const missing=pq.requests.filter(request=>!Object.hasOwn(replies,request.id));
       if(missing.length)return {status:'needs',requests:missing.slice(0,1)};
+      assert.equal(args.observationSequence,row.observationSequences[0]);
+      const next=pq.check?.(control,replies);
+      if(next)return {status:'needs',requests:[next]};
       const step=row.state.steps[args.stepIndex??0];
       step.attempts.push({attemptId:step.index+':'+(step.attempts.length+1),outcome:'started',sourceId:args.sourceId,startedAt:args.wallTimeMs,completedAt:null,diagnosticCode:null});control.revision++;
       return {status:'ready',attemptId:step.attempts.at(-1).attemptId,bytes:new Uint8Array([step.index+1,2,3]),txid:step.txid};
@@ -84,7 +87,7 @@ function setup(t,{count=1,finalized=true,light=true,online=false,buffer=2,delaye
     if(control.refreshError)throw control.refreshError;
     control.scannedHeight=control.sourceHeight;
     if(control.advanceOnRefresh)control.sourceHeight++;
-  }:undefined,pq?async(request)=>{control.indexReads=[...(control.indexReads??[]),request.id];return pq.answers[request.id];}:undefined);
+  }:undefined,pq?async(request)=>{control.indexReads=[...(control.indexReads??[]),request.id];return pq.answers[request.id];}:undefined,pq?.discover);
   t.after(async()=>{await payments.close();await session.close();assert.equal(budget.proving.bytes,0);});
   return {payments,session,journal,control,budget,client,wallet,options};
 }
@@ -612,3 +615,115 @@ test('a later recovery pass leaves an in-flight submission alone; its real resul
     assert.equal(control.dispatches, 1);
   }
 });
+
+const senderConsent={accounts:['account'],discovery:'public'};
+for(const route of ['bonsai-bonsai','bonsai-ironwood']){
+  for(const scenario of ['stable','advance','lag','move once','keep moving','no consent']){
+    test(`PQ ${route} admission: ${scenario}`,async t=>{
+      let coverage=scenario==='advance'||scenario==='no consent'?19:20;
+      const failures=[],discoveries=[];
+      const pq={route,requests:[{id:'latest',method:'getLatestBlock'}],
+        answers:{
+          get latest(){return {height:scenario==='lag'?19:control.sourceHeight,hash};},
+          get 'latest:2'(){
+            if(scenario==='keep moving'||scenario==='move once'&&!failures.length)control.sourceHeight++;
+            return {height:control.sourceHeight,hash};
+          },
+        },
+        check(c,replies){
+          // Mirror checked_discovery before broadcast_evidence reads the tip again.
+          const indexed=replies.latest.height,target=c.scannedHeight+1;
+          if(indexed+1!==target)failures.push('index lag');
+          else if(coverage!==indexed)failures.push('incomplete sender');
+          else if(!replies['latest:2'])return {id:'latest:2',method:'getLatestBlock'};
+          else if(replies['latest:2'].height!==indexed)failures.push('chain changed');
+          else return;
+          throw Object.assign(Error('SYNC_REQUIRED'),{commit:'none'});
+        },
+        async discover(id){
+          discoveries.push(id);
+          coverage=control.scannedHeight;
+          return {status:'complete'};
+        }};
+      const {payments,control,journal}=setup(t,{pq,submissionSync:true});
+      await payments.recover();
+      if(scenario!=='advance'&&scenario!=='no consent')control.scannedHeight=20;
+      const submit=()=>payments.broadcast({operationId:operationId(1),...(scenario==='no consent'?{}:{bonsai:senderConsent})});
+      const stopped=['lag','keep moving','no consent'].includes(scenario);
+      if(stopped)await assert.rejects(submit(),error=>{
+        assert.equal(error.code,'SYNC_REQUIRED');
+        assert.equal(error.stage,'submission');
+        assert.equal(error.operationId,operationId(1));
+        assert.equal(error.paymentState.phase,'ready');
+        assert.deepEqual(error.paymentState.steps[0].attempts,[]);
+        assert.match(error.message,/Bonsai.*sender/i);
+        return true;
+      });
+      else await submit();
+      assert.equal(control.dispatches,stopped?0:1);
+      assert.equal(journal[0].state.steps[0].attempts.length,control.dispatches);
+      assert.deepEqual(discoveries,['stable','no consent'].includes(scenario)?[]:['account']);
+      assert.deepEqual(failures,({
+        stable:[],advance:['incomplete sender'],'no consent':['incomplete sender'],
+        lag:['index lag','index lag'],'move once':['chain changed'],'keep moving':['chain changed','chain changed']
+      })[scenario]);
+      assert.equal(control.indexReads.filter(id=>id==='latest').length,discoveries.length+1);
+    });
+  }
+}
+
+test('PQ reopen retains the signed step but never inherits public discovery consent',async t=>{
+  let discoveries=0;
+  const pq={requests:[],check(){
+    if(discoveries<2)throw Object.assign(Error('SYNC_REQUIRED'),{commit:'none'});
+  },async discover(){discoveries++;return {status:'complete'};}};
+  const first=setup(t,{pq,submissionSync:true});
+  await first.payments.recover();
+  const args={operationId:operationId(1)};
+  await assert.rejects(first.payments.broadcast({...args,bonsai:senderConsent}),{code:'SYNC_REQUIRED'});
+  assert.equal(first.control.dispatches,0);
+  const journal=structuredClone(first.journal);
+  await first.payments.close();
+  await first.session.close();
+  const {payments,control}=setup(t,{pq,submissionSync:true,journal});
+  await payments.recover();
+  await assert.rejects(payments.broadcast(args),{code:'SYNC_REQUIRED'});
+  assert.equal(discoveries,1);
+  const retained=await payments.get(args);
+  assert.equal(retained.phase,'ready');
+  assert.deepEqual(retained.steps[0].attempts,[]);
+  const result=await payments.broadcast({...args,bonsai:senderConsent});
+  assert.equal(result.steps[0].txid,txid);
+  assert.equal(result.steps[0].exactBytesSha256,retained.steps[0].exactBytesSha256);
+  assert.equal(result.steps[0].attempts.length,1);
+  assert.equal(control.dispatches,1);
+});
+
+for(const reason of ['ironwood','unknown commit','prior attempt','provision','lag during discovery']){
+  test(`PQ admission stops without another attempt: ${reason}`,async t=>{
+    let discoveries=0;
+    const pq={requests:[],...(reason==='ironwood'?{route:'ironwood-bonsai',funding:'ironwood'}:{}),
+      check(){throw Object.assign(Error('SYNC_REQUIRED'),{commit:reason==='unknown commit'?'unknown':'none'});},
+      async discover(){
+        discoveries++;
+        if(reason==='lag during discovery')throw failure('SYNC_REQUIRED','sync','sync','Index behind.');
+        return {status:'provision',start:1,end:2};
+      }};
+    const {payments,control,journal}=setup(t,{pq,submissionSync:true});
+    const attempts=journal[0].state.steps[0].attempts;
+    if(reason==='prior attempt')attempts.push({attemptId:'0:1',outcome:'unknown',sourceId:'source',
+      startedAt:1,completedAt:2,diagnosticCode:null});
+    await payments.recover();
+    const args={operationId:operationId(1)};
+    if(reason==='ironwood'){
+      await assert.rejects(payments.broadcast({...args,bonsai:senderConsent}),{code:'INVALID_ARGUMENT'});
+      await assert.rejects(payments.broadcast(args),{code:'SYNC_REQUIRED'});
+    }else{
+      await assert.rejects(payments.broadcast({...args,bonsai:senderConsent}),{code:'SYNC_REQUIRED'});
+    }
+    assert.equal(discoveries,['provision','lag during discovery'].includes(reason)?1:0);
+    assert.equal(control.pqRounds.length,1);
+    assert.equal(control.dispatches,0);
+    assert.equal(attempts.length,reason==='prior attempt'?1:0);
+  });
+}

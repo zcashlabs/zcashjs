@@ -349,6 +349,8 @@ fn execute(
         let p=active.wallet.params().clone();let parameters=active.bytes.clone();
         active.wallet.transactionally_with_extension(|db,ext|->Result<Value>{
             let stored=super::proposal::load_active(ext,&operation_bytes)?;
+            // Retained pre-rebind work is never rebuilt, re-issued to a signer or extended (#482).
+            if operation!="pczt_get_artifact"{super::operations::refuse_rebound(ext,&operation_bytes)?;}
             let review=stored.bound_review(ext,&p,&parameters,id)?;
             let super::proposal::Stored{wire,account,revision,..}=stored;
             let genesis:Vec<u8>=ext.query_row("SELECT genesis FROM ext_wallet_storage WHERE id=1",[],|r|r.get(0))?;

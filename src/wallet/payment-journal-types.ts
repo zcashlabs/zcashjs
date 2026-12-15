@@ -17,6 +17,12 @@ export type NativePaymentState = Omit<PaymentState, 'durability' | 'steps'>
     })[];
   };
 export interface NativePayment {
+  /**
+   * For an operation that predates a built-in preset rebind (#482), the exact document it was
+   * reviewed under; its consent's route binding was derived under it. Null otherwise; absent
+   * from post-quantum operations.
+   */
+  readonly reviewedUnder?: { readonly parametersFormat: string; readonly parameters: string } | null;
   readonly state: NativePaymentState;
   readonly observationSequence: string;
   readonly observationSequences: readonly string[];

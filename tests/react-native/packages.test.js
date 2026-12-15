@@ -125,7 +125,7 @@ test('a companion peer pin on another SDK version is refused', () => {
     refused('packages/voting', voting => { delete voting.peerDependenciesMeta['@zcashlabs/zcash.js-native-voting-android']; },
       /packages\/voting's peer on @zcashlabs\/zcash.js-native-voting-android must be optional/);
     // The voting engine for Node and browsers: its own package, an exact dependency (#391).
-    refused('packages/voting', voting => { voting.dependencies['@zcashlabs/zcash.js-voting-engine'] = '^2.0.0'; },
+    refused('packages/voting', voting => { voting.dependencies['@zcashlabs/zcash.js-voting-engine'] = '^2.0.1'; },
       /packages\/voting depends on exactly @zcashlabs\/zcash.js-voting-engine/);
     refused('packages/voting', voting => { delete voting.dependencies; },
       /packages\/voting depends on exactly @zcashlabs\/zcash.js-voting-engine/);
@@ -1117,7 +1117,7 @@ test('CI points the example at packed tarballs, as an app installs them (#292, #
     const pluginNames = () => read('app.json').expo.plugins.map(entry => (Array.isArray(entry) ? entry[0] : entry));
     reset();
     const version = manifest('.').version;
-    assert.equal(tarball('@zcashlabs/zcash.js-native', '2.0.0'), 'zcashlabs-zcash.js-native-2.0.0.tgz');
+    assert.equal(tarball('@zcashlabs/zcash.js-native', '2.0.1'), 'zcashlabs-zcash.js-native-2.0.1.tgz');
     assert.throws(() => exampleFromPacks({ packs, example }), /no .*zcashlabs-zcash\.js-.*\.tgz: run npm pack/);
     // Every package CI packs for an app, each named as npm pack names it.
     const names = ['@zcashlabs/zcash.js', ...new Set(Object.values(NATIVE_SETS).flat())];

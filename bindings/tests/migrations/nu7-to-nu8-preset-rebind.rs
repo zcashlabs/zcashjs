@@ -5,7 +5,7 @@
 const MAIN_V2: &str = r#"{"encoding":"main","Overwinter":347500,"Sapling":419200,"Blossom":653600,"Heartwood":903000,"Canopy":1046400,"Nu5":1687104,"Nu6":2726400,"Nu6_1":3146400,"Nu6_2":3364600,"Nu6_3":3428143,"Nu7":3543405}"#;
 const TEST_V2: &str = r#"{"encoding":"test","Overwinter":207500,"Sapling":280000,"Blossom":584000,"Heartwood":903800,"Canopy":1028500,"Nu5":1842420,"Nu6":2976000,"Nu6_1":3536500,"Nu6_2":4052000,"Nu6_3":4134000,"Nu7":4465026}"#;
 
-fn genesis(display: &str) -> Vec<u8> {
+pub(super) fn genesis(display: &str) -> Vec<u8> {
     let mut bytes = hex::decode(display).unwrap();
     bytes.reverse();
     bytes
@@ -61,7 +61,7 @@ fn crosses(v2: &str, nu8: &str, display_genesis: &str) {
 fn mainnet_v2_preset_wallet_reopens_under_v3_preset() {
     crosses(
         MAIN_V2,
-        "null",
+        "3685000",
         "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08",
     );
 }
@@ -86,7 +86,12 @@ fn v3(v2: &str, nu8: &str) -> String {
     v2.replace('}', &format!(",\"Nu8\":{nu8}}}"))
 }
 
-fn checkpoint(parameters: &str, display_genesis: &str, network: &str, first: u32) -> Value {
+pub(super) fn checkpoint(
+    parameters: &str,
+    display_genesis: &str,
+    network: &str,
+    first: u32,
+) -> Value {
     use prost::Message;
     let state = zcash_client_backend::proto::service::TreeState {
         network: network.into(),
@@ -101,7 +106,7 @@ fn checkpoint(parameters: &str, display_genesis: &str, network: &str, first: u32
         "firstScanHeight":first,"priorTreeState":hex::encode(state.encode_to_vec()),"source":"checkpoint"})
 }
 
-fn viewing_key(parameters: &str, seed: u8) -> String {
+pub(super) fn viewing_key(parameters: &str, seed: u8) -> String {
     let p = crate::Document::parse(parameters.as_bytes()).unwrap();
     zcash_keys::keys::UnifiedSpendingKey::from_seed(&p, &[seed; 32], zip32::AccountId::ZERO)
         .unwrap()
@@ -110,7 +115,7 @@ fn viewing_key(parameters: &str, seed: u8) -> String {
         .unwrap()
 }
 
-fn stored_birthday_parameters(path: &str) -> Vec<String> {
+pub(super) fn stored_birthday_parameters(path: &str) -> Vec<String> {
     let conn = rusqlite::Connection::open(path).unwrap();
     let mut statement = conn
         .prepare(
@@ -170,7 +175,7 @@ fn testnet_v2_preset_accounts_onboard_after_rebind() {
 
 #[test]
 fn mainnet_v2_preset_accounts_onboard_after_rebind() {
-    onboards_after_rebind(MAIN_V2, "null", MAIN_GENESIS, "main", 3_500_000);
+    onboards_after_rebind(MAIN_V2, "3685000", MAIN_GENESIS, "main", 3_500_000);
 }
 
 // A stored birthday that is not exactly the old preset (here: tampered parameters) is never
@@ -225,13 +230,13 @@ fn rebind_refuses_birthday_not_bound_to_old_preset() {
 
 // A funded testnet wallet scanned to 4,725,999 under /2: its proposals target 4,726,000,
 // which is NU7 under /2 and NU8 under /3.
-struct Funded {
-    path: String,
-    account: Value,
-    token: u32,
+pub(super) struct Funded {
+    pub(super) path: String,
+    pub(super) account: Value,
+    pub(super) token: u32,
     // The scanned tip for an endpoint fixture: its point, the note commitment trees after it
     // (hex, as a light server's TreeState carries them) and its encoded chain metadata.
-    tip: Value,
+    pub(super) tip: Value,
 }
 
 fn funded_testnet() -> (Funded, u32) {
@@ -239,23 +244,44 @@ fn funded_testnet() -> (Funded, u32) {
 }
 
 fn funded_testnet_at(tip: u64) -> (Funded, u32) {
+    funded_at(&TESTNET_V2, tip)
+}
+
+/// A built-in preset document a funded fixture wallet is created under.
+pub(super) struct Stored<'a> {
+    pub(super) bytes: &'a str,
+    pub(super) format: &'a str,
+    pub(super) genesis: &'a str,
+    /// The light server network name ("main" or "test").
+    pub(super) network: &'a str,
+}
+
+const TESTNET_V2: Stored<'static> = Stored {
+    bytes: TEST_V2,
+    format: "zcash-js-network/2",
+    genesis: TEST_GENESIS,
+    network: "test",
+};
+
+/// A wallet created under `stored`, holding one HD account funded by notes scanned up to
+/// `tip`, whose own blocks end at `tip`.
+pub(super) fn funded_at(stored: &Stored, tip: u64) -> (Funded, u32) {
     use prost::Message;
     use zcash_client_backend::proto::compact_formats::CompactBlock;
     use zcash_client_backend::proto::service::TreeState;
     let shift: u64 = tip - 40_000;
-    let genesis = genesis(TEST_GENESIS);
+    let genesis = genesis(stored.genesis);
     let root = std::env::var("WALLET_TEST_ROOT").unwrap();
     let path = format!("{root}/nu8-rebind-ops-{}.db", uuid::Uuid::new_v4());
-    let g =
-        crate::wallet::initialize_path(&path, "zcash-js-network/2", TEST_V2.as_bytes(), &genesis)
-            .unwrap();
-    let mut fixture = super::pczt_build::scan_fixture(true, false);
+    let g = crate::wallet::initialize_path(&path, stored.format, stored.bytes.as_bytes(), &genesis)
+        .unwrap();
+    let mut fixture = super::pczt_build::scan_fixture_with(stored.bytes.as_bytes(), true, false);
     let tree = TreeState::decode(
         &hex::decode(fixture["batches"][0]["priorTreeState"].as_str().unwrap()).unwrap()[..],
     )
     .unwrap();
     let tree = TreeState {
-        network: "test".into(),
+        network: stored.network.into(),
         height: tree.height + shift,
         ..tree
     };
@@ -268,7 +294,7 @@ fn funded_testnet_at(tip: u64) -> (Funded, u32) {
     }
     fixture["target"]["height"] = json!(tip);
     let mut birthday = fixture["import"]["birthday"].clone();
-    birthday["parameters"] = json!(hex::encode(TEST_V2));
+    birthday["parameters"] = json!(hex::encode(stored.bytes));
     birthday["genesis"] = json!(hex::encode(&genesis));
     birthday["firstScanHeight"] = json!(tip - 1);
     birthday["priorTreeState"] = fixture["batches"][0]["priorTreeState"].clone();
@@ -343,7 +369,7 @@ fn funded_testnet_at(tip: u64) -> (Funded, u32) {
 }
 
 impl Funded {
-    fn propose(&self, g: u32, spend: &str) -> Value {
+    pub(super) fn propose(&self, g: u32, spend: &str) -> Value {
         let to = super::call(
             g,
             "address_next",
@@ -371,7 +397,7 @@ impl Funded {
         )
         .unwrap()
     }
-    fn build(&self, g: u32, plan: &Value) {
+    pub(super) fn build(&self, g: u32, plan: &Value) {
         crate::wallet::pczt_build::pczt_build_call(
             g,
             "pczt_build",
@@ -383,7 +409,7 @@ impl Funded {
     }
 }
 
-fn payment(g: u32, plan: &Value) -> Result<Value, String> {
+pub(super) fn payment(g: u32, plan: &Value) -> Result<Value, String> {
     crate::wallet::payment::payment_call(
         g,
         "payment_get",
@@ -509,7 +535,7 @@ fn reopens_under_v3_and_onboards(w: &Funded, plans: &[&Value]) {
     crate::wallet::storage_close(g).unwrap();
 }
 
-fn abandon(g: u32, plan: &Value, confirm: Option<bool>) -> Result<Value, String> {
+pub(super) fn abandon(g: u32, plan: &Value, confirm: Option<bool>) -> Result<Value, String> {
     let mut input = json!({"operationId":plan["operationId"]});
     if let Some(confirm) = confirm {
         input["confirmNoExternalSignature"] = json!(confirm);
@@ -518,7 +544,7 @@ fn abandon(g: u32, plan: &Value, confirm: Option<bool>) -> Result<Value, String>
         .map(|s| serde_json::from_str(&s).unwrap())
 }
 
-fn retained_rows(path: &str, operation: &Value) -> Vec<i64> {
+pub(super) fn retained_rows(path: &str, operation: &Value) -> Vec<i64> {
     let conn = rusqlite::Connection::open(path).unwrap();
     let raw = hex::decode(operation.as_str().unwrap()).unwrap();
     [
@@ -599,8 +625,27 @@ fn built_pczt_below_successor_nu8_stays_unabandonable() {
 // A funded /2 testnet wallet at `tip` holding one signed, finalized ordinary payment whose
 // broadcast attempt started (submission uncertain).
 fn finalized_submission(tip: u32) -> (Funded, u32, Value, Value) {
-    let (w, g) = funded_testnet_at(u64::from(tip));
+    finalized_submission_on(&TESTNET_V2, tip)
+}
+
+/// [`finalized_submission`] for a wallet created under `stored`.
+pub(super) fn finalized_submission_on(stored: &Stored, tip: u32) -> (Funded, u32, Value, Value) {
+    let (w, g) = funded_at(stored, u64::from(tip));
     let plan = w.propose(g, "sapling");
+    let (finalized, _) = finalize_and_submit(&w, g, stored, &plan, tip);
+    (w, g, plan, finalized)
+}
+
+/// Builds, signs, proves and finalizes `plan` (a one-step Sapling proposal of `w` at `tip`),
+/// observes it unmined at `tip`, and starts one explicit broadcast attempt, which records the
+/// submission consent. Returns the finalized transaction and the started attempt.
+pub(super) fn finalize_and_submit(
+    w: &Funded,
+    g: u32,
+    stored: &Stored,
+    plan: &Value,
+    tip: u32,
+) -> (Value, Value) {
     let id = plan["operationId"].as_str().unwrap();
     let root = std::env::var("PCZT_PROVING_PARAMETERS").unwrap();
     let spend = std::fs::read(format!("{root}/sapling-spend.params")).unwrap();
@@ -618,8 +663,8 @@ fn finalized_submission(tip: u32) -> (Funded, u32, Value, Value) {
     .unwrap();
     let signed = crate::wallet::signer::signer_authorize(
         w.token,
-        TEST_V2.as_bytes(),
-        &genesis(TEST_GENESIS),
+        stored.bytes.as_bytes(),
+        &genesis(stored.genesis),
         plan["targetHeight"].as_u64().unwrap() as u32,
         plan["branchId"].as_u64().unwrap() as u32,
         &hex::decode(original["bytes"].as_str().unwrap()).unwrap(),
@@ -676,13 +721,13 @@ fn finalized_submission(tip: u32) -> (Funded, u32, Value, Value) {
         "observation":{"sourceId":"fixture","observedAt":"2026-09-13T00:00:00.000Z","txid":finalized["txid"],
         "state":"notSeen","inclusion":null,"tip":{"height":tip,"hash":tip_hash},"priorInclusion":null}}),
     );
-    call(
+    let begun = call(
         "payment_attempt_begin",
         json!({"operationId":id,"stepIndex":0,"sourceId":"fixture",
         "routeBinding":"01".repeat(32),"mode":"explicit","origin":"broadcast","wallTimeMs":1000,
         "monotonicElapsedMs":1000,"observationSequence":observed["observationSequence"],"maximum":2097152}),
     );
-    (w, g, plan, finalized)
+    (finalized, begun)
 }
 
 // A dormant /2 wallet closed at 4,700,000 holding a signed, submitted payment whose
@@ -917,7 +962,7 @@ fn rebind_admits_dormant_unsigned_pczt_below_activation_from_v1_tables() {
 }
 
 // Raises the wallet's synced chain tip (scan queue) to `tip` without blocks.
-fn sync_tip(path: &str, from: u32, tip: u32) {
+pub(super) fn sync_tip(path: &str, from: u32, tip: u32) {
     let conn = rusqlite::Connection::open(path).unwrap();
     conn.execute("DELETE FROM scan_queue", []).unwrap();
     conn.execute(

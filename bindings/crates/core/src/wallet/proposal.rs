@@ -135,7 +135,9 @@ pub(super) fn load(
 }
 
 impl Stored {
-    /// The review for `operation`, bound to the proposal bytes, network and policy.
+    /// The review for `operation`, bound to the proposal bytes, network and policy. An
+    /// operation that predates a preset rebind keeps the review it was given: its branch and
+    /// commitment stay those of the document it was reviewed under (#482).
     pub(super) fn bound_review(
         &self,
         ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
@@ -148,6 +150,12 @@ impl Stored {
             [],
             |r| r.get(0),
         )?;
+        let raw = hex::decode(operation).map_err(|_| Failure::from("INVALID_ARGUMENT"))?;
+        let reviewed = super::operations::reviewed_document(ext, &raw)?;
+        let (p, parameters) = match &reviewed {
+            Some((bytes, document)) => (document, bytes.as_slice()),
+            None => (p, parameters),
+        };
         let review = review(
             &self.wire,
             p,
@@ -156,13 +164,16 @@ impl Stored {
             &self.policy,
             &self.revision,
         )?;
-        Ok(bind_review(
-            review,
-            &self.encoded,
-            parameters,
-            &genesis,
-            &self.policy,
-        ))
+        let mut review = bind_review(review, &self.encoded, parameters, &genesis, &self.policy);
+        // The host validates the reviewed branch against the schedule it was reviewed under,
+        // which only this operation's own rebind record names (#482).
+        if let Some((bytes, _)) = &reviewed {
+            review["reviewedUnder"] = json!({
+                "parametersFormat": super::schema::preset_format(bytes),
+                "parameters": std::str::from_utf8(bytes).map_err(|_| Failure::from("STORAGE_ERROR"))?,
+            });
+        }
+        Ok(review)
     }
 }
 
@@ -619,6 +630,8 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
                 if bytes.len()!=32||hex::encode(&bytes)!=id{return Err("INVALID_ARGUMENT".into());}
                 if is_pq(ext,&bytes)?{return Ok(Value::Null);}
                 super::payment::require_active(ext,&bytes)?;
+                // Signing, proving and PCZT export start here: never for pre-rebind work (#482).
+                super::operations::refuse_rebound(ext,&bytes)?;
                 return match load(ext,&bytes)? {None=>Ok(Value::Null),Some(stored)=>{
                     stored.wire.try_into_standard_proposal(&p,db).map_err(|_|Failure::from("STALE_PROPOSAL"))?;
                     stored.bound_review(ext,&p,&parameters,id)
@@ -675,10 +688,14 @@ fn execute(generation: u32, operation: &str, input: &Value) -> Result<Value> {
             // A key that names a post-quantum operation is never an ordinary replay.
             let replay=match replayed(ext,identity.as_ref(),false) {
                 // A wallet rebound from a built-in preset (#455): the exact same intent stored
-                // under the predecessor document still names its retained operation.
-                Err(e) if e.0=="IDEMPOTENCY_CONFLICT" => match super::schema::predecessor(&parameters,&genesis) {
-                    Some(old)=>replayed(ext,intent_identity(input,old,&genesis,&intent)?.as_ref(),false).map_err(|_|e)?,
-                    None=>return Err(e),
+                // under a predecessor document still names its retained operation. A mainnet
+                // wallet may hold keys from both predecessors (#482): try each.
+                Err(e) if e.0=="IDEMPOTENCY_CONFLICT" => {
+                    let mut found=None;
+                    for old in super::schema::predecessors(&parameters,&genesis) {
+                        if let Ok(Some(id))=replayed(ext,intent_identity(input,old,&genesis,&intent)?.as_ref(),false) {found=Some(id);break;}
+                    }
+                    Some(found.ok_or(e)?)
                 },
                 other=>other?,
             };

@@ -33,6 +33,12 @@ fn revision(g: u32) -> Value {
 /// (0.05 ZEC) Orchard-protocol output, spendable here as the Ironwood note) to it, plus a
 /// confirming block. Returns the generation, account id and signer token.
 fn funded(path: &str) -> (u32, String, u32) {
+    let (g, account, token, _) = funded_chain(path);
+    (g, account, token)
+}
+
+/// [`funded`], also returning the tree state after the scanned blocks (at 40000).
+fn funded_chain(path: &str) -> (u32, String, u32, TreeState) {
     let params = nu8_params();
     let g = crate::wallet::initialize_path(path, "zcash-js-network/3", &params, &[3; 32]).unwrap();
     let p = crate::Document::parse(&params).unwrap();
@@ -87,11 +93,80 @@ fn funded(path: &str) -> (u32, String, u32) {
         json!({"priorTreeState":hex::encode(state.encode_to_vec()),"blocks":[hex::encode(block.encode_to_vec()),hex::encode(confirmation.encode_to_vec())],
             "target":target,"revision":plan["revision"]}),
     );
+    let after = {
+        use zcash_primitives::merkle_tree::{HashSer, write_commitment_tree};
+        let (mut sapling, mut orchard, mut ironwood) = (
+            state.sapling_tree().unwrap(),
+            state.orchard_tree().unwrap(),
+            state.ironwood_tree().unwrap(),
+        );
+        for b in [&block, &confirmation] {
+            for tx in &b.vtx {
+                for o in &tx.outputs {
+                    sapling.append(HashSer::read(&o.cmu[..]).unwrap()).unwrap();
+                }
+                for a in &tx.actions {
+                    orchard.append(HashSer::read(&a.cmx[..]).unwrap()).unwrap();
+                }
+                for a in &tx.ironwood_actions {
+                    ironwood.append(HashSer::read(&a.cmx[..]).unwrap()).unwrap();
+                }
+            }
+        }
+        let encode = |write: &dyn Fn(&mut Vec<u8>)| {
+            let mut buf = vec![];
+            write(&mut buf);
+            hex::encode(buf)
+        };
+        TreeState {
+            network: "regtest".into(),
+            height: 40000,
+            hash: "08".repeat(32),
+            time: 2,
+            sapling_tree: encode(&|b| write_commitment_tree(&sapling, b).unwrap()),
+            orchard_tree: encode(&|b| write_commitment_tree(&orchard, b).unwrap()),
+            ironwood_tree: encode(&|b| write_commitment_tree(&ironwood, b).unwrap()),
+        }
+    };
     (
         g,
         created["account"]["id"].as_str().unwrap().to_owned(),
         created["signerToken"].as_u64().unwrap() as u32,
+        after,
     )
+}
+
+/// Scans one empty block at 40001 (hash `index_hash(40001)`) on top of the chain
+/// [`funded_chain`] scanned, whose tree state at 40000 is `prior`: the ordinary scan catches
+/// up with an index one block ahead.
+fn scan_one_more(g: u32, prior: &TreeState) {
+    let block = zcash_client_backend::proto::compact_formats::CompactBlock {
+        height: 40001,
+        hash: hex::decode(index_hash(40001)).unwrap(),
+        prev_hash: vec![8; 32],
+        time: 3,
+        chain_metadata: Some(
+            zcash_client_backend::proto::compact_formats::ChainMetadata {
+                sapling_commitment_tree_size: prior.sapling_tree().unwrap().size() as u32,
+                orchard_commitment_tree_size: prior.orchard_tree().unwrap().size() as u32,
+                ironwood_commitment_tree_size: prior.ironwood_tree().unwrap().size() as u32,
+            },
+        ),
+        ..Default::default()
+    };
+    let scan = |operation: &str, input: Value| -> Value {
+        serde_json::from_str(
+            &crate::wallet::scan::scan_call(g, operation, &input.to_string()).unwrap(),
+        )
+        .unwrap()
+    };
+    let target = json!({"height":40001,"hash":index_hash(40001)});
+    let plan = scan("scan_plan", json!({"target":target}));
+    scan(
+        "scan_ingest_batch",
+        json!({"priorTreeState":hex::encode(prior.encode_to_vec()),"blocks":[hex::encode(block.encode_to_vec())],
+            "target":target,"revision":plan["revision"]}),
+    );
 }
 
 fn bonsai_address() -> String {
@@ -477,9 +552,15 @@ fn pq_operation_ironwood_to_bonsai_lifecycle() {
 /// A Bonsai-funded wallet: the account's first Bonsai key receives two coins, found by the
 /// wallet's own PQ discovery from synthetic index answers (no network).
 fn bonsai_funded(path: &str) -> (u32, String) {
+    let (g, account, _) = bonsai_funded_chain(path);
+    (g, account)
+}
+
+/// [`bonsai_funded`], also returning the tree state at 40000 (see [`funded_chain`]).
+fn bonsai_funded_chain(path: &str) -> (u32, String, TreeState) {
     use crate::wallet::pq_send::{self, tests::bonsai_coin};
     use zcash_client_backend::pq_transparent::payment::PaymentAmount;
-    let (g, account, _) = funded(path);
+    let (g, account, _, after) = funded_chain(path);
     // A restored account provisions its keys, then needs initial discovery before issuing.
     assert_eq!(
         crate::wallet::pq_address_call(
@@ -518,7 +599,7 @@ fn bonsai_funded(path: &str) -> (u32, String) {
         .collect();
     let funding: Vec<(String, u64)> = funding.into_iter().map(|d| (d, 39999)).collect();
     discover(g, &account, &ours, &funding);
-    (g, account)
+    (g, account, after)
 }
 
 fn index_hash(h: u64) -> String {
@@ -546,6 +627,18 @@ fn discover_with(
     txs: &[(String, u64)],
     moved: bool,
 ) -> std::result::Result<(), String> {
+    discover_tip(g, account, ours, txs, moved, 40000)
+}
+
+/// [`discover_with`] over an index whose tip is `tip`.
+fn discover_tip(
+    g: u32,
+    account: &str,
+    ours: &str,
+    txs: &[(String, u64)],
+    moved: bool,
+    tip: u64,
+) -> std::result::Result<(), String> {
     let block = |h: u64| json!({"height":h,"hash":index_hash(h),"prevHash":index_hash(h-1)});
     let mut replies = serde_json::Map::new();
     for _ in 0..64 {
@@ -569,7 +662,7 @@ fn discover_with(
                         "getLightdInfo" => {
                             json!({"pqTransparentSupport":true,"chainName":"regtest"})
                         }
-                        "getLatestBlock" => json!({"height":40000,"hash":index_hash(40000)}),
+                        "getLatestBlock" => json!({"height":tip,"hash":index_hash(tip)}),
                         "getBlock" if moved && r["id"].as_str().unwrap().contains(":after:") => {
                             let h = r["height"].as_u64().unwrap();
                             json!({"height":h,"hash":"aa".repeat(32),"prevHash":index_hash(h-1)})
@@ -1615,4 +1708,312 @@ fn pq_operation_bonsai_funding_refuses_an_account_without_pq_keys() {
     );
     crate::wallet::storage_close(g).unwrap();
     std::fs::remove_file(&path).ok();
+}
+
+/// #482: each post-quantum route's quoted fee is exactly the fee its finalized v7
+/// transaction states (ZIP 2002), as the pinned Common's `zip317::FeeRule::standard()`
+/// computes it, with and without change, and `maxFee` bounds that quote exactly: no flat
+/// override. With `ZAKURA_FEE_FIXTURE` set, the finalized transactions are written there
+/// as JSON for the Zakura relay policy check (bindings/tests/zakura-fee).
+#[test]
+fn pq_fee_quotes_are_the_finalized_fees() {
+    use zcash_keys::keys::{ReceiverRequirement, UnifiedAddressRequest};
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let confirmations = json!({"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false});
+    let p = crate::Document::parse(&nu8_params()).unwrap();
+    let ironwood = UnifiedSpendingKey::from_seed(
+        &p,
+        &bip39::Mnemonic::parse(WORDS).unwrap().to_seed(""),
+        zip32::AccountId::ZERO,
+    )
+    .unwrap()
+    .to_unified_full_viewing_key()
+    .default_address(
+        UnifiedAddressRequest::custom(
+            ReceiverRequirement::Require,
+            ReceiverRequirement::Omit,
+            ReceiverRequirement::Omit,
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .0
+    .encode(&p);
+    let mut fixtures = vec![];
+    for (name, bonsai, to, amount) in [
+        ("ironwood-bonsai-change", false, bonsai_address(), "2000000"),
+        ("ironwood-bonsai-max", false, bonsai_address(), "max"),
+        ("bonsai-bonsai-change", true, bonsai_address(), "1000000"),
+        ("bonsai-bonsai-max", true, bonsai_address(), "max"),
+        ("bonsai-ironwood-change", true, ironwood.clone(), "1000000"),
+    ] {
+        let path = format!("{root}/pq-fee-{name}-{}.db", uuid::Uuid::new_v4());
+        let (g, account, token) = if bonsai {
+            let (g, account) = bonsai_funded(&path);
+            (g, account, None)
+        } else {
+            let (g, account, token) = funded(&path);
+            (g, account, Some(token))
+        };
+        let propose = |max_fee: Option<u64>| {
+            let mut input = json!({"revision":revision(g),"accountId":account,"to":to,"amount":amount,
+                "funding":if bonsai {"bonsai"} else {"ironwood"},"confirmations":confirmations});
+            if to != ironwood {
+                input["allowBonsaiRecipient"] = json!(true);
+            }
+            if let Some(max) = max_fee {
+                input["maxFee"] = json!(max.to_string());
+            }
+            pq(g, "pq_propose", input)
+        };
+        let first = propose(None).unwrap();
+        let fee: u64 = first["fee"].as_str().unwrap().parse().unwrap();
+        let change: u64 = first["change"]["amount"].as_str().unwrap().parse().unwrap();
+        assert_eq!(change == 0, amount == "max", "{name}: {first}");
+        pq(g, "pq_cancel", json!({"operationId":first["operationId"]})).unwrap();
+        assert_eq!(
+            propose(Some(fee - 1)).unwrap_err(),
+            "FEE_LIMIT_EXCEEDED",
+            "{name}"
+        );
+        let plan = propose(Some(fee)).unwrap();
+        assert_eq!(plan["fee"], first["fee"], "{name}: the cap never reprices");
+        let op = plan["operationId"].as_str().unwrap().to_owned();
+        let signed: Value = serde_json::from_str(
+            &match token {
+                Some(token) => crate::wallet::pq_operation_sign(
+                    g,
+                    &json!({"operationId":op}).to_string(),
+                    token,
+                ),
+                None => crate::wallet::pq_operation_sign_bonsai(
+                    g,
+                    &json!({"operationId":op}).to_string(),
+                    WORDS.as_bytes().to_vec(),
+                    vec![],
+                ),
+            }
+            .unwrap(),
+        )
+        .unwrap();
+        let funding = if bonsai {
+            bonsai_funding(&path)
+        } else {
+            vec![]
+        };
+        let ready = admit(g, &op, &path, &funding, 1000);
+        assert_eq!(ready["txid"], signed["txid"]);
+        let bytes = hex::decode(ready["bytes"].as_str().unwrap()).unwrap();
+        let tx = zcash_primitives::transaction::Transaction::read(
+            &bytes[..],
+            zcash_protocol::consensus::BranchId::Nu8,
+        )
+        .unwrap();
+        let paid = tx
+            .fee_paid(
+                |_| -> std::result::Result<_, zcash_protocol::value::BalanceError> { Ok(None) },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(u64::from(paid), fee, "{name}: finalized fee is the quote");
+        fixtures.push(
+            json!({"name":name,"route":plan["route"],"quotedFee":fee.to_string(),
+            "change":change.to_string(),"txid":ready["txid"],"bytes":ready["bytes"]}),
+        );
+        crate::wallet::storage_close(g).unwrap();
+        if let Some(token) = token {
+            crate::wallet::signer::signer_release(token).unwrap();
+        }
+        std::fs::remove_file(&path).ok();
+    }
+    if let Ok(out) = std::env::var("ZAKURA_FEE_FIXTURE") {
+        std::fs::write(out, serde_json::to_string_pretty(&fixtures).unwrap()).unwrap();
+    }
+}
+
+/// Engine broadcast admission of a signed operation over synthetic index answers whose
+/// latest block is `latest(request id)`, returning the native answer or failure. The
+/// observation is the wallet's own scanned tip, `own`.
+fn admit_against(
+    g: u32,
+    operation: &str,
+    funding: &[(String, String)],
+    at: u64,
+    own: u64,
+    latest: &dyn Fn(&str) -> u64,
+) -> std::result::Result<Value, String> {
+    let observed = pay(g, "payment_observe", json!({"operationId":operation,"stepIndex":0,"wallTimeMs":at,
+        "observation":{"sourceId":"fixture","observedAt":"2026-12-17T00:00:00.000Z",
+        "txid":pay(g,"payment_get",json!({"operationId":operation})).unwrap()["state"]["steps"][0]["txid"],
+        "state":"notSeen","inclusion":null,"tip":{"height":own,"hash":index_hash(own)},"priorInclusion":null}})).unwrap();
+    let begin = json!({"operationId":operation,"stepIndex":0,"sourceId":"fixture","routeBinding":null,"mode":"explicit",
+        "origin":"broadcast","wallTimeMs":at,"monotonicElapsedMs":0,"observationSequence":observed["observationSequence"],"maximum":2097152});
+    let block = |h: u64| json!({"height":h,"hash":index_hash(h),"prevHash":index_hash(h-1)});
+    let mut replies = serde_json::Map::new();
+    for _ in 0..16 {
+        let mut input = begin.clone();
+        input["replies"] = Value::Object(replies.clone());
+        let out = pq(g, "pq_broadcast", input)?;
+        if out.is_null() || out["status"] == "ready" {
+            return Ok(out);
+        }
+        assert_eq!(out["status"], "needs", "{out}");
+        for r in out["requests"].as_array().unwrap() {
+            let id = r["id"].as_str().unwrap();
+            let answer = match r["method"].as_str().unwrap() {
+                "getLightdInfo" => json!({"pqTransparentSupport":true,"chainName":"regtest"}),
+                "getLatestBlock" => {
+                    let h = latest(id);
+                    json!({"height":h,"hash":index_hash(h)})
+                }
+                "getBlock" => block(r["height"].as_u64().unwrap()),
+                "getTransaction" => {
+                    let (_, data) = funding
+                        .iter()
+                        .find(|(txid, _)| json!(txid) == r["txid"])
+                        .unwrap_or_else(|| panic!("unexpected tx {r}"));
+                    json!({"data":data,"height":39999})
+                }
+                m => panic!("unexpected {m}: {r}"),
+            };
+            replies.insert(id.to_owned(), answer);
+        }
+    }
+    panic!("admission did not complete")
+}
+
+/// Admission needs the index tip to be the wallet's own chain tip and the sender's discovery
+/// complete at exactly that tip (wallet-libraries `checked_discovery`); a stable tip is
+/// admitted in `pq_fee_quotes_are_the_finalized_fees` and the spend-back round trip.
+/// #481 at the native layer, for both Bonsai-funded routes: a signed payment whose sender
+/// discovery covers 40000 is refused before any attempt while the index is behind, one
+/// block ahead, moving during admission, or once only the ordinary scan has caught up, with
+/// its exact bytes, ready phase and
+/// reservations kept. It reopens without signing material unchanged; once discovery is
+/// explicitly refreshed to the index tip, the same exact bytes are admitted once.
+#[test]
+fn pq_bonsai_funded_admission_requires_current_sender_discovery() {
+    use zcash_keys::keys::{ReceiverRequirement, UnifiedAddressRequest};
+    let root = std::env::var("WALLET_TEST_ROOT").unwrap();
+    let params = nu8_params();
+    let p = crate::Document::parse(&params).unwrap();
+    let seed = crate::wallet::pq_address::seed_from_mnemonic(
+        secrecy::SecretVec::new(WORDS.into()),
+        secrecy::SecretVec::new(vec![]),
+    )
+    .unwrap();
+    let ours = crate::wallet::pq_send::tests::bonsai_coin(&seed, 0, 1)
+        .1
+        .address();
+    let ironwood = UnifiedSpendingKey::from_seed(
+        &p,
+        &bip39::Mnemonic::parse(WORDS).unwrap().to_seed(""),
+        zip32::AccountId::ZERO,
+    )
+    .unwrap()
+    .to_unified_full_viewing_key()
+    .default_address(
+        UnifiedAddressRequest::custom(
+            ReceiverRequirement::Require,
+            ReceiverRequirement::Omit,
+            ReceiverRequirement::Omit,
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .0
+    .encode(&p);
+    let confirmations = json!({"trusted":1,"untrusted":1,"allowZeroConfirmationShielding":false});
+    for (route, to) in [
+        ("bonsai-bonsai", bonsai_address()),
+        ("bonsai-ironwood", ironwood),
+    ] {
+        let path = format!("{root}/pq-481-{route}-{}.db", uuid::Uuid::new_v4());
+        let (g, account, prior) = bonsai_funded_chain(&path);
+        let mut input = json!({"revision":revision(g),"accountId":account,"to":to,"amount":"400000",
+            "funding":"bonsai","confirmations":confirmations});
+        if route == "bonsai-bonsai" {
+            input["allowBonsaiRecipient"] = json!(true);
+        }
+        let plan = pq(g, "pq_propose", input).unwrap();
+        assert_eq!(plan["route"], route);
+        let op = plan["operationId"].as_str().unwrap().to_owned();
+        let signed: Value = serde_json::from_str(
+            &crate::wallet::pq_operation_sign_bonsai(
+                g,
+                &json!({"operationId":op}).to_string(),
+                WORDS.as_bytes().to_vec(),
+                vec![],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let funding = bonsai_funding(&path);
+        let attempts = format!("SELECT count(*) FROM ext_wallet_attempts WHERE operation=X'{op}'");
+        let reserved = "SELECT count(*) FROM transparent_outpoint_reservations";
+        let held = count(&path, reserved);
+        assert!(held > 0);
+        let step = |g: u32| {
+            let state = pay(g, "payment_get", json!({"operationId":op})).unwrap();
+            (
+                state["state"]["phase"].clone(),
+                state["state"]["steps"][0]["txid"].clone(),
+            )
+        };
+        assert_eq!(step(g), (json!("ready"), signed["txid"].clone()));
+        // Index lag, one-block advance, and movement between the engine's two reads.
+        for (case, latest) in [
+            ("index lag", &(|_: &str| 39_999u64) as &dyn Fn(&str) -> u64),
+            ("one-block advance", &|_: &str| 40_001),
+            ("repeated movement", &|id: &str| {
+                if id == "latest" { 40_001 } else { 40_002 }
+            }),
+        ] {
+            let refused = admit_against(g, &op, &funding, 1000, 40_000, latest);
+            assert_eq!(
+                refused.as_ref().map_err(String::as_str),
+                Err("SYNC_REQUIRED"),
+                "{route} {case}: {refused:?}"
+            );
+            assert_eq!(count(&path, &attempts), 0, "{route} {case}: no attempt");
+            assert_eq!(
+                count(&path, reserved),
+                held,
+                "{route} {case}: reservations kept"
+            );
+            assert_eq!(step(g), (json!("ready"), signed["txid"].clone()));
+        }
+        // The ordinary scan reaches 40001 while sender discovery stays at 40000, and the
+        // wallet is reopened without signing material: the same ready step.
+        scan_one_more(g, &prior);
+        crate::wallet::storage_close(g).unwrap();
+        let g =
+            crate::wallet::initialize_path(&path, "zcash-js-network/3", &params, &[3; 32]).unwrap();
+        assert_eq!(step(g), (json!("ready"), signed["txid"].clone()));
+        // Ordinary catch-up is not sender discovery (the live #481 trace): still refused.
+        assert_eq!(
+            admit_against(g, &op, &funding, 2000, 40_001, &|_| 40_001).unwrap_err(),
+            "SYNC_REQUIRED"
+        );
+        assert_eq!(count(&path, &attempts), 0);
+        assert_eq!(count(&path, reserved), held);
+        let txs: Vec<(String, u64)> = funding
+            .iter()
+            .map(|(_, raw)| (raw.clone(), 39999))
+            .collect();
+        discover_tip(g, &account, &ours, &txs, false, 40_001).unwrap();
+        let ready = admit_against(g, &op, &funding, 3000, 40_001, &|_| 40_001).unwrap();
+        assert_eq!(ready["status"], "ready", "{ready}");
+        assert_eq!(ready["txid"], signed["txid"], "the same exact bytes");
+        let tx = zcash_primitives::transaction::Transaction::read(
+            &hex::decode(ready["bytes"].as_str().unwrap()).unwrap()[..],
+            zcash_protocol::consensus::BranchId::Nu8,
+        )
+        .unwrap();
+        assert_eq!(tx.txid().to_string(), signed["txid"].as_str().unwrap());
+        assert_eq!(count(&path, &attempts), 1, "{route}: one admitted attempt");
+        assert_eq!(step(g).1, signed["txid"]);
+        crate::wallet::storage_close(g).unwrap();
+        std::fs::remove_file(&path).ok();
+    }
 }

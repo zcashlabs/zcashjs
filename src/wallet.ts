@@ -307,7 +307,8 @@ export async function createWalletClient(
     payments = new WalletPayments(wallet, proposals, options,
       light ? signal => submissionSync.refreshForSubmission(signal) : undefined,
       // PQ broadcast admission reads the light server's index (#459).
-      light ? bonsaiIndexFetcher(light) : undefined);
+      light ? bonsaiIndexFetcher(light) : undefined,
+      (accountId, signal) => discoverBonsai(accountId, { signal }));
     const report = await payments.recover({ signal: pending.signal });
     pending.check();
     const runtimeOwner = wallet,

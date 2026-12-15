@@ -236,8 +236,9 @@ pub(super) fn create_v1(conn: &Connection, name: &str) -> Result<(), String> {
 /// Whether retained operations are bound to the stored network bytes in a way a preset
 /// rebind would break (#459 I4): an operation that is neither abandoned nor observed mined in
 /// every step. Its intent digest, review commitment and submission consent all cover the
-/// stored parameters, so rebinding first would turn a replay into `IDEMPOTENCY_CONFLICT`
-/// and void its consent. Read-only; works on v1 and v2 storage.
+/// stored parameters. Admitted operations keep them: the rebind records the document each
+/// was reviewed under (`record_rebound`), so replay, review and consent stay as given and the
+/// work is never extended under the successor (#482). Read-only; works on v1 and v2 storage.
 pub(super) fn rebind_blocked(
     conn: &Connection,
     successor_nu8: Option<u32>,
@@ -289,7 +290,8 @@ pub(super) fn rebind_blocked(
         //   the signed one (or past their expiry), so obsolete bytes never go out;
         // - unfinished retained work (a PCZT, partial bytes, attempts) targeting a height
         //   below activation: its branch is the same under both documents, it stays bound to
-        //   the old bytes (so it is never extended under the successor), and it lapses there.
+        //   the old bytes (`refuse_rebound`: never extended under the successor), and it
+        //   lapses there.
         // Unused proposals stay refused (abandonable offline under the predecessor), as does
         // unfinished work targeting a height the successor makes NU8 (the confirmed
         // abandonment rule in payment.rs covers it under the predecessor).
@@ -332,4 +334,86 @@ pub(super) fn rebind_blocked(
         }
     }
     Ok(false)
+}
+
+/// The exact earlier document each operation was reviewed under, when a built-in preset
+/// rebind (#455, #482) found it retained: every review, intent and consent of that operation
+/// was bound to those bytes. Written once, in the rebind's open transaction, for every
+/// operation then stored (an earlier record is kept); absent until a rebind with operations.
+/// Its rows name only exact built-in predecessors of the bound document (schema validation).
+pub(super) const REBOUND: &str = "ext_wallet_rebound";
+pub(super) const REBOUND_SQL: &str = "CREATE TABLE ext_wallet_rebound(operation BLOB PRIMARY KEY NOT NULL CHECK(typeof(operation)='blob' AND length(operation)=32),parameters BLOB NOT NULL CHECK(typeof(parameters)='blob' AND length(parameters)>0 AND length(parameters)<=4096))";
+
+/// Records `from` as the reviewed document of every stored operation that has none yet.
+pub(super) fn record_rebound(conn: &Connection, from: &[u8]) -> rusqlite::Result<()> {
+    if table_sql(conn, "ext_wallet_proposals")?.is_none() {
+        return Ok(());
+    }
+    let any: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ext_wallet_proposals)",
+        [],
+        |r| r.get(0),
+    )?;
+    if !any {
+        return Ok(());
+    }
+    if table_sql(conn, REBOUND)?.is_none() {
+        conn.execute_batch(REBOUND_SQL)?;
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO ext_wallet_rebound(operation,parameters) SELECT operation,?1 FROM ext_wallet_proposals",
+        [from],
+    )?;
+    Ok(())
+}
+
+/// The document `operation` was reviewed under, when it predates a rebind (else the bound one).
+pub(super) fn reviewed_under(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    operation: &[u8],
+) -> super::accounts::Result<Option<Vec<u8>>> {
+    let exists: bool = ext.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+        [REBOUND],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Ok(None);
+    }
+    ext.query_row(
+        "SELECT CASE WHEN length(parameters)<=4096 THEN parameters END FROM ext_wallet_rebound WHERE operation=?1",
+        [operation],
+        |r| r.get::<_, Option<Vec<u8>>>(0),
+    )
+    .optional()?
+    .map(|bytes| bytes.ok_or(super::accounts::Failure::from("STORAGE_ERROR")))
+    .transpose()
+}
+
+/// [`reviewed_under`] parsed, with its bytes.
+pub(super) fn reviewed_document(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    operation: &[u8],
+) -> super::accounts::Result<Option<(Vec<u8>, crate::Document)>> {
+    reviewed_under(ext, operation)?
+        .map(|bytes| {
+            crate::Document::parse(&bytes)
+                .map(|document| (bytes, document))
+                .map_err(|_| super::accounts::Failure::from("STORAGE_ERROR"))
+        })
+        .transpose()
+}
+
+/// Work reviewed under an earlier document is never extended under the bound one (#482): no
+/// proposal is restored for signing, proving or export, and no PCZT is built, imported or
+/// finalized, nor a transaction created, for it. Its retained signed bytes stay submittable
+/// under the submission rules, and it otherwise resolves when mined or lapsed.
+pub(super) fn refuse_rebound(
+    ext: &zcash_client_sqlite::ExtensionTransaction<'_>,
+    operation: &[u8],
+) -> super::accounts::Result<()> {
+    if reviewed_under(ext, operation)?.is_some() {
+        return Err("STALE_PROPOSAL".into());
+    }
+    Ok(())
 }
